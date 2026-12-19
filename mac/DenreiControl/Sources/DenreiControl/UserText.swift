@@ -108,7 +108,8 @@ public enum DaemonText {
             return String(localized: "A device named \(quoted) is already paired.", bundle: .module)
         case "no_host_keys":
             return String(localized: "This Mac has no host keys. Run denrei init, then restart the daemon.", bundle: .module)
-        // A pairing the daemon refused for the device's revisions.
+        // A pairing the daemon refused for the device's revisions, or one the device
+        // cancelled for the Mac's.
         case "app_too_old":
             return String(localized: "denrei on the device is too old for this Mac. Update it on the device.", bundle: .module)
         case "mac_too_old":

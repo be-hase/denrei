@@ -1013,6 +1013,26 @@
         }
       }
     },
+    "Update denrei's Claude Code plugin" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのClaude Codeプラグインをアップデートしてください"
+          }
+        }
+      }
+    },
+    "Update denrei's Codex plugin" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのCodexプラグインをアップデートしてください"
+          }
+        }
+      }
+    },
     "Update to denrei for Mac %@…" : {
       "localizations" : {
         "ja" : {

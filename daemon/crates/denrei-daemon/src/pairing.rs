@@ -456,11 +456,17 @@ impl PairHostName {
 }
 
 /// The device's answer after comparing the words: `ok` true for Words match, false for
-/// Cancel (`{"t": "pair.confirm", "ok": ...}`).
+/// Cancel (`{"t": "pair.confirm", "ok": ...}`). A cancel because the host's revisions don't
+/// fit the device's says so: `code` `outdated`, and `detail` naming the side to update.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairConfirm {
     pub t: String,
     pub ok: bool,
+    /// Any JSON value, so a cancel with one this daemon can't read is still a cancel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
 }
 
 impl PairConfirm {
@@ -468,7 +474,30 @@ impl PairConfirm {
         Self {
             t: "pair.confirm".into(),
             ok,
+            code: None,
+            detail: None,
         }
+    }
+
+    /// What a cancel says at the Mac: that the device found one side too old for the other
+    /// (`outdated`, with `app_too_old` or `mac_too_old`), or else that it was cancelled on
+    /// the device. Another code, or another side, reads as a plain cancel.
+    pub fn cancel_text(&self) -> (&'static str, Text) {
+        if self.code.as_ref().and_then(serde_json::Value::as_str)
+            == Some(denrei_proto::CODE_OUTDATED)
+        {
+            let side = self
+                .detail
+                .as_ref()
+                .and_then(|d| d.get("code"))
+                .and_then(serde_json::Value::as_str);
+            match side {
+                Some("app_too_old") => return (denrei_proto::CODE_OUTDATED, Text::app_too_old()),
+                Some("mac_too_old") => return (denrei_proto::CODE_OUTDATED, Text::mac_too_old()),
+                _ => {}
+            }
+        }
+        (CODE_CANCELLED, Text::cancelled_on_device())
     }
 }
 

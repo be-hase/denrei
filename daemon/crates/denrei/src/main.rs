@@ -584,6 +584,47 @@ fn doctor(paths: &Paths) -> ExitCode {
             println!("WARN  internet path: {message}; only the local path works");
         }
     }
+    // Not failures: what the daemon noted of devices and plugins since it started.
+    if let Ok((Some(out), _)) = cli_request(paths, "status", json!({})) {
+        use denrei_daemon::engine::TooOld;
+        use denrei_daemon::plugins::{self, PluginSeen};
+        for o in out
+            .get("outdated")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = o.get("device").and_then(Value::as_str);
+            let too_old = o
+                .get("too_old")
+                .and_then(Value::as_str)
+                .and_then(TooOld::parse);
+            if let (Some(name), Some(too_old)) = (name, too_old) {
+                println!("WARN  device revisions: {}", too_old.describe(name));
+            }
+        }
+        // Each entry on its own: one of an agent this CLI doesn't know is skipped.
+        // A daemon that doesn't give them (an older one) gets no lines.
+        let seen: Option<Vec<PluginSeen>> = out.get("plugins").and_then(Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(|p| serde_json::from_value(p.clone()).ok())
+                .collect()
+        });
+        for agent in seen
+            .is_some()
+            .then_some([Agent::Claude, Agent::Codex])
+            .into_iter()
+            .flatten()
+        {
+            let seen = seen.as_deref().unwrap_or_default();
+            let check = plugins::check_name(agent);
+            match seen.iter().find(|p| p.agent == agent) {
+                Some(p) if p.outdated => println!("WARN  {check}: {}", p.describe()),
+                Some(p) => println!("ok    {check}: {}", p.describe()),
+                None => println!("-     {check}: no hook of it since the daemon started"),
+            }
+        }
+    }
     let mut found = Vec::new();
     for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
         let r = std::process::Command::new(name).args(args).output();

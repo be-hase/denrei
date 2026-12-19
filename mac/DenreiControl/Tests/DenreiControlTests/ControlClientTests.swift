@@ -342,6 +342,15 @@ import Testing
                     ["device": "Watch", "too_old": "something new"], ["too_old": "mac"],
                 ]
             ]).outdated == [.init(device: "iPad", tooOld: .device), .init(device: "iPhone", tooOld: .mac)])
+        #expect(DaemonStatus(appStatus: [:]).outdatedPlugins == [])
+        #expect(
+            DaemonStatus(appStatus: [
+                "plugins": [
+                    ["agent": "claude", "version": "0.0.9", "seen_at": 1, "outdated": true],
+                    ["agent": "codex", "version": "0.1.0", "seen_at": 1, "outdated": false],
+                    ["agent": "gemini", "outdated": true], ["outdated": true],
+                ]
+            ]).outdatedPlugins == [.claude])
         // As the daemon writes it: the local path's port or null, the binding's expiry in
         // Unix seconds.
         let s = DaemonStatus(appStatus: [

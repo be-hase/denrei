@@ -1738,15 +1738,16 @@ final class MemoryTransport: FrameTransport {
     /// itself, or names itself with revisions this app doesn't speak, and the pairing is
     /// given up with a cancel.
     @Test func pairingWithAMacOfOtherRevisionsSaysWhichToUpdate() async throws {
-        let cases: [(String, ConnectionError, Bool)] = [
+        // The cancel names the side that is too old, for the Mac's pairing window.
+        let cases: [(String, ConnectionError, String?)] = [
             (#"{"t":"paired","ok":false,"code":"outdated","message":"denrei on this device is too old for this Mac; update it","detail":{"code":"app_too_old"},"rev":3,"min_rev":2}"#,
-             .outdated(.app), false),
+             .outdated(.app), nil),
             (#"{"t":"paired","ok":false,"code":"outdated","message":"x","detail":{"code":"mac_too_old"}}"#,
-             .outdated(.mac(name: nil)), false),
-            (#"{"t":"pair.host","name":"my-mac","rev":2,"min_rev":2}"#, .outdated(.app), true),
-            (#"{"t":"pair.host","name":"my-mac","rev":0,"min_rev":0}"#, .outdated(.mac(name: "my-mac")), true),
+             .outdated(.mac(name: nil)), nil),
+            (#"{"t":"pair.host","name":"my-mac","rev":2,"min_rev":2}"#, .outdated(.app), "app_too_old"),
+            (#"{"t":"pair.host","name":"my-mac","rev":0,"min_rev":0}"#, .outdated(.mac(name: "my-mac")), "mac_too_old"),
         ]
-        for (answer, expected, cancels) in cases {
+        for (answer, expected, cancel) in cases {
             let ticket = Data(repeating: 5, count: 32)
             let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
             let t = MemoryTransport()
@@ -1758,8 +1759,9 @@ final class MemoryTransport: FrameTransport {
             _ = try channel.open(try await t.next())  // pair
             t.push(try channel.seal(Data(answer.utf8)))
             await #expect(throws: expected) { try await started.value }
-            if cancels {
-                #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+            if let cancel {
+                #expect(try await decision(channel, t)
+                    == ["t": "pair.confirm", "ok": false, "code": "outdated", "detail": ["code": cancel] as [String: AnyHashable]])
             }
         }
     }

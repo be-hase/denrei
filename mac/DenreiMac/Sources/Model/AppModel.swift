@@ -318,6 +318,13 @@ import os
         if status.outdated.contains(where: { $0.tooOld == .mac }) {
             lines.append(String(localized: "A newer iPhone app needs this Mac's app updated"))
         }
+        // Plugins older than the daemon needs, as their latest hooks said.
+        for plugin in status.outdatedPlugins {
+            switch plugin {
+            case .claude: lines.append(String(localized: "Update denrei's Claude Code plugin"))
+            case .codex: lines.append(String(localized: "Update denrei's Codex plugin"))
+            }
+        }
         lines.append(pushLine(status.push))
         return lines
     }

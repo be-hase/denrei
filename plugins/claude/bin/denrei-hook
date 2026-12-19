@@ -5,6 +5,11 @@
 # PATH, absolute entries only. Only an absolute path to an executable regular file counts,
 # so a relative PATH entry can't make a project's own `denrei` run. If none is found, do
 # nothing: the agent then behaves as if this plugin weren't there.
+#
+# The plugin's version goes along, for `denrei status` and `denrei doctor` to say when the
+# plugin is older than the daemon needs. A `denrei` that doesn't know it ignores it.
+DENREI_PLUGIN_VERSION=0.1.0
+export DENREI_PLUGIN_VERSION
 run_if() {
   candidate=$1
   shift

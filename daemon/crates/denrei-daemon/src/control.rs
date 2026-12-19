@@ -2,7 +2,8 @@
 //! (docs/spec/01-architecture.md#local-control-socket).
 //!
 //! The first line of a connection says what it is:
-//! - `{"type":"hook","agent":..,"event":..,"input":{..}}`: one hook call. The daemon answers
+//! - `{"type":"hook","agent":..,"event":..,"input":{..},"plugin":..}`: one hook call, with
+//!   the version of the plugin that ran it when its launcher gave one. The daemon answers
 //!   with optional `deliver` messages (each acknowledged by `ack`), then one `result`.
 //! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
 //! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its APNs token,
@@ -74,6 +75,12 @@ pub enum LocalRequest {
         agent: Agent,
         event: String,
         input: Value,
+        /// The version of the plugin whose launcher ran the hook, as it gave it
+        /// (`DENREI_PLUGIN_VERSION`; docs/spec/02-agent-adapters.md#plugin-versions). Any
+        /// JSON value is taken, so one that isn't a string never fails the hook: it counts
+        /// as no version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin: Option<Value>,
     },
     Cli {
         cmd: String,
@@ -875,10 +882,15 @@ async fn handle(
             agent,
             event,
             input,
+            plugin,
         } => {
             // When and in which turn the hook arrived, before anything is read for it.
             let arrival = crate::engine::next_arrival();
-            let turn_gen = lock(&engine).hook_turn_gen_for(agent, &event, &input);
+            let turn_gen = {
+                let mut e = lock(&engine);
+                e.plugin_hook(agent, plugin.as_ref().and_then(Value::as_str), arrival);
+                e.hook_turn_gen_for(agent, &event, &input)
+            };
             let EditReads {
                 diff,
                 diff_token,
@@ -1438,7 +1450,7 @@ pub(crate) fn app(
     };
     match (cmd, &services.push) {
         ("status", push) => {
-            let (devices, outdated) = {
+            let (devices, outdated, plugins) = {
                 let e = lock(engine);
                 let devices = e
                     .devices()
@@ -1450,7 +1462,7 @@ pub(crate) fn app(
                     .into_iter()
                     .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
                     .collect();
-                (devices, outdated)
+                (devices, outdated, e.plugins_seen())
             };
             LocalReply::Result {
                 output: Some(json!({
@@ -1458,6 +1470,7 @@ pub(crate) fn app(
                     "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
                     "devices": devices,
                     "outdated": outdated,
+                    "plugins": plugins,
                     "pairing": services.pairing.is_open(),
                     "push": push.as_ref().map_or(
                         json!({"state": "failed", "reason": "the push service is not running"}),
@@ -1552,6 +1565,8 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             );
             let now = crate::util::now_secs();
             let warnings = e.address_warnings(now);
+            let outdated = e.outdated_devices();
+            let plugins = e.plugins_seen();
             // The push service reads the engine itself.
             drop(e);
             let push = services.push.as_ref().map(PushService::status);
@@ -1560,6 +1575,12 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             }
             for w in &warnings {
                 text.push_str(&format!("{}\n", w.describe(now)));
+            }
+            for (name, too_old) in &outdated {
+                text.push_str(&format!("{}\n", too_old.describe(name)));
+            }
+            for p in &plugins {
+                text.push_str(&format!("{}\n", p.describe()));
             }
             let internet = internet_status(services);
             text.push_str(&format!("internet path: {internet}\n"));
@@ -1585,6 +1606,10 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 output: Some(json!({
                     "sessions": sessions, "push": push, "internet": internet,
                     "address_warnings": warnings,
+                    "outdated": outdated.iter()
+                        .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
+                        .collect::<Vec<_>>(),
+                    "plugins": plugins,
                 })),
                 message: Some(text),
             }
@@ -2906,6 +2931,60 @@ mod tests {
             let r = ask(&fx, any, json!({"type": "app", "cmd": "status"})).await;
             assert!(r["output"]["version"].is_string(), "{r}");
         }
+    }
+
+    /// The plugin version a hook carries is kept per agent, latest first, and the `status`
+    /// requests say when it is older than the daemon needs; a hook without one counts as
+    /// 0.1.0.
+    #[tokio::test]
+    async fn hooks_report_their_plugins_version() {
+        async fn ask(fx: &Fixture, req: Value) -> Value {
+            let (near, far) = UnixStream::pair().unwrap();
+            let token = crate::codesign::peer_token(&near);
+            let task = tokio::spawn(handle(near, token, fx.engine.clone(), Services::default()));
+            let (rd, mut wr) = far.into_split();
+            write_json(&mut wr, &req).await.unwrap();
+            let line = Lines::new(rd).next().await.unwrap().unwrap();
+            drop(wr);
+            let _ = task.await;
+            serde_json::from_str(&line).unwrap()
+        }
+        let fx = Fixture::new().await;
+        let r = ask(&fx, json!({"type": "app", "cmd": "status"})).await;
+        assert_eq!(r["output"]["plugins"], json!([]));
+        // A version that isn't a string doesn't fail the hook: it counts as none.
+        for (agent, plugin) in [
+            ("codex", json!(9)),
+            ("codex", json!("0.0.9")),
+            ("claude", Value::Null),
+        ] {
+            let mut hook =
+                json!({"type": "hook", "agent": agent, "event": "SessionEnd", "input": {}});
+            if !plugin.is_null() {
+                hook["plugin"] = plugin;
+            }
+            let r = ask(&fx, hook).await;
+            assert_eq!(r["type"], "result", "{r}");
+        }
+        let r = ask(&fx, json!({"type": "app", "cmd": "status"})).await;
+        let plugins = &r["output"]["plugins"];
+        assert_eq!(plugins[0]["agent"], "claude");
+        assert_eq!(plugins[0]["version"], Value::Null);
+        assert_eq!(plugins[0]["outdated"], false);
+        assert_eq!(plugins[1]["agent"], "codex");
+        assert_eq!(plugins[1]["version"], "0.0.9");
+        assert_eq!(plugins[1]["outdated"], true);
+        let r = ask(&fx, json!({"type": "cli", "cmd": "status"})).await;
+        assert_eq!(r["output"]["plugins"], *plugins);
+        let text = r["message"].as_str().unwrap();
+        assert!(
+            text.contains("the Codex plugin 0.0.9 is older than this denrei for Mac needs (0.1.0)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the Claude Code plugin 0.1.0 or older"),
+            "{text}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

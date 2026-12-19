@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0018_unpair_notices.sql"),
     include_str!("../migrations/0019_launch_settings.sql"),
     include_str!("../migrations/0020_launch_reason_detail.sql"),
+    include_str!("../migrations/0021_outdated_devices.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -581,6 +582,10 @@ impl Store {
                         "DELETE FROM unpair_notices WHERE device_id = ?1",
                         [&device.id],
                     )?;
+                    tx.execute(
+                        "DELETE FROM outdated_devices WHERE device_id = ?1",
+                        [&device.id],
+                    )?;
                     if let Some(n) = notice {
                         put_unpair_notice(&tx, n)?;
                     }
@@ -1025,6 +1030,38 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, sign_key = ?4, box_key = ?5,
                added_at = ?6, revoked_at = ?7, last_seen_at = ?8",
             params![d.id, d.name, d.model, d.sign_key, d.box_key, d.added_at, d.revoked_at, d.last_seen_at],
+        )?;
+        Ok(())
+    }
+
+    /// The paired devices last refused for their revisions: id, the enrollment refused (its
+    /// `added_at`) and the side that was too old, as `TooOld` names it.
+    pub fn outdated_devices(&self) -> rusqlite::Result<Vec<(String, i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device_id, enrollment, too_old FROM outdated_devices")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    pub fn put_outdated(
+        &mut self,
+        device_id: &str,
+        enrollment: i64,
+        too_old: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO outdated_devices (device_id, enrollment, too_old) VALUES (?1, ?2, ?3)
+             ON CONFLICT(device_id) DO UPDATE SET enrollment = ?2, too_old = ?3",
+            params![device_id, enrollment, too_old],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_outdated(&mut self, device_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM outdated_devices WHERE device_id = ?1",
+            [device_id],
         )?;
         Ok(())
     }

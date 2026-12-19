@@ -479,8 +479,14 @@ pub struct Engine {
     /// device only then.
     device_epoch: u64,
     /// Paired devices last refused for a revision this daemon doesn't speak, by id, until
-    /// one of their channels is served: the Mac app's menu names them.
+    /// one of their channels is served: the Mac app's menu and `denrei status` name them.
+    /// Kept in the database too (`outdated_devices`), and read from it at start.
     outdated: BTreeMap<String, devices::Outdated>,
+    /// Devices whose note in the database may differ from `outdated`: a write of it failed,
+    /// and is tried again at the device's next refusal or channel.
+    outdated_unsaved: HashSet<String>,
+    /// The plugin version each agent's latest hook reported (in memory only).
+    plugins: crate::plugins::Plugins,
     /// The last pairing whose answer was written (device id, `added_at`).
     answered_enrollment: Option<(String, i64)>,
     /// Ends what a revoked device still has open (connections, channels, internet
@@ -900,6 +906,8 @@ impl Engine {
             revoked_devices: HashSet::new(),
             device_epoch: 0,
             outdated: BTreeMap::new(),
+            outdated_unsaved: HashSet::new(),
+            plugins: crate::plugins::Plugins::default(),
             answered_enrollment: None,
             cut_off: None,
             ops: Vec::new(),
@@ -945,6 +953,7 @@ impl Engine {
         };
         engine.recover()?;
         engine.recover_enrollment()?;
+        engine.load_outdated();
         Ok(engine)
     }
 

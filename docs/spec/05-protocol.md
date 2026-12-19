@@ -232,7 +232,7 @@ The request carries no push addresses of the device's. It sends them once paired
 {"t": "pair.host", "name": "my-mac", "rev": 1, "min_rev": 1}
 ```
 
-When the request's revisions don't fit its own, the daemon answers `paired` with `ok` false and `code` `outdated` instead of `pair.host`. When the daemon's revisions in `pair.host` don't fit the app's, the app cancels (`pair.confirm` with `ok` false). Either way nothing is stored, and the side that is too old is named ([When the two don't fit](#when-the-two-dont-fit)).
+When the request's revisions don't fit its own, the daemon answers `paired` with `ok` false and `code` `outdated` instead of `pair.host`. When the daemon's revisions in `pair.host` don't fit the app's, the app cancels, saying why (below). Either way nothing is stored, and the side that is too old is named ([When the two don't fit](#when-the-two-dont-fit)).
 
 At the same moment the Mac shows the device and the words. `pair.host` is the daemon's first message on the channel, so during pairing the device takes it as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)). The device shows the name with the words, and warns of a namesake before its user confirms ([06-security](06-security.md#pairing)).
 
@@ -241,6 +241,14 @@ At the same moment the Mac shows the device and the words. `pair.host` is the da
 ```json
 {"t": "pair.confirm", "ok": true}
 ```
+
+A cancel because the host's revisions in `pair.host` don't fit the app's carries `code` `outdated` and, in `detail`, the [text code](#text-codes) of the side that is too old, `mac_too_old` or `app_too_old`:
+
+```json
+{"t": "pair.confirm", "ok": false, "code": "outdated", "detail": {"code": "mac_too_old"}}
+```
+
+The daemon then ends the pairing as for any cancel, and its pairing window shows that text in place of "Cancelled on the device." A daemon that doesn't know these fields, or a code or side it doesn't know, takes it as a plain cancel.
 
 The Mac's user confirms or cancels at the Mac. The daemon answers once both have confirmed, in either order, and within 5 minutes of the request. Until the device has confirmed, a confirmation at the Mac can still be taken back by a cancel there. The attempt ends, with nothing stored on either side, when:
 
@@ -259,7 +267,7 @@ Daemon → device:
  "rev": 1, "min_rev": 1}
 ```
 
-or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, `outdated` when the two sides speak no revision in common, and absent for other failures; `message` says what happened, in English, and `detail` says it by code ([Text codes](#text-codes)).
+or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, `outdated` when the two sides speak no revision in common (the request didn't fit, or the device cancelled for `pair.host`), and absent for other failures; `message` says what happened, in English, and `detail` says it by code ([Text codes](#text-codes)).
 
 | Field of `host` | Meaning |
 | --- | --- |
@@ -1119,9 +1127,9 @@ Anything else is breaking: removing or renaming a field or a message, making a f
 
 - The app shows, on the Mac's row and its session screen, "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", through later failed tries too, until a `welcome` fits. It opens no channel to that Mac, and commands waiting on one fail with that text. It tries again every 5 minutes, and when it comes to the foreground.
 - An app that doesn't know a refusal's code shows its English.
-- The daemon notes a paired device it refused, and which side was too old, for its current enrollment, until that device's next `hello` fits or the daemon restarts. denrei for Mac's menu shows "Update denrei on <device>", by the device's current name, for each device that is too old, and once "A newer iPhone app needs this Mac's app updated" when a device is too new. A revoked device, or one paired anew since, isn't shown. The control socket's app `status` gives them as `outdated`: `[{"device": "<name>", "too_old": "device"}]`, `too_old` being `device` or `mac`.
+- The daemon notes a paired device it refused, and which side was too old, for its current enrollment, until that device's next `hello` fits. The note is kept in its database, so it outlasts a restart of the daemon; revoking the device, or pairing it anew, ends it. denrei for Mac's menu shows "Update denrei on <device>", by the device's current name, for each device that is too old, and once "A newer iPhone app needs this Mac's app updated" when a device is too new. A revoked device, or one paired anew since, isn't shown. The control socket's app `status` gives them as `outdated`: `[{"device": "<name>", "too_old": "device"}]`, `too_old` being `device` or `mac`. `denrei status` names them too, and `denrei doctor` warns of each, with the side to update ([09-setup-and-operations](09-setup-and-operations.md#denrei-doctor)).
 
-**While pairing.** `pair` carries the app's revisions and `pair.host` the daemon's ([Pairing messages](#pairing-messages)). The daemon checks the request before it shows the words: when it doesn't fit, it answers `paired` with `ok` false, `code` `outdated` and the same texts, and its pairing window shows them. When `pair.host` doesn't fit the app's, the app cancels and says which side to update. Nothing is stored on either side.
+**While pairing.** `pair` carries the app's revisions and `pair.host` the daemon's ([Pairing messages](#pairing-messages)). The daemon checks the request before it shows the words: when it doesn't fit, it answers `paired` with `ok` false, `code` `outdated` and the same texts, and its pairing window shows them. When `pair.host` doesn't fit the app's, the app cancels with `code` `outdated` and the side that is too old, and says which side to update; the Mac's pairing window then says so too ("denrei for Mac on this Mac is too old for the device. Update denrei for Mac."), where an older daemon says "Cancelled on the device." Nothing is stored on either side.
 
 **In the handshake.** The version byte of `m1` and `r1` is apart from the revision, and changes only with the handshake itself. A new handshake version comes with a new revision, and the daemon keeps taking the previous one for as long as it speaks the previous revision. It refuses an `m1` of any other with an `abort` that names the side to update; an `r1` of another version gets "unsupported resumption version N", and the connection stays open for an `m1` ([Layers](#layers)). An abort is cleartext, so the app takes these two reasons only to show the update text: they change nothing it stores ([07-ios-app](07-ios-app.md#lifecycle)).
 
@@ -1133,6 +1141,7 @@ Anything else is breaking: removing or renaming a field or a message, making a f
 ### The plugins and the database
 
 - **Hooks.** The plugins' hooks run the `denrei` command inside denrei for Mac first ([02-agent-adapters](02-agent-adapters.md#plugins-and-the-hook-launcher)), which comes with the daemon, so a hook and the daemon are normally the same version. What Claude Code and Codex send a hook is read leniently: fields the daemon doesn't know are ignored, and a hook event it doesn't know gets an empty answer, as if no hook ran. An older plugin only leaves out events added later.
+- **Plugin versions.** Each plugin's launcher passes the plugin's version to `denrei hook`, which an older `denrei` ignores. The daemon keeps the latest one per agent, and `denrei status`, `denrei doctor` and the Mac app's menu say when it is below the oldest plugin the daemon serves in full. A hook is never refused or changed for its version ([02-agent-adapters](02-agent-adapters.md#plugin-versions)).
 - **The event log.** Schema migrations run in order when the daemon starts. A database whose schema is newer than any this daemon knows, left by a newer denrei for Mac, stops the start before anything is written: "the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac". denrei for Mac shows it as its reason. The database is left as it was, so the newer app reads it again.
 
 ### Not built yet
@@ -1141,8 +1150,6 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 
 - The app writes its own `rev` in sealed commands. Once it speaks two revisions, it keeps each Mac's from `welcome` and writes the lower one.
 - The daemon doesn't keep a device's revision for what it pushes, so its pushes stay additive until it does.
-- The plugins have no version of their own that the daemon checks.
-- The note of a refused device lives in the daemon's memory, and `denrei status` doesn't show it.
 
 ## Test vectors
 

@@ -35,6 +35,15 @@ Only an absolute path to an executable regular file counts. A directory counts o
 
 The commands and skills themselves (`plugins/claude/commands/*.md`, `plugins/codex/skills/*/SKILL.md`) hold no logic. Their text reaches the model only when the hook let the input through: after a successful `on`, together with the hook's added context, or when the hook didn't run at all (no binary found, or the plugin's hooks not running or, for Codex, not trusted). For `off` and `status` that text says that denrei could not handle the command.
 
+### Plugin versions
+
+Each plugin has a version, in its manifest (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`). Its launcher holds the same version and passes it to `denrei hook` as `DENREI_PLUGIN_VERSION`, an environment variable, so a `denrei` that doesn't know it runs the hook as before. The hook client sends it with the hook (`plugin` in the hook request, [01-architecture](01-architecture.md#local-control-socket)), and the daemon keeps the version of each agent's latest hook, in memory, with its time.
+
+- **What the daemon needs.** The daemon has a minimum plugin version (`MIN_PLUGIN_VERSION` in `denrei-daemon`, 0.1.0 today): the oldest plugin whose hooks it serves in full. It is raised only when the hooks change in a way the daemon needs, such as a hook event it relies on or something more the launcher passes, not with every release of the plugins. A test checks that each launcher's version is its manifest's, and that neither is below the minimum.
+- **No version.** A hook that reports none, or one that isn't `MAJOR.MINOR.PATCH` (a `-` or `+` suffix aside), counts as 0.1.0: the launchers pass the version from 0.1.0 on. A `denrei` older than the daemon between the launcher and the daemon (one `DENREI_BIN` names, say) doesn't send it either.
+- **What is shown.** When the latest hook of an agent came from a plugin below the minimum, `denrei status` and `denrei doctor` say so, naming the plugin, its version and the minimum, and the Mac app's menu says "Update denrei's Claude Code plugin" or "Update denrei's Codex plugin". `denrei doctor` also shows the version of each agent's latest hook ([09-setup-and-operations](09-setup-and-operations.md#denrei-doctor)). Sessions started before the plugin was updated keep its old hooks, so the latest hook may come from either until they are restarted.
+- **Never in the way.** A hook is served the same whatever version it reports: the version is only shown.
+
 ## Claude Code
 
 The plugin's commands are `/denrei:on`, `/denrei:off` and `/denrei:status`. Plugin commands are namespaced, so `/denrei` alone is an unknown command. `/rc` is taken by Claude Code's own Remote Control.

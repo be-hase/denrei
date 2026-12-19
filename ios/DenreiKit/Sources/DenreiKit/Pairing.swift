@@ -491,9 +491,11 @@ public struct Pairing: Sendable {
             // In a task of its own, as this one may be cancelled, but waited for, so the caller
             // that owns the transport doesn't close it first. A transport the deadline for
             // `pair.host` closed takes nothing: the daemon sees the device leave.
+            // A cancel for the Mac's revisions says which side is too old.
+            let outdated: ConnectionError.Outdated? = if case .outdated(let side) = error { side } else { nil }
             await Task {
                 try? await withDeadline(transport, sendWithin, "the cancel to go out") { () async throws(ConnectionError) in
-                    try await session.send(PairConfirm(ok: false))
+                    try await session.send(PairConfirm(ok: false, outdated: outdated))
                     try await session.flush()
                 }
                 transport.close(error)

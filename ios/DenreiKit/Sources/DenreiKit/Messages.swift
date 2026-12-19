@@ -1080,14 +1080,26 @@ struct PairHost: Decodable, Sendable {
     }
 }
 
-/// The device's side of the decision: the user tapped Words match (`ok`), or cancelled.
+/// The device's side of the decision: the user tapped Words match (`ok`), or cancelled. A
+/// cancel because the Mac's revisions don't fit this app's says which side is too old, so the
+/// Mac's pairing window can say which to update; a daemon that doesn't know it shows a plain
+/// cancel.
 struct PairConfirm: Encodable, Sendable {
     var ok: Bool
+    var outdated: ConnectionError.Outdated? = nil
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: JSONKey.self)
         try c.put("pair.confirm", "t")
         try c.put(ok, "ok")
+        if let outdated, !ok {
+            try c.put("outdated", "code")
+            let side = switch outdated {
+            case .app: "app_too_old"
+            case .mac: "mac_too_old"
+            }
+            try c.put(["code": side], "detail")
+        }
     }
 }
 

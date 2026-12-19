@@ -836,6 +836,14 @@ impl std::fmt::Display for PairRefusal {
 
 impl std::error::Error for PairRefusal {}
 
+/// The device's cancel: a plain one, or one because the two sides speak no revision in
+/// common, which says at the Mac which side to update
+/// (docs/spec/05-protocol.md#when-the-two-dont-fit).
+fn device_cancel(c: &PairConfirm) -> PairRefusal {
+    let (code, message) = c.cancel_text();
+    PairRefusal { code, message }
+}
+
 /// Waits until both the Mac (`decision`) and the device (a `pair.confirm` on the channel)
 /// have confirmed the words, in either order. Either one's cancel, the device leaving, the
 /// Mac's `denrei pair` going away, or `deadline` ends the attempt first. A Mac that
@@ -870,11 +878,7 @@ async fn wait_for_both(
                         bail!(Text::device_left())
                     };
                     return Err(match serde_json::from_str::<PairConfirm>(&text) {
-                        Ok(c) if c.t == "pair.confirm" && !c.ok => PairRefusal {
-                            code: CODE_CANCELLED,
-                            message: Text::cancelled_on_device(),
-                        }
-                        .into(),
+                        Ok(c) if c.t == "pair.confirm" && !c.ok => device_cancel(&c).into(),
                         _ => anyhow::Error::new(Text::bad_confirmation()),
                     });
                 }
@@ -894,9 +898,7 @@ async fn wait_for_both(
                 let Some(text) = msg? else { bail!(Text::device_left()) };
                 match serde_json::from_str::<PairConfirm>(&text) {
                     Ok(c) if c.t == "pair.confirm" && c.ok => device = true,
-                    Ok(c) if c.t == "pair.confirm" => {
-                        return Err(PairRefusal { code: CODE_CANCELLED, message: Text::cancelled_on_device() }.into());
-                    }
+                    Ok(c) if c.t == "pair.confirm" => return Err(device_cancel(&c).into()),
                     _ => bail!(Text::bad_confirmation()),
                 }
             }
@@ -2748,6 +2750,73 @@ pub(crate) mod tests {
             assert!(!ok);
             assert_eq!(message, text);
             assert!(lock(&fx.engine).active_device(&phone.d.rec.id).is_none());
+        }
+    }
+
+    /// A device that cancels because the host's revisions don't fit its own says which side
+    /// to update, and the Mac's pairing window says so; an unknown side or code is a plain
+    /// cancel.
+    #[tokio::test]
+    async fn a_cancel_for_the_hosts_revisions_names_the_side_to_update() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let outdated = |side: &str| json!({"code": "outdated", "detail": {"code": side}});
+        for (extra, mac_confirmed, code, text) in [
+            (
+                outdated("mac_too_old"),
+                false,
+                "outdated",
+                Text::mac_too_old(),
+            ),
+            (
+                outdated("app_too_old"),
+                false,
+                "outdated",
+                Text::app_too_old(),
+            ),
+            // Crossing a confirmation at the Mac.
+            (
+                outdated("mac_too_old"),
+                true,
+                "outdated",
+                Text::mac_too_old(),
+            ),
+            (
+                json!({"code": 7}),
+                false,
+                "cancelled",
+                Text::cancelled_on_device(),
+            ),
+            (
+                outdated("watch_too_old"),
+                false,
+                "cancelled",
+                Text::cancelled_on_device(),
+            ),
+            (
+                json!({"code": "bored", "detail": {"code": "mac_too_old"}}),
+                false,
+                "cancelled",
+                Text::cancelled_on_device(),
+            ),
+        ] {
+            let mut p = Pairer::start(&ctx, "new phone").await;
+            if mac_confirmed {
+                p.mac.send(Some(true)).unwrap();
+                settle().await;
+            }
+            let mut c = serde_json::to_value(crate::pairing::PairConfirm::new(false)).unwrap();
+            for (k, v) in extra.as_object().unwrap() {
+                c[k] = v.clone();
+            }
+            p.phone.send(&c).await;
+            let (answer, ok, message) = p.outcome().await;
+            let answer = answer.unwrap();
+            assert_eq!(answer["ok"], false);
+            assert_eq!(answer["code"], code, "{extra}");
+            assert!(!ok);
+            assert_eq!(message, text, "{extra}");
+            assert!(!p.added(&fx));
         }
     }
 

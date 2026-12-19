@@ -45,6 +45,38 @@ pub enum TooOld {
     Mac,
 }
 
+impl TooOld {
+    /// As the database and the control socket name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Mac => "mac",
+        }
+    }
+
+    /// The line `denrei status` shows for a device `name` refused so, and `denrei doctor`
+    /// after the check's name.
+    pub fn describe(self, name: &str) -> String {
+        let name = crate::util::printable(name);
+        match self {
+            Self::Device => format!(
+                "{name} was refused: denrei there is too old for this Mac; update denrei on {name}"
+            ),
+            Self::Mac => format!(
+                "{name} was refused: denrei for Mac is too old for denrei there; update denrei for Mac"
+            ),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "device" => Some(Self::Device),
+            "mac" => Some(Self::Mac),
+            _ => None,
+        }
+    }
+}
+
 /// A paired device last refused for its revisions: which enrollment, and which side was
 /// too old.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,24 +337,87 @@ impl Engine {
         }
     }
 
+    /// The refused devices the database keeps, at start. Notes of enrollments that ended
+    /// (revoked, or paired anew since) go.
+    pub(super) fn load_outdated(&mut self) {
+        let rows = match self.store.outdated_devices() {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the devices refused for their revisions");
+                return;
+            }
+        };
+        // Without the devices, nothing is pruned: the notes are kept, and shown once they
+        // can be read.
+        let devices = match self.store.devices() {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the devices for their notes");
+                return;
+            }
+        };
+        for (id, added_at, too_old) in rows {
+            let current = !self.revoked_devices.contains(&id)
+                && devices
+                    .iter()
+                    .any(|d| d.id == id && d.revoked_at.is_none() && d.added_at == added_at);
+            match TooOld::parse(&too_old) {
+                Some(too_old) if current => {
+                    self.outdated.insert(id, Outdated { added_at, too_old });
+                }
+                _ => {
+                    if let Err(e) = self.store.drop_outdated(&id) {
+                        tracing::warn!(error = %e, "cannot drop a note of a refused device");
+                    }
+                }
+            }
+        }
+    }
+
     /// A channel or a sealed command of paired device `id` was refused: one side is too old
-    /// for the other. Kept for its current enrollment.
+    /// for the other. Kept, in the database too, for its current enrollment.
     pub fn note_outdated(&mut self, id: &str, too_old: TooOld) {
         let Some(d) = self.active_device(id) else {
             return;
         };
-        self.outdated.insert(
-            id.to_owned(),
-            Outdated {
-                added_at: d.added_at,
-                too_old,
-            },
-        );
+        let note = Outdated {
+            added_at: d.added_at,
+            too_old,
+        };
+        if self.outdated.get(id) == Some(&note) && !self.outdated_unsaved.contains(id) {
+            return;
+        }
+        // After shutdown another daemon may own the database.
+        if !self.stopped {
+            match self.store.put_outdated(id, note.added_at, too_old.as_str()) {
+                Ok(()) => {
+                    self.outdated_unsaved.remove(id);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot store a note of a refused device");
+                    // Tried again at the next refusal.
+                    self.outdated_unsaved.insert(id.to_owned());
+                }
+            }
+        }
+        self.outdated.insert(id.to_owned(), note);
     }
 
     /// A channel of `id` was served: the device and this daemon speak a revision in common.
     pub fn clear_outdated(&mut self, id: &str) {
-        self.outdated.remove(id);
+        let noted = self.outdated.remove(id).is_some();
+        if (noted || self.outdated_unsaved.contains(id)) && !self.stopped {
+            match self.store.drop_outdated(id) {
+                Ok(()) => {
+                    self.outdated_unsaved.remove(id);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot drop a note of a refused device");
+                    // Tried again at its next channel.
+                    self.outdated_unsaved.insert(id.to_owned());
+                }
+            }
+        }
     }
 
     /// The paired devices last refused for their revisions, by their current name, with the
@@ -336,6 +431,17 @@ impl Engine {
                 (d.added_at == o.added_at).then_some((d.name, o.too_old))
             })
             .collect()
+    }
+
+    /// A hook of `agent` came, run by a plugin of `version` (as its launcher gave it).
+    /// `arrival` is the hook's place in the order hooks arrived in (`next_arrival`).
+    pub fn plugin_hook(&mut self, agent: denrei_proto::Agent, version: Option<&str>, arrival: u64) {
+        self.plugins.hook(agent, version, now_secs(), arrival);
+    }
+
+    /// What the latest hook of each agent's plugin reported, since the daemon started.
+    pub fn plugins_seen(&self) -> Vec<crate::plugins::PluginSeen> {
+        self.plugins.seen()
     }
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {
@@ -435,6 +541,9 @@ impl Engine {
             }
         }
         self.revoked_devices.insert(d.id.clone());
+        // Its note as a refused device went with the revocation's transaction.
+        self.outdated.remove(&d.id);
+        self.outdated_unsaved.remove(&d.id);
         self.give_up_uploads(&d.id);
         self.forget_foreground(&d.id);
         self.live_withdrawals.extend(live);
@@ -673,6 +782,58 @@ mod tests {
         assert!(
             e.active_device(&c.id).is_some(),
             "a pairing whose device connected stays"
+        );
+    }
+
+    /// The note of a device refused for its revisions survives a restart, for its
+    /// enrollment: a fitting channel, a revocation or a new pairing ends it.
+    #[test]
+    fn a_refused_device_is_noted_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("denrei.db");
+        let open = || Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let (mut a, mut b, mut c) = (rec("phone"), rec("pad"), rec("cam"));
+        {
+            let mut e = open();
+            for d in [&mut a, &mut b, &mut c] {
+                e.enroll_device(d).unwrap();
+                e.finish_enrollment();
+            }
+            e.note_outdated(&a.id, TooOld::Device);
+            e.note_outdated(&b.id, TooOld::Device);
+            e.note_outdated(&b.id, TooOld::Mac);
+            e.note_outdated(&c.id, TooOld::Mac);
+            e.note_outdated("unknown", TooOld::Mac);
+        }
+        let mut e = open();
+        let mut listed = e.outdated_devices();
+        listed.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(
+            listed,
+            vec![
+                ("cam".to_owned(), TooOld::Mac),
+                ("pad".to_owned(), TooOld::Mac),
+                ("phone".to_owned(), TooOld::Device),
+            ]
+        );
+        assert_eq!(
+            TooOld::Device.describe("phone"),
+            "phone was refused: denrei there is too old for this Mac; update denrei on phone"
+        );
+        assert_eq!(TooOld::parse(TooOld::Mac.as_str()), Some(TooOld::Mac));
+        // A fitting channel, a revocation, a new pairing.
+        e.clear_outdated(&a.id);
+        e.revoke_device(&b.id).unwrap();
+        let mut again = c.clone();
+        e.enroll_device(&mut again).unwrap();
+        e.finish_enrollment();
+        assert!(e.outdated_devices().is_empty());
+        drop(e);
+        let e = open();
+        assert!(e.outdated_devices().is_empty());
+        assert!(
+            e.store.outdated_devices().unwrap().is_empty(),
+            "notes of ended enrollments go at start"
         );
     }
 

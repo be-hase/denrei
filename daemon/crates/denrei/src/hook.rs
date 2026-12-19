@@ -182,6 +182,7 @@ fn exchange(
         agent,
         event: event.to_owned(),
         input,
+        plugin: plugin_version().map(Value::String),
     };
     send(&mut writer, &request)?;
     let mut reader = BufReader::new(stream);
@@ -199,6 +200,15 @@ fn exchange(
             Ok(_) | Err(_) => return Ok(None),
         }
     }
+}
+
+/// The version of the plugin whose launcher ran this hook, when it gave one
+/// (docs/spec/02-agent-adapters.md#plugin-versions). The daemon reads it; a long one isn't
+/// sent.
+fn plugin_version() -> Option<String> {
+    let v = std::env::var(denrei_daemon::plugins::VERSION_VAR).ok()?;
+    let v = v.trim();
+    (!v.is_empty() && v.len() <= 64).then(|| v.to_owned())
 }
 
 fn send(w: &mut UnixStream, msg: &LocalRequest) -> std::io::Result<()> {

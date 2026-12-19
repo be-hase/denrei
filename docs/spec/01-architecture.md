@@ -80,8 +80,8 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 
   | First line | From | What follows |
   | --- | --- | --- |
-  | `{"type":"hook","agent":"claude\|codex","event":"...","input":{...}}` | The hook client | Zero or more `deliver` messages, each answered by an `ack` (below), then one `result` |
-  | `{"type":"cli","cmd":"...","args":{...}}` | The CLI and the Mac app | One `result`. `cmd` is `ping` (the version, and in `peers` whether and how the daemon checks signatures), `status`, `off` (`args.session`: an id, or the id without its `claude:` or `codex:` prefix; all connected sessions without it), `local` (the local path's port), `internet` (the internet path's state), `devices.list` (`args.all` includes revoked devices), `devices.revoke` (`args.device`) or `devices.rename` (`args.device`, `args.name`) |
+  | `{"type":"hook","agent":"claude\|codex","event":"...","input":{...},"plugin":"0.1.0"}` | The hook client | Zero or more `deliver` messages, each answered by an `ack` (below), then one `result`. `plugin`, the version of the plugin whose launcher ran the hook, is there only when the launcher gave one ([02-agent-adapters](02-agent-adapters.md#plugin-versions)) |
+  | `{"type":"cli","cmd":"...","args":{...}}` | The CLI and the Mac app | One `result`. `cmd` is `ping` (the version, and in `peers` whether and how the daemon checks signatures), `status` (with `outdated` and `plugins` as the app's `status` has them), `off` (`args.session`: an id, or the id without its `claude:` or `codex:` prefix; all connected sessions without it), `local` (the local path's port), `internet` (the internet path's state), `devices.list` (`args.all` includes revoked devices), `devices.revoke` (`args.device`) or `devices.rename` (`args.device`, `args.name`) |
   | `{"type":"app","cmd":"...","args":{...}}` | The Mac app | One `result` ([below](#requests-from-the-mac-app)) |
   | `{"type":"pair"}` | The Mac app, and `denrei pair` in a build without the signature check | `pair_ticket` (the link to show as a QR code), `pair_candidate` (the device's name, model and the six words to compare), answered by `{"type":"pair_confirm","ok":true\|false}`, then `pair_done` (`ok`, `message`, and the message's `detail` from [05-protocol](05-protocol.md#text-codes)): when both have confirmed and the device is added, or when the attempt ends otherwise (a cancel on either side, the device leaving, or 5 minutes after the device's request). An `ok: false` after an `ok: true` still cancels while the device hasn't confirmed; closing the connection cancels ([06-security](06-security.md#pairing)) |
   | `{"type":"client","device":"..."}` | `denrei dev-client`, in builds with the `dev-client` feature only (others refuse it as a bad request) | Application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers. `device` is the name shown in events (default `dev-client`) |
@@ -118,7 +118,7 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 | --- | --- | --- |
 | `push_token` | `token` (lowercase hex, or absent when registration failed), `env` (`sandbox` or `production`), `topic` (the app's bundle ID), `gateway` (the build's gateway URL; empty for a build without one), `not_after` (required, see below) | Keeps the token, and binds it if it has no valid binding for it ([04-transport](04-transport.md#bindings)). Sent at every start of the daemon, before any push, and whenever the token changes. `gateway` must be `https` to a public host name (no IP address, `localhost` or local name). `push.gateway` in the configuration overrides it, and is the only way to use another gateway, such as a local one for development |
 | `push` | `payload` (the push's `userInfo` as a JSON object, at most 16 KiB) | Handles a received push: a bind challenge, or a sealed message from a device (a command, an address update, or an offer for the internet path). The answer comes at once; the work it starts runs in a task. At most 8 pushes are handled at once; beyond that the answer is `{"error": "busy"}` and the push is not queued |
-| `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, the devices refused for their protocol revisions, whether a pairing is open, the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason), and the internet path's state (below) |
+| `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, the devices refused for their protocol revisions, the plugin versions the agents' hooks reported, whether a pairing is open, the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason), and the internet path's state (below) |
 
 `push_token` and `push` answer `{"ok": true}`, or `{"error": "..."}` for arguments they can't use or when the push service isn't running.
 
@@ -137,14 +137,17 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 
 ```json
 {"version": "0.1.0", "local": {"port": 51234}, "devices": 2,
- "outdated": [{"device": "My iPhone", "too_old": "device"}], "pairing": false,
+ "outdated": [{"device": "My iPhone", "too_old": "device"}],
+ "plugins": [{"agent": "claude", "version": "0.1.0", "seen_at": 1802860000, "outdated": false, "min": "0.1.0"}],
+ "pairing": false,
  "push": {"state": "bound", "expires": 1802860000},
  "internet": {"enabled": true, "attempts": 1, "pairing": false,
               "last": {"at": 1802860000, "mode": "device", "result": "connected"}}}
 ```
 
 - `local` is `null` when the local path isn't running. `devices` counts paired devices that aren't revoked.
-- `outdated` lists the paired devices whose last channel was refused because the two sides speak no protocol revision in common ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in memory, so a restart of the daemon empties it.
+- `outdated` lists the paired devices last refused for their protocol revisions: a channel whose `hello` doesn't fit, or a sealed command written in a revision the daemon doesn't speak ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in the database, so it outlasts a restart of the daemon; revoking a device, or pairing it anew, takes it off too.
+- `plugins` has, for each agent whose hooks ran since the daemon started, the plugin version its latest hook reported (`null` when it reported none, which counts as 0.1.0), when that was (Unix seconds), and whether that is older than `min`, the oldest plugin the daemon serves in full ([02-agent-adapters](02-agent-adapters.md#plugin-versions)). The menu says "Update denrei's Claude Code plugin" or "Update denrei's Codex plugin" for each that is.
 - `push` has `reason` in place of `expires` for `failed`.
 - `internet.enabled` is false, with a `reason`, while the Mac app has no push binding (offers and answers travel as pushes) or the daemon has no host keys.
 - `internet.attempts` counts the attempts open, and `internet.pairing` says whether devices may pair over the internet path.
@@ -384,6 +387,14 @@ CREATE TABLE devices (
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- Paired devices refused for their protocol revisions, until one of their channels is
+-- served (05-protocol#when-the-two-dont-fit); only the enrollment refused is shown
+CREATE TABLE outdated_devices (
+  device_id  TEXT PRIMARY KEY,
+  enrollment INTEGER NOT NULL,             -- the refused enrollment's added_at
+  too_old    TEXT NOT NULL                 -- device | mac
 );
 
 -- Pushes (04-transport#push-addresses, 08-notifications)
