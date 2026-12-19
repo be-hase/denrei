@@ -19,7 +19,7 @@
 # DENREI_BUILD_NUMBER, optional, sets the build number (CFBundleVersion). The bundle ID and the
 # gateways come from mac/Config/Local.xcconfig, as in any build; the script refuses the
 # examples. The output directory (by default mac/build/release) gets the archive, the app and
-# denrei-for-Mac-<version>-<build>.zip.
+# denrei-mac-<version>.zip.
 #
 # A release updates itself (Sparkle): it needs the appcast's https URL and the EdDSA public key,
 # DENREI_SPARKLE_FEED_URL and DENREI_SPARKLE_PUBLIC_KEY, from Local.xcconfig or the environment
@@ -411,7 +411,7 @@ grep -q 'source=Notarized Developer ID' <<<"$assessment" || fail "Gatekeeper doe
 
 version=$(plist "$app/Contents/Info.plist" CFBundleShortVersionString)
 build=$(plist "$app/Contents/Info.plist" CFBundleVersion)
-zip="$out/denrei-for-Mac-$version-$build.zip"
+zip="$out/denrei-mac-$version.zip"
 rm -f "$zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 echo "$zip"

@@ -17,7 +17,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 
 1. Install denrei for Mac, in one of two ways:
    - with Homebrew: `brew install --cask be-hase/tap/denrei`, which puts the app in `/Applications`;
-   - from [GitHub Releases](https://github.com/be-hase/denrei/releases): download `denrei-for-Mac-<version>-<build>.zip` (the notarized app), open it, and move the app to Applications.
+   - from [GitHub Releases](https://github.com/be-hase/denrei/releases): download `denrei-mac-<version>.zip` (the notarized app), open it, and move the app to Applications.
 
    Either way it is the same notarized app, and it updates itself ([Updating denrei for Mac](#updating-denrei-for-mac)).
 2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
@@ -632,7 +632,7 @@ DEVELOPMENT_TEAM=<team ID> DENREI_BUILD_NUMBER=<n> mac/scripts/release.sh
 DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
 DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_NUMBER=<n> \
   mac/scripts/release.sh
-# Either way: mac/build/release/denrei-for-Mac-<version>-<build>.zip
+# Either way: mac/build/release/denrei-mac-<version>.zip
 ```
 
 | Variable | Meaning |
@@ -695,7 +695,7 @@ DENREI_SPARKLE_FEED_URL=https://denrei.hsbrysk.dev/appcast.xml DENREI_SPARKLE_PU
 ### Publishing the Mac app
 
 ```sh
-DENREI_TAP_DIR=~/src/homebrew-tap mac/scripts/publish.sh --notes notes.md mac/build/release/denrei-for-Mac-<version>-<build>.zip
+DENREI_TAP_DIR=~/src/homebrew-tap mac/scripts/publish.sh --notes notes.md mac/build/release/denrei-mac-<version>.zip
 git add site/appcast.xml && git commit -m "denrei for Mac <version>" && git push    # the website workflow deploys the appcast
 (cd ~/src/homebrew-tap && git add Casks/denrei.rb && git commit -m "denrei <version>" && git push)
 ```

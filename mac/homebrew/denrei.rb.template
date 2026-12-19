@@ -5,7 +5,7 @@ cask "denrei" do
   version "@VERSION@,@BUILD@"
   sha256 "@SHA256@"
 
-  url "https://github.com/be-hase/denrei/releases/download/v#{version.csv.first}/denrei-for-Mac-#{version.csv.first}-#{version.csv.second}.zip"
+  url "https://github.com/be-hase/denrei/releases/download/v#{version.csv.first}/denrei-mac-#{version.csv.first}.zip"
   name "denrei for Mac"
   desc "Remote control for Claude Code and Codex sessions from an iPhone"
   homepage "https://denrei.hsbrysk.dev/"

@@ -3,7 +3,7 @@
 # Releases, its item in the appcast (site/appcast.xml), and the Homebrew cask
 # (docs/spec/09-setup-and-operations.md#publishing-the-mac-app).
 #
-#   mac/scripts/publish.sh [--dry-run] --notes <file> <denrei-for-Mac-<version>-<build>.zip>
+#   mac/scripts/publish.sh [--dry-run] --notes <file> <denrei-mac-<version>.zip>
 #
 # It refuses, before publishing anything:
 #   - a checkout with changes, or whose commit isn't on main at GitHub (the release's tag points
@@ -68,7 +68,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ $# -eq 1 ]] || fail "usage: $0 [--dry-run] --notes <file> <denrei-for-Mac-<version>-<build>.zip>"
+[[ $# -eq 1 ]] || fail "usage: $0 [--dry-run] --notes <file> <denrei-mac-<version>.zip>"
 zip=$1
 [[ -f "$zip" ]] || fail "no zip at $zip"
 [[ -n "$notes" && -f "$notes" ]] || fail "give the release notes (Markdown) with --notes <file>"
@@ -133,7 +133,7 @@ bundle_id=$(plist "$info" CFBundleIdentifier) || fail "the app has no bundle ID"
 public_key=$(plist "$info" SUPublicEDKey) || public_key=
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "the version ($version) isn't one to three numbers"
 [[ "$build" =~ ^[0-9]+$ ]] || fail "the build number ($build) isn't a whole number"
-[[ "$name" == "denrei-for-Mac-$version-$build.zip" ]] || fail "the zip is named $name, its app says denrei-for-Mac-$version-$build.zip"
+[[ "$name" == "denrei-mac-$version.zip" ]] || fail "the zip is named $name, its app says denrei-mac-$version.zip"
 [[ "$bundle_id" == "$official_bundle_id" ]] || refuse "the app's bundle ID is $bundle_id, not $official_bundle_id"
 [[ "$(plist "$info" SUFeedURL)" == https://denrei.hsbrysk.dev/appcast.xml ]] ||
   refuse "the app's feed isn't the official appcast, https://denrei.hsbrysk.dev/appcast.xml"
