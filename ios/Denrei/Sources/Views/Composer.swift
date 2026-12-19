@@ -218,7 +218,10 @@ struct Composer: View {
                 note = String(localized: "Not sent by itself: look it over, then Send.")
             } catch let failed as HostConnection.CommandFailed {
                 // Answered: a new instruction from now on.
-                if let attempt { session.promptSettled(attempt) }
+                if let attempt {
+                    session.promptSettled(attempt)
+                    session.promptRefused(attempt)
+                }
                 if failed.code == "bad_attachment" {
                     // Used elsewhere, or expired: uploaded again when sent again.
                     images.forgetUploads()
@@ -233,6 +236,7 @@ struct Composer: View {
                 // Never handed to the channel: nothing the Mac could have run, unless an
                 // earlier try of the same command was.
                 if let attempt, fresh, !handed { session.promptSettled(attempt) }
+                if let attempt, handed { session.promptUnanswered(attempt) }
                 self.error = error.userText
             }
         }

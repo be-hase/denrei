@@ -1046,6 +1046,8 @@ impl Engine {
         if transcript_path.is_some() && transcript_path != s.rec.transcript_path {
             s.rec.transcript_path = transcript_path;
             s.rec.transcript_offset = transcript::FROM_THE_END;
+            s.tail_hold = None;
+            s.tail_gone = false;
         }
         s.inflight.clear();
         s.on_turn = true;

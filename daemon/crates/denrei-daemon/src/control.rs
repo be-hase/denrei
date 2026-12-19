@@ -756,6 +756,35 @@ async fn read_transcript(
     .await
 }
 
+/// How often the transcript of a turn that runs is read between its hooks.
+const TAIL_EVERY: Duration = Duration::from_millis(1500);
+
+/// Reads the transcripts of the turns that run between their hooks, so that text the agent
+/// writes reaches devices before its next hook (docs/spec/02-agent-adapters.md, "Transcript
+/// tail"). One read at a time, each as a hook's is made (off the engine lock, within the same
+/// limit, one at a time per file); a read finds nothing new without reading more than the
+/// file's length. Asleep while no turn runs.
+pub async fn follow_transcripts(engine: SharedEngine) {
+    let mut changes = lock(&engine).watch_tails();
+    loop {
+        changes.borrow_and_update();
+        let wants = lock(&engine).tails_wanted();
+        if wants.is_empty() {
+            if changes.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        for (sid, want) in wants {
+            let key = format!("transcript:{}", want.path);
+            if let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await {
+                lock(&engine).apply_tail(&sid, tail, std::time::Instant::now());
+            }
+        }
+        tokio::time::sleep(TAIL_EVERY).await;
+    }
+}
+
 async fn handle(
     stream: UnixStream,
     token: Option<AuditToken>,

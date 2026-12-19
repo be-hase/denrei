@@ -400,6 +400,10 @@ pub enum EventBody {
         origin: Origin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<String>,
+        /// A device's instruction: the `command_id` of its `prompt.send` (or `launch.start`),
+        /// which its `prompt.state` events name too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
         text: String,
         /// Images sent with a device's instruction.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

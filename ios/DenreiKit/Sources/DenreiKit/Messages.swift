@@ -836,8 +836,10 @@ public struct Event: Decodable, Sendable {
         case sessionUpdated(SessionSummary)
         case sessionConnected(by: Origin, reason: String?, lastPrompt: String?, lastReply: String?)
         case sessionDisconnected(by: Origin, reason: String)
-        /// `attachments`: the images sent with a device's instruction.
-        case messageUser(origin: Origin, device: String?, text: String, attachments: [Attachment] = [])
+        /// `attachments`: the images sent with a device's instruction. `commandID`: a device's
+        /// instruction's command, which its `prompt.state` events name too.
+        case messageUser(
+            origin: Origin, device: String?, commandID: String? = nil, text: String, attachments: [Attachment] = [])
         case messageAssistant(final: Bool, markdown: String)
         case toolStarted(ToolStarted)
         /// `image`: one the agent read, or a tool returned.
@@ -917,8 +919,8 @@ public struct Event: Decodable, Sendable {
         case "message.user":
             let attachments: [Attachment.Lenient] = c.get("attachments", [])
             return .messageUser(
-                origin: c.get("origin", ""), device: c.opt("device"), text: try c.req("text"),
-                attachments: attachments.compactMap(\.attachment))
+                origin: c.get("origin", ""), device: c.opt("device"), commandID: c.opt("command_id"),
+                text: try c.req("text"), attachments: attachments.compactMap(\.attachment))
         case "message.assistant":
             return .messageAssistant(final: c.get("final", false), markdown: try c.req("markdown"))
         case "tool.started":

@@ -101,6 +101,25 @@ final class Screens: XCTestCase {
         XCTAssert(reached())
     }
 
+    /// The row at the end of a running turn: a tool running, thinking with an instruction
+    /// queued, and waiting for an approval (with the instruction it answers, delivered).
+    @MainActor func test18TurnStatus() throws {
+        var app = launch("sessions")
+        open(app, "api-server")
+        sleep(2)
+        try check(app, "18-turn-tool")
+        app = launch("thinking")
+        open(app, "api-server")
+        sleep(2)
+        try check(app, "18b-turn-thinking-queued")
+        app = launch("sessions")
+        open(app, japanese ? "ログイン画面" : "Login screen")
+        // Above the approval card: the delivered instruction and the row.
+        for _ in 0..<2 { app.swipeDown(velocity: .slow) }
+        sleep(1)
+        try check(app, "18c-turn-approval-delivered")
+    }
+
     @MainActor func test08Composer() throws {
         let app = launch("composer")
         open(app, "shop")

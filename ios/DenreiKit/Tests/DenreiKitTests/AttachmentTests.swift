@@ -339,7 +339,7 @@ struct AttachmentTests {
             {"t":"event","s":"claude:s","seq":1,"at":1,"kind":"message.user","origin":"device","text":"",
              "attachments":[{"id":"a1","mime":"image/jpeg","bytes":10,"width":4,"height":3,"thumb":"dA=="},{"mime":"x"}]}
             """#.utf8))
-        guard case .event(let e) = user, case let .messageUser(_, _, text, attachments) = e.body else {
+        guard case .event(let e) = user, case let .messageUser(_, _, _, text, attachments) = e.body else {
             Issue.record("message.user"); return
         }
         #expect(text.isEmpty && attachments == [Attachment(id: "a1", mime: "image/jpeg", bytes: 10, width: 4, height: 3,

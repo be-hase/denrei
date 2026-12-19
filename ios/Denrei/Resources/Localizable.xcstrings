@@ -150,6 +150,22 @@
     "%lld" : {
       "shouldTranslate" : false
     },
+    "%lld h %lld min" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld h %2$lld min"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld時間%2$lld分"
+          }
+        }
+      }
+    },
     "%lld lines added" : {
       "localizations" : {
         "en" : {
@@ -202,6 +218,32 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld行削除"
+          }
+        }
+      }
+    },
+    "%lld min %lld s" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld min %2$lld s"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld分%2$lld秒"
+          }
+        }
+      }
+    },
+    "%lld s" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld秒"
           }
         }
       }
@@ -1113,6 +1155,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デフォルト"
+          }
+        }
+      }
+    },
+    "Delivered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配信済み"
           }
         }
       }
@@ -2446,6 +2498,16 @@
         }
       }
     },
+    "Not delivered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配信されませんでした"
+          }
+        }
+      }
+    },
     "Not done: %@. %@" : {
       "localizations" : {
         "en" : {
@@ -3134,6 +3196,32 @@
         }
       }
     },
+    "Running %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を実行中"
+          }
+        }
+      }
+    },
+    "Running %@: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running %1$@: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@を実行中：%2$@"
+          }
+        }
+      }
+    },
     "Runs outside the project, in %@" : {
       "localizations" : {
         "ja" : {
@@ -3220,6 +3308,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "送信中"
+          }
+        }
+      }
+    },
+    "Sending…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信中…"
           }
         }
       }
@@ -3478,6 +3576,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "音声入力を停止"
+          }
+        }
+      }
+    },
+    "Stopping…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止中…"
           }
         }
       }
@@ -4012,6 +4120,16 @@
         }
       }
     },
+    "Thinking…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "考え中…"
+          }
+        }
+      }
+    },
     "This Mac already shows 16 Live Activities on this iPhone." : {
       "localizations" : {
         "ja" : {
@@ -4392,6 +4510,16 @@
         }
       }
     },
+    "Waiting for your approval" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を待っています"
+          }
+        }
+      }
+    },
     "Waiting to be sent" : {
       "localizations" : {
         "ja" : {
@@ -4408,6 +4536,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をしますか？"
+          }
+        }
+      }
+    },
+    "With images" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像付き"
           }
         }
       }

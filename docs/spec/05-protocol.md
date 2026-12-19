@@ -294,7 +294,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts with new settings) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason` |
-| `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)) |
+| `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)) |
 | `message.assistant` | `final` (bool), `markdown` |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` (true for a subagent's tool; absent when false) |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)) |
@@ -362,6 +362,8 @@ A Codex allow is resolved only after that sandbox check, so its `approval.decide
 | `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
 | `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With `reason` `attachment_gone`, an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
 | `unknown` | Handed to the hook, but there is no sign yet that the agent received it |
+
+The instruction's `message.user` comes right after its `sent` (Codex) or `delivered` (Claude Code), with the same `command_id`; later states of it (`delivered` after `sent`, `discarded`, `unknown`) name it too.
 
 ### Commands (device → daemon)
 

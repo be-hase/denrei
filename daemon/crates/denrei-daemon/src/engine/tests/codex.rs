@@ -1623,3 +1623,49 @@ fn an_rc_on_typed_before_an_rc_off_but_handled_after_it_leaves_rc_off() {
         "an rc on typed after it applies"
     );
 }
+
+#[test]
+fn the_rollout_is_read_between_hooks() {
+    use super::tail::{follow, texts};
+    use std::io::Write;
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "say done").unwrap();
+    drain(&mut events);
+    let now = Instant::now();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&lab.rollout)
+        .unwrap();
+    let said = |t: &str| json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": t}]}});
+    // Reasoning isn't mirrored; text the turn goes on from is, before the next hook.
+    for line in [
+        json!({"type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "thinking about it"}], "content": [{"type": "reasoning_text", "text": "secret thoughts"}]}}),
+        said("Checking the files first."),
+        json!({"type": "event_msg", "payload": {"type": "agent_message", "message": "Checking the files first."}}),
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{}", "call_id": "c1"}}),
+    ] {
+        writeln!(f, "{line}").unwrap();
+    }
+    follow(&mut e, now);
+    assert_eq!(
+        texts(&drain(&mut events)),
+        vec![(false, "Checking the files first.".to_owned())]
+    );
+    // The reply the rollout ends with waits for Stop, followed by Codex's own records.
+    writeln!(f, "{}", said("done")).unwrap();
+    writeln!(
+        f,
+        "{}",
+        json!({"type": "event_msg", "payload": {"type": "token_count"}})
+    )
+    .unwrap();
+    follow(&mut e, now);
+    follow(&mut e, now + Duration::from_secs(2));
+    assert!(texts(&drain(&mut events)).is_empty());
+    let _w = lab.hook(&mut e, "stop_done");
+    assert_eq!(texts(&drain(&mut events)), vec![(true, "done".to_owned())]);
+    assert!(e.tails_wanted().is_empty());
+}

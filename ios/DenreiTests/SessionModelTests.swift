@@ -194,4 +194,194 @@ struct SessionModelTests {
         try model.apply(event(3, at: 3, #""kind":"tool.finished","tool_use_id":"t1","ok":true,"image":{"id":"a2","mime":"image/jpeg","bytes":9,"width":4,"height":4}"#), live: true)
         #expect(model.imageIDs == ["a1", "a2"])
     }
+
+    // MARK: The row at the end of a running turn, and how far instructions got
+
+    func notices(_ model: SessionModel) -> [String] {
+        model.items.compactMap { if case let .notice(text, _) = $0.kind { text } else { nil } }
+    }
+
+    @Test func theRowFollowsTheTurn() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        #expect(model.activity == nil)
+        // Thinking, from the turn's start as the Mac timed it.
+        try model.apply(event(1, at: 1_765_700_000_000, #""kind":"turn.updated","state":"running","gen":3,"origin":"device""#), live: true)
+        #expect(model.activity == .thinking)
+        #expect(model.turnSince == Date(timeIntervalSince1970: 1_765_700_000))
+        // A tool runs: its name and what it is about, as its row says.
+        try model.apply(event(2, at: 1_765_700_001_000, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: npm test","input":{"command":"npm test"}"#), live: true)
+        #expect(model.activity == .tool(name: "Bash", about: "npm test"))
+        #expect(model.activity?.text == "Running Bash: npm test")
+        // An approval is open.
+        try model.apply(event(3, at: 1_765_700_002_000, #""kind":"turn.updated","state":"awaiting_approval","gen":3,"origin":"device""#), live: true)
+        #expect(model.activity == .approval)
+        #expect(model.activity?.text == "Waiting for your approval")
+        #expect(model.turnSince == Date(timeIntervalSince1970: 1_765_700_000), "the same turn")
+        try model.apply(event(4, at: 1_765_700_003_000, #""kind":"turn.updated","state":"running","gen":3,"origin":"device""#), live: true)
+        try model.apply(event(5, at: 1_765_700_004_000, #""kind":"tool.finished","tool_use_id":"t1","ok":true"#), live: true)
+        #expect(model.activity == .thinking)
+        try model.apply(event(6, at: 1_765_700_005_000, #""kind":"turn.updated","state":"stopping","gen":3,"origin":"device""#), live: true)
+        #expect(model.activity == .stopping)
+        // The turn ends: no row.
+        try model.apply(event(7, at: 1_765_700_006_000, #""kind":"turn.updated","state":"idle","gen":3,"origin":"device""#), live: true)
+        #expect(model.activity == nil && model.turnSince == nil)
+        // Nor for a session no longer rc on.
+        try model.apply(event(8, at: 1_765_700_007_000, #""kind":"turn.updated","state":"running","gen":4,"origin":"pc""#), live: true)
+        #expect(model.activity == .thinking)
+        model.markClosed()
+        #expect(model.activity == nil)
+    }
+
+    @Test func aTurnWithNoStartInViewIsTimedFromWhenItWasSeen() throws {
+        let before = Date.now
+        let model = SessionModel(summary: try summary(turn: "running", lastSeq: 40))
+        model.welcomed(try summary(turn: "running", lastSeq: 40))
+        #expect(model.activity == .thinking)
+        let since = try #require(model.turnSince)
+        #expect(since >= before && since <= .now)
+        // Its start in the history replaces it.
+        try model.apply(event(39, at: 1_765_700_000_000, #""kind":"turn.updated","state":"running","gen":9,"origin":"pc""#), live: false)
+        #expect(model.turnSince == Date(timeIntervalSince1970: 1_765_700_000))
+    }
+
+    @Test func elapsedTime() {
+        #expect(TurnActivity.elapsed(0) == "0 s")
+        #expect(TurnActivity.elapsed(12) == "12 s")
+        #expect(TurnActivity.elapsed(-3) == "0 s", "the Mac's clock ahead of this one")
+        #expect(TurnActivity.elapsed(65) == "1 min 5 s")
+        #expect(TurnActivity.elapsed(3599) == "59 min 59 s")
+        #expect(TurnActivity.elapsed(3600 + 5 * 60 + 9) == "1 h 5 min")
+        // VoiceOver: to the minute, nothing in the first one.
+        #expect(TurnActivity.spokenElapsed(59).isEmpty)
+        #expect(TurnActivity.spokenElapsed(61) == TurnActivity.spokenElapsed(119))
+        #expect(!TurnActivity.spokenElapsed(61).isEmpty)
+    }
+
+    @Test func stillDotsWithReduceMotion() {
+        let now = Date(timeIntervalSinceReferenceDate: 1000)
+        #expect(ThinkingDots.lit(at: now, animated: false) == nil)
+        #expect(ThinkingDots.lit(at: now.addingTimeInterval(0.4), animated: false) == nil)
+        let lit = (0..<3).compactMap { ThinkingDots.lit(at: now.addingTimeInterval(0.2 + Double($0) * 0.4), animated: true) }
+        #expect(Set(lit) == [0, 1, 2], "one after another")
+    }
+
+    @Test func anInstructionShowsHowFarItGot() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let sent = model.promptAttempt(text: "run the tests", attachments: [])
+        model.promptHanded(sent)
+        #expect(model.pending.map(\.delivery) == [.sending])
+        // Queued: its row says so, no notice.
+        let queued = #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"queued","position":2"#
+        try model.apply(event(1, at: 1, queued), live: true)
+        #expect(model.pending.map(\.delivery) == [.queued(position: 2)])
+        #expect(notices(model).isEmpty)
+        // Delivered, then its message: the row is the message's now.
+        try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"delivered""#), live: true)
+        #expect(model.pending.isEmpty, "handed to the agent")
+        try model.apply(event(3, at: 3, #""kind":"message.user","origin":"device","command_id":"\#(sent.commandID)","text":"run the tests""#), live: true)
+        #expect(model.pending.isEmpty)
+        let row = try #require(model.items.last)
+        #expect(model.delivery(of: row) == .delivered)
+        #expect(notices(model).isEmpty)
+        // No sign the agent got it after all.
+        try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"unknown","reason":"this instruction may not have arrived; resend it if needed""#), live: true)
+        #expect(model.delivery(of: row) == .unconfirmed)
+        #expect(notices(model).isEmpty)
+        #expect(Delivery.unconfirmed.text == "May not have arrived")
+    }
+
+    @Test func aCodexInstructionIsSentThenDelivered() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        // Another device's: no row on its way here, but its message shows how far it got.
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"sent""#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"message.user","origin":"device","command_id":"c1","text":"go""#), live: true)
+        let row = try #require(model.items.last)
+        #expect(model.delivery(of: row) == .sent)
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c1","state":"delivered""#), live: true)
+        #expect(model.delivery(of: row) == .delivered)
+        #expect(notices(model).isEmpty)
+        // Codex didn't go on with another: not delivered, and why.
+        try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"c2","state":"sent""#), live: true)
+        try model.apply(event(5, at: 5, #""kind":"message.user","origin":"device","command_id":"c2","text":"and this""#), live: true)
+        let other = try #require(model.items.last)
+        try model.apply(event(6, at: 6, #""kind":"prompt.state","command_id":"c2","state":"discarded","reason":"Codex ended the turn""#), live: true)
+        #expect(model.delivery(of: other) == .notDelivered)
+        #expect(notices(model) == ["Discarded: Codex ended the turn"])
+        // A message from the PC, or from before command ids: no mark.
+        try model.apply(event(7, at: 7, #""kind":"message.user","origin":"pc","text":"at the Mac""#), live: true)
+        #expect(model.delivery(of: try #require(model.items.last)) == nil)
+    }
+
+    @Test func anInstructionNotDeliveredLeavesTheEnd() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        // Another device's queued instruction: a notice, as before.
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"other","state":"queued","position":1"#), live: true)
+        #expect(notices(model) == ["Queued (position 1)"])
+        let mine = model.promptAttempt(text: "wait", attachments: ["a1"])
+        model.promptHanded(mine)
+        #expect(model.pending.first?.images == 1)
+        try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"\#(mine.commandID)","state":"discarded","reason":"stopped from a device""#), live: true)
+        #expect(model.pending.isEmpty)
+        #expect(notices(model).last == "Discarded: stopped from a device")
+        // Refused by the Mac, or its answer lost: gone, or marked.
+        let refused = model.promptAttempt(text: "again", attachments: [])
+        model.promptHanded(refused)
+        model.promptRefused(refused)
+        #expect(model.pending.isEmpty)
+        let lost = model.promptAttempt(text: "once more", attachments: [])
+        model.promptHanded(lost)
+        model.promptUnanswered(lost)
+        #expect(model.pending.map(\.delivery) == [.unconfirmed])
+        // Sent again, with the same command.
+        #expect(model.promptAttempt(text: "once more", attachments: []) == lost)
+        model.promptHanded(lost)
+        #expect(model.pending.map(\.delivery) == [.sending])
+        // A reset history takes them away.
+        model.noteGap("reset")
+        #expect(model.pending.isEmpty)
+    }
+
+    @Test func aReplyReadBeforeStopShowsOnce() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"message.assistant","final":false,"markdown":"Looking.""#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"message.assistant","final":false,"markdown":"All done.""#), live: true)
+        // A notice between them doesn't keep it from showing once.
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"x","state":"queued","position":1"#), live: true)
+        try model.apply(event(4, at: 4, #""kind":"message.assistant","final":true,"markdown":"All done.\n""#), live: true)
+        let shown = model.items.compactMap { item -> String? in
+            guard case let .assistant(markdown, final) = item.kind else { return nil }
+            return "\(final ? "final" : "text"): \(markdown)"
+        }
+        #expect(shown == ["text: Looking.", "final: All done.\n"])
+        #expect(model.latestReply?.markdown == "All done.\n")
+    }
+
+    @Test func aDeniedToolIsNoLongerRunning() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"turn.updated","state":"running","gen":1,"origin":"device""#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: rm -rf build","input":{}"#), live: true)
+        try model.apply(event(3, at: 3, #""kind":"turn.updated","state":"awaiting_approval","gen":1,"origin":"device""#), live: true)
+        try model.apply(event(4, at: 4, #""kind":"approval.requested","n":3,"tool":"Bash","summary":"Bash: rm -rf build","input":{},"options":["allow","deny"]"#), live: true)
+        try model.apply(event(5, at: 5, #""kind":"approval.resolved","n":3,"decision":"deny","by":"phone""#), live: true)
+        try model.apply(event(6, at: 6, #""kind":"turn.updated","state":"running","gen":1,"origin":"device""#), live: true)
+        #expect(model.activity == .thinking)
+        // Its card no longer shows it running either.
+        let card = model.items.compactMap { item -> TimelineItem.Tool? in
+            if case .tool(let t) = item.kind { t } else { nil }
+        }.first
+        #expect(card?.ok == false)
+    }
+
+    @Test func aResetHistoryForgetsTheTurn() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1_000, #""kind":"turn.updated","state":"running","gen":1,"origin":"device""#), live: true)
+        try model.apply(event(2, at: 2_000, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: ls","input":{}"#), live: true)
+        model.noteGap("reset")
+        // Still running, as far as this side knew: timed from now until the replay says more.
+        #expect(model.activity == .thinking)
+        #expect(model.turnSince != nil)
+        try model.apply(event(1, at: 5_000, #""kind":"turn.updated","state":"running","gen":1,"origin":"device""#), live: true)
+        #expect(model.activity == .thinking)
+        #expect(model.turnSince == Date(timeIntervalSince1970: 5))
+    }
 }

@@ -1961,6 +1961,7 @@ mod launch_settings;
 mod launching;
 mod live;
 mod overtaken;
+mod tail;
 
 #[test]
 fn the_transcript_is_read_outside_the_engine() {

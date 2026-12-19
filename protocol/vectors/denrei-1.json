@@ -347,6 +347,26 @@
       "t": "event",
       "worktree": false
     },
+    "message_user_device": {
+      "at": 1765700000500,
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "device": "q4mzz3v5ud6wq7xqk2lnbfjpxm",
+      "kind": "message.user",
+      "origin": "device",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 13,
+      "t": "event",
+      "text": "run the tests"
+    },
+    "prompt_delivered": {
+      "at": 1765700000500,
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "kind": "prompt.state",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 12,
+      "state": "delivered",
+      "t": "event"
+    },
     "session_defaults": {
       "agent": "claude",
       "at": 1765700000456,

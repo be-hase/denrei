@@ -16,6 +16,8 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Remove (an image) | 削除 | |
 | Discard | 破棄 | |
 | Queue | キューに追加 | A button. Queued: キューで待機中 |
+| Delivered (an instruction) | 配信済み | The agent got it. Not delivered: 配信されませんでした |
+| Thinking (an agent) | 考え中 | While its turn runs with no tool running |
 | Stop, interrupt (a turn) | 停止 | |
 | End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
 | Launch | 起動 | |

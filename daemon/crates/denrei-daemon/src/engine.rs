@@ -34,6 +34,11 @@ pub const CHECK_REASON: &str = "denrei launch check: no tools. Reply only 'ready
 /// it out of what it prints.
 pub const LAUNCH_CONFIRMED: &str = "denrei_launch_confirmed";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
+/// How long text a running turn's transcript ends with is held back between hooks, as it
+/// may be the final reply that `Stop` brings (`apply_tail`).
+pub const TAIL_GRACE: Duration = Duration::from_secs(4);
+/// Sessions whose transcripts are read between hooks at once (`tails_wanted`).
+const MAX_TAILS: usize = 8;
 const MAX_CONTEXT_TEXT: usize = 2000;
 const BACKLOG_PAGE: usize = 1000;
 /// Largest tool input (serialized) that devices may approve; larger ones go to the PC.
@@ -343,6 +348,26 @@ pub struct Session {
     /// such an instruction could still be accepted (`stop_window`). Only the stops that no
     /// later-taken stop with a later send time covers are kept.
     stops: HashMap<String, Vec<(i64, i64)>>,
+    /// The text the transcript of the running turn ended with when last read between hooks,
+    /// held back while it may be the final reply (`apply_tail`). In memory only.
+    tail_hold: Option<TailHold>,
+    /// The transcript wasn't there when last read between hooks: it isn't read that way
+    /// again until a hook reads it or a new turn starts.
+    tail_gone: bool,
+}
+
+/// Text held back at the end of a transcript (`Session::tail_hold`).
+#[derive(Debug, Clone)]
+struct TailHold {
+    /// Where it starts: the session's offset while it is held.
+    at: u64,
+    /// The length of the transcript when it was read.
+    end: u64,
+    /// The file and its length as read, when the read ended at its end.
+    file: Option<transcript::Known>,
+    texts: Vec<String>,
+    /// When it was first seen there.
+    since: Instant,
 }
 
 impl Session {
@@ -371,6 +396,8 @@ impl Session {
             launch: None,
             provisional: false,
             stops: HashMap::new(),
+            tail_hold: None,
+            tail_gone: false,
         }
     }
 
@@ -396,6 +423,20 @@ impl Session {
             self.rec.turn,
             TurnState::Running | TurnState::AwaitingApproval
         )
+    }
+
+    /// Its transcript is read between hooks: rc on, a turn that runs (or is stopping) and
+    /// is mirrored, known since the daemon started (`synced`: a turn from before a restart
+    /// may have ended meanwhile), and a transcript that was there when last read.
+    fn tail_followed(&self) -> bool {
+        self.rec.rc
+            && self.rec.synced
+            && self.rec.status == SessionStatus::Active
+            && (self.turn_active() || self.rec.turn == TurnState::Stopping)
+            && !self.on_turn
+            && !self.rec.check_turn
+            && !self.tail_gone
+            && self.rec.transcript_path.is_some()
     }
 
     /// Approvals still pending: open on devices, handed back to the PC, or shown only at the
@@ -495,6 +536,14 @@ pub struct Engine {
     /// Bumped when Live Activities, or what decides their content outside the sessions,
     /// changed (see `live.rs`).
     live_changes: tokio::sync::watch::Sender<u64>,
+    /// Bumped when a turn whose transcript is read between hooks starts while none was
+    /// (`tails_wanted`).
+    tail_changes: tokio::sync::watch::Sender<u64>,
+    /// The last `tails_wanted` found transcripts to read.
+    tails_followed: bool,
+    /// Where the next `tails_wanted` starts among the sessions to read, so that each gets its
+    /// turn when there are more than `MAX_TAILS`.
+    tails_next: usize,
     /// The activities of devices revoked, to end once (`take_live_withdrawals`).
     live_withdrawals: Vec<crate::store::LiveRec>,
     /// Launches from devices, by id (`launches.rs`).
@@ -804,6 +853,9 @@ impl Engine {
             host_keys: None,
             push_changes: tokio::sync::watch::Sender::new(0),
             live_changes: tokio::sync::watch::Sender::new(0),
+            tail_changes: tokio::sync::watch::Sender::new(0),
+            tails_followed: false,
+            tails_next: 0,
             live_withdrawals: Vec::new(),
             launches: HashMap::new(),
             launch_actions: Vec::new(),
@@ -1119,6 +1171,11 @@ impl Engine {
         for ev in self.pending_events.drain(..) {
             let _ = self.events.send(ev);
         }
+        if !self.tails_followed && self.sessions.values().any(Session::tail_followed) {
+            // The reader of transcripts sleeps while no turn runs: wake it.
+            self.tails_followed = true;
+            self.tail_changes.send_modify(|v| *v = v.wrapping_add(1));
+        }
         self.send_launch_actions();
         for (tx, outcome) in self.outbox.drain(..) {
             let _ = tx.send(outcome);
@@ -1133,6 +1190,9 @@ impl Engine {
         if let Some(origin) = new_turn {
             s.rec.turn_gen += 1;
             s.rec.turn_origin = Some(origin);
+            // A new turn: its transcript is read between hooks again.
+            s.tail_gone = false;
+            s.tail_hold = None;
         }
         s.rec.turn = state;
         self.dirty.insert(sid.to_owned());
@@ -1472,18 +1532,33 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        // Read outside the lock before the hook; one that no longer fits (another hook read
-        // meanwhile) is left for the next hook.
+        // Read outside the lock before the hook. Another read may have moved the offset
+        // meanwhile (another hook's, or one between hooks): only the lines after it are
+        // mirrored, when it falls between two lines of this read; otherwise the read is left
+        // for the next hook.
         let read = match self.hook_transcript.take() {
             Some(transcript::Reading::New {
                 path,
                 offset,
-                texts,
+                lines,
                 end,
-            }) if s.rec.transcript_path.as_ref() == Some(&path)
-                && s.rec.transcript_offset == offset =>
-            {
-                Some((texts, end))
+            }) if s.rec.transcript_path.as_ref() == Some(&path) => {
+                let now = s.rec.transcript_offset;
+                if now == offset {
+                    Some((
+                        lines.into_iter().flat_map(|(_, t)| t).collect::<Vec<_>>(),
+                        end,
+                    ))
+                } else if offset < now && now <= end && lines.iter().any(|(at, _)| *at == now) {
+                    let after = lines
+                        .into_iter()
+                        .filter(|(at, _)| *at > now)
+                        .flat_map(|(_, t)| t)
+                        .collect();
+                    Some((after, end))
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -1491,6 +1566,9 @@ impl Engine {
             return;
         };
         s.rec.transcript_offset = offset;
+        // Text held back between hooks was read again here.
+        s.tail_hold = None;
+        s.tail_gone = false;
         self.dirty.insert(sid.to_owned());
         if s.on_turn {
             return;
@@ -1500,6 +1578,15 @@ impl Engine {
         {
             texts.pop();
         }
+        self.mirror_texts(sid, texts);
+    }
+
+    /// Intermediate assistant text, as read from the transcript. Text that repeats the last
+    /// final reply isn't shown again.
+    fn mirror_texts(&mut self, sid: &str, texts: Vec<String>) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
         let last_final = s.last_final.clone();
         for t in texts {
             if last_final.as_deref().map(str::trim) == Some(t.trim()) {
@@ -1513,6 +1600,122 @@ impl Engine {
                 },
             );
         }
+    }
+
+    /// Changes when a turn whose transcript is read between hooks starts while none was.
+    pub fn watch_tails(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tail_changes.subscribe()
+    }
+
+    /// The transcripts to read between hooks, of the turns that run (rc on): at most
+    /// `MAX_TAILS`, taking turns when there are more. Empty while no turn runs.
+    pub fn tails_wanted(&mut self) -> Vec<(String, transcript::TailWant)> {
+        let mut followed: Vec<(&String, &Session)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.tail_followed())
+            .collect();
+        self.tails_followed = !followed.is_empty();
+        followed.sort_by(|a, b| a.0.cmp(b.0));
+        let n = followed.len();
+        let start = if n == 0 { 0 } else { self.tails_next % n };
+        let wanted: Vec<_> = (0..n.min(MAX_TAILS))
+            .filter_map(|i| {
+                let (sid, s) = followed[(start + i) % n];
+                let path = s.rec.transcript_path.clone()?;
+                let offset = s.rec.transcript_offset;
+                let known = s
+                    .tail_hold
+                    .as_ref()
+                    .filter(|h| h.at == offset)
+                    .and_then(|h| h.file);
+                Some((
+                    sid.clone(),
+                    transcript::TailWant {
+                        path,
+                        offset,
+                        known,
+                        turn: (s.rec.turn_gen, s.rec.rc_epoch),
+                    },
+                ))
+            })
+            .collect();
+        self.tails_next = start + n.min(MAX_TAILS);
+        wanted
+    }
+
+    /// Applies a read of `tails_wanted` made off the lock, if it still fits: the session's
+    /// turn still runs, and nothing else read its transcript meanwhile (the offset is still
+    /// the one read from). Text followed by more of the turn is mirrored; text the
+    /// transcript ends with is held back for `TAIL_GRACE`, since `Stop` may bring it as the
+    /// final reply, and mirrored after that if the turn goes on.
+    pub fn apply_tail(&mut self, sid: &str, tail: transcript::Tail, now: Instant) {
+        if self.stopped {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !s.tail_followed()
+            || tail.turn != (s.rec.turn_gen, s.rec.rc_epoch)
+            || s.rec.transcript_path.as_deref() != Some(tail.path.as_str())
+            || s.rec.transcript_offset != tail.offset
+        {
+            return;
+        }
+        let held_long = |since: Instant| now.saturating_duration_since(since) >= TAIL_GRACE;
+        let (texts, offset) = match tail.found {
+            transcript::TailFound::Gone => {
+                s.tail_gone = true;
+                s.tail_hold = None;
+                return;
+            }
+            transcript::TailFound::Rewritten(len) => {
+                s.tail_hold = None;
+                (Vec::new(), len)
+            }
+            transcript::TailFound::Unchanged => match s.tail_hold.take() {
+                Some(h) if h.at == tail.offset && held_long(h.since) => (h.texts, h.end),
+                h => {
+                    s.tail_hold = h;
+                    return;
+                }
+            },
+            transcript::TailFound::New {
+                mut texts,
+                settled,
+                held,
+                end,
+                file,
+            } => {
+                let since = s
+                    .tail_hold
+                    .take()
+                    .filter(|h| h.at == settled)
+                    .map_or(now, |h| h.since);
+                if held.is_empty() {
+                    (texts, end)
+                } else if held_long(since) {
+                    texts.extend(held);
+                    (texts, end)
+                } else {
+                    s.tail_hold = Some(TailHold {
+                        at: settled,
+                        end,
+                        file,
+                        texts: held,
+                        since,
+                    });
+                    (texts, settled)
+                }
+            }
+        };
+        if offset != s.rec.transcript_offset {
+            s.rec.transcript_offset = offset;
+            self.dirty.insert(sid.to_owned());
+        }
+        self.mirror_texts(sid, texts);
+        self.commit();
     }
 
     // ---------------------------------------------------------------- hooks
@@ -2363,6 +2566,7 @@ impl Engine {
                 EventBody::MessageUser {
                     origin: Origin::Pc,
                     device: None,
+                    command_id: None,
                     text,
                     attachments: Vec::new(),
                 },
@@ -2530,6 +2734,8 @@ impl Engine {
         s.rollout = transcript_path.clone();
         s.sandbox = reading;
         s.rec.transcript_path = transcript_path;
+        s.tail_hold = None;
+        s.tail_gone = false;
         self.dirty.insert(sid.to_owned());
         self.emit(
             sid,
@@ -3295,6 +3501,7 @@ impl Engine {
             EventBody::MessageUser {
                 origin: Origin::Device,
                 device: Some(p.device_id.clone()),
+                command_id: Some(p.command_id.clone()),
                 text,
                 attachments,
             },

@@ -27,6 +27,102 @@ struct TimelineItem: Identifiable {
     let id: String
     var at: Date
     var kind: Kind
+    /// A device's instruction: its command, whose delivery the row shows.
+    var commandID: String? = nil
+}
+
+/// How far an instruction sent from a device got, as its `prompt.state` events say
+/// (docs/spec/05-protocol.md#promptstate).
+enum Delivery: Equatable {
+    /// Handed to the Mac: no answer yet.
+    case sending
+    case queued(position: Int?)
+    /// Codex: handed to its `Stop` hook; delivered once Codex goes on with it.
+    case sent
+    case delivered
+    /// Handed to the agent, with no sign it got it.
+    case unconfirmed
+    /// Dropped, or refused: it never reached the agent (a notice says why).
+    case notDelivered
+
+    var text: String {
+        switch self {
+        case .sending: String(localized: "Sending…")
+        case .queued(let position?): String(localized: "Queued (position \(position))")
+        case .queued(nil): String(localized: "Queued")
+        case .sent: String(localized: "Sent to Codex")
+        case .delivered: String(localized: "Delivered")
+        case .unconfirmed: String(localized: "May not have arrived")
+        case .notDelivered: String(localized: "Not delivered")
+        }
+    }
+
+    /// The mark beside its text.
+    var symbol: String {
+        switch self {
+        case .sending, .queued: "clock"
+        case .sent: "arrow.up.circle"
+        case .delivered: "checkmark.circle"
+        case .unconfirmed: "exclamationmark.circle"
+        case .notDelivered: "xmark.circle"
+        }
+    }
+
+    init?(_ state: PromptState, position: Int?) {
+        switch state {
+        case .queued: self = .queued(position: position)
+        case .sent: self = .sent
+        case .delivered: self = .delivered
+        case .discarded, .rejected: self = .notDelivered
+        case .unknown: self = .unconfirmed
+        default: return nil
+        }
+    }
+}
+
+/// An instruction sent from this device that hasn't reached the agent yet: shown at the end
+/// of the timeline until its `message.user` comes.
+struct PendingPrompt: Identifiable, Equatable {
+    var commandID: String
+    var text: String
+    var images: Int
+    var delivery: Delivery
+    var id: String { "pending-\(commandID)" }
+}
+
+/// What the session's running turn is doing, for the row at the end of its timeline.
+enum TurnActivity: Equatable {
+    case thinking
+    /// The tool that started last and hasn't finished: its name, and what it is about.
+    case tool(name: String, about: String)
+    case approval
+    case stopping
+
+    var text: String {
+        switch self {
+        case .thinking: String(localized: "Thinking…")
+        case let .tool(name, about):
+            about.isEmpty ? String(localized: "Running \(name)") : String(localized: "Running \(name): \(about)")
+        case .approval: String(localized: "Waiting for your approval")
+        case .stopping: String(localized: "Stopping…")
+        }
+    }
+
+    /// The time since the turn started, to the second: "12 s", "3 min 4 s", "1 h 5 min".
+    static func elapsed(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return String(localized: "\(s) s") }
+        if s < 3600 { return String(localized: "\(s / 60) min \(s % 60) s") }
+        return String(localized: "\(s / 3600) h \(s / 60 % 60) min")
+    }
+
+    /// The same for VoiceOver, to the minute so that it doesn't change every second: empty
+    /// in the first minute.
+    static func spokenElapsed(_ seconds: Int) -> String {
+        let minutes = max(0, seconds) / 60
+        guard minutes > 0 else { return "" }
+        return Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
+    }
 }
 
 /// What the app knows about one session: its summary and timeline.
@@ -48,10 +144,18 @@ final class SessionModel: Identifiable {
     private(set) var approvalAt: Int?
     private(set) var resolvedAt: Int?
     private(set) var idleSince: Int?
-    /// The tools running (tool use id, name), the latest last.
-    private var running: [(id: String?, name: String)] = []
+    /// The tools running (tool use id, name, summary), the latest last.
+    private var running: [(id: String?, name: String, summary: String)] = []
     /// The tool running that started last.
     var currentTool: String? { running.last?.name }
+    /// When the running turn started: from its `turn.updated` (the Mac's clock), or else when
+    /// this device first saw it run.
+    private(set) var turnSince: Date?
+    /// How far each instruction sent from a device got, by command (the latest 64).
+    private(set) var deliveries: [String: Delivery] = [:]
+    private var deliveryOrder: [String] = []
+    /// This device's instructions not yet delivered, the latest last.
+    private(set) var pending: [PendingPrompt] = []
     /// The instruction sent last, while its answer is unknown: sent again unchanged, it keeps
     /// its command id (and time), so the Mac runs it once.
     private(set) var unansweredPrompt: UnansweredPrompt?
@@ -79,10 +183,33 @@ final class SessionModel: Identifiable {
 
     /// Handed to the channel: its text is kept a while, for the composer to have it back if
     /// the Mac drops it (`attachment_gone`), which may be said before or after its result.
+    /// Until it is delivered, it shows at the end of the timeline.
     func promptHanded(_ attempt: UnansweredPrompt) {
+        if let i = pending.firstIndex(where: { $0.commandID == attempt.commandID }) {
+            // Sent again after an unknown outcome.
+            if pending[i].delivery == .unconfirmed { pending[i].delivery = .sending }
+        } else if deliveries[attempt.commandID] == nil, !items.contains(where: { $0.commandID == attempt.commandID }) {
+            pending.append(PendingPrompt(
+                commandID: attempt.commandID, text: attempt.text, images: attempt.attachments.count, delivery: .sending))
+            // As many as a queue can hold.
+            if pending.count > 50 { pending.removeFirst(pending.count - 50) }
+        }
         guard !handed.contains(where: { $0.id == attempt.commandID }) else { return }
         handed.append((attempt.commandID, attempt.text))
         if handed.count > 32 { handed.removeFirst(handed.count - 32) }
+    }
+
+    /// The Mac refused the instruction: it no longer shows as on its way.
+    func promptRefused(_ attempt: UnansweredPrompt) {
+        pending.removeAll { $0.commandID == attempt.commandID }
+    }
+
+    /// Whether the Mac got the instruction isn't known (the connection dropped before its
+    /// answer): sent again, it keeps its command.
+    func promptUnanswered(_ attempt: UnansweredPrompt) {
+        if let i = pending.firstIndex(where: { $0.commandID == attempt.commandID }), pending[i].delivery == .sending {
+            pending[i].delivery = .unconfirmed
+        }
     }
 
     /// The Mac dropped the instruction (its words went back into the composer).
@@ -139,6 +266,17 @@ final class SessionModel: Identifiable {
         gone = false
         catchingUp = true
         if summary.turn != .awaitingApproval { approval = nil }
+        noteTurnSeen()
+    }
+
+    /// A turn that runs with no start known (its `turn.updated` is not in what this device
+    /// got): timed from now.
+    private func noteTurnSeen() {
+        if summary.turn == .idle {
+            turnSince = nil
+        } else if turnSince == nil {
+            turnSince = .now
+        }
     }
 
     /// The replay after the welcome is over: what shows now is current.
@@ -148,6 +286,28 @@ final class SessionModel: Identifiable {
 
     /// The open approval can be answered from here.
     var approvalActionable: Bool { approval != nil && !catchingUp }
+
+    /// What the running turn is doing, for the row at the end of the timeline; nil while no
+    /// turn runs.
+    var activity: TurnActivity? {
+        guard summary.status == .active, summary.rc else { return nil }
+        switch summary.turn {
+        case .awaitingApproval: return .approval
+        case .stopping: return .stopping
+        case .running:
+            if let tool = running.last {
+                let about = TimelineItem.Tool(id: tool.id, name: tool.name, summary: tool.summary, input: .null).about
+                return .tool(name: tool.name, about: about)
+            }
+            return .thinking
+        default: return nil
+        }
+    }
+
+    /// The delivery an instruction's row shows.
+    func delivery(of item: TimelineItem) -> Delivery? {
+        item.commandID.flatMap { deliveries[$0] }
+    }
 
     /// `request` is still the open approval, and can be answered: the same request (`n` and
     /// digest) as now, and caught up with the Mac since.
@@ -169,6 +329,13 @@ final class SessionModel: Identifiable {
             resolutions.removeAll()
             lastSeq = 0
             lastLine = nil
+            pending.removeAll()
+            turnGen = nil
+            turnStarted = nil
+            turnSince = nil
+            running = []
+            // The welcome said whether a turn runs; the replay may not show its start.
+            noteTurnSeen()
         }
         let text = reason == "reset"
             ? String(localized: "The Mac's history was reset.")
@@ -183,6 +350,7 @@ final class SessionModel: Identifiable {
         summary.rc = false
         summary.turn = .idle
         approval = nil
+        pending.removeAll()
     }
 
     func localNotice(_ text: String, level: NoticeLevel = .info) {
@@ -204,6 +372,7 @@ final class SessionModel: Identifiable {
             if live {
                 summary = s
                 gone = false
+                noteTurnSeen()
             }
         case let .sessionConnected(by, _, _, _):
             let text = by == .device
@@ -215,10 +384,21 @@ final class SessionModel: Identifiable {
                 ? String(localized: "Disconnected from a device (\(why))") : String(localized: "Disconnected at the Mac (\(why))")
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
             approval = nil
-        case let .messageUser(origin, _, text, attachments):
-            append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments)))
+        case let .messageUser(origin, _, commandID, text, attachments):
+            append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments),
+                                commandID: commandID))
+            // Its `prompt.state` came just before it, and says how far it got.
+            if let commandID { pending.removeAll { $0.commandID == commandID } }
         case let .messageAssistant(final, markdown):
-            append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final)))
+            // The latest row that isn't a notice.
+            let last = items.lastIndex { if case .notice = $0.kind { false } else { true } }
+            if final, let last, case .assistant(let shown, false) = items[last].kind,
+               shown.trimmingCharacters(in: .whitespacesAndNewlines) == markdown.trimmingCharacters(in: .whitespacesAndNewlines) {
+                // Read from the transcript before Stop brought it as the reply: shown once.
+                items[last].kind = .assistant(markdown: markdown, final: true)
+            } else {
+                append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final)))
+            }
             if live, final { latestReply = Reply(id: id, markdown: markdown) }
             if let line = markdown.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
                 lastLine = String(line)
@@ -228,7 +408,7 @@ final class SessionModel: Identifiable {
                                          diff: t.diff, ok: nil, excerpt: nil)
             append(TimelineItem(id: id, at: at, kind: .tool(tool)))
             if t.toolUseID != nil { running.removeAll { $0.id == t.toolUseID } }
-            running.append((t.toolUseID, t.name))
+            running.append((t.toolUseID, t.name, t.summary))
             if running.count > 16 { running.removeFirst() }
         case let .toolFinished(toolUseID, ok, excerpt, image):
             // That tool use, or without an id the latest one.
@@ -256,7 +436,21 @@ final class SessionModel: Identifiable {
                 approvalAt = Int(event.at / 1000)
             }
         case let .approvalResolved(n, decision, _):
-            if approval?.n == n { approval = nil }
+            if let asked = approval, asked.n == n {
+                approval = nil
+                // A tool denied never runs, and no tool.finished comes for it.
+                if decision == .deny, let i = running.lastIndex(where: { $0.name == asked.tool }) {
+                    let denied = running.remove(at: i)
+                    // Nor does its card go on showing it running.
+                    if let index = items.lastIndex(where: {
+                        guard case .tool(let t) = $0.kind, t.ok == nil else { return false }
+                        return t.id == denied.id && t.name == denied.name
+                    }), case .tool(var t) = items[index].kind {
+                        t.ok = false
+                        items[index].kind = .tool(t)
+                    }
+                }
+            }
             resolvedAt = Int(event.at / 1000)
             resolutions[n] = decision
             if resolutions.count > 64, let oldest = resolutions.keys.min() { resolutions[oldest] = nil }
@@ -268,6 +462,7 @@ final class SessionModel: Identifiable {
             if state == .idle {
                 turnGen = nil
                 turnStarted = nil
+                turnSince = nil
                 if idleSince == nil { idleSince = Int(event.at / 1000) }
                 running = []
             } else {
@@ -277,6 +472,7 @@ final class SessionModel: Identifiable {
                     if turnGen != nil { running = [] }
                     turnGen = generation
                     turnStarted = Int(event.at / 1000)
+                    turnSince = at
                 }
             }
         case let .promptState(commandID, state, reason, position):
@@ -290,7 +486,25 @@ final class SessionModel: Identifiable {
                     draft = draft.appending(dictation: text)
                 }
             }
-            if let text = Self.describe(state, reason: reason, position: position) {
+            // The instruction's row shows how far it got; a notice says so only for one not
+            // shown, and says why one was dropped.
+            let shown = pending.contains { $0.commandID == commandID }
+                || items.contains { $0.commandID == commandID }
+            if let delivery = Delivery(state, position: position) {
+                noteDelivery(commandID, delivery)
+                if let i = pending.firstIndex(where: { $0.commandID == commandID }) {
+                    // Handed to the agent (its own row comes next), or dropped: no longer on its way.
+                    if [.notDelivered, .sent, .delivered].contains(delivery) {
+                        pending.remove(at: i)
+                    } else {
+                        pending[i].delivery = delivery
+                    }
+                }
+            }
+            // `sent` and `delivered` come right before the instruction's own row.
+            let quiet = state == .sent || state == .delivered
+                || (shown && (state == .queued || state == .unknown))
+            if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
         case let .notice(level, code, text, _):
@@ -306,6 +520,11 @@ final class SessionModel: Identifiable {
             summary.turn = .idle
             approval = nil
         }
+    }
+
+    private func noteDelivery(_ commandID: String, _ delivery: Delivery) {
+        if deliveries.updateValue(delivery, forKey: commandID) == nil { deliveryOrder.append(commandID) }
+        if deliveryOrder.count > 64 { deliveries[deliveryOrder.removeFirst()] = nil }
     }
 
     private func append(_ item: TimelineItem) {

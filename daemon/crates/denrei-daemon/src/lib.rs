@@ -163,6 +163,8 @@ pub async fn run(
         peers,
     };
 
+    // Text written between hooks while a turn runs.
+    let tails = tokio::spawn(control::follow_transcripts(engine.clone()));
     let maint = engine.clone();
     let maintenance = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -186,6 +188,7 @@ pub async fn run(
         () = shutdown => Ok(()),
     };
     maintenance.abort();
+    tails.abort();
     launcher.abort();
     if let Some(w) = &push_worker {
         w.abort();

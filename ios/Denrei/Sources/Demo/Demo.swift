@@ -22,6 +22,8 @@ enum Demo: String {
     case activity
     /// An approval's notification, as the extension shows it.
     case notification
+    /// The running session thinking, with an instruction from here queued.
+    case thinking
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -66,6 +68,17 @@ enum Demo: String {
             }
         case .notification:
             Task { await notify(host: studio) }
+        case .thinking:
+            guard let session = studio.sessions["claude:api"] else { return }
+            let text = say("Also add a test for an empty request body.", "空のリクエストボディのテストも追加して。")
+            let queued = session.promptAttempt(text: text, attachments: [])
+            session.promptHanded(queued)
+            studio.demo([
+                json(["t": "event", "s": "claude:api", "seq": 500, "at": now - 20_000, "kind": "tool.finished",
+                      "tool_use_id": "t2", "ok": true, "excerpt": "test result: ok. 48 passed"]),
+                json(["t": "event", "s": "claude:api", "seq": 501, "at": now - 10_000, "kind": "prompt.state",
+                      "command_id": queued.commandID, "state": "queued", "position": 1]),
+            ])
         case .sessions, .pairing, .voice:
             break
         }
@@ -124,10 +137,12 @@ enum Demo: String {
         var out = [welcome("Studio Mac", sessions)]
         // An approval of a command, with what Allow for this session adds.
         out += [
-            event("claude:login", "turn.updated", minutes: 6, ["state": "running", "gen": 4, "origin": "device"]),
+            event("claude:login", "prompt.state", minutes: 6, ["command_id": "demo-login", "state": "delivered"]),
             event("claude:login", "message.user", minutes: 6, [
-                "origin": "device", "text": say("Run the login tests, and fix what fails.", "ログインのテストを実行して、失敗したら直して。"),
+                "origin": "device", "command_id": "demo-login",
+                "text": say("Run the login tests, and fix what fails.", "ログインのテストを実行して、失敗したら直して。"),
             ]),
+            event("claude:login", "turn.updated", minutes: 6, ["state": "running", "gen": 4, "origin": "device"]),
             event("claude:login", "tool.started", minutes: 5, [
                 "tool_use_id": "t1", "name": "Read", "summary": "Read /Users/me/src/my-app/Sources/Login/LoginView.swift",
                 "input": ["file_path": "/Users/me/src/my-app/Sources/Login/LoginView.swift"],

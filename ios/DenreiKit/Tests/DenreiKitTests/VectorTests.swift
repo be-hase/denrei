@@ -360,6 +360,18 @@ import Testing
             "launch_settings")
     }
 
+    @Test func aDeliveredInstructionNamesItsCommand() throws {
+        guard case .event(let user) = try ServerMessage(json: message("message_user_device")),
+              case let .messageUser(origin, device, commandID, text, attachments) = user.body
+        else { Issue.record("message_user_device isn't a message.user event"); return }
+        #expect(user.seq == 13 && origin == .device && device == "q4mzz3v5ud6wq7xqk2lnbfjpxm")
+        #expect(commandID == "0193b2c4-0000-7000-8000-000000000001" && text == "run the tests" && attachments.isEmpty)
+        guard case .event(let state) = try ServerMessage(json: message("prompt_delivered")),
+              case let .promptState(stateCommand, promptState, reason, position) = state.body
+        else { Issue.record("prompt_delivered isn't a prompt.state event"); return }
+        #expect(stateCommand == commandID && promptState == .delivered && reason == nil && position == nil)
+    }
+
     @Test func launchSettingsInEvents() throws {
         let set = LaunchSettings(model: "opus", effort: "high", mode: "plan")
         guard case .event(let updated) = try ServerMessage(json: message("launch_updated")),

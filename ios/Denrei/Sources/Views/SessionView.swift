@@ -25,14 +25,30 @@ struct SessionView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(session.items) { item in
-                        TimelineRow(item: item).id(item.id)
+                        TimelineRow(item: item, delivery: session.delivery(of: item)).id(item.id)
                     }
+                    // This device's instructions on their way, then what the turn is doing.
+                    ForEach(session.pending) { prompt in
+                        UserBubble(text: prompt.text, origin: .device, delivery: prompt.delivery, images: prompt.images)
+                            .id(prompt.id)
+                    }
+                    if let activity = session.activity {
+                        ActivityRow(activity: activity, since: session.turnSince).id("activity")
+                    }
+                    Color.clear.frame(height: 0).id(Self.end)
                 }
                 .padding()
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: session.items.last?.id) { _, last in
-                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+            // The lazy rows' heights are only guessed at first, which at large text sizes can
+            // leave the end short of the bottom: once they are laid out, go to the end.
+            .task {
+                try? await Task.sleep(for: .milliseconds(300))
+                proxy.scrollTo(Self.end, anchor: .bottom)
+            }
+            .onChange(of: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
+                                      activity: session.activity != nil)) { _, _ in
+                withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -242,30 +258,25 @@ struct SessionView: View {
     }
 }
 
+/// What the end of the timeline shows, to keep it in view as it changes.
+private struct TimelineEnd: Equatable {
+    var last: String?
+    var pending: [String]
+    var activity: Bool
+}
+
+extension SessionView {
+    fileprivate static let end = "end"
+}
+
 private struct TimelineRow: View {
     let item: TimelineItem
-    @Environment(\.colorScheme) private var colorScheme
+    let delivery: Delivery?
 
     var body: some View {
         switch item.kind {
         case let .user(text, origin, attachments):
-            HStack {
-                Spacer(minLength: 40)
-                VStack(alignment: .trailing, spacing: 2) {
-                    if !attachments.isEmpty {
-                        AttachmentThumbnails(attachments: attachments)
-                            .defaultScrollAnchor(.trailing, for: .alignment)
-                    }
-                    if !text.isEmpty {
-                        Text(text)
-                            .textSelection(.enabled)
-                            .padding(10)
-                            .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
-                    }
-                    Text(origin == .device ? "This device" : "Mac")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+            UserBubble(text: text, origin: origin, delivery: delivery, attachments: attachments)
         case let .assistant(markdown, final):
             MarkdownView(markdown, secondary: !final)
         case .tool(let tool):
@@ -276,6 +287,150 @@ private struct TimelineRow: View {
                 .foregroundStyle(level == .error ? AnyShapeStyle(Color.badText) : level == .warn ? AnyShapeStyle(Color.warningText) : AnyShapeStyle(.secondary))
                 .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// An instruction: its text and images, where it came from and, for a device's, how far it
+/// got.
+private struct UserBubble: View {
+    let text: String
+    let origin: Origin
+    let delivery: Delivery?
+    var attachments: [Attachment] = []
+    /// Images of an instruction on its way, not shown yet.
+    var images = 0
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At the largest text sizes, the parts of its caption go one below the other.
+        let large = typeSize.isAccessibilitySize
+        let caption = large
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 2)) : AnyLayout(HStackLayout(spacing: 4))
+        HStack {
+            Spacer(minLength: 40)
+            VStack(alignment: .trailing, spacing: 2) {
+                if !attachments.isEmpty {
+                    AttachmentThumbnails(attachments: attachments)
+                        .defaultScrollAnchor(.trailing, for: .alignment)
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
+                }
+                caption {
+                    if images > 0 {
+                        Label("With images", systemImage: "photo").labelStyle(.titleAndIcon)
+                        if !large { Text(verbatim: "·").accessibilityHidden(true) }
+                    }
+                    Text(origin == .device ? "This device" : "Mac")
+                    if let delivery {
+                        if !large { Text(verbatim: "·").accessibilityHidden(true) }
+                        Label(delivery.text, systemImage: delivery.symbol)
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(delivery.style)
+                    }
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+extension Delivery {
+    fileprivate var style: AnyShapeStyle {
+        switch self {
+        case .delivered: AnyShapeStyle(Color.goodText)
+        case .unconfirmed: AnyShapeStyle(Color.warningText)
+        case .notDelivered: AnyShapeStyle(Color.badText)
+        default: AnyShapeStyle(.secondary)
+        }
+    }
+}
+
+/// What the running turn is doing, at the end of the timeline: thinking, a tool running, or
+/// waiting for an approval, and for how long. Calm: small, secondary, and still with Reduce
+/// Motion.
+struct ActivityRow: View {
+    let activity: TurnActivity
+    /// When the turn started; nil when not known.
+    let since: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        TimelineView(.periodic(from: since ?? .now, by: 1)) { context in
+            let seconds = since.map { Int(context.date.timeIntervalSince($0)) }
+            // At the largest sizes the time goes under the state, which then wraps in full.
+            let large = typeSize.isAccessibilitySize
+            let layout = large
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                indicator
+                layout {
+                    Text(activity.text)
+                        .lineLimit(large ? nil : 1)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: large)
+                    if let seconds {
+                        Text(TurnActivity.elapsed(seconds))
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .ignore)
+            // The state, not the dots; the time only to the minute, so nothing is read out
+            // every second.
+            .accessibilityLabel(activity.text)
+            .accessibilityValue(seconds.map(TurnActivity.spokenElapsed) ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var indicator: some View {
+        switch activity {
+        case .approval:
+            Image(systemName: "hand.raised")
+        case .thinking, .tool, .stopping:
+            ThinkingDots(animated: !reduceMotion)
+        }
+    }
+}
+
+/// Three dots, one brighter in turn; all alike when still.
+struct ThinkingDots: View {
+    let animated: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: Self.step, paused: !animated)) { context in
+            let lit = Self.lit(at: context.date, animated: animated)
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle()
+                        .frame(width: 5, height: 5)
+                        .opacity(i == lit ? 1 : 0.35)
+                }
+            }
+            .animation(animated ? .easeInOut(duration: 0.3) : nil, value: lit)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static let step = 0.4
+
+    /// The dot brighter at `date`; none when still.
+    static func lit(at date: Date, animated: Bool) -> Int? {
+        guard animated else { return nil }
+        return Int((date.timeIntervalSinceReferenceDate / step).rounded(.down)) % 3
     }
 }
 

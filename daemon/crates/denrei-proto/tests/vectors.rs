@@ -975,8 +975,8 @@ fn push_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, ClientMessage, Command, CommandOp, Event, EventBody, LaunchInfo, LaunchRef,
-        LaunchSettings, LaunchState, ServerMessage, SessionStatus, SessionSummary, Surface,
-        TurnState,
+        LaunchSettings, LaunchState, Origin, PromptState, ServerMessage, SessionStatus,
+        SessionSummary, Surface, TurnState,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1053,6 +1053,32 @@ fn message_vectors() -> Value {
             settings: LaunchSettings::default(),
             restarting: false,
         }),
+        // A device's instruction as delivered, and its state, under the same command_id.
+        "message_user_device": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 13,
+            at: 1_765_700_000_500,
+            body: EventBody::MessageUser {
+                origin: Origin::Device,
+                device: Some("q4mzz3v5ud6wq7xqk2lnbfjpxm".into()),
+                command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                text: "run the tests".into(),
+                attachments: vec![],
+            },
+        }))
+        .unwrap(),
+        "prompt_delivered": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 12,
+            at: 1_765_700_000_500,
+            body: EventBody::PromptState {
+                command_id: "0193b2c4-0000-7000-8000-000000000001".into(),
+                state: PromptState::Delivered,
+                reason: None,
+                position: None,
+            },
+        }))
+        .unwrap(),
         "launch_updated": serde_json::to_value(ServerMessage::Event(Event {
             s: String::new(),
             seq: 40,
