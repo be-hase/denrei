@@ -1090,7 +1090,7 @@ The application messages have a **revision**, an integer. This document describe
 - Each side says which revisions it speaks: `rev`, its own, and `min_rev`, the oldest it still speaks. The app sends them in `hello` and `pair`; the daemon in `welcome`, `refused`, `pair.host` and `paired`. A sealed command carries `rev` alone: the revision it was written in.
 - An absent (or null) `rev` is 1. An absent `min_rev` is the side's `rev`, and a `min_rev` above `rev` reads as `rev`. Either one that isn't an integer from 0 to 2^32 − 1 makes the message malformed.
 - Two sides fit when each one's `rev` is at least the other's `min_rev`. They then speak the lower of the two `rev`s. Otherwise the side whose `rev` is below the other's `min_rev` is too old.
-- **The window.** Each side keeps speaking the revision before its own: a breaking change makes revision N+1, and `min_rev` stays N. So an app and a Mac one revision apart always work together, whichever is newer. A side may keep older revisions longer.
+- **The window.** The revision changes only with a breaking change; releases that only add things keep it, so any two of them work together. A side keeps speaking older revisions for as long as it can: it raises `min_rev` only when keeping a revision costs more than it is worth, and never above the revision before its own. So an app and a Mac one revision apart always work together, whichever is newer, and further apart they do too while `min_rev` allows.
 - Today `rev` and `min_rev` are both 1 on both sides: `denrei-proto` (`revision.rs`) and DenreiKit (`Revision.swift`), checked against the `revisions` test vectors.
 
 ### What changes without a new revision

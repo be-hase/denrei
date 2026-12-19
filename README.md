@@ -2,7 +2,7 @@
 
 Remote control for Claude Code and Codex from your iPhone. Your iPhone talks to your Mac directly; no server carries your conversations, and notifications are end-to-end encrypted.
 
-Website: [be-hase.com/denrei](https://be-hase.com/denrei/) ([privacy policy](https://be-hase.com/denrei/privacy/), [support](https://be-hase.com/denrei/support/))
+Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](https://denrei.hsbrysk.dev/privacy/), [support](https://denrei.hsbrysk.dev/support/))
 
 > **Status: pre-release. There are no official builds yet.**
 >
