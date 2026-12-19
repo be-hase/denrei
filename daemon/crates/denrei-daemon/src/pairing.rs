@@ -424,6 +424,11 @@ pub struct PairRequest {
     pub box_key: String,
     /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
     pub proof: String,
+    /// The revisions the app speaks (absent: 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
 }
 
 /// Sent once the request checked out, before either confirmation: the host's name, which
@@ -432,6 +437,11 @@ pub struct PairRequest {
 pub struct PairHostName {
     pub t: String,
     pub name: String,
+    /// The revisions the daemon speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
 }
 
 impl PairHostName {
@@ -439,6 +449,8 @@ impl PairHostName {
         Self {
             t: "pair.host".into(),
             name: name.to_owned(),
+            rev: Some(denrei_proto::REVISION),
+            min_rev: Some(denrei_proto::MIN_REVISION),
         }
     }
 }
@@ -460,7 +472,8 @@ impl PairConfirm {
     }
 }
 
-/// Why a pairing that failed failed, for the device (`code` of a `paired` refusal).
+/// Why a pairing that failed failed, for the device (`code` of a `paired` refusal), besides
+/// `outdated` (`denrei_proto::CODE_OUTDATED`).
 pub const CODE_CANCELLED: &str = "cancelled";
 pub const CODE_EXPIRED: &str = "expired";
 
@@ -479,6 +492,11 @@ pub struct PairResponse {
     /// What `message` says, by code (`denrei_proto::Text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
+    /// The revisions the daemon speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

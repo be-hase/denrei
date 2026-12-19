@@ -169,6 +169,26 @@ struct Vectors: Decodable {
 
     let texts: [Text]
 
+    /// How a side fits a peer by their revisions: `ours` and `peer` as messages give them,
+    /// and `fit`, `{"speaks": n}`, `"peer_too_old"` or `"peer_too_new"`.
+    struct Revision: Decodable {
+        struct Side: Decodable {
+            let rev: Int64?
+            let minRev: Int64?
+
+            enum CodingKeys: String, CodingKey {
+                case rev
+                case minRev = "min_rev"
+            }
+        }
+
+        let ours: Side
+        let peer: Side
+        let fit: JSONValue
+    }
+
+    let revisions: [Revision]
+
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // DenreiKitTests
         .deletingLastPathComponent()  // Tests

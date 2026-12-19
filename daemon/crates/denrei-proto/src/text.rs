@@ -263,6 +263,11 @@ fixed! {
     no_host_keys = "this Mac has no host keys; run denrei init and restart the daemon";
     local_path_down = "the local path is not running; check [transport] in the config and the daemon log";
 
+    // Versions.
+    app_too_old = "denrei on this device is too old for this Mac; update it";
+    mac_too_old = "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac";
+    unknown_command = "denrei for Mac on this Mac doesn't know this command; update denrei for Mac";
+
     // Notices.
     stopped = "Stopped.";
     event_withheld = "An event was withheld because masking changed its structure.";

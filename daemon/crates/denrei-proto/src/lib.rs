@@ -8,10 +8,12 @@ pub mod handshake;
 pub mod ids;
 pub mod local;
 pub mod push;
+pub mod revision;
 pub mod rtc;
 pub mod sealed;
 pub mod text;
 
+pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
 pub use text::Text;
 
 use std::collections::BTreeMap;
@@ -107,6 +109,49 @@ pub enum ServerMessage {
     Unpaired {
         enrollment: i64,
     },
+    /// In place of `welcome`: the daemon doesn't serve this device, and says why (a
+    /// revision it doesn't speak). The channel ends after it.
+    Refused(Refused),
+}
+
+/// Why the daemon doesn't serve a device channel (docs/spec/05-protocol.md#hello).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Refused {
+    /// `outdated`: one side is too old for the other; `detail` says which.
+    pub code: String,
+    /// What happened, in English.
+    pub message: String,
+    /// What `message` says, by code (`text::Text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+    /// The revisions the daemon speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
+}
+
+/// The `code` of `refused`, and of a `paired` or a result that fails for a revision.
+pub const CODE_OUTDATED: &str = "outdated";
+
+impl Refused {
+    /// The daemon's refusal for a peer of the revisions that `fit` found it doesn't fit,
+    /// `None` if it fits.
+    pub fn of(fit: Fit) -> Option<Self> {
+        let message = match fit {
+            Fit::Speaks(_) => return None,
+            Fit::PeerTooOld => Text::app_too_old(),
+            Fit::PeerTooNew => Text::mac_too_old(),
+        };
+        let (message, detail) = message.into_parts();
+        Some(Self {
+            code: CODE_OUTDATED.into(),
+            message,
+            detail,
+            rev: Some(REVISION),
+            min_rev: Some(MIN_REVISION),
+        })
+    }
 }
 
 /// Host details that changed; absent fields are unchanged.
@@ -139,6 +184,20 @@ pub struct Hello {
     pub resume: Resume,
     #[serde(default)]
     pub want: Want,
+    /// The revisions the app speaks (absent: 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
+}
+
+impl Hello {
+    pub fn revisions(&self) -> Revisions {
+        Revisions {
+            rev: self.rev,
+            min_rev: self.min_rev,
+        }
+    }
 }
 
 /// What the device wants beyond its cursors.
@@ -194,6 +253,11 @@ pub struct Welcome {
     /// Sessions whose resume cursor is older than the retained log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gaps: BTreeMap<String, String>,
+    /// The revisions the daemon speaks (absent: 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rev: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -816,6 +880,46 @@ pub enum CommandOp {
     LiveActivityEnd { activity: String },
 }
 
+impl CommandOp {
+    /// Every `op` this build knows. A command with another one is a newer app's: the daemon
+    /// answers it `unsupported` (docs/spec/05-protocol.md#versions-and-compatibility).
+    pub const NAMES: &'static [&'static str] = &[
+        "prompt.send",
+        "approval.decide",
+        "turn.stop",
+        "session.rc_off",
+        "session.rename",
+        "session.end",
+        "launch.candidates",
+        "launch.models",
+        "launch.start",
+        "launch.settings",
+        "attach.begin",
+        "attach.chunk",
+        "attach.end",
+        "attach.discard",
+        "attach.get",
+        "vocab.get",
+        "push.addresses",
+        "address.ack",
+        "push.prefs",
+        "app.state",
+        "liveactivity.token",
+        "liveactivity.end",
+    ];
+
+    pub fn is_known(op: &str) -> bool {
+        Self::NAMES.contains(&op)
+    }
+}
+
+/// The result code of a command whose `op` the daemon doesn't know.
+pub const CODE_UNSUPPORTED: &str = "unsupported";
+
+/// The message types a device sends that this build knows. Others are a newer app's, and
+/// are ignored.
+pub const CLIENT_TYPES: &[&str] = &["hello", "cmd", "unpaired", "unpaired.ack"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CommandResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -921,6 +1025,63 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(serde_json::to_value(&msg).unwrap(), raw);
+    }
+
+    #[test]
+    fn every_op_is_named() {
+        // Serde lists the variants it expects for an unknown one.
+        let err = serde_json::from_value::<CommandOp>(json!({"op": "zz.unknown"}))
+            .unwrap_err()
+            .to_string();
+        let (_, expected) = err.split_once("expected one of ").expect(&err);
+        let mut known: Vec<&str> = expected
+            .split(", ")
+            .map(|name| name.trim_matches(|c: char| c == '`' || c.is_whitespace()))
+            .map(|name| name.split('`').next().unwrap_or(name))
+            .collect();
+        let mut names = CommandOp::NAMES.to_vec();
+        known.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(known, names);
+        assert!(!CommandOp::is_known("zz.unknown"));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let msg: ClientMessage = serde_json::from_value(json!({"t": "hello",
+            "app": {"version": "9", "flavor": "x"}, "clock": 1, "rev": 2, "min_rev": 1,
+            "brand_new": {"a": 1}}))
+        .unwrap();
+        let ClientMessage::Hello(h) = msg else {
+            panic!()
+        };
+        assert_eq!(h.revisions().read(), (2, 1));
+        let cmd: ClientMessage = serde_json::from_value(json!({"t": "cmd", "command_id": "c",
+            "sent_at": 1, "op": "turn.stop", "s": "claude:x", "brand_new": true}))
+        .unwrap();
+        assert!(matches!(
+            cmd,
+            ClientMessage::Cmd(Command {
+                op: CommandOp::TurnStop { .. },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_refusal_names_the_side_that_is_too_old() {
+        assert_eq!(Refused::of(Fit::Speaks(1)), None);
+        let old = Refused::of(Fit::PeerTooOld).unwrap();
+        assert_eq!(old.code, "outdated");
+        assert_eq!(old.detail, Some(json!({"code": "app_too_old"})));
+        let new = Refused::of(Fit::PeerTooNew).unwrap();
+        assert_eq!(new.detail, Some(json!({"code": "mac_too_old"})));
+        let v = serde_json::to_value(ServerMessage::Refused(new)).unwrap();
+        assert_eq!(v["t"], "refused");
+        assert_eq!(
+            (v["rev"].clone(), v["min_rev"].clone()),
+            (json!(1), json!(1))
+        );
     }
 
     #[test]

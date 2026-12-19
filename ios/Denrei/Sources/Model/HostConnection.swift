@@ -154,6 +154,12 @@ final class HostConnection: Identifiable {
     /// The last try was refused in cleartext ("this device is not paired", say): shown, never
     /// acted on, with a way to forget the Mac here.
     private(set) var refused = false
+    /// The last try failed because this app or denrei for Mac is too old for the other
+    /// (docs/spec/05-protocol.md#versions-and-compatibility): the host's row and its sessions
+    /// say which to update, until a channel is served again.
+    private(set) var outdated: ConnectionError.Outdated?
+    /// `outdated` came from the Mac on the channel, not from a cleartext abort.
+    private var outdatedByMac = false
     /// Waits for the Mac's `unpaired.ack` to this device's `unpaired` on the channel.
     private var unpairWaiter: (attempt: Int, waiter: CheckedContinuation<Bool, Never>)?
     private var unpairAttempts = 0
@@ -471,7 +477,18 @@ final class HostConnection: Identifiable {
                     removedByHost?(enrollment != nil)
                     break
                 }
-                refused = error.refusal != nil
+                // Not for an abort that says which side to update: forgetting the Mac
+                // wouldn't help.
+                refused = error.refusal != nil && error.outdated == nil
+                if case .outdated = error {
+                    // The Mac's own word: kept through later failures, until a welcome.
+                    outdatedByMac = true
+                    outdated = error.outdated
+                } else if !outdatedByMac {
+                    // A cleartext abort that says so is shown until the next try, and never
+                    // replaces the Mac's own word.
+                    outdated = error.outdated
+                }
                 retryAfter = error.retryAfter
                 session = nil
                 path = nil
@@ -481,7 +498,7 @@ final class HostConnection: Identifiable {
                     state = .connecting
                 } else {
                     if kept == nil { failPending(error) }
-                    state = .failed(Self.explain(error))
+                    state = .failed(explain(error))
                 }
                 Log.shared.add("host \(id.prefix(6)): \(error.description)")
             } catch {
@@ -498,6 +515,9 @@ final class HostConnection: Identifiable {
             var delay = backoff.next(offered: offered.value)
             // The gateway asked to wait before the next offer.
             if let after = retryAfter { delay = max(delay, .seconds(Int64(clamping: after))) }
+            // The Mac said one side is too old: nothing changes until one is updated, and
+            // the app tries again sooner when it comes to the foreground.
+            if outdatedByMac { delay = max(delay, Self.outdatedRetry) }
             retryAfter = nil
             try? await Task.sleep(for: delay)
         }
@@ -528,10 +548,23 @@ final class HostConnection: Identifiable {
         }
     }
 
+    /// How long to wait before trying a Mac again that said one side is too old.
+    static let outdatedRetry: Duration = .seconds(300)
+
+    /// What to update when one side is too old for the other: this app, or denrei for Mac on
+    /// this host.
+    func update(_ side: ConnectionError.Outdated) -> String {
+        switch side {
+        case .app: String(localized: "Update denrei on this iPhone.")
+        case .mac: String(localized: "Update denrei for Mac on \(host.name).")
+        }
+    }
+
     /// Why connecting failed, for the host list. A refusal arrives before the host is
     /// authenticated, so it is shown, never acted on: the device keeps trying.
-    private static func explain(_ error: ConnectionError) -> String {
-        switch error {
+    private func explain(_ error: ConnectionError) -> String {
+        if let side = error.outdated { return update(side) }
+        return switch error {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?")
         case .noAnswer:
@@ -788,6 +821,8 @@ final class HostConnection: Identifiable {
         case .welcome(let w):
             state = .online
             refused = false
+            outdated = nil
+            outdatedByMac = false
             replaying = true
             hostName = w.host.name
             var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
@@ -949,7 +984,8 @@ final class HostConnection: Identifiable {
             // has, if this device never learned it).
             guard let enrollment, host.enrollment == nil || enrollment == host.enrollment else { return }
             unpaired(true)
-        case .unknown:
+        case .refused, .unknown:
+            // A refusal comes only in place of `welcome`.
             break
         }
     }
@@ -1457,6 +1493,8 @@ final class HostConnection: Identifiable {
             "not_latest": ["newer_approval"],
             "closed": ["request_closed"],
             "handed_back": ["answer_at_pc", "wait_ended", "request_gone"],
+            "unsupported": ["unknown_command"],
+            "outdated": ["app_too_old", "mac_too_old"],
         ]
 
         private var known: String? {
@@ -1477,6 +1515,12 @@ final class HostConnection: Identifiable {
             // This app's own: the Mac took a launch, and its answer names none.
             case "bad_response": String(localized: "The Mac didn't say which launch it started.")
             case "not_paired", "not_allowed": String(localized: "The Mac doesn't allow that from this device.")
+            // A command this app has that the Mac's denrei doesn't yet.
+            case "unsupported": String(localized: "Update denrei for Mac to do this from this device.")
+            // Sealed in a revision the Mac doesn't speak.
+            case "outdated":
+                message?.code == "app_too_old"
+                    ? String(localized: "Update denrei on this iPhone.") : String(localized: "Update denrei for Mac.")
             default: nil
             }
         }
@@ -1587,7 +1631,7 @@ extension HostConnection {
     func demo(_ messages: [Data] = [], path: ChannelPath? = nil, failed: ConnectionError? = nil) {
         for message in messages { handle(message) }
         self.path = path
-        if let failed { state = .failed(Self.explain(failed)) }
+        if let failed { state = .failed(explain(failed)) }
     }
 }
 #endif

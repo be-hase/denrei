@@ -42,6 +42,10 @@ extension ConnectionError: LocalizedError {
         case .noAnswer: String(localized: "The Mac didn't answer over the internet.", bundle: .module)
         case .noDirectPath: String(localized: "This network can't connect directly to the Mac.", bundle: .module)
         case .gateway(let error): error.errorDescription
+        case .outdated(.app): String(localized: "Update denrei on this iPhone.", bundle: .module)
+        case .outdated(.mac(let name?)): String(localized: "Update denrei for Mac on \(name).", bundle: .module)
+        case .outdated(.mac(nil)): String(localized: "Update denrei for Mac.", bundle: .module)
+        case .macRefused(let why): String(localized: "The Mac refused: \(why.userText)", bundle: .module)
         }
     }
 
@@ -90,7 +94,12 @@ extension ConnectionError: LocalizedError {
     /// other. An abort is cleartext and unauthenticated, so anyone on the network could have
     /// sent it: its text is never shown as it came.
     public static func refusalReason(_ why: String) -> String? {
-        switch why {
+        switch outdated(abort: why) {
+        case .app?: return String(localized: "this iPhone's denrei is too old", bundle: .module)
+        case .mac?: return String(localized: "denrei for Mac is too old", bundle: .module)
+        case nil: break
+        }
+        return switch why {
         case Reason.revoked, "this device is not paired", "no pairing is waiting; run denrei pair",
              "another device is pairing":
             reason(why)
@@ -671,6 +680,13 @@ public struct MacText: Hashable, Sendable {
         case "pairing_timed_out": LocalizedStringResource("the pairing timed out", bundle: kit)
         case "bad_confirmation":
             LocalizedStringResource("the device sent something other than its confirmation", bundle: kit)
+        // Versions.
+        case "app_too_old": LocalizedStringResource("denrei on this device is too old for this Mac; update it", bundle: kit)
+        case "mac_too_old":
+            LocalizedStringResource(
+                "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac", bundle: kit)
+        case "unknown_command":
+            LocalizedStringResource("denrei for Mac on this Mac doesn't know this command; update denrei for Mac", bundle: kit)
         // Notices.
         case "stopped": LocalizedStringResource("Stopped.", bundle: kit)
         case "event_withheld":

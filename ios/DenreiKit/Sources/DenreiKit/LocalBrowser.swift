@@ -318,8 +318,9 @@ enum LocalPath {
                     return try await attempt(endpoint)
                 } catch {
                     if Task.isCancelled { throw .closed }
-                    // The Mac itself said it removed this device: no other candidate can do better.
-                    if case .unpaired = error { throw error }
+                    // The Mac itself said it removed this device, or that one side is too
+                    // old: no other candidate can do better.
+                    if error.settles { throw error }
                     failure = error
                 }
             case .fallback(let endpoint):
@@ -330,8 +331,9 @@ enum LocalPath {
                     return try await attempt(endpoint)
                 } catch {
                     if Task.isCancelled { throw .closed }
-                    // The Mac itself said it removed this device: no other candidate can do better.
-                    if case .unpaired = error { throw error }
+                    // The Mac itself said it removed this device, or that one side is too
+                    // old: no other candidate can do better.
+                    if error.settles { throw error }
                     failure = error
                     // Tried while the user had yet to allow local network access: again once
                     // they have, or when browsing ends.

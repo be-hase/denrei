@@ -547,6 +547,8 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         sign_key: b64(&pub_bytes(sign_key.verifying_key())),
         box_key: b64(&box_public(&box_key)),
         proof: b64(&pairing_proof(&sign_key, &channel.th3)),
+        rev: Some(denrei_proto::REVISION),
+        min_rev: Some(denrei_proto::MIN_REVISION),
     };
     send_frame(&wr, &channel.seal(&serde_json::to_vec(&req)?)?).await?;
     println!("Waiting for confirmation at the Mac…");

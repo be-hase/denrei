@@ -649,9 +649,11 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
 
     @Test func thePairRequestCarriesNoAddresses() throws {
         let request = PairRequest(name: "phone", model: "test", signKey: "k", boxKey: "b", proof: "p")
-        let fields = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: String])
+        let fields = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: AnyHashable])
         // They go to the host only once it is paired, as to any host.
-        #expect(fields == ["t": "pair", "name": "phone", "model": "test", "sign_key": "k", "box_key": "b", "proof": "p"])
+        #expect(fields == [
+            "t": "pair", "name": "phone", "model": "test", "sign_key": "k", "box_key": "b", "proof": "p", "rev": 1, "min_rev": 1,
+        ])
         let confirm = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PairConfirm(ok: false))) as? [String: AnyHashable]
         #expect(confirm == ["t": "pair.confirm", "ok": false])
     }
@@ -763,6 +765,27 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(SealedPush.withEnrollment(Data(#"{"n":1.50}"#.utf8), 7) == Data(#"{"enrollment":7,"n":1.50}"#.utf8))
         #expect(SealedPush.withEnrollment(Data("[1]".utf8), 7) == nil)
         #expect(SealedPush.withEnrollment(Data("".utf8), 7) == nil)
+        #expect(SealedPush.withEnrollment(Data(#"{"t":"cmd"}"#.utf8), 7, revision: 1) == Data(#"{"enrollment":7,"rev":1,"t":"cmd"}"#.utf8))
+    }
+
+    /// A sealed command says the revision it is written in; a signaling message doesn't.
+    @Test func aSealedCommandSaysItsRevision() throws {
+        let host = try pairedHost()
+        func sealed(_ message: String) throws -> [String: Any] {
+            let body = try SealedPush.toHost(Data(message.utf8), host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+            let r = try body.request.open(RequestBody.self, key: deviceKeys.signing.publicKey, context: PushContext.request)
+            guard case .string(let text)? = r.payload else { throw DenreiError.malformed("payload") }
+            let opened = try Sealed.open(
+                .command, hostID: host.id, deviceID: deviceKeys.deviceKeys.id, sender: deviceKeys.signing.publicKey,
+                recipient: hostBox, sealed: Base64URL.decode(text))
+            return try #require(try JSONSerialization.jsonObject(with: opened) as? [String: Any])
+        }
+        let command = try sealed(#"{"t":"cmd","command_id":"c","sent_at":1,"op":"turn.stop","s":"claude:x","gen":1}"#)
+        #expect(command["rev"] as? Int == 1 && command["op"] as? String == "turn.stop")
+        #expect(try sealed(#"{"t":"liveactivity.other"}"#)["rev"] == nil)
+        #expect(throws: SealedPush.Failure.notAnObject) {
+            try SealedPush.toHost(Data(#"{"t":"cmd","rev":2}"#.utf8), host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+        }
     }
 
     @Test func noAddressNoPush() throws {

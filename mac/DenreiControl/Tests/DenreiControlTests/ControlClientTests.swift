@@ -334,6 +334,14 @@ import Testing
             == .failed(reason: "gateway down"))
         #expect(DaemonStatus(appStatus: ["push": ["state": "bound"]]).push == .bound(expires: nil))
         #expect(DaemonStatus(appStatus: ["pairing": ["open": true]]).pairingOpen == true)
+        #expect(DaemonStatus(appStatus: [:]).outdated == [])
+        #expect(
+            DaemonStatus(appStatus: [
+                "outdated": [
+                    ["device": "iPad", "too_old": "device"], ["device": "iPhone", "too_old": "mac"],
+                    ["device": "Watch", "too_old": "something new"], ["too_old": "mac"],
+                ]
+            ]).outdated == [.init(device: "iPad", tooOld: .device), .init(device: "iPhone", tooOld: .mac)])
         // As the daemon writes it: the local path's port or null, the binding's expiry in
         // Unix seconds.
         let s = DaemonStatus(appStatus: [

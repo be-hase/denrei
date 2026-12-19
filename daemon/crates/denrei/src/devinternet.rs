@@ -307,6 +307,8 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
         clock: denrei_daemon::util::now_ms(),
         resume: Resume::default(),
         want: Want::default(),
+        rev: Some(denrei_proto::REVISION),
+        min_rev: Some(denrei_proto::MIN_REVISION),
     });
     conn.send(&hello).await?;
     let welcome: Value = serde_json::from_str(

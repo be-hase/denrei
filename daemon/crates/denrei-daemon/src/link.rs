@@ -164,11 +164,7 @@ impl PeerTask {
         }
         let (mode, device_id) = match HostHandshake::peek(&m1) {
             Ok(v) => v,
-            Err(ProtoError::Version(v)) => {
-                return self
-                    .refuse(&format!("unsupported handshake version {v}; update denrei"))
-                    .await;
-            }
+            Err(ProtoError::Version(v)) => return self.refuse(&handshake_version_refusal(v)).await,
             Err(_) => return self.refuse("malformed handshake").await,
         };
         let bound = match (&self.expect, mode) {
@@ -621,6 +617,8 @@ impl PeerTask {
                 .map(|r| r.code.to_owned()),
             message: failure.as_ref().map(|t| t.english().to_owned()),
             detail: failure.as_ref().and_then(|t| t.detail().cloned()),
+            rev: Some(denrei_proto::REVISION),
+            min_rev: Some(denrei_proto::MIN_REVISION),
         };
         let enrolled = match result {
             Ok(en) => en,
@@ -668,6 +666,26 @@ impl PeerTask {
             .ok_or_else(|| anyhow::Error::new(Text::device_left()))?;
         let req: PairRequest = serde_json::from_str(&first).context("bad pair request")?;
         anyhow::ensure!(req.t == "pair", "expected a pair request");
+        // An app of revisions this daemon doesn't speak is told so before the words.
+        let revisions = denrei_proto::Revisions {
+            rev: req.rev,
+            min_rev: req.min_rev,
+        };
+        match denrei_proto::revision::fit(denrei_proto::Revisions::ours(), revisions) {
+            denrei_proto::Fit::Speaks(_) => {}
+            fit => {
+                let message = if fit == denrei_proto::Fit::PeerTooOld {
+                    Text::app_too_old()
+                } else {
+                    Text::mac_too_old()
+                };
+                return Err(PairRefusal {
+                    code: denrei_proto::CODE_OUTDATED,
+                    message,
+                }
+                .into());
+            }
+        }
         let name = check_device_name(&req.name)?;
         let model: String = req
             .model
@@ -775,6 +793,17 @@ impl Drop for Enrolled {
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
         }
+    }
+}
+
+/// The reason of the abort that refuses an `m1` of handshake version `v`: which side to
+/// update (docs/spec/05-protocol.md#versions-and-compatibility). The app reads these two
+/// forms.
+fn handshake_version_refusal(v: u8) -> String {
+    if v > denrei_proto::handshake::VERSION {
+        format!("handshake version {v} is newer than this Mac's denrei; update denrei for Mac")
+    } else {
+        format!("handshake version {v} is too old for this Mac; update denrei on the device")
     }
 }
 
@@ -1440,7 +1469,8 @@ impl ClientIo for ChannelIo {
                 | ServerMessage::CaughtUp
                 | ServerMessage::Host(_)
                 | ServerMessage::UnpairedAck { .. }
-                | ServerMessage::Unpaired { .. } => {
+                | ServerMessage::Unpaired { .. }
+                | ServerMessage::Refused(_) => {
                     bail!("a message the device needs is too large for one record")
                 }
                 ServerMessage::Result(r) => {
@@ -1563,6 +1593,16 @@ pub(crate) mod tests {
 
     impl Phone {
         async fn connect(ctx: &Arc<LinkCtx>, d: Device) -> Self {
+            let mut p = Self::open(ctx, d).await;
+            let hello =
+                json!({"t": "hello", "app": {"version": "0"}, "clock": crate::util::now_ms()});
+            p.send(&hello).await;
+            assert_eq!(p.message().await["t"], "welcome");
+            p
+        }
+
+        /// The device handshake, before `hello`.
+        async fn open(ctx: &Arc<LinkCtx>, d: Device) -> Self {
             let mut conn = Conn::open(ctx);
             let (hs, m1) = DeviceHandshake::start(
                 Mode::Device,
@@ -1574,12 +1614,7 @@ pub(crate) mod tests {
             let m2 = conn.frame().await.unwrap();
             let (m3, channel) = hs.finish(&m2, DeviceAuth::Key(&d.sign)).unwrap();
             conn.send(m3).await;
-            let mut p = Self { d, channel, conn };
-            let hello =
-                json!({"t": "hello", "app": {"version": "0"}, "clock": crate::util::now_ms()});
-            p.send(&hello).await;
-            assert_eq!(p.message().await["t"], "welcome");
-            p
+            Self { d, channel, conn }
         }
 
         async fn send(&mut self, msg: &Value) {
@@ -1697,6 +1732,151 @@ pub(crate) mod tests {
             .events_until(|m| m["seq"] == last && m["s"] != "")
             .await;
         *seqs.last().unwrap()
+    }
+
+    /// A device of revisions the daemon doesn't speak gets `refused` in place of `welcome`,
+    /// saying which side is too old, and the Mac app's status names it until one of its
+    /// channels is served.
+    #[tokio::test]
+    async fn a_device_of_revisions_the_daemon_doesnt_speak_is_refused() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::open(&ctx, fx.pair("phone")).await;
+        // Revision 0: older than any the daemon speaks.
+        phone
+            .send(
+                &json!({"t": "hello", "app": {"version": "0"}, "clock": 0, "rev": 0, "min_rev": 0}),
+            )
+            .await;
+        let refused = phone.message().await;
+        assert_eq!(refused["t"], "refused", "{refused}");
+        assert_eq!(refused["code"], "outdated");
+        assert_eq!(refused["detail"], json!({"code": "app_too_old"}));
+        assert_eq!(refused["message"], Text::app_too_old().english());
+        assert_eq!(
+            (refused["rev"].clone(), refused["min_rev"].clone()),
+            (json!(1), json!(1))
+        );
+        assert_eq!(phone.try_message().await, None, "the channel ends");
+        assert_eq!(
+            lock(&fx.engine).outdated_devices(),
+            vec![("phone".to_owned(), crate::engine::TooOld::Device)]
+        );
+        // Revision 2 only: newer than the daemon's own.
+        let mut phone = Phone::open(&ctx, phone.d).await;
+        phone
+            .send(
+                &json!({"t": "hello", "app": {"version": "9"}, "clock": 0, "rev": 2, "min_rev": 2}),
+            )
+            .await;
+        let refused = phone.message().await;
+        assert_eq!(refused["t"], "refused");
+        assert_eq!(refused["detail"], json!({"code": "mac_too_old"}));
+        assert_eq!(
+            lock(&fx.engine).outdated_devices(),
+            vec![("phone".to_owned(), crate::engine::TooOld::Mac)]
+        );
+        // Listed by its current name.
+        lock(&fx.engine).rename_device("phone", "renamed").unwrap();
+        assert_eq!(
+            lock(&fx.engine).outdated_devices(),
+            vec![("renamed".to_owned(), crate::engine::TooOld::Mac)]
+        );
+        // Revision 2 that still speaks 1, and one that says nothing (revision 1), are served
+        // in revision 1.
+        for hello in [
+            json!({"t": "hello", "app": {"version": "9"}, "clock": 0, "rev": 2, "min_rev": 1}),
+            json!({"t": "hello", "app": {"version": "0"}, "clock": 0}),
+        ] {
+            phone = Phone::open(&ctx, phone.d).await;
+            phone.send(&hello).await;
+            let welcome = phone.message().await;
+            assert_eq!(welcome["t"], "welcome");
+            assert_eq!(
+                (welcome["rev"].clone(), welcome["min_rev"].clone()),
+                (json!(1), json!(1))
+            );
+            assert!(lock(&fx.engine).outdated_devices().is_empty());
+        }
+    }
+
+    /// Messages of a newer app: a type the daemon doesn't know is ignored, a command it
+    /// doesn't know is answered `unsupported`, and one it can't read `bad_request`, both
+    /// under the command's ids. Fields it doesn't know are ignored.
+    #[tokio::test]
+    async fn a_newer_apps_messages_are_ignored_or_answered() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        phone.send(&json!({"t": "brand.new", "x": 1})).await;
+        phone
+            .send(
+                &json!({"t": "cmd", "id": "1", "command_id": "c1", "sent_at": now_ms(),
+                "op": "brand.new", "s": "claude:x"}),
+            )
+            .await;
+        phone
+            .send(
+                &json!({"t": "cmd", "id": "2", "command_id": "c2", "sent_at": now_ms(),
+                "op": "approval.decide", "s": "claude:x", "n": 1, "decision": "allow_forever"}),
+            )
+            .await;
+        phone
+            .send(
+                &json!({"t": "cmd", "id": "3", "command_id": "c3", "sent_at": now_ms(),
+                "op": "session.rc_off", "s": "claude:none", "brand_new": [1]}),
+            )
+            .await;
+        let mut results = Vec::new();
+        while results.len() < 3 {
+            let m = phone.message().await;
+            if m["t"] == "result" {
+                results.push(m);
+            }
+        }
+        assert_eq!(results[0]["id"], "1");
+        assert_eq!(results[0]["command_id"], "c1");
+        assert_eq!(results[0]["code"], "unsupported");
+        assert_eq!(results[0]["detail"], json!({"code": "unknown_command"}));
+        assert_eq!(results[1]["id"], "2");
+        assert_eq!(results[1]["command_id"], "c2");
+        assert_eq!(results[1]["code"], "bad_request");
+        // Read and run, the unknown field left aside.
+        assert_eq!(results[2]["command_id"], "c3");
+        assert_eq!(results[2]["code"], "rc_off", "{}", results[2]);
+    }
+
+    /// An `m1` of another handshake version is refused with a reason that says which side
+    /// to update.
+    #[tokio::test]
+    async fn an_m1_of_another_version_says_which_side_to_update() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let d = fx.pair("phone");
+        for (version, reason) in [
+            (
+                2u8,
+                "handshake version 2 is newer than this Mac's denrei; update denrei for Mac",
+            ),
+            (
+                0,
+                "handshake version 0 is too old for this Mac; update denrei on the device",
+            ),
+        ] {
+            let mut conn = Conn::open(&ctx);
+            let (_, mut m1) = DeviceHandshake::start(
+                Mode::Device,
+                *ctx.keys.sign.verifying_key(),
+                id_of(d.sign.verifying_key()),
+                Ephemeral::random(&mut OsRng),
+            );
+            m1[1] = version;
+            conn.send(m1).await;
+            let answer = conn.frame().await.unwrap();
+            assert_eq!(answer[0], denrei_proto::handshake::MSG_ABORT);
+            assert_eq!(std::str::from_utf8(&answer[1..]).unwrap(), reason);
+        }
     }
 
     #[tokio::test]
@@ -2375,7 +2555,33 @@ pub(crate) mod tests {
 
     impl Pairer {
         async fn start(ctx: &Arc<LinkCtx>, name: &str) -> Self {
-            let (ticket, mut events) = ctx.pairing.open();
+            let (mut phone, mut events) = Self::request(ctx, name, json!({})).await;
+            let host = phone.message().await;
+            assert_eq!(host["t"], "pair.host");
+            assert_eq!(host["name"], lock(&ctx.engine).host_name());
+            assert_eq!(
+                (host["rev"].clone(), host["min_rev"].clone()),
+                (json!(1), json!(1))
+            );
+            let Some(PairEvent::Candidate { reply, .. }) =
+                timeout(WAIT, events.recv()).await.unwrap()
+            else {
+                panic!("no candidate")
+            };
+            Self {
+                phone,
+                events,
+                mac: reply,
+            }
+        }
+
+        /// The pairing handshake and the request, with `extra` fields in it.
+        async fn request(
+            ctx: &Arc<LinkCtx>,
+            name: &str,
+            extra: Value,
+        ) -> (Phone, mpsc::Receiver<PairEvent>) {
+            let (ticket, events) = ctx.pairing.open();
             let d = Device::new(name);
             let mut conn = Conn::open(ctx);
             let (hs, m1) = DeviceHandshake::start(
@@ -2398,22 +2604,16 @@ pub(crate) mod tests {
                     &d.sign,
                     &channel.th3,
                 )),
+                rev: None,
+                min_rev: None,
             };
             let mut phone = Phone { d, channel, conn };
-            phone.send(&serde_json::to_value(&request).unwrap()).await;
-            let host = phone.message().await;
-            assert_eq!(host["t"], "pair.host");
-            assert_eq!(host["name"], lock(&ctx.engine).host_name());
-            let Some(PairEvent::Candidate { reply, .. }) =
-                timeout(WAIT, events.recv()).await.unwrap()
-            else {
-                panic!("no candidate")
-            };
-            Self {
-                phone,
-                events,
-                mac: reply,
+            let mut request = serde_json::to_value(&request).unwrap();
+            for (k, v) in extra.as_object().unwrap() {
+                request[k] = v.clone();
             }
+            phone.send(&request).await;
+            (phone, events)
         }
 
         async fn confirm(&mut self, ok: bool) {
@@ -2521,6 +2721,34 @@ pub(crate) mod tests {
         let answer = p.phone.try_message().await.unwrap();
         assert_eq!(answer["code"], "cancelled");
         assert!(!lock(&fx.engine).active_device(&p.phone.d.rec.id).is_some());
+    }
+
+    /// An app of revisions the daemon doesn't speak is told so in place of `pair.host`, and
+    /// so is the Mac's pairing window.
+    #[tokio::test]
+    async fn a_pairing_app_of_revisions_the_daemon_doesnt_speak_is_refused() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        for (revisions, text) in [
+            (json!({"rev": 0, "min_rev": 0}), Text::app_too_old()),
+            (json!({"rev": 2, "min_rev": 2}), Text::mac_too_old()),
+        ] {
+            let (mut phone, mut events) = Pairer::request(&ctx, "new phone", revisions).await;
+            let answer = phone.message().await;
+            assert_eq!(answer["t"], "paired");
+            assert_eq!(answer["ok"], false);
+            assert_eq!(answer["code"], "outdated");
+            assert_eq!(answer["detail"], *text.detail().unwrap());
+            assert_eq!(answer["message"], text.english());
+            assert_eq!(answer["rev"], 1);
+            let Some(PairEvent::Done { ok, message }) = timeout(WAIT, events.recv()).await.unwrap()
+            else {
+                panic!("not done")
+            };
+            assert!(!ok);
+            assert_eq!(message, text);
+            assert!(lock(&fx.engine).active_device(&phone.d.rec.id).is_none());
+        }
     }
 
     #[tokio::test]

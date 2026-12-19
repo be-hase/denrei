@@ -948,6 +948,31 @@ async fn sealed_pushes_are_opened_and_dispatched() {
             json!({"op": "launch.start", "agent": "claude"}),
             "not_allowed",
         ),
+        // A newer app's command, and ones written in revisions this daemon doesn't speak.
+        (json!({"op": "brand.new", "s": "claude:x"}), "unsupported"),
+        (
+            json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": 0}),
+            "outdated",
+        ),
+        (
+            json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": 1}),
+            "no_session",
+        ),
+        // A revision that isn't one, and a command without an `op`, are malformed.
+        (
+            json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": -1}),
+            "bad_request",
+        ),
+        (
+            json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": "2"}),
+            "bad_request",
+        ),
+        (
+            json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": 4294967296u64}),
+            "bad_request",
+        ),
+        (json!({"s": "claude:x"}), "bad_request"),
+        (json!({"s": "claude:x", "rev": 2}), "bad_request"),
     ];
     for (op, code) in cases {
         let m = command(op.clone());
@@ -958,6 +983,19 @@ async fn sealed_pushes_are_opened_and_dispatched() {
             "{op}"
         );
     }
+    assert_eq!(
+        fx.e().outdated_devices(),
+        vec![("phone".to_owned(), crate::engine::TooOld::Device)]
+    );
+    let newer = command(json!({"op": "turn.stop", "s": "claude:x", "gen": 1, "rev": 2}));
+    fx.push.dispatch(d.push(&fx.keys, &newer)).await;
+    let r = stored(&fx, &newer).unwrap();
+    assert_eq!(r.code.as_deref(), Some("outdated"));
+    assert_eq!(r.detail, Some(json!({"code": "mac_too_old"})));
+    assert_eq!(
+        fx.e().outdated_devices(),
+        vec![("phone".to_owned(), crate::engine::TooOld::Mac)]
+    );
     for extreme in [i64::MIN, i64::MAX] {
         let mut m = command(json!({"op": "turn.stop", "s": "claude:x", "gen": 1}));
         m["sent_at"] = json!(extreme);

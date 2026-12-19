@@ -450,6 +450,25 @@ import Testing
         #expect(throws: (any Error).self) { try decode(#"{"t":"event","s":"x"}"#) }
     }
 
+    /// What a newer Mac adds without a new revision: fields, and result codes, which read
+    /// as they came (docs/spec/05-protocol.md#versions-and-compatibility).
+    @Test func aNewerMacsAdditionsAreRead() throws {
+        guard case .welcome(let w) = try decode(
+            #"{"t":"welcome","host":{"name":"mac","version":"9.0.0","new":{"x":1}},"clock":1,"sessions":[],"new":[1],"rev":1}"#)
+        else { Issue.record("welcome"); return }
+        #expect(w.host.name == "mac" && w.revisions.read == (1, 1))
+        guard case .result(let r) = try decode(
+            #"{"t":"result","command_id":"c","ok":false,"code":"brand_new","message":"something new","detail":{"code":"brand_new"},"new":true}"#)
+        else { Issue.record("result"); return }
+        #expect(r.code == "brand_new" && r.message?.userText == "something new")
+        // A revision that isn't one makes the message malformed, as it does for the daemon.
+        for bad in [#""rev":-1"#, #""rev":"2""#, #""min_rev":4294967296"#] {
+            #expect(throws: (any Error).self) {
+                try decode(#"{"t":"welcome","host":{"name":"mac","version":"9.0.0"},"clock":1,"sessions":[],"# + bad + "}")
+            }
+        }
+    }
+
     @Test func storedIdentitiesRoundTrip() throws {
         let keys = SoftwareDeviceKeys()
         let back = try JSONDecoder().decode(SoftwareDeviceKeys.self, from: JSONEncoder().encode(keys))
@@ -1587,10 +1606,13 @@ final class MemoryTransport: FrameTransport {
         let channel = try await answerHandshake(t, check: .ticket(ticket))
 
         let request = try #require(try channel.open(try await t.next()))
-        let fields = try #require(try JSONSerialization.jsonObject(with: request) as? [String: String])
+        let all = try #require(try JSONSerialization.jsonObject(with: request) as? [String: Any])
+        // With the revisions the app speaks.
+        #expect(all["rev"] as? Int == 1 && all["min_rev"] as? Int == 1)
+        let fields = all.compactMapValues { $0 as? String }
         #expect(fields["t"] == "pair" && fields["name"] == "phone" && fields["model"] == "test")
         // No push addresses before the host is paired.
-        #expect(Set(fields.keys) == ["t", "name", "model", "sign_key", "box_key", "proof"])
+        #expect(Set(all.keys) == ["t", "name", "model", "sign_key", "box_key", "proof", "rev", "min_rev"])
         let signKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try #require(fields["sign_key"])))
         try PairingProof.verify(
             Base64URL.decode(try #require(fields["proof"])), deviceID: keys.id, deviceKey: signKey, th3: channel.th3)
@@ -1710,6 +1732,36 @@ final class MemoryTransport: FrameTransport {
         _ = try await t.next()  // pair
         t.push(try channel.seal(Data(#"{"t":"paired","ok":false,"code":"cancelled","message":"not confirmed at the Mac"}"#.utf8)))
         await #expect(throws: ConnectionError.pairingCancelled) { try await started.value }
+    }
+
+    /// A Mac of revisions this app doesn't speak, as it pairs: it refuses the request
+    /// itself, or names itself with revisions this app doesn't speak, and the pairing is
+    /// given up with a cancel.
+    @Test func pairingWithAMacOfOtherRevisionsSaysWhichToUpdate() async throws {
+        let cases: [(String, ConnectionError, Bool)] = [
+            (#"{"t":"paired","ok":false,"code":"outdated","message":"denrei on this device is too old for this Mac; update it","detail":{"code":"app_too_old"},"rev":3,"min_rev":2}"#,
+             .outdated(.app), false),
+            (#"{"t":"paired","ok":false,"code":"outdated","message":"x","detail":{"code":"mac_too_old"}}"#,
+             .outdated(.mac(name: nil)), false),
+            (#"{"t":"pair.host","name":"my-mac","rev":2,"min_rev":2}"#, .outdated(.app), true),
+            (#"{"t":"pair.host","name":"my-mac","rev":0,"min_rev":0}"#, .outdated(.mac(name: "my-mac")), true),
+        ]
+        for (answer, expected, cancels) in cases {
+            let ticket = Data(repeating: 5, count: 32)
+            let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+            let t = MemoryTransport()
+            let keys = device.deviceKeys
+            let started = Task { () async throws(ConnectionError) -> Pairing in
+                try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+            }
+            let channel = try await answerHandshake(t, check: .ticket(ticket))
+            _ = try channel.open(try await t.next())  // pair
+            t.push(try channel.seal(Data(answer.utf8)))
+            await #expect(throws: expected) { try await started.value }
+            if cancels {
+                #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+            }
+        }
     }
 
     @Test func aStartWithoutPairHostFails() async throws {
@@ -1914,6 +1966,76 @@ final class MemoryTransport: FrameTransport {
         #expect(try JSONSerialization.jsonObject(with: ack) as? [String: AnyHashable] == ["t": "unpaired.ack", "enrollment": 1_765_600_000_000])
         await #expect(throws: ConnectionError.unpaired(enrollment: 1_765_600_000_000)) { try await connected.value }
         #expect(ConnectionError.unpaired(enrollment: 1).refusal == nil)
+    }
+
+    /// The app says which revisions it speaks; a `welcome` without them is the daemon's
+    /// revision 1.
+    @Test func helloSaysTheAppsRevisions() async throws {
+        let (session, host, t) = try await open()
+        let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
+        let hello = hello
+        let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.welcome(opened, hello: hello)
+        }
+        let sent = try #require(try host.open(try await t.next()))
+        let fields = try #require(try JSONSerialization.jsonObject(with: sent) as? [String: Any])
+        #expect(fields["rev"] as? Int == 1 && fields["min_rev"] as? Int == 1)
+        t.push(try host.seal(Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)))
+        #expect(try await connected.value.revision == 1)
+    }
+
+    /// A daemon of revisions this app doesn't speak: refused by the daemon itself, or seen in
+    /// its `welcome`, the outcome says which side to update.
+    @Test func aMacOfRevisionsTheAppDoesntSpeakSaysWhichToUpdate() async throws {
+        let cases: [(String, ConnectionError)] = [
+            // The daemon refuses an app too old for it, or one too new.
+            (#"{"t":"refused","code":"outdated","message":"denrei on this device is too old for this Mac; update it","detail":{"code":"app_too_old"},"rev":3,"min_rev":2}"#,
+             .outdated(.app)),
+            (#"{"t":"refused","code":"outdated","message":"x","detail":{"code":"mac_too_old"},"rev":1,"min_rev":1}"#,
+             .outdated(.mac(name: nil))),
+            // A refusal this version doesn't know: the Mac's words.
+            (#"{"t":"refused","code":"brand_new","message":"something new","detail":{"code":"brand_new"}}"#,
+             .macRefused(MacText("something new", detail: .object(["code": .string("brand_new")])))),
+            // A daemon that answers all the same: one speaking only revision 2, and one at 0.
+            (#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"9"},"rev":2,"min_rev":2}"#,
+             .outdated(.app)),
+            (#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"0"},"rev":0,"min_rev":0}"#,
+             .outdated(.mac(name: nil))),
+        ]
+        for (answer, expected) in cases {
+            let (session, host, t) = try await open()
+            let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
+            let hello = hello
+            let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+                try await ChannelSession.welcome(opened, hello: hello)
+            }
+            _ = try #require(try host.open(try await t.next()))  // hello
+            t.push(try host.seal(Data(answer.utf8)))
+            await #expect(throws: expected) { try await connected.value }
+        }
+        // A newer daemon that still speaks revision 1.
+        let (session, host, t) = try await open()
+        let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
+        let hello = hello
+        let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.welcome(opened, hello: hello)
+        }
+        _ = try #require(try host.open(try await t.next()))
+        t.push(try host.seal(Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"9"},"rev":2,"min_rev":1,"brand_new":{}}"#.utf8)))
+        #expect(try await connected.value.revision == 1)
+    }
+
+    /// What each side to update reads as, and a handshake abort that names one.
+    @Test func anOutdatedSideIsNamed() {
+        #expect(ConnectionError.outdated(.app).userText == "Update denrei on this iPhone.")
+        #expect(ConnectionError.outdated(.mac(name: "my-mac")).userText == "Update denrei for Mac on my-mac.")
+        let newer = ConnectionError.channel(.aborted("handshake version 2 is newer than this Mac's denrei; update denrei for Mac"))
+        #expect(newer.outdated == .mac(name: nil))
+        let older = ConnectionError.channel(.aborted("handshake version 0 is too old for this Mac; update denrei on the device"))
+        #expect(older.outdated == .app)
+        #expect(ConnectionError.channel(.aborted("handshake version 2 is evil")).outdated == nil)
+        #expect(ConnectionError.refusalReason("handshake version 2 is newer than this Mac's denrei; update denrei for Mac") == "denrei for Mac is too old")
+        #expect(ConnectionError.closed.outdated == nil)
     }
 
     @Test func anUnpairedOfAnotherEnrollmentIsntAcknowledged() async throws {

@@ -4553,6 +4553,46 @@
         }
       }
     },
+    "Update denrei for Mac on %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@のdenrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac to do this from this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスからこの操作をするには、denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei on this iPhone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhoneのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
     "Uploading, %@" : {
       "localizations" : {
         "ja" : {

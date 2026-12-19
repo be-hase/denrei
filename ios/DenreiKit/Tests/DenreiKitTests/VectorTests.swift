@@ -390,6 +390,38 @@ import Testing
         #expect(stateCommand == commandID && promptState == .delivered && reason == nil && position == nil)
     }
 
+    /// Each side tells by the same rule whether it speaks with a peer, and in which revision.
+    @Test func revisionsFitAsTheDaemonsDo() throws {
+        #expect(!v.revisions.isEmpty)
+        for r in v.revisions {
+            let fit = Revisions.fit(
+                Revisions(rev: r.ours.rev, minRev: r.ours.minRev), Revisions(rev: r.peer.rev, minRev: r.peer.minRev))
+            let expected: Revisions.Fit = switch r.fit {
+            case .string("peer_too_old"): .peerTooOld
+            case .string("peer_too_new"): .peerTooNew
+            case .object(let o): if case .integer(let n)? = o["speaks"] { .speaks(n) } else { .speaks(-1) }
+            default: .speaks(-1)
+            }
+            #expect(fit == expected, "\(r.ours) and \(r.peer)")
+        }
+    }
+
+    /// The daemon's revisions in `welcome`, the app's in `hello`, and the daemon's refusal of
+    /// an app too old for it, which the app reads as such.
+    @Test func revisionsAreCarriedAndARefusalRead() throws {
+        guard case .welcome(let w) = try ServerMessage(json: message("welcome_revisions"))
+        else { Issue.record("welcome_revisions isn't a welcome"); return }
+        #expect(w.revisions == Revisions.ours)
+        let hello = try #require(try JSONSerialization.jsonObject(with: message("hello_revisions")) as? [String: Any])
+        #expect(hello["rev"] as? Int64 == Revisions.current && hello["min_rev"] as? Int64 == Revisions.oldest)
+        guard case .refused(let old) = try ServerMessage(json: message("refused_app_too_old"))
+        else { Issue.record("refused_app_too_old isn't a refusal"); return }
+        #expect(old.error == .outdated(.app) && old.revisions == Revisions.ours)
+        guard case .refused(let new) = try ServerMessage(json: message("refused_mac_too_old"))
+        else { Issue.record("refused_mac_too_old isn't a refusal"); return }
+        #expect(new.error == .outdated(.mac(name: nil)))
+    }
+
     /// What the Mac writes for the user comes with its code, read into a `MacText`.
     @Test func textsCarryTheirCodes() throws {
         guard case .result(let queued) = try ServerMessage(json: message("result_queued"))

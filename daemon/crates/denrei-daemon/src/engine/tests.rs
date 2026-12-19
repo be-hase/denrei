@@ -883,6 +883,8 @@ fn welcome_resumes_from_cursor() {
         clock: 0,
         resume: Default::default(),
         want: Default::default(),
+        rev: None,
+        min_rev: None,
     };
     // No cursor: the latest events when asked for history, none otherwise.
     let (_, replay, _) = e.welcome(&hello);

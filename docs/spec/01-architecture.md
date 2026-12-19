@@ -115,7 +115,7 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 | --- | --- | --- |
 | `push_token` | `token` (lowercase hex, or absent when registration failed), `env` (`sandbox` or `production`), `topic` (the app's bundle ID), `gateway` (the build's gateway URL; empty for a build without one), `not_after` (required, see below) | Keeps the token, and binds it if it has no valid binding for it ([04-transport](04-transport.md#bindings)). Sent at every start of the daemon, before any push, and whenever the token changes. `gateway` must be `https` to a public host name (no IP address, `localhost` or local name). `push.gateway` in the configuration overrides it, and is the only way to use another gateway, such as a local one for development |
 | `push` | `payload` (the push's `userInfo` as a JSON object, at most 16 KiB) | Handles a received push: a bind challenge, or a sealed message from a device (a command, an address update, or an offer for the internet path). The answer comes at once; the work it starts runs in a task. At most 8 pushes are handled at once; beyond that the answer is `{"error": "busy"}` and the push is not queued |
-| `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, whether a pairing is open, the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason), and the internet path's state (below) |
+| `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, the devices refused for their protocol revisions, whether a pairing is open, the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason), and the internet path's state (below) |
 
 `push_token` and `push` answer `{"ok": true}`, or `{"error": "..."}` for arguments they can't use or when the push service isn't running.
 
@@ -133,13 +133,15 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 **`status`** answers:
 
 ```json
-{"version": "0.1.0", "local": {"port": 51234}, "devices": 2, "pairing": false,
+{"version": "0.1.0", "local": {"port": 51234}, "devices": 2,
+ "outdated": [{"device": "My iPhone", "too_old": "device"}], "pairing": false,
  "push": {"state": "bound", "expires": 1802860000},
  "internet": {"enabled": true, "attempts": 1, "pairing": false,
               "last": {"at": 1802860000, "mode": "device", "result": "connected"}}}
 ```
 
 - `local` is `null` when the local path isn't running. `devices` counts paired devices that aren't revoked.
+- `outdated` lists the paired devices whose last channel was refused because the two sides speak no protocol revision in common ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in memory, so a restart of the daemon empties it.
 - `push` has `reason` in place of `expires` for `failed`.
 - `internet.enabled` is false, with a `reason`, while the Mac app has no push binding (offers and answers travel as pushes) or the daemon has no host keys.
 - `internet.attempts` counts the attempts open, and `internet.pairing` says whether devices may pair over the internet path.

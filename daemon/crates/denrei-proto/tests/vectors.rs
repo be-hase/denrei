@@ -974,9 +974,10 @@ fn push_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, AgentModel, ClientMessage, Command, CommandOp, CommandResult, Event, EventBody,
-        LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, NoticeLevel, Origin,
-        PromptState, ServerMessage, SessionStatus, SessionSummary, Surface, Text, TurnState,
+        Agent, AgentModel, AppInfo, ClientMessage, Command, CommandOp, CommandResult, Event,
+        EventBody, Fit, Hello, HostInfo, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings,
+        LaunchState, MIN_REVISION, NoticeLevel, Origin, PromptState, REVISION, Refused, Resume,
+        ServerMessage, SessionStatus, SessionSummary, Surface, Text, TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1023,6 +1024,46 @@ fn message_vectors() -> Value {
         .unwrap()
     };
     json!({
+        // The revisions each side speaks (docs/spec/05-protocol.md#versions-and-compatibility):
+        // a `hello` and a `welcome` that give them, and the daemon's refusal of an app that is
+        // too old for it.
+        "hello_revisions": serde_json::to_value(ClientMessage::Hello(Hello {
+            app: AppInfo {
+                version: "1.0.0".into(),
+                build: Some(12),
+            },
+            clock: 1_765_700_000_123,
+            resume: Resume::default(),
+            want: Want { history: 200 },
+            rev: Some(REVISION),
+            min_rev: Some(MIN_REVISION),
+        }))
+        .unwrap(),
+        "welcome_revisions": serde_json::to_value(ServerMessage::Welcome(Welcome {
+            host: HostInfo {
+                name: "my-mac".into(),
+                version: "0.1.0".into(),
+                push: None,
+                discovery_key: None,
+                discovery_epoch: None,
+                enrollment: None,
+            },
+            clock: 1_765_700_000_456,
+            sessions: vec![],
+            launches: vec![],
+            gaps: Default::default(),
+            rev: Some(REVISION),
+            min_rev: Some(MIN_REVISION),
+        }))
+        .unwrap(),
+        "refused_app_too_old": serde_json::to_value(ServerMessage::Refused(
+            Refused::of(Fit::PeerTooOld).unwrap(),
+        ))
+        .unwrap(),
+        "refused_mac_too_old": serde_json::to_value(ServerMessage::Refused(
+            Refused::of(Fit::PeerTooNew).unwrap(),
+        ))
+        .unwrap(),
         "launch_start": cmd(CommandOp::LaunchStart {
             agent: Agent::Claude,
             path: "/Users/u/src/my-repo".into(),
@@ -1259,7 +1300,53 @@ fn build() -> Value {
         "rtc": rtc_vectors(),
         "messages": message_vectors(),
         "texts": text_vectors(),
+        "revisions": revision_vectors(),
     })
+}
+
+/// How a side fits a peer by their revisions (docs/spec/05-protocol.md#versions-and-compatibility):
+/// `ours` and `peer` as messages give them (a field left out is absent), and the outcome:
+/// `speaks` with the channel's revision, `peer_too_old` or `peer_too_new`.
+fn revision_vectors() -> Value {
+    use denrei_proto::revision::{Revisions, fit};
+    // Ours (`rev`, `min_rev`), then the peer's as sent.
+    type Case = ((u32, u32), (Option<u32>, Option<u32>));
+    let cases: &[Case] = &[
+        ((1, 1), (None, None)),
+        ((1, 1), (Some(1), Some(1))),
+        ((1, 1), (Some(2), Some(1))),
+        ((1, 1), (Some(2), Some(2))),
+        ((1, 1), (Some(2), None)),
+        ((1, 1), (Some(0), Some(0))),
+        ((1, 1), (Some(0), None)),
+        ((1, 1), (Some(1), Some(3))),
+        ((3, 2), (Some(2), Some(1))),
+        ((3, 2), (Some(4), Some(3))),
+        ((3, 2), (Some(5), Some(4))),
+        ((3, 2), (Some(1), Some(1))),
+        ((3, 2), (None, None)),
+    ];
+    Value::Array(
+        cases
+            .iter()
+            .map(|&((rev, min_rev), (peer_rev, peer_min))| {
+                let ours = Revisions {
+                    rev: Some(rev),
+                    min_rev: Some(min_rev),
+                };
+                let peer = Revisions {
+                    rev: peer_rev,
+                    min_rev: peer_min,
+                };
+                let outcome = match fit(ours, peer) {
+                    denrei_proto::Fit::Speaks(r) => json!({"speaks": r}),
+                    denrei_proto::Fit::PeerTooOld => json!("peer_too_old"),
+                    denrei_proto::Fit::PeerTooNew => json!("peer_too_new"),
+                };
+                json!({"ours": ours, "peer": peer, "fit": outcome})
+            })
+            .collect(),
+    )
 }
 
 /// One text of each code (docs/spec/05-protocol.md#text-codes): its English and its detail,
@@ -1332,7 +1419,7 @@ fn message_vectors_read_back() {
     let text = std::fs::read_to_string(PATH).expect("protocol/vectors/denrei-1.json");
     let v: Value = serde_json::from_str(&text).unwrap();
     for (name, m) in v["messages"].as_object().unwrap() {
-        let back = if m["t"] == "cmd" {
+        let back = if m["t"] == "cmd" || m["t"] == "hello" {
             serde_json::to_value(
                 serde_json::from_value::<denrei_proto::ClientMessage>(m.clone()).unwrap(),
             )

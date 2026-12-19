@@ -987,6 +987,36 @@
         }
       }
     },
+    "Update denrei for Mac on %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@のdenrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei on this iPhone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhoneのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
     "a device name has 1 to 64 characters and no control characters" : {
       "localizations" : {
         "ja" : {
@@ -1379,6 +1409,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiは、権限の確認を省略するセッションを実行しません"
+          }
+        }
+      }
+    },
+    "denrei for Mac is too old" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macが古すぎます"
+          }
+        }
+      }
+    },
+    "denrei for Mac on this Mac doesn't know this command; update denrei for Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacのdenrei for Macはこのコマンドに対応していません。denrei for Macをアップデートしてください"
+          }
+        }
+      }
+    },
+    "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacのdenrei for Macはこのデバイスのdenreiには古すぎます。denrei for Macをアップデートしてください"
+          }
+        }
+      }
+    },
+    "denrei on this device is too old for this Mac; update it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのdenreiはこのMacには古すぎます。アップデートしてください"
           }
         }
       }
@@ -2571,6 +2641,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスの鍵を読み込めません"
+          }
+        }
+      }
+    },
+    "this iPhone's denrei is too old" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhoneのdenreiが古すぎます"
           }
         }
       }

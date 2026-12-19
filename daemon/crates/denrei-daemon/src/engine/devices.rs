@@ -34,6 +34,25 @@ pub enum Revoker {
     Device,
 }
 
+/// Which side of a refused device channel was too old for the other
+/// (docs/spec/05-protocol.md#versions-and-compatibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TooOld {
+    /// denrei on the device: it speaks only revisions older than this daemon's oldest.
+    Device,
+    /// This Mac's denrei: the device speaks only revisions newer than this daemon's own.
+    Mac,
+}
+
+/// A paired device last refused for its revisions: which enrollment, and which side was
+/// too old.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outdated {
+    pub added_at: i64,
+    pub too_old: TooOld,
+}
+
 /// A device name as given, trimmed: 1 to 64 characters, none of them control characters
 /// (names are shown in terminals).
 pub fn check_device_name(name: &str) -> anyhow::Result<String> {
@@ -284,6 +303,39 @@ impl Engine {
             [] => bail!("no paired device {which:?}"),
             _ => bail!("{which:?} names several devices; use the id"),
         }
+    }
+
+    /// A channel or a sealed command of paired device `id` was refused: one side is too old
+    /// for the other. Kept for its current enrollment.
+    pub fn note_outdated(&mut self, id: &str, too_old: TooOld) {
+        let Some(d) = self.active_device(id) else {
+            return;
+        };
+        self.outdated.insert(
+            id.to_owned(),
+            Outdated {
+                added_at: d.added_at,
+                too_old,
+            },
+        );
+    }
+
+    /// A channel of `id` was served: the device and this daemon speak a revision in common.
+    pub fn clear_outdated(&mut self, id: &str) {
+        self.outdated.remove(id);
+    }
+
+    /// The paired devices last refused for their revisions, by their current name, with the
+    /// side that was too old (for the Mac app's menu). Revoked devices, and those paired
+    /// anew since, aren't listed.
+    pub fn outdated_devices(&self) -> Vec<(String, TooOld)> {
+        self.outdated
+            .iter()
+            .filter_map(|(id, o)| {
+                let d = self.active_device(id)?;
+                (d.added_at == o.added_at).then_some((d.name, o.too_old))
+            })
+            .collect()
     }
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {

@@ -23,16 +23,36 @@ public struct DaemonStatus: Sendable, Equatable {
     public var devices: Int?
     public var pairingOpen: Bool?
     public var push: Push
+    /// Paired devices the daemon refused for their revisions since they last connected.
+    public var outdated: [Outdated]
+
+    /// A device the daemon refused: its app is too old for this Mac, or this Mac's app is
+    /// too old for it.
+    public struct Outdated: Sendable, Equatable {
+        public enum TooOld: Sendable, Equatable {
+            case device
+            case mac
+        }
+
+        public var device: String
+        public var tooOld: TooOld
+
+        public init(device: String, tooOld: TooOld) {
+            self.device = device
+            self.tooOld = tooOld
+        }
+    }
 
     public init(
         version: String? = nil, localPath: LocalPath = .unknown, devices: Int? = nil,
-        pairingOpen: Bool? = nil, push: Push = .unknown
+        pairingOpen: Bool? = nil, push: Push = .unknown, outdated: [Outdated] = []
     ) {
         self.version = version
         self.localPath = localPath
         self.devices = devices
         self.pairingOpen = pairingOpen
         self.push = push
+        self.outdated = outdated
     }
 
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
@@ -44,6 +64,20 @@ public struct DaemonStatus: Sendable, Equatable {
         devices = Self.count(o["devices"] ?? o["paired_devices"])
         pairingOpen = Self.flag(o["pairing"] ?? o["pairing_open"])
         push = Self.push(o["push"])
+        outdated = Self.outdated(o["outdated"])
+    }
+
+    /// The refused devices; an entry of a side this version doesn't know is left out.
+    static func outdated(_ v: JSONValue?) -> [Outdated] {
+        guard case .array(let a)? = v else { return [] }
+        return a.compactMap { entry in
+            guard let device = entry["device"]?.stringValue else { return nil }
+            switch entry["too_old"]?.stringValue {
+            case "device": return Outdated(device: device, tooOld: .device)
+            case "mac": return Outdated(device: device, tooOld: .mac)
+            default: return nil
+            }
+        }
     }
 
     static func localPath(_ v: JSONValue?) -> LocalPath {

@@ -56,6 +56,16 @@
         }
       }
     },
+    "A newer iPhone app needs this Mac's app updated" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいiPhoneアプリのため、このMacのアプリをアップデートしてください"
+          }
+        }
+      }
+    },
     "A pairing is open" : {
       "localizations" : {
         "ja" : {
@@ -969,6 +979,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試行"
+          }
+        }
+      }
+    },
+    "Update denrei on %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@のdenreiをアップデートしてください"
           }
         }
       }

@@ -310,6 +310,8 @@ fn hello() -> Vec<u8> {
         clock: crate::util::now_ms(),
         resume: Resume::default(),
         want: Want::default(),
+        rev: None,
+        min_rev: None,
     }))
     .unwrap()
 }
@@ -833,6 +835,8 @@ async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
         sign_key: b64(&p.d.rec.sign_key),
         box_key: b64(&p.d.rec.box_key),
         proof: b64(&pairing_proof(&p.d.sign, &ch.th3)),
+        rev: None,
+        min_rev: None,
     };
     h.event(
         id,

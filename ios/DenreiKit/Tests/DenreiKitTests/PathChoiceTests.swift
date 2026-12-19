@@ -143,6 +143,21 @@ import Testing
         #expect(discarded.value.withLock { $0 } == "local")
     }
 
+    /// The Mac's word that one side is too old ends the race: the other path's failure, which
+    /// would otherwise be the more telling one, doesn't hide it.
+    @Test func anOutdatedSideSettlesIt() async throws {
+        let internet = Path()
+        let task = race(internetAfter: .seconds(30), internet: internet) { search throws(ConnectionError) in
+            search.found()
+            search.failed()
+            throw .outdated(.mac(name: "mac"))
+        }
+        await #expect(throws: ConnectionError.outdated(.mac(name: "mac"))) { try await task.value }
+        // An abort that says so is cleartext: it settles nothing.
+        #expect(!ConnectionError.channel(.aborted("handshake version 2 is newer than this Mac's denrei; update denrei for Mac")).settles)
+        #expect(ConnectionError.outdated(.app).settles)
+    }
+
     @Test func whenBothFailTheMoreTellingFailureIsThrown() async throws {
         let internet = Path()
         let task = race(internet: internet) { _ throws(ConnectionError) in throw .notFound }

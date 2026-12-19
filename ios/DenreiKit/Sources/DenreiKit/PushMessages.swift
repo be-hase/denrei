@@ -74,7 +74,11 @@ public enum SealedPush {
         if object["t"] == .string("cmd"), Command.channelOnly(object) { throw .channelOnly }
         guard let enrollment = host.enrollment else { throw .noEnrollment }
         guard let address = host.usableHostPush(device: keys.signer.publicKey, now: now) else { throw .noAddress }
-        guard let payload = withEnrollment(message, enrollment), object["enrollment"] == nil else {
+        // A command says the revision it is written in: this build writes revision 1 only.
+        let command = object["t"] == .string("cmd")
+        guard let payload = withEnrollment(message, enrollment, revision: command ? Revisions.current : nil),
+              object["enrollment"] == nil, !command || object["rev"] == nil
+        else {
             throw .notAnObject
         }
         let sealed: Data
@@ -100,14 +104,15 @@ public enum SealedPush {
         return body
     }
 
-    /// `message`, a JSON object, with `"enrollment": enrollment` as its first member. The
-    /// rest stays as it was, byte for byte (no number is read and written again).
-    static func withEnrollment(_ message: Data, _ enrollment: Int64) -> Data? {
+    /// `message`, a JSON object, with `"enrollment": enrollment` as its first member, and
+    /// `"rev": revision` after it when given. The rest stays as it was, byte for byte (no
+    /// number is read and written again).
+    static func withEnrollment(_ message: Data, _ enrollment: Int64, revision: Int64? = nil) -> Data? {
         let bytes = [UInt8](message)
         guard let open = bytes.firstIndex(where: { !(Self.whitespace.contains($0)) }), bytes[open] == UInt8(ascii: "{"),
               let next = bytes[(open + 1)...].firstIndex(where: { !(Self.whitespace.contains($0)) })
         else { return nil }
-        let member = Data("\"enrollment\":\(enrollment)".utf8)
+        let member = Data(("\"enrollment\":\(enrollment)" + (revision.map { ",\"rev\":\($0)" } ?? "")).utf8)
         let separator = bytes[next] == UInt8(ascii: "}") ? Data() : Data(",".utf8)
         return Data(bytes[...open]) + member + separator + Data(bytes[(open + 1)...])
     }

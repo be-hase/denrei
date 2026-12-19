@@ -931,6 +931,8 @@ extension ChannelSession {
         public let address: String?
         /// The path the channel runs on.
         public let path: ChannelPath
+        /// The protocol revision the channel speaks: the lower of the two sides' own.
+        public var revision: Int64 = Revisions.current
     }
 
     /// A kept channel that moved to a new transport.
@@ -1096,11 +1098,22 @@ extension ChannelSession {
                 }
                 throw .unpaired(enrollment: enrollment)
             }
-            guard case .welcome? = try? ServerMessage(json: welcome) else {
-                throw .unexpected("expected welcome from the daemon")
+            let revision: Int64
+            switch try? ServerMessage(json: welcome) {
+            case .welcome(let w)?:
+                // A daemon that doesn't refuse this app itself (one older than revisions) but
+                // that this app doesn't speak with is too old or too new all the same.
+                switch Revisions.fit(.ours, w.revisions) {
+                case .speaks(let r): revision = r
+                case .peerTooOld: throw .outdated(.mac(name: nil))
+                case .peerTooNew: throw .outdated(.app)
+                }
+            case .refused(let refused)?: throw refused.error
+            default: throw .unexpected("expected welcome from the daemon")
             }
             if Task.isCancelled { throw .closed }
-            return Connected(session: session, welcome: welcome, address: opened.address, path: opened.path)
+            return Connected(
+                session: session, welcome: welcome, address: opened.address, path: opened.path, revision: revision)
         } catch {
             await session.end(error)
             throw error

@@ -1438,15 +1438,26 @@ pub(crate) fn app(
     };
     match (cmd, &services.push) {
         ("status", push) => {
-            let devices = lock(engine)
-                .devices()
-                .map(|d| d.iter().filter(|d| d.revoked_at.is_none()).count())
-                .unwrap_or(0);
+            let (devices, outdated) = {
+                let e = lock(engine);
+                let devices = e
+                    .devices()
+                    .map(|d| d.iter().filter(|d| d.revoked_at.is_none()).count())
+                    .unwrap_or(0);
+                // Paired devices whose last channel was refused for its revisions.
+                let outdated: Vec<Value> = e
+                    .outdated_devices()
+                    .into_iter()
+                    .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
+                    .collect();
+                (devices, outdated)
+            };
             LocalReply::Result {
                 output: Some(json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
                     "devices": devices,
+                    "outdated": outdated,
                     "pairing": services.pairing.is_open(),
                     "push": push.as_ref().map_or(
                         json!({"state": "failed", "reason": "the push service is not running"}),
@@ -2227,6 +2238,33 @@ pub async fn serve_client<I: ClientIo>(
         Ok(ClientMessage::Hello(h)) => h,
         _ => bail!("expected hello"),
     };
+    // A device of revisions this daemon doesn't speak is told so, in place of `welcome`.
+    let fit = denrei_proto::revision::fit(denrei_proto::Revisions::ours(), hello.revisions());
+    if let Some(refused) = denrei_proto::Refused::of(fit) {
+        {
+            let mut e = lock(&engine);
+            if !client.authorized(&e) {
+                bail!("the device was revoked");
+            }
+            if let Some(id) = &client.paired_id {
+                let too_old = if fit == denrei_proto::Fit::PeerTooOld {
+                    crate::engine::TooOld::Device
+                } else {
+                    crate::engine::TooOld::Mac
+                };
+                e.note_outdated(id, too_old);
+            }
+        }
+        tracing::info!(
+            client = client.name,
+            app = hello.app.version,
+            rev = ?hello.rev,
+            min_rev = ?hello.min_rev,
+            "refused a client of revisions this daemon doesn't speak"
+        );
+        send_last(&mut io, &ServerMessage::Refused(refused)).await;
+        return Ok(());
+    }
     // The daemon's clock minus the device's: corrects `sent_at` of its commands.
     let clock_offset = if hello.clock > 0 {
         crate::launch::now_ms().saturating_sub(hello.clock)
@@ -2258,6 +2296,7 @@ pub async fn serve_client<I: ClientIo>(
             w.host.push = push.clone();
             w.host.enrollment = Some(client.enrolled_at);
             sent_host = (key, push);
+            e.clear_outdated(id);
         } else {
             sent_host = (None, None);
         }
@@ -2410,9 +2449,14 @@ pub async fn serve_client<I: ClientIo>(
                         Some(id) => return unpaired(&engine, &mut client, &mut io, &id).await,
                         None => CommandResult::err("", "bad_request", Text::plain("only a paired device can unpair")),
                     },
-                    Err(e) => {
-                        CommandResult::err("", "bad_request", Text::plain(format!("cannot parse message: {e}")))
-                    }
+                    Err(e) => match unreadable(&line, &e) {
+                        Some(result) => result,
+                        // A newer app's message type: nothing to answer.
+                        None => {
+                            tracing::debug!(client = client.name, "ignored a message of an unknown type");
+                            continue;
+                        }
+                    },
                 };
                 // What the command did (a launch's first `launch.updated`) goes out
                 // before its result.
@@ -2436,6 +2480,84 @@ pub async fn serve_client<I: ClientIo>(
 /// How long the answer to a device's `unpaired` may take to be acknowledged before the
 /// device's connections end.
 const UNPAIRED_FLUSH: Duration = Duration::from_secs(3);
+
+/// Sends the last message of a channel, and waits a moment (`UNPAIRED_FLUSH`) for the
+/// client to have it before the channel ends.
+async fn send_last<I: ClientIo>(io: &mut I, msg: &ServerMessage) {
+    let (acked, ack) = tokio::sync::oneshot::channel::<()>();
+    let _ = tokio::time::timeout(UNPAIRED_FLUSH, async {
+        let sent = io
+            .send_then(
+                msg,
+                Box::new(move || {
+                    let _ = acked.send(());
+                }),
+            )
+            .await;
+        if sent.is_ok() {
+            tokio::select! {
+                _ = ack => {}
+                _ = io.idle() => {}
+            }
+        }
+    })
+    .await;
+}
+
+/// The answer to a message from a client that doesn't parse: `None` for a type this daemon
+/// doesn't know, which is ignored. A command is answered under its own ids when they can be
+/// read: `unsupported` for an `op` this daemon doesn't know, `bad_request` otherwise
+/// (docs/spec/05-protocol.md#versions-and-compatibility).
+fn unreadable(line: &str, error: &serde_json::Error) -> Option<CommandResult> {
+    let malformed = || {
+        CommandResult::err(
+            "",
+            "bad_request",
+            Text::plain(format!("cannot parse message: {error}")),
+        )
+    };
+    let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(line) else {
+        return Some(malformed());
+    };
+    let t = match msg.get("t") {
+        Some(Value::String(t)) => t.as_str(),
+        _ => return Some(malformed()),
+    };
+    if !denrei_proto::CLIENT_TYPES.contains(&t) {
+        return None;
+    }
+    if t != "cmd" {
+        return Some(malformed());
+    }
+    let id_of = |key: &str| {
+        msg.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !too_long(v))
+            .map(str::to_owned)
+    };
+    let command_id = id_of("command_id").unwrap_or_default();
+    let unknown_op = msg
+        .get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| !denrei_proto::CommandOp::is_known(op));
+    let result = if unknown_op && !command_id.is_empty() {
+        CommandResult::err(
+            &command_id,
+            denrei_proto::CODE_UNSUPPORTED,
+            Text::unknown_command(),
+        )
+    } else {
+        CommandResult::err(
+            &command_id,
+            "bad_request",
+            Text::plain(format!("cannot parse message: {error}")),
+        )
+    };
+    Some(CommandResult {
+        id: id_of("id"),
+        ..result
+    })
+}
 
 /// The device unpairs itself on its channel: it is revoked at once, so nothing more of its
 /// runs, and its connections end once the device has the answer (or after

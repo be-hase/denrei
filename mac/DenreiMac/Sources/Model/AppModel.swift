@@ -308,6 +308,14 @@ import os
         if status.pairingOpen == true {
             lines.append(String(localized: "A pairing is open"))
         }
+        // Devices refused for their revisions: each too-old one by name, and once if this
+        // Mac's app is too old for a device's.
+        for o in status.outdated where o.tooOld == .device {
+            lines.append(String(localized: "Update denrei on \(Self.short(o.device, limit: 40))"))
+        }
+        if status.outdated.contains(where: { $0.tooOld == .mac }) {
+            lines.append(String(localized: "A newer iPhone app needs this Mac's app updated"))
+        }
         lines.append(pushLine(status.push))
         return lines
     }

@@ -320,6 +320,22 @@
       "tool": "Write",
       "wait_until": 1765700300000
     },
+    "hello_revisions": {
+      "app": {
+        "build": 12,
+        "version": "1.0.0"
+      },
+      "clock": 1765700000123,
+      "min_rev": 1,
+      "resume": {
+        "sessions": {}
+      },
+      "rev": 1,
+      "t": "hello",
+      "want": {
+        "history": 200
+      }
+    },
     "launch_failed": {
       "agent": "codex",
       "at": 1765700000800,
@@ -510,6 +526,26 @@
       "state": "discarded",
       "t": "event"
     },
+    "refused_app_too_old": {
+      "code": "outdated",
+      "detail": {
+        "code": "app_too_old"
+      },
+      "message": "denrei on this device is too old for this Mac; update it",
+      "min_rev": 1,
+      "rev": 1,
+      "t": "refused"
+    },
+    "refused_mac_too_old": {
+      "code": "outdated",
+      "detail": {
+        "code": "mac_too_old"
+      },
+      "message": "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac",
+      "min_rev": 1,
+      "rev": 1,
+      "t": "refused"
+    },
     "result_queued": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "data": {
@@ -597,6 +633,17 @@
       "synced": true,
       "t": "event",
       "turn": "idle"
+    },
+    "welcome_revisions": {
+      "clock": 1765700000456,
+      "host": {
+        "name": "my-mac",
+        "version": "0.1.0"
+      },
+      "min_rev": 1,
+      "rev": 1,
+      "sessions": [],
+      "t": "welcome"
     }
   },
   "push": {
@@ -680,6 +727,155 @@
     },
     "request_json": "{\"address_sig\":\"sGjJwINQe1gGIxWQMEWdMCIS53EV4S1OBHLV1ND2bdJvE8IOAlBXYjpsS9zbdAvY-z7zpFC77tX4necC-1LuAQ\",\"id\":\"BFBijA6-TupA4_yA_JAWTg\",\"kind\":\"sealed\",\"urgent\":true,\"from\":\"n4nia6hma6s2q7goi2doicakyq\",\"expires\":1765700600,\"payload\":\"c2VhbGVkIG1lc3NhZ2U\"}"
   },
+  "revisions": [
+    {
+      "fit": {
+        "speaks": 1
+      },
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {}
+    },
+    {
+      "fit": {
+        "speaks": 1
+      },
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "min_rev": 1,
+        "rev": 1
+      }
+    },
+    {
+      "fit": {
+        "speaks": 1
+      },
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "min_rev": 1,
+        "rev": 2
+      }
+    },
+    {
+      "fit": "peer_too_new",
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "min_rev": 2,
+        "rev": 2
+      }
+    },
+    {
+      "fit": "peer_too_new",
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "rev": 2
+      }
+    },
+    {
+      "fit": "peer_too_old",
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "min_rev": 0,
+        "rev": 0
+      }
+    },
+    {
+      "fit": "peer_too_old",
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "rev": 0
+      }
+    },
+    {
+      "fit": {
+        "speaks": 1
+      },
+      "ours": {
+        "min_rev": 1,
+        "rev": 1
+      },
+      "peer": {
+        "min_rev": 3,
+        "rev": 1
+      }
+    },
+    {
+      "fit": {
+        "speaks": 2
+      },
+      "ours": {
+        "min_rev": 2,
+        "rev": 3
+      },
+      "peer": {
+        "min_rev": 1,
+        "rev": 2
+      }
+    },
+    {
+      "fit": {
+        "speaks": 3
+      },
+      "ours": {
+        "min_rev": 2,
+        "rev": 3
+      },
+      "peer": {
+        "min_rev": 3,
+        "rev": 4
+      }
+    },
+    {
+      "fit": "peer_too_new",
+      "ours": {
+        "min_rev": 2,
+        "rev": 3
+      },
+      "peer": {
+        "min_rev": 4,
+        "rev": 5
+      }
+    },
+    {
+      "fit": "peer_too_old",
+      "ours": {
+        "min_rev": 2,
+        "rev": 3
+      },
+      "peer": {
+        "min_rev": 1,
+        "rev": 1
+      }
+    },
+    {
+      "fit": "peer_too_old",
+      "ours": {
+        "min_rev": 2,
+        "rev": 3
+      },
+      "peer": {}
+    }
+  ],
   "rtc": {
     "candidates": [
       {
@@ -2000,6 +2196,24 @@
       },
       "english": "the local path is not running; check [transport] in the config and the daemon log",
       "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "app_too_old"
+      },
+      "english": "denrei on this device is too old for this Mac; update it"
+    },
+    {
+      "detail": {
+        "code": "mac_too_old"
+      },
+      "english": "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac"
+    },
+    {
+      "detail": {
+        "code": "unknown_command"
+      },
+      "english": "denrei for Mac on this Mac doesn't know this command; update denrei for Mac"
     },
     {
       "detail": {

@@ -53,6 +53,14 @@ struct SessionView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                if let side = host.outdated {
+                    // Nothing goes to the Mac until one side is updated.
+                    Label(host.update(side), systemImage: "arrow.down.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal)
+                }
                 if session.summary.launchRestarting {
                     HStack(spacing: 8) {
                         ProgressView()

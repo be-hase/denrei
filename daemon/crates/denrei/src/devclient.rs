@@ -480,6 +480,8 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<denrei_proto::We
         clock: now_ms(),
         resume: Resume::default(),
         want: denrei_proto::Want { history },
+        rev: Some(denrei_proto::REVISION),
+        min_rev: Some(denrei_proto::MIN_REVISION),
     };
     conn.send(&ClientMessage::Hello(hello)).await?;
     let line = conn
@@ -497,6 +499,8 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<denrei_proto::We
             );
             bail!("the Mac removed this device (enrollment {enrollment})")
         }
+        // Not served: this build and the daemon don't share a revision.
+        ServerMessage::Refused(r) => bail!("the daemon refused: {}", r.message),
         other => bail!("expected welcome, got {other:?}"),
     }
 }
@@ -654,6 +658,7 @@ fn handle_line(st: &mut State, line: &str) {
                 serde_json::json!({"t": "unpaired", "enrollment": enrollment})
             );
         }
+        Ok(ServerMessage::Refused(r)) => println!("the daemon refused: {}", r.message),
         Err(e) => println!("bad message from the daemon: {e}"),
     }
 }

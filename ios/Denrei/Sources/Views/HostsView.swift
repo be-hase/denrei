@@ -185,6 +185,15 @@ struct StateLabel: View {
     let host: HostConnection
 
     var body: some View {
+        // Which side to update, also while it tries again.
+        if let side = host.outdated, host.state != .online, host.state != .offline {
+            Text(host.update(side))
+        } else {
+            label
+        }
+    }
+
+    @ViewBuilder private var label: some View {
         switch host.state {
         case .offline: Text("Offline")
         case .connecting:

@@ -478,6 +478,9 @@ pub struct Engine {
     /// Bumped whenever a device is added, taken back or revoked, so a channel rechecks its
     /// device only then.
     device_epoch: u64,
+    /// Paired devices last refused for a revision this daemon doesn't speak, by id, until
+    /// one of their channels is served: the Mac app's menu names them.
+    outdated: BTreeMap<String, devices::Outdated>,
     /// The last pairing whose answer was written (device id, `added_at`).
     answered_enrollment: Option<(String, i64)>,
     /// Ends what a revoked device still has open (connections, channels, internet
@@ -896,6 +899,7 @@ impl Engine {
             outbox: Vec::new(),
             revoked_devices: HashSet::new(),
             device_epoch: 0,
+            outdated: BTreeMap::new(),
             answered_enrollment: None,
             cut_off: None,
             ops: Vec::new(),
@@ -4757,6 +4761,8 @@ impl Engine {
             sessions,
             launches: self.welcome_launches(),
             gaps,
+            rev: Some(denrei_proto::REVISION),
+            min_rev: Some(denrei_proto::MIN_REVISION),
         };
         (welcome, replay, cursors)
     }
@@ -4972,7 +4978,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 }
 
 mod devices;
-pub use devices::check_device_name;
+pub use devices::{TooOld, check_device_name};
 mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;

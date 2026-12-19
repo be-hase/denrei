@@ -15,6 +15,8 @@ struct UserTextTests {
         ("the daemon is stopping", "The denrei daemon is stopping."),
         ("the gateway answered 403 (binding expired)", "the push gateway answered 403 (binding expired)"),
         ("cannot reach the gateway: timed out", "cannot reach the push gateway: timed out"),
+        ("the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac",
+         "The daemon's database is from a newer denrei for Mac. Update denrei for Mac."),
         // Anything else, as it came: a pairing's end too, which says by code what it is.
         ("paired My iPhone", "paired My iPhone"),
         ("the pairing ticket expired", "the pairing ticket expired"),
@@ -44,6 +46,8 @@ struct UserTextTests {
         #expect(shown("not confirmed at the Mac", ["code": "not_confirmed_at_mac"]) == "Not confirmed at this Mac.")
         #expect(shown(#"a device named "iPad" is already paired"#, ["code": "name_taken", "name": "iPad"])
             == #"A device named "iPad" is already paired."#)
+        #expect(shown("x", ["code": "app_too_old"]) == "denrei on the device is too old for this Mac. Update it on the device.")
+        #expect(shown("x", ["code": "mac_too_old"]) == "denrei for Mac on this Mac is too old for the device. Update denrei for Mac.")
         #expect(shown("x", ["code": "no_host_keys"]) == "This Mac has no host keys. Run denrei init, then restart the daemon.")
         #expect(shown("paired My iPhone", ["code": "paired"]) == "paired My iPhone")
         #expect(shown("something new", ["code": "brand_new"]) == "something new")

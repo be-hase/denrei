@@ -108,6 +108,11 @@ public enum DaemonText {
             return String(localized: "A device named \(quoted) is already paired.", bundle: .module)
         case "no_host_keys":
             return String(localized: "This Mac has no host keys. Run denrei init, then restart the daemon.", bundle: .module)
+        // A pairing the daemon refused for the device's revisions.
+        case "app_too_old":
+            return String(localized: "denrei on the device is too old for this Mac. Update it on the device.", bundle: .module)
+        case "mac_too_old":
+            return String(localized: "denrei for Mac on this Mac is too old for the device. Update denrei for Mac.", bundle: .module)
         case "local_path_down":
             return String(
                 localized: "The daemon's local network service isn't running. Check [transport] in its config, and its log.", bundle: .module)
@@ -142,6 +147,10 @@ public enum DaemonText {
         case "the push service is not running": return String(localized: "the push service is not running", bundle: .module)
         case DaemonStatus.unknownReason: return String(localized: "unknown reason", bundle: .module)
         default: break
+        }
+        // The daemon's start, over a database a newer version wrote.
+        if message.hasPrefix("the database is from a newer denrei for Mac (") {
+            return String(localized: "The daemon's database is from a newer denrei for Mac. Update denrei for Mac.", bundle: .module)
         }
         if let name = message.dropping(suffix: " is being paired right now; try again in a moment") {
             return String(localized: "\(name) is being paired right now. Try again in a moment.", bundle: .module)

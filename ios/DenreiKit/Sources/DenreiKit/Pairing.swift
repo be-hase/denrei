@@ -391,7 +391,8 @@ public struct Pairing: Sendable {
                         // Only one path wins the ticket: the daemon's `pair.host` says it was this one.
                         return try await start(link, keys: keys, name: name, model: model, at: endpoint, progress: progress)
                     } catch {
-                        search.failed()
+                        // The Mac's own word settles it: the internet path can't do better.
+                        if !error.settles { search.failed() }
                         throw error
                     }
                 }
@@ -475,6 +476,9 @@ public struct Pairing: Sendable {
                 }
                 throw .unexpected("expected pair.host from the daemon")
             }
+            // A daemon of revisions this app doesn't speak: the pairing is given up, as a
+            // cancel is (the Mac may be showing the words).
+            if let side = Revisions.outdated(daemon: host.revisions, name: host.name) { throw .outdated(side) }
             if Task.isCancelled { throw .closed }
             return Pairing(
                 words: session.fingerprint, hostName: host.name, link: link, session: session,
@@ -617,6 +621,11 @@ public struct Pairing: Sendable {
                 .pairingCancelled
             }
         case "expired": .pairingRefused(MacText(ConnectionError.Reason.expired))
+        case "outdated":
+            switch Refused.error(code: response.code, message: response.message ?? MacText(""), name: nil) {
+            case .outdated(let side): .outdated(side)
+            default: .pairingRefused(response.message ?? MacText(ConnectionError.Reason.refused))
+            }
         default: .pairingRefused(response.message ?? MacText(ConnectionError.Reason.refused))
         }
     }

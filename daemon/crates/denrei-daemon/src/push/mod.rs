@@ -1348,6 +1348,20 @@ impl PushService {
             .map(|o| crate::util::truncate_chars(o, 40))
             .unwrap_or_default();
         let received = now_ms();
+        // The revision the command was written in: absent (or null) is 1, and anything but an
+        // integer from 0 to 2^32 - 1 makes the command malformed, as in `hello`.
+        let rev = match msg.get("rev") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|r| u32::try_from(r).ok())
+                .map(Some)
+                .ok_or(()),
+        };
+        let fit = rev.map(|rev| {
+            let revisions = denrei_proto::Revisions { rev, min_rev: None };
+            denrei_proto::revision::fit(denrei_proto::Revisions::ours(), revisions)
+        });
         let parsed = serde_json::from_value::<ClientMessage>(msg.clone());
         // An allow is checked against the files its request was shown for, outside the lock.
         let check = match &parsed {
@@ -1363,10 +1377,38 @@ impl PushService {
                 return;
             }
             match parsed {
+                _ if fit.is_err() || op.is_empty() => {
+                    let refusal = CommandResult::err(
+                        command_id,
+                        "bad_request",
+                        Text::plain("malformed command"),
+                    );
+                    e.refuse_command(device, command_id, refusal)
+                }
+                // Of a revision this daemon doesn't speak: refused as a channel would be.
+                _ if !matches!(fit, Ok(denrei_proto::Fit::Speaks(_))) => {
+                    let (too_old, text) = if fit == Ok(denrei_proto::Fit::PeerTooOld) {
+                        (crate::engine::TooOld::Device, Text::app_too_old())
+                    } else {
+                        (crate::engine::TooOld::Mac, Text::mac_too_old())
+                    };
+                    e.note_outdated(&device.id, too_old);
+                    let refusal = CommandResult::err(command_id, denrei_proto::CODE_OUTDATED, text);
+                    e.refuse_command(device, command_id, refusal)
+                }
                 Ok(ClientMessage::Cmd(mut cmd)) => {
                     cmd.id = None;
                     e.set_base_check(check);
                     e.sealed_command(device, &cmd, received)
+                }
+                // A newer app's command.
+                _ if !denrei_proto::CommandOp::is_known(&op) => {
+                    let refusal = CommandResult::err(
+                        command_id,
+                        denrei_proto::CODE_UNSUPPORTED,
+                        Text::unknown_command(),
+                    );
+                    e.refuse_command(device, command_id, refusal)
                 }
                 _ => {
                     let refusal = match op.as_str() {

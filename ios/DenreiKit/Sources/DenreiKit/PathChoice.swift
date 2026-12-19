@@ -97,7 +97,8 @@ enum PathChoice {
         var found = false
         var localError: ConnectionError?
         var internetError: ConnectionError?
-        /// A failure that settles it whatever the other path does: the Mac removed this device.
+        /// A failure that settles it whatever the other path does: the Mac removed this device,
+        /// or said that one side is too old.
         var final: ConnectionError?
         func startInternet() {
             guard internetTask == nil, let internet else { return }
@@ -115,7 +116,7 @@ enum PathChoice {
                     guard let value = winner.take() else { return nil }
                     return (value, isLocal)
                 case .ended(let isLocal, let error):
-                    if case .unpaired = error {
+                    if error.settles {
                         final = error
                         return nil
                     }
@@ -222,7 +223,8 @@ extension ChannelSession {
                         let transport = try await TCPTransport.connect(to: endpoint)
                         return try await establish(to: host, keys: keys, over: transport, path: .local, kept: kept)
                     } catch {
-                        search.failed()
+                        // The Mac's own word settles it: the internet path can't do better.
+                        if !error.settles { search.failed() }
                         throw error
                     }
                 }

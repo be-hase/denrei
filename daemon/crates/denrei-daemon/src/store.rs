@@ -385,8 +385,38 @@ fn enum_from<T: DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
     })
 }
 
+/// The schema version a database was migrated to.
+fn schema_version(conn: &Connection) -> rusqlite::Result<usize> {
+    Ok(conn
+        .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
+        .max(0) as usize)
+}
+
+/// Refuses a schema newer than any this daemon knows.
+fn check_schema(version: usize) -> anyhow::Result<()> {
+    if version > MIGRATIONS.len() {
+        anyhow::bail!(
+            "the database is from a newer denrei for Mac (schema {version}, this one reads up to {}); update denrei for Mac",
+            MIGRATIONS.len()
+        );
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
+        // The schema is read first through a read-only connection, which never checkpoints
+        // the WAL into the file or removes it: a newer denrei's database stays as it was. A
+        // file that can't be opened so (none yet) is left to the open below.
+        if let Ok(probe) = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            probe.busy_timeout(std::time::Duration::from_secs(5))?;
+            if let Ok(version) = schema_version(&probe) {
+                check_schema(version)?;
+            }
+        }
         let conn =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         Self::init(conn)
@@ -397,16 +427,14 @@ impl Store {
     }
 
     fn init(conn: Connection) -> anyhow::Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A database a newer denrei migrated is left as it is: this one can't read it
+        // (docs/spec/09-setup-and-operations.md#upgrades).
+        let version = schema_version(&conn)?;
+        check_schema(version)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let version = conn
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
-            .max(0) as usize;
-        if version > MIGRATIONS.len() {
-            anyhow::bail!("the database was created by a newer denrei (schema {version})");
-        }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
             let tx = conn.unchecked_transaction()?;
             if i == SHOWN_MIGRATION {
@@ -1959,6 +1987,66 @@ mod tests {
         };
         store.put_host_address(&a, "gen").unwrap();
         assert_eq!(store.host_address("d").unwrap().unwrap().discovery_epoch, 3);
+    }
+
+    /// A database a newer denrei migrated (the Mac app was downgraded) isn't opened, and is
+    /// left as it was: nothing is read with the older schema, and nothing is migrated.
+    #[test]
+    fn a_database_from_a_newer_denrei_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("denrei.db");
+        let newer = MIGRATIONS.len() as i64 + 1;
+        drop(Store::open(&path).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE from_the_future (x INTEGER)")
+                .unwrap();
+            conn.pragma_update(None, "user_version", newer).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let err = format!("{:#}", Store::open(&path).err().expect("refused"));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        assert_eq!(
+            err,
+            format!(
+                "the database is from a newer denrei for Mac (schema {newer}, this one reads up to {}); update denrei for Mac",
+                MIGRATIONS.len()
+            )
+        );
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, newer);
+        assert!(has_column(&conn, "from_the_future", "x").unwrap());
+        drop(conn);
+
+        // A newer schema still only in the WAL, with no connection open (copied while its
+        // writer was): read there, and the database and its WAL are left as they were.
+        let live = dir.path().join("live.db");
+        drop(Store::open(&live).unwrap());
+        let writer = Connection::open(&live).unwrap();
+        writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        writer.pragma_update(None, "user_version", newer).unwrap();
+        let path = dir.path().join("wal.db");
+        let wal = dir.path().join("wal.db-wal");
+        std::fs::copy(&live, &path).unwrap();
+        std::fs::copy(dir.path().join("live.db-wal"), &wal).unwrap();
+        drop(writer);
+        let before = std::fs::read(&path).unwrap();
+        let wal_before = std::fs::read(&wal).unwrap();
+        assert!(!wal_before.is_empty());
+        let err = format!("{:#}", Store::open(&path).err().expect("refused"));
+        assert!(
+            err.starts_with("the database is from a newer denrei for Mac"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
 
     /// Signaling replay ids outlive a restart until they expire, and their number is bounded.

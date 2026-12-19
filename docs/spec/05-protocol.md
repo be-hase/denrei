@@ -18,7 +18,8 @@ The message formats are defined here. The Rust types are in `denrei-proto` (`dae
 Protocol identifier: `denrei/1`.
 
 - **Labels.** It labels the record AAD and the key derivation; the handshake transcript is labeled `denrei-hs/1` and resumption `denrei-resume/1`.
-- **Version byte.** `m1` and `r1` also carry a version byte, `1`. The daemon refuses any other version with an `abort` whose reason names it: "unsupported handshake version 2; update denrei" for `m1`, "unsupported resumption version 2" for `r1`. After the latter the connection stays open for an `m1` ([06-security](06-security.md#channel-resumption)).
+- **Version byte.** `m1` and `r1` also carry a version byte, `1`. The daemon refuses any other version with an `abort` whose reason names it and the side to update: "handshake version 2 is newer than this Mac's denrei; update denrei for Mac", or "handshake version 0 is too old for this Mac; update denrei on the device", for `m1`; "unsupported resumption version 2" for `r1`. After the latter the connection stays open for an `m1` ([06-security](06-security.md#channel-resumption)).
+- **Revision.** The application messages have a revision of their own, which the two sides compare in `hello` and `welcome` ([Versions and compatibility](#versions-and-compatibility)).
 
 ## Records
 
@@ -101,6 +102,7 @@ Every message is a JSON object with `t`, its type. The ones a channel carries:
 | --- | --- | --- |
 | `hello` | device → daemon | First message of a device channel: the app, its clock, and where to resume ([hello](#hello)) |
 | `welcome` | daemon → device | Answer to `hello`: host details, sessions, launches |
+| `refused` | daemon → device | Answer to `hello` in place of `welcome`, when the two sides speak no revision in common ([Versions and compatibility](#versions-and-compatibility)) |
 | `caught_up` | daemon → device | The replay after `welcome` is complete |
 | `host` | daemon → device | Host details that changed while the channel is open |
 | `event` | daemon → device | One entry of a session's event log, or of the host-wide log ([Events](#events-daemon--device)) |
@@ -124,7 +126,8 @@ Times are ms since the Unix epoch unless a field says otherwise. Binary values a
   "app": {"version": "1.0.0", "build": 12},
   "clock": 1765700000123,
   "resume": {"host": 5021, "sessions": {"claude:6f1e...": 812, "codex:019b...": 40}},
-  "want": {"history": 200}
+  "want": {"history": 200},
+  "rev": 1, "min_rev": 1
 }
 ```
 
@@ -134,6 +137,7 @@ Times are ms since the Unix epoch unless a field says otherwise. Binary values a
 | `clock` | The device's clock when it sent `hello` |
 | `resume` | Cursors: the last `seq` the device has, for the host-wide stream (`host`, optional) and per session (`sessions`). Absent means none |
 | `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none |
+| `rev`, `min_rev` | The revisions the app speaks: its own, and the oldest it still speaks ([Revisions](#revisions)). Absent means 1 |
 
 Daemon → device:
 
@@ -146,7 +150,8 @@ Daemon → device:
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
   "launches": [ { "...": "launch, see launch.updated" } ],
-  "gaps": {"claude:6f1e...": "truncated"}
+  "gaps": {"claude:6f1e...": "truncated"},
+  "rev": 1, "min_rev": 1
 }
 ```
 
@@ -160,8 +165,11 @@ Daemon → device:
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
 | `gaps` | Sessions whose cursor can't be served from the log, with the reason; the key `""` stands for the host-wide stream. Absent when there are none |
+| `rev`, `min_rev` | The revisions the daemon speaks. The channel speaks the lower of the two `rev`s |
 
 `host.push`, `host.discovery_key`, `host.discovery_epoch` and `host.enrollment` are sent to paired devices only.
+
+When the `hello`'s revisions don't fit its own, the daemon answers with `refused` instead, and ends the channel ([When the two don't fit](#when-the-two-dont-fit)).
 
 The values of `gaps`:
 
@@ -202,7 +210,8 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
   "model": "iPhone18,1",
   "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
-  "proof": "<Sign(sign_key, \"denrei-pair/1\" || TH3), base64url>"
+  "proof": "<Sign(sign_key, \"denrei-pair/1\" || TH3), base64url>",
+  "rev": 1, "min_rev": 1
 }
 ```
 
@@ -213,14 +222,17 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
 | `sign_key` | The device's signing key. Its id must be the `device_id` of the handshake |
 | `box_key` | The device's box key, for sealed messages to it. A valid key other than `sign_key` |
 | `proof` | ECDSA signature by `sign_key` over `"denrei-pair/1" || TH3`, binding the keys to this handshake |
+| `rev`, `min_rev` | The revisions the app speaks, as in `hello`. Absent means 1 |
 
 The request carries no push addresses of the device's. It sends them once paired, as to any host: on its first channel, or as a sealed `push.addresses` ([Commands](#commands-device--daemon), [Signaling messages](#signaling-messages)).
 
-`pair` must arrive within 30 s of the pairing channel's creation. Only a channel whose `m3` consumed the ticket gets that far. The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then names itself, within about 1 s:
+`pair` must arrive within 30 s of the pairing channel's creation. Only a channel whose `m3` consumed the ticket gets that far. The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then names itself, within about 1 s, with the revisions it speaks:
 
 ```json
-{"t": "pair.host", "name": "my-mac"}
+{"t": "pair.host", "name": "my-mac", "rev": 1, "min_rev": 1}
 ```
+
+When the request's revisions don't fit its own, the daemon answers `paired` with `ok` false and `code` `outdated` instead of `pair.host`. When the daemon's revisions in `pair.host` don't fit the app's, the app cancels (`pair.confirm` with `ok` false). Either way nothing is stored, and the side that is too old is named ([When the two don't fit](#when-the-two-dont-fit)).
 
 At the same moment the Mac shows the device and the words. `pair.host` is the daemon's first message on the channel, so during pairing the device takes it as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)). The device shows the name with the words, and warns of a namesake before its user confirms ([06-security](06-security.md#pairing)).
 
@@ -243,10 +255,11 @@ Daemon → device:
 {"t": "paired", "ok": true,
  "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>",
           "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 1765600000000, "push": {"body": "...", "sig": "..."},
-          "enrollment": 1765600000000}}
+          "enrollment": 1765600000000},
+ "rev": 1, "min_rev": 1}
 ```
 
-or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, and absent for other failures; `message` says what happened, in English, and `detail` says it by code ([Text codes](#text-codes)).
+or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, `outdated` when the two sides speak no revision in common, and absent for other failures; `message` says what happened, in English, and `detail` says it by code ([Text codes](#text-codes)).
 
 | Field of `host` | Meaning |
 | --- | --- |
@@ -464,6 +477,8 @@ Result codes:
 | `code` | Meaning |
 | --- | --- |
 | `bad_request` | The command is malformed, breaks a rule of its fields, or reuses another sender's `command_id` |
+| `unsupported` | An `op` this daemon doesn't know: the app is newer than the Mac ([What changes without a new revision](#what-changes-without-a-new-revision)) |
+| `outdated` | A sealed command of a revision the daemon doesn't speak ([Sealed messages and pushes](#sealed-messages-and-pushes)) |
 | `not_allowed` | Not allowed from this sender or on this path: a command that isn't allowed in a sealed message, a channel-only command sent otherwise, or a launch command from a local client |
 | `not_paired` | A command for paired devices sent by a local client |
 | `storage` | The daemon can't read or write its database or files, or is stopping |
@@ -650,6 +665,14 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `restart_withdrawn` | the restart was withdrawn |
 | `session_not_uuid` | the session id isn't a UUID |
 | `it_failed` | it failed |
+
+**Versions.** When one side is too old for the other ([Versions and compatibility](#versions-and-compatibility)).
+
+| `code` | English |
+| --- | --- |
+| `app_too_old` | denrei on this device is too old for this Mac; update it |
+| `mac_too_old` | denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac |
+| `unknown_command` | denrei for Mac on this Mac doesn't know this command; update denrei for Mac |
 
 **Pairing.** The daemon writes `device_left`, `device_gone`, `new_pairing`, `ticket_expired`, `no_host_keys`, `local_path_down`, and `paired` below, only to the Mac app, in the control socket's `pair_done` ([01-architecture](01-architecture.md)).
 
@@ -919,6 +942,8 @@ Both commands are allowed in sealed messages. A revoked device's activities are 
 
 Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. An `id` is ignored. A sealed command without a `command_id` (or with one over 64 characters) is dropped without an answer.
 
+**Revision.** A sealed command carries `rev`, the revision it was written in; absent means 1. The daemon refuses one of a revision it doesn't speak with `outdated` ([Sealed messages and pushes](#sealed-messages-and-pushes)).
+
 **Enrollment.** Every sealed message a paired device sends carries `enrollment`: the integer from `paired` or `welcome`. That covers commands and signaling alike, but not `pair.offer`, which comes before the enrollment exists. The daemon drops a sealed message whose `enrollment` is missing or isn't the one it holds for the device, without an answer. So a message sealed for an enrollment that was revoked can't act on a later one made with the same signing key ([06-security](06-security.md#sealed-messages)).
 
 From a device whose latest enrollment was revoked, a sealed message made for that enrollment is opened with its revoked key, and only for unpairing: an `unpaired` is acknowledged again (an earlier `unpaired.ack` may have been lost), an `unpaired.ack` ends the pushes that tell the device it was removed, and anything else runs nothing, but has the daemon push its `unpaired` again soon: a minute after its last try at the earliest.
@@ -940,7 +965,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `liveactivity.token` | Nothing more (with or without `ref`). The daemon also acknowledges the address with a quiet push |
 | `liveactivity.end` | Nothing more |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -1054,6 +1079,71 @@ A message that fails any check is dropped without reserving anything.
 
 **Binding to the pairing.** The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
 
+## Versions and compatibility
+
+The iOS app and denrei for Mac are updated apart: the app from the App Store, often by itself, and the Mac app by hand. So either one may be newer for a while. This section says what may change without breaking the other side, how each side says what it speaks, and what the user sees when the two don't fit.
+
+### Revisions
+
+The application messages have a **revision**, an integer. This document describes revision 1.
+
+- Each side says which revisions it speaks: `rev`, its own, and `min_rev`, the oldest it still speaks. The app sends them in `hello` and `pair`; the daemon in `welcome`, `refused`, `pair.host` and `paired`. A sealed command carries `rev` alone: the revision it was written in.
+- An absent (or null) `rev` is 1. An absent `min_rev` is the side's `rev`, and a `min_rev` above `rev` reads as `rev`. Either one that isn't an integer from 0 to 2^32 − 1 makes the message malformed.
+- Two sides fit when each one's `rev` is at least the other's `min_rev`. They then speak the lower of the two `rev`s. Otherwise the side whose `rev` is below the other's `min_rev` is too old.
+- **The window.** Each side keeps speaking the revision before its own: a breaking change makes revision N+1, and `min_rev` stays N. So an app and a Mac one revision apart always work together, whichever is newer. A side may keep older revisions longer.
+- Today `rev` and `min_rev` are both 1 on both sides: `denrei-proto` (`revision.rs`) and DenreiKit (`Revision.swift`), checked against the `revisions` test vectors.
+
+### What changes without a new revision
+
+An additive change keeps the revision. A receiver that doesn't know it ignores it or falls back as below, so an older peer keeps working:
+
+- **Fields.** Both sides ignore fields they don't know, at every level of a message. A new field is optional, and its absence means what it meant before the field existed.
+- **Message types.** After `hello`, the daemon ignores a message from a device whose `t` it doesn't know, and the app ignores one from the daemon. `hello` itself stays the first message.
+- **Commands.** The daemon answers a command whose `op` it doesn't know with `unsupported` (detail `unknown_command`), under the command's `id` and `command_id`. The app says "Update denrei for Mac to do this from this device." A known `op` with malformed fields is `bad_request`, also under its ids when they can be read.
+- **Event kinds.** The app keeps an event of a kind it doesn't know, or of a known kind without its required fields, as unknown, and shows nothing for it.
+- **Text codes and result codes.** The app shows a text whose code it doesn't know in the Mac's English, as it came ([Text codes](#text-codes)). A result code it doesn't know is a failure with that text.
+- **Other values.** A new value of an existing field (a state, a mode) is additive only where this document says what a receiver does with one it doesn't know. Elsewhere it is breaking: add a field or a kind instead.
+
+Anything else is breaking: removing or renaming a field or a message, making a field required, or changing what a field means or its type. A breaking change raises `rev`. A side that speaks both revisions writes, to a peer of the older one, what that revision says.
+
+### When the two don't fit
+
+**On a channel.** The daemon compares the `hello`'s revisions with its own before anything else. When they don't fit, it answers with `refused` in place of `welcome`, waits up to 3 s for the device to acknowledge it, and ends the channel:
+
+```json
+{"t": "refused", "code": "outdated", "message": "denrei on this device is too old for this Mac; update it",
+ "detail": {"code": "app_too_old"}, "rev": 1, "min_rev": 1}
+```
+
+`detail.code` names the side to update: `app_too_old` or `mac_too_old` ([Text codes](#text-codes)). The app also compares the `welcome`'s revisions with its own, and doesn't use a channel whose revisions don't fit. Either way:
+
+- The app shows, on the Mac's row and its session screen, "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", through later failed tries too, until a `welcome` fits. It opens no channel to that Mac, and commands waiting on one fail with that text. It tries again every 5 minutes, and when it comes to the foreground.
+- An app that doesn't know a refusal's code shows its English.
+- The daemon notes a paired device it refused, and which side was too old, for its current enrollment, until that device's next `hello` fits or the daemon restarts. denrei for Mac's menu shows "Update denrei on <device>", by the device's current name, for each device that is too old, and once "A newer iPhone app needs this Mac's app updated" when a device is too new. A revoked device, or one paired anew since, isn't shown. The control socket's app `status` gives them as `outdated`: `[{"device": "<name>", "too_old": "device"}]`, `too_old` being `device` or `mac`.
+
+**While pairing.** `pair` carries the app's revisions and `pair.host` the daemon's ([Pairing messages](#pairing-messages)). The daemon checks the request before it shows the words: when it doesn't fit, it answers `paired` with `ok` false, `code` `outdated` and the same texts, and its pairing window shows them. When `pair.host` doesn't fit the app's, the app cancels and says which side to update. Nothing is stored on either side.
+
+**In the handshake.** The version byte of `m1` and `r1` is apart from the revision, and changes only with the handshake itself. A new handshake version comes with a new revision, and the daemon keeps taking the previous one for as long as it speaks the previous revision. It refuses an `m1` of any other with an `abort` that names the side to update; an `r1` of another version gets "unsupported resumption version N", and the connection stays open for an `m1` ([Layers](#layers)). An abort is cleartext, so the app takes these two reasons only to show the update text: they change nothing it stores ([07-ios-app](07-ios-app.md#lifecycle)).
+
+### Sealed messages and pushes
+
+- **Commands from notifications.** A sealed command carries the revision it was written in (`rev`). The daemon refuses one of a revision it doesn't speak with `outdated`, detail `app_too_old` or `mac_too_old`, and notes the device as it does for a channel. A `rev` that isn't a revision, or a command without an `op`, is `bad_request`. Its result reaches the device like any sealed command's.
+- **Signaling messages** (`pair.offer`, `unpaired` and the rest) and **the Mac's pushes** (alerts, Live Activity updates, signaling to the device) carry no revision, and change only additively. A push the app can't open or read keeps the gateway's generic text ([08-notifications](08-notifications.md#alert-payloads)).
+
+### The plugins and the database
+
+- **Hooks.** The plugins' hooks run the `denrei` command inside denrei for Mac first ([02-agent-adapters](02-agent-adapters.md#plugins-and-the-hook-launcher)), which comes with the daemon, so a hook and the daemon are normally the same version. What Claude Code and Codex send a hook is read leniently: fields the daemon doesn't know are ignored, and a hook event it doesn't know gets an empty answer, as if no hook ran. An older plugin only leaves out events added later.
+- **The event log.** Schema migrations run in order when the daemon starts. A database whose schema is newer than any this daemon knows, left by a newer denrei for Mac, stops the start before anything is written: "the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac". denrei for Mac shows it as its reason. The database is left as it was, so the newer app reads it again.
+
+### Not built yet
+
+Revision 1 is the only one, so these wait for the revision that needs them:
+
+- The app writes its own `rev` in sealed commands. Once it speaks two revisions, it keeps each Mac's from `welcome` and writes the lower one.
+- The daemon doesn't keep a device's revision for what it pushes, so its pushes stay additive until it does.
+- The plugins have no version of their own that the daemon checks.
+- The note of a refused device lives in the daemon's memory, and `denrei status` doesn't show it.
+
 ## Test vectors
 
 `protocol/vectors/denrei-1.json` lets each implementation check its byte-level work against the others. It is built from fixed keys and nonces by the `denrei-proto` test `vectors`; each secret is `SHA-256("denrei-test-vector/" || label)`. It holds:
@@ -1066,7 +1156,8 @@ A message that fails any check is dropped without reserving anything.
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `push` | The canonical byte strings that are signed (bindings, child bindings, bind challenges and their confirmation, renewals, push addresses, push requests), the pairing push key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |
 

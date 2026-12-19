@@ -137,6 +137,16 @@
         }
       }
     },
+    "The daemon's database is from a newer denrei for Mac. Update denrei for Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンのデータベースは新しいdenrei for Macのものです。denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
     "The daemon's local network service isn't running. Check [transport] in its config, and its log." : {
       "localizations" : {
         "ja" : {
@@ -363,6 +373,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "プッシュ通知のゲートウェイに接続できません：%@"
+          }
+        }
+      }
+    },
+    "denrei for Mac on this Mac is too old for the device. Update denrei for Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacのdenrei for Macがデバイスには古すぎます。denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "denrei on the device is too old for this Mac. Update it on the device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスのdenreiがこのMacには古すぎます。デバイスでアップデートしてください。"
           }
         }
       }

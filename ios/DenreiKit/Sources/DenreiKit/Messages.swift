@@ -414,6 +414,7 @@ public struct Hello: Encodable, Sendable {
         try c.put(clock, "clock")
         try c.put(resume, "resume")
         try c.put(["history": history], "want")
+        try Revisions.ours.encode(into: &c)
     }
 }
 
@@ -659,6 +660,8 @@ public enum ServerMessage: Decodable, Sendable {
     /// The answer to the device's `{"t":"unpaired"}`: the Mac removed it, as of the
     /// enrollment named.
     case unpairedAck(enrollment: Int64?)
+    /// In place of `welcome`: the daemon doesn't serve this device, and says why.
+    case refused(Refused)
     /// A message type this version doesn't know.
     case unknown(type: String)
 
@@ -681,7 +684,40 @@ public enum ServerMessage: Decodable, Sendable {
         case "event": self = .event(try Event(from: decoder))
         case "result": self = .result(try CommandResult(from: decoder))
         case "unpaired.ack": self = .unpairedAck(enrollment: try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment")))
+        case "refused": self = .refused(try Refused(from: decoder))
         case let t: self = .unknown(type: t)
+        }
+    }
+}
+
+/// Why the daemon doesn't serve a device channel (docs/spec/05-protocol.md#hello).
+public struct Refused: Decodable, Sendable, Equatable {
+    /// `outdated`: one side is too old for the other, which `message` says by its code.
+    public var code: String
+    public var message: MacText
+    /// The revisions the daemon speaks.
+    public var revisions: Revisions
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        code = c.get("code", "")
+        message = MacText(c.get("message", ""), detail: c.opt("detail"))
+        revisions = try Revisions(c)
+    }
+
+    /// What the refusal means for this device.
+    var error: ConnectionError {
+        Refused.error(code: code, message: message, name: nil)
+    }
+
+    /// The error of a refusal with `code` and `message`: which side is too old when the code
+    /// says so, else the Mac's words. `name` is the Mac's, if known.
+    static func error(code: String?, message: MacText, name: String?) -> ConnectionError {
+        guard code == "outdated" else { return .macRefused(message) }
+        switch message.code {
+        case "app_too_old": return .outdated(.app)
+        case "mac_too_old": return .outdated(.mac(name: name))
+        default: return .macRefused(message)
         }
     }
 }
@@ -760,6 +796,8 @@ public struct Welcome: Decodable, Sendable {
     public var host: Host
     /// Daemon clock, ms since the Unix epoch.
     public var clock: Int64
+    /// The revisions the daemon speaks.
+    public var revisions: Revisions
     public var sessions: [SessionSummary]
     /// Sessions whose resume cursor is older than the retained log: earlier history is gone.
     public var gaps: [String: String]
@@ -770,6 +808,7 @@ public struct Welcome: Decodable, Sendable {
         let c = try decoder.container(keyedBy: JSONKey.self)
         host = try c.req("host")
         clock = c.get("clock", 0)
+        revisions = try Revisions(c)
         // A summary this version can't read is skipped, not fatal.
         sessions = (c.opt("sessions") as [Lenient<SessionSummary>]?)?.compactMap(\.value) ?? []
         gaps = c.get("gaps", [:])
@@ -1020,6 +1059,7 @@ struct PairRequest: Encodable, Sendable {
         try c.put(signKey, "sign_key")
         try c.put(boxKey, "box_key")
         try c.put(proof, "proof")
+        try Revisions.ours.encode(into: &c)
     }
 }
 
@@ -1027,6 +1067,8 @@ struct PairRequest: Encodable, Sendable {
 /// shows the words now, under its name.
 struct PairHost: Decodable, Sendable {
     var name: String
+    /// The revisions the daemon speaks.
+    var revisions: Revisions
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -1034,6 +1076,7 @@ struct PairHost: Decodable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: JSONKey("t"), in: c, debugDescription: "expected pair.host")
         }
         name = try c.req("name")
+        revisions = try Revisions(c)
     }
 }
 
@@ -1076,9 +1119,12 @@ struct PairResponse: Decodable, Sendable {
 
     var ok: Bool
     var host: Host?
-    /// Why it failed, when the daemon says: `cancelled` (at the Mac) or `expired`.
+    /// Why it failed, when the daemon says: `cancelled` (at the Mac), `expired`, or
+    /// `outdated` (one side is too old for the other).
     var code: String?
     var message: MacText?
+    /// The revisions the daemon speaks: the same as in `pair.host`, which the app checked.
+    var revisions: Revisions
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -1089,6 +1135,7 @@ struct PairResponse: Decodable, Sendable {
         host = try c.decodeIfPresent(Host.self, forKey: JSONKey("host"))
         code = c.opt("code")
         message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
+        revisions = try Revisions(c)
     }
 }
 
