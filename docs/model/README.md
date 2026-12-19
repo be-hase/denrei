@@ -1,6 +1,6 @@
 # Quint model of the session lifecycle
 
-[lifecycle.qnt](lifecycle.qnt) is a [Quint](https://quint-lang.org) specification of the session lifecycle in [03-session-lifecycle](../spec/03-session-lifecycle.md), with the parts of [02-agent-adapters](../spec/02-agent-adapters.md) (hooks, launching) and [05-protocol](../spec/05-protocol.md) (commands, approvals, sealed messages) it depends on. It follows the spec text, not the daemon's code. [lifecycle_test.qnt](lifecycle_test.qnt) drives single paths through it step by step.
+[lifecycle.qnt](lifecycle.qnt) is a [Quint](https://quint-lang.org) specification of the session lifecycle in [03-session-lifecycle](../spec/03-session-lifecycle.md), with the parts of [02-agent-adapters](../spec/02-agent-adapters.md) (hooks, launching, [launch settings](../spec/02-agent-adapters.md#settings)) and [05-protocol](../spec/05-protocol.md) (commands, approvals, sealed messages) it depends on. It follows the spec text, not the daemon's code. [lifecycle_test.qnt](lifecycle_test.qnt) drives single paths through it step by step.
 
 The cryptographic protocol has its own models: [proverif/](proverif/README.md) checks the handshake, pairing, the channel keys, resumption, sealed messages and revocation with [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/).
 
@@ -21,6 +21,13 @@ quint run lifecycle.qnt --invariant=allInvariants --max-steps=40 --max-samples=5
     reachStoppingUnsynced reachRetryAfterEffect reachUnknownDelivery reachDeliveredFromRevoked \
     reachRecreated
 
+# Launch settings: random runs from two launched, idle sessions (initLaunched),
+# with the steps of a restart or a settings wake more likely (stepSettings).
+quint run lifecycle.qnt --init=initLaunched --step=stepSettings --invariant=allInvariants \
+  --max-steps=40 --max-samples=20000 \
+  --witnesses reachRebound reachRestartKept reachRestartFailed reachRestartWithdrawn \
+    reachDeliveredAfterRebind reachCodexSettingsTaken reachCodexRollback reachCodexDeliveredAfterSettings
+
 # One invariant, or several with a report of which failed.
 quint run lifecycle.qnt --invariants launchLimit attachedNotFromDevice --max-steps=40 --max-samples=20000
 ```
@@ -33,7 +40,7 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
 
 - **Sessions** (`NoSession`, `Active` with `rc`, `Closed`), each with its epoch, sync state, turn (`Idle`, `Running`, `AwaitingApproval`, `Stopping`), turn generation, queue, whether its `Stop` hook waits, `stop_requested`, and its launch. A purge (`purge`) deletes a closed session but keeps its counters, so a session made again with its id starts above them.
 - **Hooks**, as actions that may come at any time the spec allows:
-  - `rcOn`, `rcOffPc`;
+  - `rcOn` (also while rc is on: the previous epoch's queue is discarded), `rcOffPc`;
   - `localTurnStart` (input at the PC, which also shows a denial at the PC);
   - `preToolUse` (which re-syncs an unsynced session as running, and applies a stop that waited for the PC's allow);
   - `postToolUse` (a tool a device allowed ran);
@@ -55,8 +62,16 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
     - The daemon stores each sender's latest stop for the session; after a restart that one is compared again, for a window from the restart, which covers every earlier stop of the sender. A purge drops them.
 - **Approvals**: one open at a time per session, decided by a device (latest, pending, open on devices, matching digest), at the PC (`terminalAllow`, or a denial seen at the next prompt), by a stop, or expired. A device's allow is applied only if the daemon's last check right before it passes; otherwise the request is handed back to the PC. The tool runs as a separate step after the hook's answer (`postToolUse`, or the `PostToolUse` that shows a PC allow).
 - **Launches**: `launchStart` (paired devices, fewer than `maxLaunched` counting), `launchBind` (the marked first prompt, for a session the daemon doesn't know: the session is created rc on, its check turn runs, and the launch's prompt is queued), `launchFail`, End (cancelled or ended). A Claude launch can bind before `claude --bg` printed its short id: the prompt stays held and devices are refused for the session until `launchConfirm` (queued, if still in the epoch it was bound in) or `launchMismatch` (rc off, launch failed). End of a bind not yet confirmed cancels the launch; its session only goes rc off.
+- **Launch settings** (`launch.settings`, `handle(Settings)`), taken only for a bound launch whose session is connected, synced and idle (no turn, approval, stop or delivery under way, no restart, settings wake or its `exec` in flight), and changing nothing for the same settings. Settings are one value, 0 to 2; a launch starts with 0, and `launch.start` carries the agent (Claude Code or Codex).
+  - **Claude: a restart.** The launch is restarting, and what is queued is held. `restartStopped` (`claude stop` ran; a `Stop` hook that waited ends as any wait does, `stopWaitEnds`), then `launchRebind` (the resumed session's marked prompt, from the same session with rc on: the launch takes the new settings, the session keeps its epoch and runs a check turn, and what was queued meanwhile stays queued for that turn's `Stop`). It can fail before the stop (`restartStopFails`: the old settings stay and the waiting `Stop` hook gets what was queued) or past it (`restartFails`: rc off). Meanwhile instructions are queued, nothing is delivered and a `SessionEnd` closes nothing (until the rebind's check turn ends; a daemon restart forgets the rebind). rc off (and with it End) and rc on again withdraw a restart; a daemon restart fails it, with rc off.
+  - **Codex: from the next turn.** The launch shows the new settings at once, still to apply, keeping the ones Codex took last for a failure, and a waiting `Stop` hook is released.
+    - `codexSettingsWake` sends the settings wake: its marker is taken and its `exec` runs. The model lets it come whenever the session is idle with rc on and no `Stop` hook waiting (the daemon sends it for an instruction, or to re-sync after a daemon restart).
+    - `codexSettingsTurn` is its marked prompt starting its check turn: Codex takes the settings. While the `exec` runs, a `Stop` returns at once and a `SessionEnd` closes nothing.
+    - `codexSettingsFails` (the turn doesn't start in time) and `codexSettingsExecExits` before the turn go back to the settings Codex took last. The `exec`'s exit ends the turn it started if that is still the current one.
+    - `codexWakeTurn` is an ordinary wake, once no settings are to apply and no `exec` runs: sending it and its check turn starting are one step, and its `Stop` waits and gets what is queued.
+    - rc off withdraws the marker, and the `exec` exits in its own time. A daemon restart forgets both (nothing identifies the `exec`). Either way the settings stay to apply.
 - **Revocation** (`revoke`), one step: the device's channel closes and its commands are ignored from then on; its queued instructions are discarded in every session, its starting launches cancelled, and a bound launch of its whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses that prompt; bound sessions it launched stay.
-- **Daemon restart** (`restart`): sessions unsynced, approvals expired, queues discarded, unknown deliveries reported, stops kept, starting launches and unconfirmed binds failed, channels dropped. Sealed pushes in flight and stored command results survive.
+- **Daemon restart** (`restart`): sessions unsynced, approvals expired, queues discarded, unknown deliveries reported, stops kept, starting launches and unconfirmed binds failed, restarts with new settings ended with rc off, Codex settings wakes forgotten, channels dropped. Sealed pushes in flight and stored command results survive.
 
 Left out:
 
@@ -68,7 +83,7 @@ Left out:
 - worktrees, attachments and cleanup outcomes;
 - parallel approvals held behind the open one and the limit of 32 requests waiting on devices;
 - launches without a prompt;
-- a launched session's settings (`launch.settings`): Claude Code's restart and Codex's settings wake;
+- of launch settings: what they are (one number stands for the model, effort and mode) and their checks (`bad_setting`, a Codex session that can't go back to its default); settings given in `launch.start`; the processes of a restart (`claude stop` and its retries, `claude --bg --resume`, a copy it starts, the stop of what was resumed) and the checks at the rebind (directory, unsafe mode), which `restartFails` stands for; markers and the new secret (a rebind or a wake's turn is the current one's marked prompt, from the launch's session); an ordinary wake in flight (its sending and its turn are one step) and its failures; the settings wake's `exec` beyond whether it runs (it may exit at any time);
 - local (non-device) clients;
 - ids bound to their owner (the model has one owner).
 
@@ -79,13 +94,16 @@ Time is a logical clock; timeouts are actions that may happen at any time.
 - 2 sessions (`s1` first turned on at the PC, `s2` first made by a launch);
 - 3 launches (`maxLaunched` = 2);
 - a queue limit of 2;
-- 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed pushes).
+- 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed pushes);
+- settings 0 to 2.
 
-**Random runs.** So that random runs reach deeper states, a device sends commands up to date with what it saw half the time (otherwise with fields out of date, left out or wrong), and names a session with rc on and a launch in progress when there is one; the hooks that end or interrupt a turn are a group of their own.
+**Random runs.** So that random runs reach deeper states, a device sends commands up to date with what it saw half the time (otherwise with fields out of date, left out or wrong), and names a session with rc on and a launch in progress when there is one; the hooks that end or interrupt a turn are a group of their own. The agent of a `launch.start` and the settings of a `launch.settings` reuse choices the device makes anyway (`allow`, which only `approval.decide` reads, and how far its clock moves): choices of their own make the runs several times slower.
+
+From `init` a run seldom gets to a launched session that is idle and then through a restart. `initLaunched` starts there instead: `d1` launched a Claude Code session on `s1` and a Codex session on `s2`, both bound, their prompts delivered and their turns over, rc on in epoch 1 with their `Stop` hooks waiting. `stepSettings` is `step` with the steps of launch settings, `launch.settings` and instructions over the channel, and the steps that take a restart or a settings wake on to a delivery, made more likely.
 
 ## Invariants
 
-Each invariant 03 lists is a `val` of the same name; `allInvariants` is their conjunction.
+Each invariant 03 lists is a `val` of the same name. Four more, below the table's line, are those of launch settings ([02-agent-adapters](../spec/02-agent-adapters.md#settings)). `allInvariants` is the conjunction of them all.
 
 | Invariant | As modeled |
 | --- | --- |
@@ -104,6 +122,11 @@ Each invariant 03 lists is a `val` of the same name; `allInvariants` is their co
 | `launchLimit` | No launch started while `maxLaunched` launches counted |
 | `launchedPromptOnlyWhenBound` | A launch's prompt is held while the launch is starting (or bound but not confirmed), and queued or delivered only in the session it was bound to, once confirmed |
 | `attachedNotFromDevice` | An active session with rc on was turned on at the PC or bound by the launch, asked for by a paired device, that it is bound to |
+| **Launch settings** | |
+| `restartHoldsInstructions` | Nothing is delivered while a session's launch restarts; an instruction queued during a restart (or queued when it began) is delivered only after the rebind, or after a failure before the stop; and one discarded was discarded for a reason 03 gives (rc off or a new epoch, a stop that took effect while it was queued, its device revoked, a PC turn since it was queued for a reply, a daemon restart), not by the restart |
+| `restartKeepsSession` | While a restart is in flight its launch is bound to the session, which is active with rc on in the epoch and incarnation it had at `launch.settings`; every rebind was to that session in that epoch |
+| `restartFailureOff` | After a restart failed past the stop (or was withdrawn), the session isn't rc on in that epoch |
+| `settingsRollback` | A launch shows the settings its agent took last, except a Codex launch's settings still to apply; the ones a failed Codex settings wake goes back to are always those Codex took last, however many changes came meanwhile |
 
 `onlyPairedDevices` and `toolsRequireAuthorizedApproval` take a paired device to be one the user paired, and hooks to come from the agent.
 
@@ -111,9 +134,12 @@ Each invariant 03 lists is a `val` of the same name; `allInvariants` is their co
 - **Local clients.** A build with the `dev-client` feature also takes commands, approval decisions included, from local clients, which the model leaves out.
 - **Hooks** are open to any process of the user in every build: the model's hooks stand for the agent's, and a process that sends made-up ones isn't modeled. Nor is a process of the user that writes a device into the data directory's database itself, which no build's check stops.
 
-Some of 03's invariants hold by construction in the model as much as by the transitions, and the checks say less about them: `atMostOnceEffect` (results are looked up before anything else), `onlyPairedDevices` (the check comes first in `process`), and `launchLimit` (the count is taken where the launch starts). They are still checked, so a later change to the model that breaks them shows.
+Some invariants hold by construction in the model as much as by the transitions, and the checks say less about them: `atMostOnceEffect` (results are looked up before anything else), `onlyPairedDevices` (the check comes first in `process`), `launchLimit` (the count is taken where the launch starts), and the first part of `restartHoldsInstructions` (`deliver` checks for a restart). They are still checked, so a later change to the model that breaks them shows.
 
-Results: `quint test lifecycle_test.qnt` passes its 31 scenarios. 50,000 random runs of 40 steps (two runs of 25,000) found no violation of `allInvariants`. They reached every witness but one, some only rarely: a reply refused as `stopped` in 11 runs, a tool run after a device's allow in 4, a reply and a stop with the same send time in 3. The one never reached is `reachDeliveredFromRevoked`, which revocation now rules out. On a busy machine such a run takes most of an hour.
+Results: `quint test lifecycle_test.qnt` passes its 53 scenarios.
+
+- From `init`, 10,000 random runs of 40 steps found no violation of `allInvariants` (about 12 minutes). Of the witnesses for 03's part they reached all but `reachSameTimeOvertake`, which needs more runs, and `reachDeliveredFromRevoked`, which revocation rules out. Some only rarely: a tool run after a device's allow in 1 run, a reply refused as `stopped` in 2. None got as far as a restart or a settings wake.
+- From `initLaunched` with `stepSettings`, 20,000 random runs of 40 steps found no violation either (about 12 minutes). Restarts were bound back in 570 runs, kept the old process in 429, failed in 1,613 and were withdrawn in 686; an instruction queued during a restart was delivered after the rebind in 20. Codex took new settings in 871 runs and went back to the previous ones in 1,388, and an instruction was delivered after its settings changed in 24.
 
 ## Findings
 
@@ -121,6 +147,8 @@ Results: `quint test lifecycle_test.qnt` passes its 31 scenarios. 50,000 random 
 - **Restart step 2 (now settled in 03).** It said to keep sessions that "had `stop_requested` in that state". Read literally, a session that keeps `stop_requested` (and `AwaitingApproval`) while its approval expires breaks `unsyncedInert` and `awaitingIffPending` (`restartKeepingStopRequestedTest`). 03 now says such a session becomes Stopping, as the model does.
 - **Revocation and work already accepted (now settled in 03 and 06).** Revoking a device now discards its queued instructions and cancels its starting launches (`revokeTest`).
 - **Revocation during a Claude bind not yet confirmed (now settled in 03 and 06).** The launch's prompt is held, not queued, so revocation as first written left it, and the confirmation then queued an instruction from the revoked device, breaking `revokedLeavesNothingQueued`. Revocation now drops that prompt too (`revokeDuringUnconfirmedBindTest`).
+
+- **The restart's 2 minutes (open in 02).** The daemon counts them from `launch.settings`, so with `claude stop` slow (it is tried three times) the timeout can come before the stop has finished. 02 lists the timeout among the failures past the stop. The session is then set rc off while its process may still run with its previous settings, and a later failure of `claude stop` is ignored. No invariant breaks; the model lets `restartFails` come in either phase.
 
 ## Modeling decisions
 
@@ -133,6 +161,10 @@ Results: `quint test lifecycle_test.qnt` passes its 31 scenarios. 50,000 random 
 - Handing an instruction to the waiting `Stop` hook is one step: a revocation comes before it (the instruction is discarded) or after it (it was delivered, and stands).
 - A delivered instruction is `Delivered` when the hook process takes it; a later hook of its turn marks it seen, and one no hook has shown becomes `Unknown` at the next PC input, rc on, restart or session end. It is never delivered again.
 - A reply (`after_seq`) still queued when a turn starts at the PC is discarded, as 05 says.
+- A rebind checks that the session is the launch's and has rc on, not its epoch: the epoch stays because every rc off withdraws the restart (`restartKeepsSession` checks that it does).
+- A restart's 2 minutes count from `launch.settings`, so `restartFails` may also come before the stop (see Findings).
+- `launch.settings` is taken in more states than the daemon takes it: the model keeps no ordinary wake in flight (the daemon is busy while one is), and no cleanup still to do after a withdrawn restart (`stop_pending`). The invariants are checked over these extra runs too.
+- Hooks may still arrive while a restart's process is stopped; they change the turn, but nothing is delivered, and the rebind starts a check turn whatever the turn was.
 
 ## The record layer (record.qnt)
 

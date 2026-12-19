@@ -9,7 +9,7 @@ module lifecycle_test {
   // A command's fields, all optional ones left out.
   pure val V: View = {
     session: "s1", launch: 1, epoch: -1, afterAt: -1, gen: -1,
-    n: 0, digest: -1, allow: true,
+    n: 0, digest: -1, allow: true, claude: true, settings: 1,
   }
 
   val ok: bool = allInvariants
@@ -365,6 +365,19 @@ module lifecycle_test {
       .then(receivePushId(1))
       .expect(ok and not(st.instrs.keys().contains(1)) and reachStoppedRefusal)
 
+  // The same across a restart with the device's clock set back below 0: the
+  // stop is still stored, and the instruction sent before it refused.
+  run stopWindowRestartClockBackTest =
+    onAndWaitingTest
+      .then(sendAt("d1", Stop, false, { ...V, session: "s1" }, -1))     // 1: sent_at -1
+      .then(receiveChannel("d1"))
+      .then(restart)
+      .then(resyncIdle("s1", false))
+      .then(confirm("d1"))
+      .then(sendAt("d1", Prompt, false, { ...V, session: "s1" }, -1))   // 2: sent_at -2
+      .then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(2)) and reachStoppedRefusal)
+
   // Revoking a device discards what it queued, and cancels its starting
   // launches; a session it launched that is bound stays.
   run revokeTest =
@@ -408,6 +421,237 @@ module lifecycle_test {
       .expect(ok and instrState(1) == Discarded and st.launches.get(1).state == Bound)
       .then(launchConfirm(1))
       .expect(ok and instrState(1) == Discarded and sess(st, "s2").queue == List())
+
+  // ------------------------------------------------------- launch settings
+
+  def L1: Launch = st.launches.get(1)
+
+  // A Claude launch bound to s2, its prompt delivered and its turn over: idle,
+  // its Stop hook waiting.
+  run claudeIdleTest =
+    launchTest
+      .then(finishTurn("s2", false))
+      .expect(ok and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting)
+
+  // launch.settings restarts it. An instruction sent meanwhile is queued and
+  // not delivered, though the Stop hook still waits; the stopped process's
+  // SessionEnd closes nothing. The resumed session binds back in the same
+  // epoch, with the new settings, and its check turn's Stop delivers what was
+  // queued.
+  run restartQueuedTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.restart == BeforeStop and L1.settings == 0)
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and instrState(3) == Queued and st.instrs.get(3).restart == 1
+              and sess(st, "s2").stopWaiting)
+
+  run restartHoldsDeliveryTest = restartQueuedTest.then(deliver("s2").fail())
+
+  // `claude stop` ran; the Stop hook's wait ends with the process.
+  run restartStoppedTest =
+    restartQueuedTest
+      .then(restartStopped(1))
+      .then(stopWaitEnds("s2"))
+      .expect(ok and L1.restart == AfterStop and not(sess(st, "s2").stopWaiting))
+
+  run restartSessionEndTest = restartStoppedTest.then(localSessionEnd("s2").fail())
+
+  run claudeRestartTest =
+    restartStoppedTest
+      .then(launchRebind(1))
+      .expect(ok and L1.settings == 1 and L1.restart == NoRestart and sess(st, "s2").epoch == 1
+              and sess(st, "s2").checkTurn and sess(st, "s2").queue == List(3) and reachRebound)
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered and reachDeliveredAfterRebind)
+
+  // `claude stop` fails: the session keeps its settings, and the waiting Stop
+  // hook gets what was queued.
+  run restartStopFailsTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(restartStopFails(1))
+      .expect(ok and L1.settings == 0 and reachRestartKept)
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered)
+
+  // The resume fails past the stop: rc off, what was queued discarded, and no
+  // rebind; only rc on at the PC (a new epoch) connects it again.
+  run restartFailsAfterStopTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(restartStopped(1))
+      .then(restartFails(1))
+      .expect(ok and not(sess(st, "s2").rc) and instrState(3) == Discarded and L1.lostEpoch == 1
+              and L1.settings == 0 and reachRestartFailed and L1.restart == NoRestart)
+      .then(rcOn("s2"))
+      .expect(ok and sess(st, "s2").epoch == 2)
+
+  // rc off withdraws the restart: after rc on again, the resumed session
+  // can't bind back into the new epoch.
+  run rcOffWithdrawsRestartTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .then(restartStopped(1))
+      .then(rcOffPc("s2"))
+      .expect(ok and L1.restart == NoRestart)
+      .then(rcOn("s2"))
+      .then(launchRebind(1).fail())
+
+  // End during a restart: the launch ends, and the restart is withdrawn
+  // with rc off.
+  run endWithdrawsRestartTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(send("d1", End, false, { ...V, launch: 1 }))            // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.restart == NoRestart and not(sess(st, "s2").rc))
+
+  // rc on again at the PC while the restart is under way: a new epoch, the
+  // queue discarded, the restart withdrawn.
+  run rcOnWithdrawsRestartTest =
+    restartStoppedTest
+      .then(rcOn("s2"))
+      .expect(ok and sess(st, "s2").rc and sess(st, "s2").epoch == 2 and L1.restart == NoRestart
+              and instrState(3) == Discarded and reachRestartWithdrawn)
+
+  // A daemon restart during the check turn after a rebind: the daemon no
+  // longer knows the launch was bound back, so a SessionEnd closes the
+  // session.
+  run reboundForgottenTest =
+    restartStoppedTest
+      .then(launchRebind(1))
+      .then(restart)
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed)
+
+  // A daemon restart during a restart: rc off.
+  run daemonRestartDuringRestartTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .then(restart)
+      .expect(ok and L1.restart == NoRestart and not(sess(st, "s2").rc))
+
+  // Not while a turn runs (busy).
+  run settingsBusyTest =
+    launchTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.restart == NoRestart and not(st.effects.keys().contains(2)))
+
+  // A Codex launch bound to s2, its prompt delivered and its turn over.
+  run codexIdleTest =
+    init
+      .then(send("d1", LaunchStart, false, { ...V, claude: false }))   // 1
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2", true))
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .then(finishTurn("s2", false))
+      .expect(ok and not(L1.claude) and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting)
+
+  // Codex: the settings show at once, still to apply, and the waiting Stop
+  // hook is released. A second change before they apply keeps the fallback
+  // at the settings Codex took last. The settings wake's turn doesn't start:
+  // back to them, and once its `exec` has exited an ordinary wake delivers
+  // what is queued.
+  run codexRollbackTest =
+    codexIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.settings == 1 and L1.pending and L1.prev == 0 and not(sess(st, "s2").stopWaiting))
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.settings == 2 and L1.prev == 0)
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 4
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(codexSettingsFails(1))
+      .expect(ok and L1.settings == 0 and not(L1.pending) and L1.settingsExec and reachCodexRollback)
+      .then(codexSettingsExecExits(1))
+      .then(codexWakeTurn(1))
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .expect(ok and instrState(4) == Delivered)
+
+  // The settings wake's turn runs: Codex takes the settings, and they become
+  // the fallback. The wake's Stop returns at once, the session's SessionEnd
+  // closes nothing while its `exec` runs, and after the `exec` an ordinary
+  // wake delivers what is queued. A later change whose settings wake fails
+  // (its `exec` exits before its turn) goes back to those.
+  run codexSettingsTest =
+    codexRollbackTest
+      .then(finishTurn("s2", false))
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 5
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 6
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(codexSettingsTurn(1))
+      .expect(ok and L1.taken == 2 and L1.prev == 2 and not(L1.pending) and sess(st, "s2").checkTurn
+              and reachCodexSettingsTaken)
+      .then(finishTurn("s2", false))
+      .expect(ok and not(sess(st, "s2").stopWaiting))
+      .then(codexSettingsExecExits(1))
+      .then(codexWakeTurn(1))
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .expect(ok and instrState(6) == Delivered)
+      .then(finishTurn("s2", false))
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 7
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(codexSettingsExecExits(1))
+      .expect(ok and L1.settings == 2 and not(L1.pending) and st.rollbackTo.contains(2))
+
+  run codexExecSessionEndTest =
+    codexRollbackTest
+      .then(finishTurn("s2", false))
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 5
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(localSessionEnd("s2").fail())
+
+  // A daemon restart while a settings wake's `exec` runs: forgotten, and the
+  // settings stay to apply; the re-sync wake carries them.
+  run codexRestartDuringSettingsWakeTest =
+    codexIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(restart)
+      .expect(ok and not(L1.settingsExec) and not(L1.settingsWake) and L1.pending and L1.settings == 1)
+      .then(codexSettingsWake(1))
+      .then(codexSettingsTurn(1))
+      .expect(ok and L1.taken == 1 and sess(st, "s2").synced)
+
+  // rc off withdraws a settings wake's marker; its `exec` exiting later
+  // leaves the settings to apply.
+  run codexRcOffTest =
+    codexIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(rcOffPc("s2"))
+      .expect(ok and not(L1.settingsWake) and L1.pending and L1.settings == 1 and L1.prev == 0)
+      .then(codexSettingsExecExits(1))
+      .expect(ok and L1.pending and L1.settings == 1 and L1.prev == 0 and not(L1.settingsExec))
+
+  run codexRcOffNoTurnTest =
+    codexIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(codexSettingsWake(1))
+      .then(rcOffPc("s2"))
+      .then(codexSettingsTurn(1).fail())
 
   // ------------------------------------------------- an earlier reading of 03
 
