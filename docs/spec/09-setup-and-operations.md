@@ -336,7 +336,7 @@ cp mac/Config/Local.xcconfig.example mac/Config/Local.xcconfig
 | `mac/` | `DENREI_MAC_BUNDLE_ID` | The Mac app's bundle ID |
 | `mac/` | `CODE_SIGN_IDENTITY` | `Apple Development` for Debug builds signed by your team |
 | `mac/` | `DENREI_DEBUG_ENTITLEMENTS` | `DenreiMac/DenreiMac.entitlements`, so that Debug builds carry the push entitlement and receive pushes |
-| `mac/` | `CODE_SIGN_STYLE[config=Release]`, `CODE_SIGN_IDENTITY[config=Release]`, `PROVISIONING_PROFILE_SPECIFIER[config=Release]` | Developer ID signing for Release builds ([Before the first release](#before-the-first-release-once)) |
+| `mac/` | `CODE_SIGN_STYLE[config=Release]`, `CODE_SIGN_IDENTITY[config=Release]`, `PROVISIONING_PROFILE_SPECIFIER[config=Release]` | Optional: Developer ID signing by hand for Release builds made in Xcode itself. `mac/scripts/release.sh` passes its own signing settings ([The Mac app](#the-mac-app)) |
 | `mac/` | `DENREI_DAEMON_BINARY` | Optional: another `denrei` to bundle, such as a debug build |
 
 The gateway's `topicIos` and `topicMac` must be the same IDs as `DENREI_BUNDLE_PREFIX` and `DENREI_MAC_BUNDLE_ID`. Xcode reads `Local.xcconfig` at every build, so a change to it needs no new `xcodegen generate`.
@@ -490,14 +490,16 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 | --- | --- |
 | Deploy the production gateway | A Cloudflare account, and the APNs key (`.p8`) from the Apple Developer account |
 | Archive and export the iOS app (`ios/scripts/archive.sh`), and upload it | The Apple Developer Program: the team, the App IDs and App Groups, distribution signing; an app record in App Store Connect |
-| Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program: a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials |
+| Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program, as an Account Holder or Admin, with the account added in Xcode; or, signing by hand, a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials |
 | The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
 
 ### Before the first release (once)
 
 1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `DENREI_GATEWAY_URL_PRODUCTION`.
 2. An app record in App Store Connect for the iOS bundle ID.
-3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it) and named in `PROVISIONING_PROFILE_SPECIFIER[config=Release]`; and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
+3. For the Mac app, one of two ways:
+   - **Xcode signs.** The Apple Developer account added in Xcode (**Settings > Accounts**), with the Account Holder or Admin role, which Developer ID needs. Xcode makes the Developer ID Application certificate and a Developer ID provisioning profile with Push Notifications the first time, and notarizes with the same account. Nothing else to set up.
+   - **Signing by hand.** A Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it); and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password. This suits a machine without Xcode's account, such as CI.
 4. The app icon: `ios/Denrei/Resources/Assets.xcassets/AppIcon.appiconset` has a 1024×1024 PNG for the light, dark and tinted appearances, named in its `Contents.json` and drawn from the SVGs in `ios/design/`. Replace all three to change it. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
 5. The production gateway, deployed as in [Deploy your gateway](#deploy-your-gateway), with `production` for `sandbox`:
 
@@ -591,26 +593,38 @@ If the publisher confirms that the finished app meets the EAR's mass-market crit
 ### The Mac app
 
 ```sh
+# Xcode signs and notarizes:
+DEVELOPMENT_TEAM=<team ID> DENREI_BUILD_NUMBER=<n> mac/scripts/release.sh
+# Signing by hand:
 DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
 DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_NUMBER=<n> \
-  mac/scripts/release.sh                  # mac/build/release/denrei-for-Mac-<version>-<build>.zip
+  mac/scripts/release.sh
+# Either way: mac/build/release/denrei-for-Mac-<version>-<build>.zip
 ```
 
 | Variable | Meaning |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
-| `DENREI_DEVELOPER_ID` | Required. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
-| `DENREI_MAC_PROFILE` | Required. The name of the Developer ID provisioning profile with Push Notifications |
-| `NOTARY_PROFILE` | Required. The `notarytool` keychain profile |
+| `DENREI_DEVELOPER_ID` | Signing by hand. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
+| `DENREI_MAC_PROFILE` | Signing by hand. The name of the Developer ID provisioning profile with Push Notifications |
+| `NOTARY_PROFILE` | Signing by hand. The `notarytool` keychain profile |
 | `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`): one to three numbers separated by periods |
+| `DENREI_NOTARY_WAIT` | When Xcode signs: how long to wait for the notary service, in seconds. 3600 by default |
+
+The three variables for signing by hand go together: the script refuses one or two of them. Without any, Xcode signs.
 
 The script:
 
 1. Checks that the [third-party notices](#third-party-notices) are up to date, then builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
-2. Archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app.
-3. Checks that the signature verifies; that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp; that neither has `get-task-allow`; that the app's `aps-environment` is `production`; and that the profile is embedded.
-4. Submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), and checks that Gatekeeper accepts it.
-5. Zips the stapled app, and prints the zip's SHA-256.
+2. Archives the Release configuration with the hardened runtime: the daemon in `Contents/Helpers/denrei` first, then the app. Signing by hand, the archive is signed with the Developer ID identity, the profile and a secure timestamp. When Xcode signs, the archive has a development signature without a timestamp, and an export signs it again with Developer ID and a timestamp (`-allowProvisioningUpdates` lets Xcode make the certificate and the profile); the script checks that export.
+3. Checks the Developer ID app: the signature verifies; both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, and are universal; neither has `get-task-allow`; the app's `aps-environment` is `production`; and the profile is embedded.
+4. Notarizes it:
+   - by hand, it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait` and staples the ticket to the app (`xcrun stapler staple`);
+   - when Xcode signs, it exports the archive again with the destination `upload`, which sends it to Apple's notary service, then asks for the notarized app (`xcodebuild -exportNotarizedApp`) every 30 seconds until there is one, and staples the ticket to it if it came without one. A rejection shows, with its log, under the archive in Xcode's Organizer window; the script stops asking once `DENREI_NOTARY_WAIT` has passed.
+5. Runs the checks of step 3 again on the notarized app, validates the stapled ticket (`xcrun stapler validate`), and checks that Gatekeeper accepts it.
+6. Zips the stapled app, and prints the zip's SHA-256.
+
+One release runs at a time in an output directory: a second one stops at once.
 
 Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 

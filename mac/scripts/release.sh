@@ -3,13 +3,19 @@
 # Developer ID and the hardened runtime, notarized and stapled, then zipped
 # (docs/spec/09-setup-and-operations.md#releasing).
 #
+#   DEVELOPMENT_TEAM=<team ID> mac/scripts/release.sh [output directory]
 #   DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
 #   DENREI_MAC_PROFILE=<provisioning profile name> NOTARY_PROFILE=<notarytool keychain profile> \
 #     mac/scripts/release.sh [output directory]
 #   mac/scripts/release.sh --local-check [output directory]
 #
-# DENREI_MAC_PROFILE names a Developer ID provisioning profile for the app's bundle ID with Push
-# Notifications. NOTARY_PROFILE is a profile saved with `xcrun notarytool store-credentials`.
+# With only DEVELOPMENT_TEAM, Xcode signs and notarizes with the Apple account added in Xcode's
+# Settings > Accounts: it makes the Developer ID certificate and provisioning profile when they are
+# missing, and sends the app to Apple's notary service as part of the export.
+# With the other three, the script signs with that identity and profile and notarizes with
+# notarytool: DENREI_MAC_PROFILE names a Developer ID provisioning profile for the app's bundle ID
+# with Push Notifications, and NOTARY_PROFILE is a profile saved with
+# `xcrun notarytool store-credentials`. Give all three or none.
 # DENREI_BUILD_NUMBER, optional, sets the build number (CFBundleVersion). The bundle ID and the
 # gateways come from mac/Config/Local.xcconfig, as in any build; the script refuses the
 # examples. The output directory (by default mac/build/release) gets the archive, the app and
@@ -139,13 +145,23 @@ notary=${NOTARY_PROFILE:-}
 [[ -n "$team" ]] || fail "set DEVELOPMENT_TEAM to your Apple Developer team ID"
 [[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
-[[ -n "$identity" ]] || fail "set DENREI_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)'"
-[[ "$identity" == "Developer ID Application"* ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't a Developer ID Application identity"
-[[ "$identity" == *"($team)" ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't team $team's"
-[[ -n "$profile" ]] || fail "set DENREI_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications)"
-[[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials"
-security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null ||
-  fail "no valid signing identity '$identity' in the keychain"
+# Manual signing with all three, or Xcode's automatic signing and notarization with none.
+if [[ -n "$identity$profile$notary" ]]; then
+  signing=manual
+  [[ -n "$identity" ]] || fail "set DENREI_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)', or unset DENREI_MAC_PROFILE and NOTARY_PROFILE to let Xcode sign"
+  [[ "$identity" == "Developer ID Application"* ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't a Developer ID Application identity"
+  [[ "$identity" == *"($team)" ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't team $team's"
+  [[ -n "$profile" ]] || fail "set DENREI_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications), or unset DENREI_DEVELOPER_ID and NOTARY_PROFILE to let Xcode sign"
+  [[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials, or unset DENREI_DEVELOPER_ID and DENREI_MAC_PROFILE to let Xcode sign"
+  security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null ||
+    fail "no valid signing identity '$identity' in the keychain"
+else
+  signing=automatic
+  # How long to wait for Apple's notary service, in seconds.
+  notary_wait=${DENREI_NOTARY_WAIT:-3600}
+  [[ "$notary_wait" =~ ^[1-9][0-9]{0,5}$ ]] ||
+    fail "DENREI_NOTARY_WAIT ($notary_wait) must be a number of seconds, 1 to 999999"
+fi
 build_number=${DENREI_BUILD_NUMBER:-}
 [[ -z "$build_number" || "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
   fail "DENREI_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
@@ -153,6 +169,10 @@ build_number=${DENREI_BUILD_NUMBER:-}
 out=${1:-"$mac/build/release"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+# One release at a time in an output directory, so no other run replaces the app being checked.
+lock="$out/.release.lock"
+mkdir "$lock" 2>/dev/null || fail "another release is running in $out (or one was stopped: remove $lock)"
+trap 'rmdir "$lock" 2>/dev/null || true' EXIT
 
 cd "$mac"
 xcodegen generate --quiet
@@ -175,32 +195,91 @@ gateway_host=${gateway_host%%/*}
 archive="$out/DenreiMac.xcarchive"
 app="$out/$app_name.app"
 rm -rf "${archive:?}" "${app:?}"
+[[ "$signing" == manual ]] || rm -rf "${out:?}/export" "${out:?}/notarized"
+if [[ "$signing" == manual ]]; then
+  provisioning=()
+  sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER="$profile")
+else
+  # Xcode signs the archive for development; the export re-signs it with Developer ID.
+  provisioning=(-allowProvisioningUpdates)
+  sign=(CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" PROVISIONING_PROFILE_SPECIFIER=)
+fi
 xcodebuild archive -project DenreiMac.xcodeproj -scheme DenreiMac -configuration Release \
-  -destination 'generic/platform=macOS' -archivePath "$archive" \
-  DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" \
-  PROVISIONING_PROFILE_SPECIFIER="$profile" OTHER_CODE_SIGN_FLAGS=--timestamp \
+  -destination 'generic/platform=macOS' -archivePath "$archive" ${provisioning[@]+"${provisioning[@]}"} \
+  DEVELOPMENT_TEAM="$team" "${sign[@]}" OTHER_CODE_SIGN_FLAGS=--timestamp \
   DENREI_DAEMON_BINARY="$mac/build/daemon/denrei" \
   ${build_number:+CURRENT_PROJECT_VERSION="$build_number"}
-ditto "$archive/Products/Applications/$app_name.app" "$app"
-verify_app "$app" developer-id "$team"
-# Universal, the app and the daemon it runs.
-for code in "$app/Contents/MacOS/$app_name" "$app/Contents/Helpers/denrei"; do
-  lipo "$code" -verify_arch arm64 x86_64 || fail "$code isn't universal (it has: $(lipo -archs "$code"))"
-done
 
-# Notarized as a zip of the app, then the ticket is stapled to the app itself.
-upload="$out/notarize.zip"
-ditto -c -k --keepParent "$app" "$upload"
-xcrun notarytool submit "$upload" --keychain-profile "$notary" --wait --output-format json >"$out/notary.json" ||
-  fail "notarytool failed: $(cat "$out/notary.json" 2>/dev/null)"
-status=$(plutil -extract status raw -o - "$out/notary.json" 2>/dev/null || true)
-if [[ "$status" != Accepted ]]; then
-  id=$(plutil -extract id raw -o - "$out/notary.json" 2>/dev/null || true)
-  if [[ -n "$id" ]]; then xcrun notarytool log "$id" --keychain-profile "$notary" >&2 || true; fi
-  fail "notarization ended '${status:-unknown}'"
+# The checks a release passes before and after notarization.
+check_signed() {
+  verify_app "$1" developer-id "$team"
+  # Universal, the app and the daemon it runs.
+  local code
+  for code in "$1/Contents/MacOS/$app_name" "$1/Contents/Helpers/denrei"; do
+    lipo "$code" -verify_arch arm64 x86_64 || fail "$code isn't universal (it has: $(lipo -archs "$code"))"
+  done
+}
+
+if [[ "$signing" == manual ]]; then
+  ditto "$archive/Products/Applications/$app_name.app" "$app"
+  check_signed "$app"
+  # Notarized as a zip of the app, then the ticket is stapled to the app itself.
+  upload="$out/notarize.zip"
+  ditto -c -k --keepParent "$app" "$upload"
+  xcrun notarytool submit "$upload" --keychain-profile "$notary" --wait --output-format json >"$out/notary.json" ||
+    fail "notarytool failed: $(cat "$out/notary.json" 2>/dev/null)"
+  status=$(plutil -extract status raw -o - "$out/notary.json" 2>/dev/null || true)
+  if [[ "$status" != Accepted ]]; then
+    id=$(plutil -extract id raw -o - "$out/notary.json" 2>/dev/null || true)
+    if [[ -n "$id" ]]; then xcrun notarytool log "$id" --keychain-profile "$notary" >&2 || true; fi
+    fail "notarization ended '${status:-unknown}'"
+  fi
+  rm -f "$upload"
+  xcrun stapler staple "$app"
+else
+  # Developer ID export options: first exported here to be checked, then sent to the notary service.
+  export_options() {
+    cat >"$out/ExportOptions-$1.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>developer-id</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>teamID</key>
+	<string>$team</string>
+	<key>destination</key>
+	<string>$1</string>
+</dict>
+</plist>
+PLIST
+  }
+  export_options export
+  xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/export" \
+    -exportOptionsPlist "$out/ExportOptions-export.plist" -allowProvisioningUpdates
+  check_signed "$out/export/$app_name.app"
+  export_options upload
+  xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/export" \
+    -exportOptionsPlist "$out/ExportOptions-upload.plist" -allowProvisioningUpdates
+  # The notarized app comes back from the archive once the notary service has accepted it; until
+  # then exportNotarizedApp fails. A rejection shows in Xcode's Organizer window, with its log.
+  echo "waiting for Apple's notary service (up to $notary_wait s; Xcode's Organizer window shows the status)..."
+  deadline=$((SECONDS + notary_wait))
+  until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$out/notarized" \
+    >"$out/notarized.log" 2>&1; do
+    left=$((deadline - SECONDS))
+    ((left > 0)) || {
+      cat "$out/notarized.log" >&2
+      fail "no notarized app after $notary_wait s: see the archive in Xcode's Organizer window"
+    }
+    sleep $((left < 30 ? left : 30))
+  done
+  ditto "$out/notarized/$app_name.app" "$app"
+  xcrun stapler validate "$app" >/dev/null 2>&1 || xcrun stapler staple "$app"
 fi
-rm -f "$upload"
-xcrun stapler staple "$app"
+check_signed "$app"
 xcrun stapler validate "$app"
 assessment=$(spctl -a -t exec -vv "$app" 2>&1) || fail "Gatekeeper rejects the app: $assessment"
 grep -q 'source=Notarized Developer ID' <<<"$assessment" || fail "Gatekeeper doesn't see it as notarized: $assessment"

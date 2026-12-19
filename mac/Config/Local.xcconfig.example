@@ -5,8 +5,9 @@ DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 // Your Apple Developer team ID. Debug builds are signed for development.
 DEVELOPMENT_TEAM = ABCDE12345
 CODE_SIGN_IDENTITY = Apple Development
-// Release builds are signed with Developer ID and a Developer ID provisioning profile that
-// includes Push Notifications (its entitlement is the production APNs environment).
+// Optional: Release builds made in Xcode itself, signed by hand with Developer ID and a Developer
+// ID provisioning profile that includes Push Notifications (its entitlement is the production APNs
+// environment). mac/scripts/release.sh passes its own signing settings.
 CODE_SIGN_STYLE[config=Release] = Manual
 CODE_SIGN_IDENTITY[config=Release] = Developer ID Application
 PROVISIONING_PROFILE_SPECIFIER[config=Release] = denrei for Mac Developer ID
