@@ -729,6 +729,10 @@ The appcast goes live when `site/` reaches `main`, and the cask when the tap is 
 | `DENREI_SPARKLE_BIN` | Sparkle's tools; by default those of the package `release.sh` resolved, `mac/build/spm/artifacts/sparkle/Sparkle/bin` |
 | `DENREI_TAP_DIR` | A clone of `be-hase/homebrew-tap`, which gets `Casks/denrei.rb` |
 
+#### Immutable releases
+
+The repository has GitHub's immutable releases on: once a release is published, its tag and its zip can't be changed or removed, and GitHub attests to them. `publish.sh` creates a release with its zip in one step (`gh release create`), which this allows. A published release can't take a zip later, and a wrong zip is fixed by a new version, never by replacing it; its notes can still be edited.
+
 #### Build numbers
 
 Sparkle compares build numbers (`CFBundleVersion`), not versions: the app offers an update only when its build number is above the app's own, and installs none that would lower it. So build numbers only grow, across all releases: give each release a whole number above the last (`DENREI_BUILD_NUMBER`). `release.sh` refuses one that isn't above every build in the official appcast, and `publish.sh` checks again before it publishes.
