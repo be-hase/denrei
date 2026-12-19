@@ -1596,6 +1596,67 @@ async fn open_channel(
     (in_tx, out, w)
 }
 
+/// `launch.models` over a device's channel: Codex's catalog as last read (an empty list
+/// without one), Claude Code's list. A sealed one is refused.
+#[tokio::test]
+async fn a_channel_gets_codexs_models() {
+    use denrei_proto::{AgentModel, LaunchModels, ServerMessage};
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let (input, mut out, _) = open_channel(&fx, &d, false).await;
+    let mut ask = async |n: u32, agent: &str| {
+        let cmd = json!({"t": "cmd", "command_id": format!("m{n}"), "sent_at": now_ms(),
+            "op": "launch.models", "agent": agent});
+        input.send(cmd.to_string()).await.unwrap();
+        loop {
+            match out.recv().await {
+                Some(ServerMessage::Result(r)) => {
+                    assert!(r.ok, "{r:?}");
+                    return serde_json::from_value::<LaunchModels>(r.data.unwrap()).unwrap();
+                }
+                Some(_) => {}
+                None => panic!("the channel ended"),
+            }
+        }
+    };
+    assert_eq!(ask(1, "codex").await, LaunchModels::default());
+    let model = AgentModel {
+        model: "gpt-a".into(),
+        name: "GPT-A".into(),
+        default_effort: Some("low".into()),
+        efforts: vec!["low".into(), "persistent".into()],
+    };
+    fx.e()
+        .set_codex_models(Arc::new(crate::launch::models::Catalog::with_models(vec![
+            model.clone(),
+        ])));
+    assert_eq!(ask(2, "codex").await.models, std::slice::from_ref(&model));
+    let claude = ask(3, "claude").await.models;
+    assert_eq!(claude, crate::launch::models::claude_builtin());
+    assert_eq!(claude[0].model, "claude-opus-5-5");
+    assert_eq!(claude[0].name, "Opus 5.5");
+    // Not kept: asked again with the same id, it is answered from the catalog as it is now.
+    let other = AgentModel {
+        model: "gpt-b".into(),
+        ..model.clone()
+    };
+    fx.e()
+        .set_codex_models(Arc::new(crate::launch::models::Catalog::with_models(vec![
+            other.clone(),
+        ])));
+    assert_eq!(ask(2, "codex").await.models, [other]);
+    let sealed = Command {
+        id: None,
+        command_id: "m4".into(),
+        sent_at: now_ms(),
+        op: CommandOp::LaunchModels {
+            agent: denrei_proto::Agent::Codex,
+        },
+    };
+    let r = fx.e().sealed_command(&d.rec, &sealed, now_ms());
+    assert_eq!(r.code.as_deref(), Some("not_allowed"), "{r:?}");
+}
+
 #[tokio::test]
 async fn an_unacknowledged_address_is_offered_again_with_its_key() {
     use denrei_proto::ServerMessage;

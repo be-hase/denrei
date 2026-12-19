@@ -558,6 +558,9 @@ pub struct Engine {
     command_clock: Option<(i64, i64)>,
     /// Where the agents keep their history.
     locations: crate::launch::Locations,
+    /// Codex's model catalog: settings are checked against what it last read
+    /// (`set_codex_models`).
+    codex_models: std::sync::Arc<crate::launch::models::Catalog>,
     /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
     attachments: attachments::Attachments,
     attachments_dir: Option<std::path::PathBuf>,
@@ -863,6 +866,7 @@ impl Engine {
             launch_reads: None,
             command_clock: None,
             locations: crate::launch::Locations::from_env(),
+            codex_models: std::sync::Arc::new(crate::launch::models::Catalog::none()),
         };
         engine.recover()?;
         engine.recover_enrollment()?;
@@ -4090,7 +4094,8 @@ impl Engine {
                 self.attach_begin(&owner, id, mime, *bytes, sha256)
             }
             // Run with work off the lock (`control.rs`).
-            CommandOp::AttachChunk { .. }
+            CommandOp::LaunchModels { .. }
+            | CommandOp::AttachChunk { .. }
             | CommandOp::AttachEnd { .. }
             | CommandOp::AttachDiscard { .. }
             | CommandOp::AttachGet { .. }

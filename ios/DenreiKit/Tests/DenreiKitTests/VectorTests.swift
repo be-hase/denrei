@@ -360,6 +360,24 @@ import Testing
             "launch_settings")
     }
 
+    @Test func launchModels() throws {
+        try expectCommand(.launchModels(agent: .codex), "launch_models")
+        guard case .result(let result) = try ServerMessage(json: message("launch_models_result"))
+        else { Issue.record("launch_models_result isn't a result"); return }
+        #expect(result.ok && result.id == "7" && result.commandID == "0193b2c4-0000-7000-8000-000000000001")
+        #expect(AgentModel.list(data: result.data) == [
+            AgentModel(model: "gpt-5.2-codex", name: "GPT-5.2-Codex", defaultEffort: "medium",
+                       efforts: ["low", "medium", "high", "xhigh", "persistent"]),
+            AgentModel(model: "gpt-5.2", name: "GPT-5.2", efforts: ["low", "high"]),
+            AgentModel(model: "gpt-5.2-mini", name: "GPT-5.2-Mini", efforts: []),
+        ])
+        guard case .result(let claude) = try ServerMessage(json: message("launch_models_claude_result"))
+        else { Issue.record("launch_models_claude_result isn't a result"); return }
+        #expect(AgentModel.list(data: claude.data) == [
+            AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"]),
+        ])
+    }
+
     @Test func aDeliveredInstructionNamesItsCommand() throws {
         guard case .event(let user) = try ServerMessage(json: message("message_user_device")),
               case let .messageUser(origin, device, commandID, text, attachments) = user.body

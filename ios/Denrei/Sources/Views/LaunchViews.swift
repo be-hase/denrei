@@ -127,7 +127,8 @@ struct NewSessionView: View {
                              ? "\(r.agent.displayName) in \(r.candidate.name), in a new worktree"
                              : "\(r.agent.displayName) in \(r.candidate.name)")
                         if !r.settings.isDefault {
-                            Text(SettingsDraft.summary(r.settings, agent: r.agent)).font(.footnote).foregroundStyle(.secondary)
+                            Text(SettingsDraft.summary(r.settings, agent: r.agent, catalog: host.models[r.agent] ?? []))
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
@@ -219,6 +220,18 @@ struct NewSessionView: View {
                       !Task.isCancelled, selected?.path == path
                 else { return }
                 voice.vocabulary = vocabulary.terms
+            }
+            .task(id: ModelsFor(agent: agent, online: host.state == .online)) {
+                // The agent's models, from its catalog on the Mac: asked again once connected.
+                await host.loadModels(agent)
+            }
+            .onChange(of: host.models) { _, catalogs in
+                // Drafts made before the catalog came take it.
+                for (key, draft) in settings {
+                    var draft = draft
+                    draft.use(catalogs[draft.agent] ?? draft.catalog)
+                    settings[key] = draft
+                }
             }
             .onChange(of: voice.leftover) { _, _ in
                 // Cut short: what was heard, to look at.
@@ -525,6 +538,11 @@ struct NewSessionView: View {
 
     private static func key(_ agent: Agent, _ path: String) -> String { agent.rawValue + "\u{0}" + path }
 
+    private struct ModelsFor: Equatable {
+        var agent: Agent
+        var online: Bool
+    }
+
     private struct VocabularyFor: Equatable {
         var path: String?
         var online: Bool
@@ -539,7 +557,8 @@ struct NewSessionView: View {
     private var settingsDraft: Binding<SettingsDraft> {
         let agent = agent
         return Binding {
-            settings[agent.rawValue] ?? SettingsDraft(agent: agent, settings: .remembered(for: agent))
+            settings[agent.rawValue]
+                ?? SettingsDraft(agent: agent, settings: .remembered(for: agent), catalog: host.models[agent] ?? [])
         } set: {
             settings[agent.rawValue] = $0
         }
@@ -562,7 +581,12 @@ struct NewSessionView: View {
         editing = given.editing
         agent = given.agent
         worktrees = given.worktrees
-        settings = given.settings
+        // The catalogs may have come while the form was closed.
+        settings = given.settings.mapValues { draft in
+            var draft = draft
+            draft.use(host.models[draft.agent] ?? draft.catalog)
+            return draft
+        }
     }
 
     /// Listening ends; what was heard so far stays in the prompt, to look at.
@@ -580,7 +604,7 @@ struct NewSessionView: View {
         // Its directory already picked: the toggle shows the request's choice too.
         if let selected, selected.path == r.candidate.path, agent == r.agent { worktree = r.worktree && selected.git }
         agent = attempt.request.agent
-        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings)
+        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings, catalog: host.models[r.agent] ?? [])
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
         images.keep(attempt.request.attachments, from: host.host.id)
@@ -975,12 +999,13 @@ struct LaunchSettingsFields: View {
     @Binding var draft: SettingsDraft
 
     var body: some View {
-        Picker("AI Model", selection: $draft.model) {
+        // Picked through `pick`, which fits the effort to the model.
+        Picker("AI Model", selection: Binding(get: { draft.model }, set: { draft.pick($0) })) {
             if draft.modelDefaultOffered {
                 Text("Default", comment: "Launch settings").tag(SettingsDraft.Model.standard)
             }
             ForEach(draft.models, id: \.self) { model in
-                Text(verbatim: SettingsDraft.modelName(model)).tag(SettingsDraft.Model.named(model))
+                Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
             }
             Text("Other…", comment: "A model name to type in").tag(SettingsDraft.Model.other)
         }
@@ -1000,7 +1025,7 @@ struct LaunchSettingsFields: View {
                 Text("Default", comment: "Launch settings").tag(String?.none)
             }
             ForEach(draft.efforts, id: \.self) { effort in
-                Text(SettingsDraft.effortName(effort)).tag(String?.some(effort))
+                Text(verbatim: draft.effortLabel(effort)).tag(String?.some(effort))
             }
         }
         if draft.agent == .claude {
@@ -1074,7 +1099,9 @@ struct LaunchSettingsSheet: View {
         self.host = host
         self.session = session
         let current = session.summary.launchSettings
-        _draft = State(initialValue: SettingsDraft(agent: session.summary.agent, settings: current, current: current))
+        let catalog = host.models[session.summary.agent] ?? []
+        _draft = State(initialValue: SettingsDraft(agent: session.summary.agent, settings: current, current: current,
+                                                   catalog: catalog))
     }
 
     var body: some View {
@@ -1113,11 +1140,14 @@ struct LaunchSettingsSheet: View {
                 // Changed meanwhile (from another device, say): an untouched draft shows the
                 // new settings; an edited one keeps its choices, compared with the new ones.
                 if draft.settings == before {
-                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now)
+                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now, catalog: draft.catalog)
                 } else {
                     draft.current = now
                 }
             }
+            // The agent's models, from its catalog on the Mac.
+            .task(id: host.state == .online) { await host.loadModels(session.summary.agent) }
+            .onChange(of: host.models[session.summary.agent] ?? [], initial: true) { _, catalog in draft.use(catalog) }
             .alert("Couldn't change the settings", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") {}
             } message: {

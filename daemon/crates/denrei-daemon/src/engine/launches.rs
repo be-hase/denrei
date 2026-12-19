@@ -236,6 +236,29 @@ impl Engine {
         }
     }
 
+    /// Codex's model catalog, which `launch.models` reads again off the lock.
+    pub fn codex_models(&self) -> Arc<launch::models::Catalog> {
+        self.codex_models.clone()
+    }
+
+    pub fn set_codex_models(&mut self, catalog: Arc<launch::models::Catalog>) {
+        self.codex_models = catalog;
+    }
+
+    /// Claude Code's models: denrei's own list, or the config's (`[launch] claude_models`).
+    pub fn claude_models(&self) -> Vec<denrei_proto::AgentModel> {
+        self.cfg.claude_models.clone()
+    }
+
+    /// The effort levels the catalog has for `model` of `agent` (Codex only), besides the
+    /// fixed list.
+    fn catalog_efforts(&self, agent: Agent, model: Option<&str>) -> Vec<String> {
+        match agent {
+            Agent::Claude => Vec::new(),
+            Agent::Codex => self.codex_models.efforts(model),
+        }
+    }
+
     /// Whether local clients (not paired devices) may use launch commands.
     pub fn local_launches_allowed(&self) -> bool {
         self.cfg.dev_local_clients
@@ -697,7 +720,8 @@ impl Engine {
         if worktree && !candidate.git {
             return err(id, "bad_request", "a worktree needs a Git directory");
         }
-        if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes) {
+        let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
+        if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes, &catalog) {
             return err(id, "bad_setting", why);
         }
         let owner = Self::owner_of(device, device_id);
@@ -793,7 +817,8 @@ impl Engine {
             return err(id, "not_launched", NOT_LAUNCHED);
         };
         let agent = l.rec.agent;
-        if let Err(why) = settings::check(agent, &new, self.cfg.allow_unsafe_modes) {
+        let catalog = self.catalog_efforts(agent, new.model.as_deref());
+        if let Err(why) = settings::check(agent, &new, self.cfg.allow_unsafe_modes, &catalog) {
             return err(id, "bad_setting", why);
         }
         if agent == Agent::Codex

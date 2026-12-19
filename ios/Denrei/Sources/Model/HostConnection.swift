@@ -19,6 +19,9 @@ final class HostConnection: Identifiable {
     /// The New session form's first prompt and images when the lock closed it: given back
     /// when it opens again.
     var launchDraft: LaunchForm?
+    /// The models of each agent's catalog, as the Mac last gave them (`loadModels`); none
+    /// until then, or when it has none.
+    var models: [Agent: [AgentModel]] = [:]
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost

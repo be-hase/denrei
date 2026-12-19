@@ -383,7 +383,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored, and a repeat runs again. They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
@@ -394,6 +394,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
+| `launch.models` | `agent` | The agent's models: Codex's own catalog, or the daemon's list for Claude Code. For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
 | `launch.settings` | `s`, `model?`, `effort?`, `mode?` | Changes a launched session's settings while it is idle; what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
@@ -520,13 +521,27 @@ A launch's `state`:
 - A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 - A launch bound before it was confirmed as the session it started is cancelled instead: Claude Code before `claude --bg` answered, also when rc was turned on at the PC since. The session only leaves the launch and goes rc off, and its turn isn't stopped.
 
+#### Models
+
+`launch.models` answers with the models of the agent's catalog, in its order:
+
+```json
+{"models": [{"model": "gpt-5.2-codex", "name": "GPT-5.2-Codex", "default_effort": "medium",
+             "efforts": ["low", "medium", "high", "xhigh", "persistent"]}]}
+```
+
+- `model` is what `launch.start` and `launch.settings` take as `model`, and `name` is how to show it.
+- `efforts` are the effort levels the model takes (empty when the catalog lists none), and `default_effort`, one of them, is the one it runs with when none is chosen. Codex's own configuration on the Mac may still choose another model or effort for a session that leaves them out.
+- For Codex, its own catalog as the daemon last read it; when it has never been read, `models` is an empty list, and a read that fails keeps the models read before. For Claude Code, which has no catalog, the daemon's list of its models, or the config's ([02-agent-adapters](02-agent-adapters.md#models)). With no models, the app offers Default and Other… only.
+- The answer may wait for Codex's catalog to be read again: `codex debug models` has 10 seconds, its wait for a runner place included, and a request that comes during a read waits for that read. Commands sent after it on the channel wait for its answer, as for the other commands.
+
 #### Settings of a launched session
 
 `model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and (Claude Code only) permission mode. Each one left out is the agent's own default. The values denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
 
 - Claude Code effort: `low`, `medium`, `high`, `xhigh`, `max`.
 - Claude Code mode: `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`.
-- Codex effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.
+- Codex effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or a level Codex's catalog, as the daemon last read it, has for the model (for a `model` left out, its first model's levels; [Models](#models)); one not on the fixed list reads the catalog first if it hasn't been read yet. A level of the catalog is also 1 to 32 lowercase ASCII letters, digits, `-` and `_`, not starting with `-`.
 - Model: 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`.
 
 A value outside these, an empty one, or a `mode` for Codex is refused (`bad_setting`, with `message` saying which). So is `bypassPermissions`, unless the daemon's config allows unsafe modes ([06-security](06-security.md#unsafe-modes)).
@@ -672,7 +687,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `liveactivity.token` | Nothing more (with or without `ref`). The daemon also acknowledges the address with a quiet push |
 | `liveactivity.end` | Nothing more |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.start`, `launch.settings`, `session.end`), `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -798,7 +813,7 @@ A message that fails any check is dropped without reserving anything.
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `push` | The canonical byte strings that are signed (bindings, child bindings, bind challenges and their confirmation, renewals, push addresses, push requests), the pairing push key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |
 
 ECDSA signatures in the file happen to be deterministic (RFC 6979), but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.

@@ -146,6 +146,50 @@ final class Screens: XCTestCase {
         try check(app, "10-launch")
     }
 
+    /// New session for Codex: the AI Model picker with the models of its catalog, and the
+    /// Effort picker with the levels of the model picked.
+    @MainActor func test10bLaunchCodexModels() throws {
+        let app = launch("sessions")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        app.buttons["Codex"].firstMatch.tap()
+        app.staticTexts["my-app"].firstMatch.tap()
+        let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
+        starting(japanese ? "設定" : "Settings").tap()
+        let model = starting(japanese ? "AIモデル" : "AI Model")
+        XCTAssert(model.waitForExistence(timeout: 5))
+        model.tap()
+        sleep(1)
+        try check(app, "10b-launch-codex-models")
+        app.buttons["GPT-5.2-Codex"].firstMatch.tap()
+        sleep(1)
+        let effort = starting(japanese ? "エフォート" : "Effort")
+        for _ in 0..<6 where !(effort.exists && effort.isHittable) { app.swipeUp(velocity: .slow) }
+        effort.tap()
+        sleep(1)
+        try check(app, "10c-launch-codex-efforts")
+    }
+
+    /// New session for Claude Code: the AI Model picker with the Mac's list of its models.
+    @MainActor func test10dLaunchClaudeModels() throws {
+        let app = launch("sessions")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        app.buttons["Claude Code"].firstMatch.tap()
+        app.staticTexts["my-app"].firstMatch.tap()
+        let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
+        starting(japanese ? "設定" : "Settings").tap()
+        let model = starting(japanese ? "AIモデル" : "AI Model")
+        XCTAssert(model.waitForExistence(timeout: 5))
+        model.tap()
+        sleep(1)
+        try check(app, "10d-launch-claude-models")
+    }
+
     @MainActor func test11Settings() throws {
         let app = launch("sessions")
         app.navigationBars.buttons[japanese ? "設定" : "Settings"].firstMatch.tap()

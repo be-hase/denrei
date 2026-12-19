@@ -166,6 +166,15 @@ extension HostConnection {
         return LaunchCandidates(data: result.data)
     }
 
+    /// Asks the Mac for the models of `agent`'s catalog, for the pickers: Codex's own, and the
+    /// Mac's list of Claude Code's. What it had stays if the Mac doesn't answer; a Mac without
+    /// a catalog answers with none.
+    func loadModels(_ agent: Agent) async {
+        guard let result = try? await send(.launchModels(agent: agent)) else { return }
+        let list = AgentModel.list(data: result.data)
+        if models[agent] != list { models[agent] = list }
+    }
+
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
                      prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments,
@@ -378,21 +387,30 @@ struct SettingsDraft: Equatable {
     }
 
     var agent: Agent
+    /// The model as set; the picker sets it with `pick(_:)`, which fits the effort to it.
     var model: Model
     /// The model typed in, for `.other`.
-    var otherModel: String
+    var otherModel: String {
+        didSet { if otherModel != oldValue { edited = true } }
+    }
+    /// The model was picked or typed in here, not taken from the settings the form began with.
+    private var edited = false
     /// nil: the agent's default.
     var effort: String?
     /// Claude Code's permission mode; nil: its default.
     var mode: String?
     /// What a running session has now; nil for a launch.
     var current: LaunchSettings?
+    /// The models of the agent's catalog, as the Mac gave them (`use(_:)`).
+    private(set) var catalog: [AgentModel]
 
-    init(agent: Agent, settings: LaunchSettings = LaunchSettings(), current: LaunchSettings? = nil) {
+    init(agent: Agent, settings: LaunchSettings = LaunchSettings(), current: LaunchSettings? = nil,
+         catalog: [AgentModel] = []) {
         self.agent = agent
         self.current = current
+        self.catalog = catalog
         if let model = settings.model {
-            if LaunchSettings.models(agent).contains(model) {
+            if catalog.contains(where: { $0.model == model }) {
                 self.model = .named(model)
                 otherModel = ""
             } else {
@@ -407,19 +425,90 @@ struct SettingsDraft: Equatable {
         mode = agent == .claude ? settings.mode : nil
     }
 
+    /// Takes the catalog the Mac gave: a model the form began with (remembered, or the
+    /// session's) that is one of its models is then picked by its name. One being typed in
+    /// is left as it is, so the field stays while it is typed. The effort stays as it is
+    /// (offered also when the model doesn't list it).
+    mutating func use(_ catalog: [AgentModel]) {
+        guard catalog != self.catalog else { return }
+        self.catalog = catalog
+        if !edited, model == .other, catalog.contains(where: { $0.model == typedModel }) {
+            // The same model either way: the effort isn't changed.
+            model = .named(typedModel)
+            otherModel = ""
+        }
+    }
+
+    /// The model picked in the picker. An effort the model doesn't take goes back to Default,
+    /// or where Default isn't offered, to the model's default or its first level. Other…
+    /// keeps the effort: the model isn't typed in yet.
+    mutating func pick(_ model: Model) {
+        guard model != self.model else { return }
+        self.model = model
+        edited = true
+        guard let effort, model != .other else { return }
+        let offered = offeredEfforts(model: model, typed: otherModel)
+        guard !offered.contains(effort) else { return }
+        let fallback = agent == .codex && model == .standard ? catalog.first?.defaultEffort : defaultEffort
+        self.effort = effortDefaultOffered ? nil : (fallback ?? offered.first ?? effort)
+    }
+
     /// Default for the model is offered: Codex can't take a running session back to its own
     /// default once one is set.
     var modelDefaultOffered: Bool { agent != .codex || current?.model == nil }
     var effortDefaultOffered: Bool { agent != .codex || current?.effort == nil }
 
-    /// The models offered by name: the agent's, and one set that isn't among them.
-    var models: [String] { LaunchSettings.models(agent) }
+    /// The models offered by name: the catalog's, and one picked that isn't among them.
+    var models: [String] {
+        let offered = catalog.map(\.model)
+        guard case .named(let name) = model, !offered.contains(name) else { return offered }
+        return offered + [name]
+    }
+
+    /// The catalog's entry for `model` (picked, or typed in), if it has one.
+    private func entry(model: Model, typed: String) -> AgentModel? {
+        switch model {
+        case .standard: nil
+        case .named(let name): catalog.first { $0.model == name }
+        case .other:
+            catalog.first { $0.model == typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+    }
+
+    /// The effort levels offered for `model`: those the catalog has for it. For Default, for
+    /// Codex those of the catalog's first model, which it runs unless its configuration on the
+    /// Mac names another, and for Claude Code its fixed list. Without a catalog entry, the
+    /// agent's fixed list.
+    private func offeredEfforts(model: Model, typed: String) -> [String] {
+        if case .standard = model {
+            if agent == .codex, let first = catalog.first { return first.efforts }
+            return LaunchSettings.efforts(agent)
+        }
+        return entry(model: model, typed: typed)?.efforts ?? LaunchSettings.efforts(agent)
+    }
 
     /// The effort levels offered, with one set that isn't among them (set at the Mac, say).
     var efforts: [String] {
-        let offered = LaunchSettings.efforts(agent)
+        let offered = offeredEfforts(model: model, typed: otherModel)
         guard let effort, !offered.contains(effort) else { return offered }
         return offered + [effort]
+    }
+
+    /// The effort the model picked runs with when none is chosen, as its catalog entry says.
+    /// None for Default: the agent's configuration on the Mac may choose the model and effort.
+    var defaultEffort: String? { entry(model: model, typed: otherModel)?.defaultEffort }
+
+    /// An effort level as the picker shows it: the model's default marked (apart from
+    /// Default, which leaves the effort to Codex's configuration on the Mac).
+    func effortLabel(_ effort: String) -> String {
+        let name = Self.effortName(effort)
+        guard effort == defaultEffort else { return name }
+        return String(localized: "\(name) (model default)", comment: "An effort level, the one the model runs with when none is chosen")
+    }
+
+    /// A model's name as shown: the catalog's name for one of its models.
+    func modelName(_ model: String) -> String {
+        catalog.first { $0.model == model }?.name ?? Self.modelName(model)
     }
 
     /// The permission modes offered (Claude Code only), with one set that isn't among them.
@@ -461,21 +550,19 @@ struct SettingsDraft: Equatable {
     }
 
     /// One line for the settings: "Default" when all are the agent's.
-    var summary: String { Self.summary(settings ?? current ?? LaunchSettings(), agent: agent) }
+    var summary: String { Self.summary(settings ?? current ?? LaunchSettings(), agent: agent, catalog: catalog) }
 
-    static func summary(_ settings: LaunchSettings, agent: Agent) -> String {
+    static func summary(_ settings: LaunchSettings, agent: Agent, catalog: [AgentModel] = []) -> String {
         guard !settings.isDefault else { return String(localized: "Default", comment: "Launch settings") }
         var parts: [String] = []
-        if let model = settings.model { parts.append(modelName(model)) }
+        if let model = settings.model { parts.append(catalog.first { $0.model == model }?.name ?? modelName(model)) }
         if let effort = settings.effort { parts.append(effortName(effort)) }
         if agent == .claude, let mode = settings.mode { parts.append(modeName(mode)) }
         return parts.joined(separator: " · ")
     }
 
-    /// A model's name as shown: one offered with a capital, one typed in as it is.
-    static func modelName(_ model: String) -> String {
-        ["fable", "opus", "sonnet", "haiku"].contains(model) ? model.capitalized : model
-    }
+    /// A model's name as shown without a catalog entry: as it is.
+    static func modelName(_ model: String) -> String { model }
 
     static func effortName(_ effort: String) -> String {
         switch effort {
@@ -486,6 +573,8 @@ struct SettingsDraft: Equatable {
         case "high": String(localized: "High", comment: "Effort level")
         case "xhigh": String(localized: "Extra High", comment: "Effort level")
         case "max": String(localized: "Max", comment: "Effort level")
+        case "ultra": String(localized: "Ultra", comment: "Effort level")
+        case "persistent": String(localized: "Persistent", comment: "Effort level: keeps working on long-running tasks")
         default: effort
         }
     }

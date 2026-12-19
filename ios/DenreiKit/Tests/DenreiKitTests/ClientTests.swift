@@ -314,7 +314,39 @@ import Testing
         }
         #expect(!LaunchSettings.modes(.claude).contains("bypassPermissions") && LaunchSettings.modes(.codex).isEmpty)
         #expect(LaunchSettings.efforts(.codex) == ["minimal", "low", "medium", "high", "xhigh"])
-        #expect(LaunchSettings.models(.claude) == ["fable", "opus", "sonnet", "haiku"] && LaunchSettings.models(.codex).isEmpty)
+    }
+
+    @Test func catalogModelsAreRead() throws {
+        for good in ["low", "persistent", "x-1_2", String(repeating: "a", count: 32)] {
+            #expect(LaunchSettings.validEffort(good), "\(good)")
+        }
+        for bad in ["", "-x", "High", "a b", "a\"", "a.b", "é", String(repeating: "a", count: 33)] {
+            #expect(!LaunchSettings.validEffort(bad), "\(bad)")
+        }
+        let data: JSONValue = .object(["models": .array([
+            .object(["model": .string("gpt-a"), "name": .string("GPT-A"), "default_effort": .string("medium"),
+                     "efforts": .array([.string("low"), .string("medium"), .string("BAD"), .number(1), .string("low"),
+                                        .string("persistent")])]),
+            // No name: the model is shown; a default not among its levels is dropped.
+            .object(["model": .string("gpt-b"), "name": .string(" "), "default_effort": .string("max"),
+                     "efforts": .array([.string("low")])]),
+            .object(["model": .string("-x"), "name": .string("flag")]),
+            .object(["name": .string("no model")]),
+            .string("odd"),
+            .object(["model": .string("gpt-a"), "name": .string("again")]),
+            .object(["model": .string("gpt-c")]),
+        ])])
+        #expect(AgentModel.list(data: data) == [
+            AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "medium", efforts: ["low", "medium", "persistent"]),
+            AgentModel(model: "gpt-b", name: "gpt-b", efforts: ["low"]),
+            AgentModel(model: "gpt-c", name: "gpt-c"),
+        ])
+        #expect(AgentModel.list(data: nil).isEmpty)
+        #expect(AgentModel.list(data: .object(["models": .string("x")])).isEmpty)
+        #expect(try json(Command(.launchModels(agent: .codex), id: "1", commandID: "c", sentAt: Date(timeIntervalSince1970: 5)))
+            as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "launch.models",
+                                "agent": "codex"] as NSDictionary)
+        #expect(Command.Op.launchModels(agent: .codex).channelOnly && Command.channelOnlyOps.contains("launch.models"))
     }
 
     @Test func launchCommands() throws {

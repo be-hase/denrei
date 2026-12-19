@@ -17,6 +17,17 @@
         }
       }
     },
+    "%@ (model default)" : {
+      "comment" : "An effort level, the one the model runs with when none is chosen",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（モデルのデフォルト）"
+          }
+        }
+      }
+    },
     "%@ accepted this device. Tap Words match only if the Mac showed these six words." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2975,6 +2986,17 @@
         }
       }
     },
+    "Persistent" : {
+      "comment" : "Effort level: keeps working on long-running tasks",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持続"
+          }
+        }
+      }
+    },
     "Photos" : {
       "localizations" : {
         "ja" : {
@@ -4406,6 +4428,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ターン"
+          }
+        }
+      }
+    },
+    "Ultra" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウルトラ"
           }
         }
       }

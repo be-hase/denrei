@@ -293,6 +293,70 @@
     ]
   },
   "messages": {
+    "launch_models": {
+      "agent": "codex",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.models",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_models_claude_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "models": [
+          {
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "model": "claude-opus-5-5",
+            "name": "Opus 5.5"
+          }
+        ]
+      },
+      "id": "7",
+      "ok": true,
+      "t": "result"
+    },
+    "launch_models_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "models": [
+          {
+            "default_effort": "medium",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "persistent"
+            ],
+            "model": "gpt-5.2-codex",
+            "name": "GPT-5.2-Codex"
+          },
+          {
+            "efforts": [
+              "low",
+              "high"
+            ],
+            "model": "gpt-5.2",
+            "name": "GPT-5.2"
+          },
+          {
+            "efforts": [],
+            "model": "gpt-5.2-mini",
+            "name": "GPT-5.2-Mini"
+          }
+        ]
+      },
+      "id": "7",
+      "ok": true,
+      "t": "result"
+    },
     "launch_settings": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "effort": "xhigh",

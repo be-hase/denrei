@@ -32,6 +32,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
+pub mod models;
 pub mod settings;
 
 /// `n` random characters of lowercase base32, from the OS's random source.

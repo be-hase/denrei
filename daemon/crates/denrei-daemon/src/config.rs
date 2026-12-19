@@ -39,6 +39,8 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
 # dev_local_clients = false     # development only: lets local clients (not paired devices) launch
+# claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
+#                               # app's picker, in place of the ones denrei knows
 
 # [events]
 # retain_per_session = 5000
@@ -68,6 +70,8 @@ pub struct Config {
     pub codex_bin: Option<std::path::PathBuf>,
     /// Development: local clients (not paired devices) may use launch commands.
     pub dev_local_clients: bool,
+    /// `[launch] claude_models`: Claude Code's models offered to devices.
+    pub claude_models: Vec<denrei_proto::AgentModel>,
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
@@ -107,6 +111,7 @@ impl Default for Config {
             claude_bin: None,
             codex_bin: None,
             dev_local_clients: false,
+            claude_models: crate::launch::models::claude_builtin(),
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
@@ -215,6 +220,47 @@ struct RawLaunch {
     claude: Option<String>,
     codex: Option<String>,
     dev_local_clients: Option<bool>,
+    claude_models: Option<Vec<RawModel>>,
+}
+
+/// An entry of `[launch] claude_models`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModel {
+    id: String,
+    name: String,
+}
+
+/// `[launch] claude_models`, checked: each id a model name denrei takes, once; each name
+/// shown as it is written; at most `models::MAX_MODELS`.
+fn claude_models(raw: Vec<RawModel>) -> anyhow::Result<Vec<denrei_proto::AgentModel>> {
+    use crate::launch::models;
+    if raw.len() > models::MAX_MODELS {
+        bail!(
+            "launch.claude_models: at most {} models",
+            models::MAX_MODELS
+        );
+    }
+    let mut out: Vec<denrei_proto::AgentModel> = Vec::new();
+    for m in raw {
+        if !crate::launch::settings::valid_model(&m.id) {
+            bail!(
+                "launch.claude_models: an id is 1 to 64 letters, digits and .-_:[], not starting with -"
+            );
+        }
+        if out.iter().any(|o| o.model == m.id) {
+            bail!("launch.claude_models: each id once");
+        }
+        let name = models::shown_name(&m.name);
+        if name.is_empty() || name != m.name {
+            bail!(
+                "launch.claude_models: a name is 1 to {} characters, without control characters or spaces around it",
+                models::MAX_NAME
+            );
+        }
+        out.push(models::claude_model(&m.id, &name));
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -468,6 +514,10 @@ impl Config {
                 Some(_) => bail!("limits.max_launched: must be between 1 and 50"),
             },
             dev_local_clients: raw.launch.dev_local_clients.unwrap_or(false),
+            claude_models: match raw.launch.claude_models {
+                Some(list) => claude_models(list)?,
+                None => d.claude_models,
+            },
             claude_bin,
             codex_bin,
             retain_per_session: raw
@@ -588,6 +638,73 @@ mod tests {
         assert!(c.max_launched == 1 && c.dev_local_clients);
         assert!(Config::parse("[limits]\nmax_launched = 0\n").is_err());
         assert!(Config::parse("[limits]\nmax_launched = 51\n").is_err());
+    }
+
+    #[test]
+    fn claude_models() {
+        let names = |c: &Config| -> Vec<(String, String)> {
+            c.claude_models
+                .iter()
+                .map(|m| (m.model.clone(), m.name.clone()))
+                .collect()
+        };
+        let c = Config::parse("").unwrap();
+        assert_eq!(
+            names(&c),
+            [
+                ("claude-opus-5-5", "Opus 5.5"),
+                ("claude-fable-5-2", "Fable 5.2"),
+                ("claude-sonnet-5-5", "Sonnet 5.5"),
+                ("claude-haiku-5-5", "Haiku 5.5"),
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        );
+        assert!(
+            c.claude_models
+                .iter()
+                .all(|m| m.efforts == ["low", "medium", "high", "xhigh", "max"]
+                    && m.default_effort.is_none())
+        );
+        let c = Config::parse(
+            "[launch]\nclaude_models = [{ id = \"claude-opus-6-0\", name = \"Opus 6\" }, \
+             { id = \"claude-opus-5-5[1m]\", name = \"Opus 5.5 (1M)\" }]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            names(&c),
+            [
+                ("claude-opus-6-0".to_owned(), "Opus 6".to_owned()),
+                ("claude-opus-5-5[1m]".to_owned(), "Opus 5.5 (1M)".to_owned())
+            ]
+        );
+        // None at all: no models offered by name.
+        assert!(
+            Config::parse("[launch]\nclaude_models = []\n")
+                .unwrap()
+                .claude_models
+                .is_empty()
+        );
+        for bad in [
+            r#"[{ id = "-x", name = "X" }]"#,
+            r#"[{ id = "a b", name = "X" }]"#,
+            r#"[{ id = "a", name = "" }]"#,
+            r#"[{ id = "a", name = " A" }]"#,
+            r#"[{ id = "a", name = "A\n" }]"#,
+            r#"[{ id = "a", name = "A" }, { id = "a", name = "B" }]"#,
+            r#"[{ id = "a" }]"#,
+            r#"[{ id = "a", name = "A", efforts = [] }]"#,
+            r#""claude-opus-5-5""#,
+        ] {
+            let text = format!("[launch]\nclaude_models = {bad}\n");
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
+        let long = format!(r#"[{{ id = "a", name = "{}" }}]"#, "n".repeat(65));
+        assert!(Config::parse(&format!("[launch]\nclaude_models = {long}\n")).is_err());
+        let many: Vec<String> = (0..33)
+            .map(|i| format!(r#"{{ id = "m{i}", name = "M{i}" }}"#))
+            .collect();
+        let text = format!("[launch]\nclaude_models = [{}]\n", many.join(", "));
+        assert!(Config::parse(&text).is_err());
     }
 
     #[test]

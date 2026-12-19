@@ -672,6 +672,86 @@ fn waiting_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> (String, StopWait)
     (id, w)
 }
 
+fn catalog_model(model: &str, efforts: &[&str]) -> denrei_proto::AgentModel {
+    denrei_proto::AgentModel {
+        model: model.into(),
+        name: model.to_uppercase(),
+        default_effort: None,
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+    }
+}
+
+#[test]
+fn codex_efforts_of_its_catalog_are_taken() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    // Without a catalog, only the fixed list.
+    let r = start_with(
+        &lab,
+        &mut e,
+        Agent::Codex,
+        &chosen(None, Some("persistent"), None),
+    );
+    assert_eq!(r.code.as_deref(), Some("bad_setting"), "{r:?}");
+    e.set_codex_models(std::sync::Arc::new(
+        crate::launch::models::Catalog::with_models(vec![
+            catalog_model("gpt-a", &["low", "persistent"]),
+            catalog_model("gpt-b", &["low", "sustained"]),
+        ]),
+    ));
+    // The model's own levels; for the default model, the first model's.
+    for ok in [
+        chosen(Some("gpt-a"), Some("persistent"), None),
+        chosen(None, Some("persistent"), None),
+        chosen(Some("gpt-typed"), Some("minimal"), None),
+    ] {
+        let r = start_with(&lab, &mut e, Agent::Codex, &ok);
+        assert!(r.ok, "{ok:?}: {r:?}");
+        assert!(matches!(
+            &e.take_launch_actions()[..],
+            [Action::Start { settings, .. }] if *settings == ok
+        ));
+    }
+    for bad in [
+        chosen(Some("gpt-b"), Some("persistent"), None),
+        chosen(None, Some("sustained"), None),
+        chosen(Some("gpt-typed"), Some("persistent"), None),
+    ] {
+        let r = start_with(&lab, &mut e, Agent::Codex, &bad);
+        assert_eq!(r.code.as_deref(), Some("bad_setting"), "{bad:?}");
+    }
+    // Claude Code's levels are its own.
+    let r = start_with(
+        &lab,
+        &mut e,
+        Agent::Claude,
+        &chosen(None, Some("persistent"), None),
+    );
+    assert_eq!(r.code.as_deref(), Some("bad_setting"));
+    assert!(e.take_launch_actions().is_empty());
+
+    // launch.settings is checked alike.
+    let mut e = lab.engine(Config::default());
+    e.set_codex_models(std::sync::Arc::new(
+        crate::launch::models::Catalog::with_models(vec![
+            catalog_model("gpt-a", &["low", "persistent"]),
+            catalog_model("gpt-b", &["low", "sustained"]),
+        ]),
+    ));
+    let (_, _w) = waiting_codex(&lab, &mut e, &rollout);
+    let r = change(
+        &mut e,
+        CSID,
+        &chosen(Some("gpt-a"), Some("sustained"), None),
+    );
+    assert_eq!(r.code.as_deref(), Some("bad_setting"), "{r:?}");
+    let new = chosen(Some("gpt-b"), Some("sustained"), None);
+    let r = change(&mut e, CSID, &new);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.session(CSID).unwrap().launch.unwrap().settings, new);
+}
+
 #[test]
 fn codex_settings_apply_from_the_next_wake() {
     let lab = Lab::new();

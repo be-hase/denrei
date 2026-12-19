@@ -489,6 +489,34 @@ pub(crate) async fn base_check(
     Some(done.unwrap_or(check))
 }
 
+/// A Codex effort that only its catalog has is checked against the catalog, so a launch
+/// command with one reads the catalog first if it hasn't been read yet (after a restart,
+/// before any device asked for the models). Off the engine lock, like `launch.models`.
+async fn catalog_reads(engine: &SharedEngine, cmd: &denrei_proto::Command) {
+    use denrei_proto::CommandOp;
+    let effort = match &cmd.op {
+        CommandOp::LaunchStart {
+            agent: Agent::Codex,
+            effort,
+            ..
+        } => effort,
+        // The session's agent is known only under the lock; a Claude Code effort that
+        // isn't among the fixed levels is refused either way.
+        CommandOp::LaunchSettings { effort, .. } => effort,
+        _ => return,
+    };
+    let Some(e) = effort else { return };
+    if crate::launch::settings::CODEX_EFFORTS.contains(&e.as_str())
+        || !crate::launch::models::valid_effort(e)
+    {
+        return;
+    }
+    let catalog = lock(engine).codex_models();
+    if catalog.cached().is_none() {
+        let _ = catalog.get().await;
+    }
+}
+
 /// What a launch command needs from the agents' history, read off the engine lock and
 /// bounded in time (`None` when it didn't finish).
 async fn launch_reads(
@@ -1776,7 +1804,8 @@ fn host_update(key: Option<DiscoveryKey>, push: Option<denrei_proto::push::Signe
 fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
     matches!(
         op,
-        denrei_proto::CommandOp::AttachChunk { .. }
+        denrei_proto::CommandOp::LaunchModels { .. }
+            | denrei_proto::CommandOp::AttachChunk { .. }
             | denrei_proto::CommandOp::AttachEnd { .. }
             | denrei_proto::CommandOp::AttachDiscard { .. }
             | denrei_proto::CommandOp::AttachGet { .. }
@@ -1784,16 +1813,43 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
     )
 }
 
-/// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>`).
+/// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>` for
+/// a `local` client).
 async fn offlock_command(
     engine: SharedEngine,
     owner: String,
+    local: bool,
     cmd: denrei_proto::Command,
 ) -> denrei_proto::CommandResult {
     use denrei_proto::CommandOp;
     let (engine, owner, cmd) = (&engine, owner.as_str(), &cmd);
     let id = cmd.command_id.as_str();
     match &cmd.op {
+        CommandOp::LaunchModels { agent } => {
+            let (catalog, claude) = {
+                let e = lock(engine);
+                if local && !e.local_launches_allowed() {
+                    return denrei_proto::CommandResult::err(
+                        id,
+                        "not_allowed",
+                        "launch commands come from paired devices (local clients need \
+                         [launch] dev_local_clients = true)",
+                    );
+                }
+                (e.codex_models(), e.claude_models())
+            };
+            let models = match agent {
+                // Read again off the lock when it is old; none (no catalog) is an empty list.
+                denrei_proto::Agent::Codex => {
+                    catalog.get().await.map(|m| m.to_vec()).unwrap_or_default()
+                }
+                denrei_proto::Agent::Claude => claude,
+            };
+            let data = denrei_proto::LaunchModels { models };
+            let mut r = denrei_proto::CommandResult::ok(id, None);
+            r.data = serde_json::to_value(data).ok();
+            r
+        }
         CommandOp::AttachChunk { .. } => {
             let plan = match lock(engine).attach_chunk_plan(owner, cmd) {
                 Ok(p) => p,
@@ -1940,6 +1996,7 @@ fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
     matches!(
         op,
         denrei_proto::CommandOp::LaunchCandidates { .. }
+            | denrei_proto::CommandOp::LaunchModels { .. }
             | denrei_proto::CommandOp::LaunchStart { .. }
             | denrei_proto::CommandOp::LaunchSettings { .. }
             | denrei_proto::CommandOp::SessionEnd { .. }
@@ -2045,7 +2102,7 @@ fn prepare(
             .paired_id
             .clone()
             .unwrap_or_else(|| format!("local:{}", client.name));
-        tokio::spawn(offlock_command(engine.clone(), owner, cmd.clone()))
+        tokio::spawn(offlock_command(engine.clone(), owner, local, cmd.clone()))
     });
     async move {
         if let Some(task) = task {
@@ -2061,6 +2118,7 @@ fn prepare(
         let launch = if refused {
             None
         } else {
+            catalog_reads(&engine, &cmd).await;
             launch_reads(&engine, &cmd).await
         };
         Prepared::Reads { check, launch }
@@ -2482,6 +2540,88 @@ mod tests {
             let _ = task.await.unwrap();
             assert_eq!(resolved(&fx, &session).unwrap()["decision"], "allow");
         }
+    }
+
+    /// `launch.models` is a launch command: a local client is refused unless the config
+    /// allows local launches, and reads nothing.
+    #[tokio::test]
+    async fn a_local_client_gets_no_models() {
+        let fx = Fixture::new().await;
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        lock(&fx.engine).set_codex_models(Arc::new(crate::launch::models::Catalog::with_fetch(
+            Arc::new(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(b"{\"models\": []}".to_vec()) })
+            }),
+        )));
+        let (near, far) = UnixStream::pair().unwrap();
+        let (rd, wr) = near.into_split();
+        let task = tokio::spawn(client(fx.engine.clone(), "dev".into(), Lines::new(rd), wr));
+        let (rd, mut wr) = far.into_split();
+        let mut lines = Lines::new(rd);
+        let hello = json!({"t": "hello", "app": {"version": "0"}, "clock": 0});
+        write_json(&mut wr, &hello).await.unwrap();
+        let ask = json!({"t": "cmd", "command_id": "m", "sent_at": 0, "op": "launch.models",
+            "agent": "codex"});
+        write_json(&mut wr, &ask).await.unwrap();
+        loop {
+            let line = lines.next().await.unwrap().unwrap();
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if m["t"] == "result" {
+                assert_eq!(m["code"], "not_allowed", "{m}");
+                break;
+            }
+        }
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop((lines, wr));
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn a_catalog_only_effort_reads_the_catalog_first() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let fx = Fixture::new().await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        lock(&fx.engine).set_codex_models(Arc::new(crate::launch::models::Catalog::with_fetch(
+            Arc::new(move || {
+                count.fetch_add(1, SeqCst);
+                let out = br#"{"models": [{"slug": "gpt-a", "visibility": "list",
+                    "supported_reasoning_levels": ["low", "persistent"]}]}"#;
+                Box::pin(async { Ok(out.to_vec()) })
+            }),
+        )));
+        let cmd = |op: Value| {
+            let mut c = json!({"command_id": "c", "sent_at": 0});
+            c.as_object_mut()
+                .unwrap()
+                .extend(op.as_object().unwrap().clone());
+            serde_json::from_value::<denrei_proto::Command>(c).unwrap()
+        };
+        let start = |agent: &str, effort: &str| {
+            cmd(json!({"op": "launch.start", "agent": agent, "path": "/tmp", "effort": effort}))
+        };
+        // Nothing to read for a fixed level, another agent, or no effort.
+        for c in [
+            start("codex", "high"),
+            start("claude", "persistent"),
+            start("codex", "Bad"),
+            cmd(json!({"op": "launch.settings", "s": "s"})),
+        ] {
+            catalog_reads(&fx.engine, &c).await;
+        }
+        assert_eq!(reads.load(SeqCst), 0);
+        catalog_reads(&fx.engine, &start("codex", "persistent")).await;
+        assert_eq!(reads.load(SeqCst), 1);
+        assert_eq!(
+            lock(&fx.engine).codex_models().efforts(Some("gpt-a")),
+            ["low", "persistent"]
+        );
+        // Read once: the next one uses it.
+        let settings = cmd(json!({"op": "launch.settings", "s": "s", "effort": "persistent"}));
+        catalog_reads(&fx.engine, &settings).await;
+        assert_eq!(reads.load(SeqCst), 1);
     }
 
     #[test]

@@ -237,16 +237,16 @@ A launch that is not bound within 2 minutes fails ("not confirmed in time"), and
 
 A device can choose a launched session's model, effort and, for Claude Code, permission mode: in `launch.start`, and later with `launch.settings` while the session is idle ([05-protocol](05-protocol.md#launching)). A setting left out is the agent's own default (its configuration). Sessions not launched from a device have none (`not_launched`).
 
-The values end up on the agent's command line. Each is checked against a fixed list, or a model name against a narrow set of characters. Each is passed as its own argument right after its flag, never through a shell. A value that fails the check refuses the command (`bad_setting`):
+The values end up on the agent's command line. Each is checked against a fixed list (for a Codex effort, also the levels of its catalog), or a model name against a narrow set of characters. Each is passed as its own argument right after its flag, never through a shell. A value that fails the check refuses the command (`bad_setting`):
 
 | Setting | Claude Code | Codex |
 | --- | --- | --- |
-| Model | `--model <model>` | `-m <model>` |
-| Effort | `--effort <level>`: `low`, `medium`, `high`, `xhigh`, `max` | `-c model_reasoning_effort="<level>"`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| Model | `--model <model>`: a model id (`claude-opus-5-5`), as listed ([Models](#models)) or typed in | `-m <model>` |
+| Effort | `--effort <level>`: `low`, `medium`, `high`, `xhigh`, `max` | `-c model_reasoning_effort="<level>"`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or a level of the catalog for the model ([Models](#models)) |
 | Permission mode | `--permission-mode <mode>`: `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk` | None (refused) |
 
 - **Model names.** A model name is 1 to 64 ASCII letters, digits and `.-_:[]`, and doesn't start with `-`. The agent itself decides whether it knows the model: an unknown one fails the launch, or the change, with the agent's error.
-- **Effort levels.** A level the model doesn't support is up to the agent.
+- **Effort levels.** A level the model doesn't support is up to the agent. A Codex level taken from the catalog is also 1 to 32 lowercase ASCII letters, digits, `-` and `_`, not starting with `-`, so it needs no escaping in the TOML string.
 - **bypassPermissions.** `bypassPermissions` is refused unless `allow_unsafe_modes` is set ([06-security](06-security.md#unsafe-modes)). Even then the app doesn't offer it. A session that arrives in it is refused at binding as for any launch.
 - **Shown to devices.** The settings are stored with the launch, and shown in its `launch.updated` events and the session's `launch` reference.
 
@@ -291,12 +291,24 @@ If the settings wake fails (`exec` exits before its turn starts, or the wake tim
 - **Back to the default.** `--remote` keeps a setting that is left out, so a Codex session can't go back to its default model or effort once one was set (`bad_setting`); choosing a value works.
 - **Launched with settings.** A Codex launch started with settings gives them to `codex exec`. Its first wake is a settings wake too, so the thread on the local app-server takes them.
 
+### Models
+
+The app's model and effort pickers offer the models of the agent's catalog by their names, with the version (`launch.models`, [05-protocol](05-protocol.md#models)), never a bare alias.
+
+- **Claude Code.** It has no command that lists its models, so the daemon has a list of its own, in this order: Opus 5.5 (`claude-opus-5-5`), Fable 5.2 (`claude-fable-5-2`), Sonnet 5.5 (`claude-sonnet-5-5`), Haiku 5.5 (`claude-haiku-5-5`). Each takes the effort levels `low` to `max`, with no default known. The config's `[launch] claude_models` replaces the list ([09](09-setup-and-operations.md#configuration)), so a new model can be offered without an update of the app. The model id goes to `claude --model` as it is. The list has versioned ids only; an alias (`opus`) typed in, remembered or in the config still works, as any model name denrei takes.
+- **Codex.** Its own catalog, below.
+
+- **Reading Codex's.** The daemon runs `codex debug models` (the Codex command it launches with), which prints the catalog as JSON and starts no session. It runs from `/`, with stdin closed, in a process group of its own, takes one of the runner's places, and has 10 seconds, the wait for the place included; given up, its group is killed. Its standard output is read up to 8 MiB (the catalog carries each model's instructions, so it is about 1 MB); more, a timeout, an exit other than 0 or output that isn't a catalog is a failure.
+- **What is kept.** The models whose `visibility` is `list`, in `priority` order (the lowest first; one without comes last), at most 32. Of each: its `slug` as the model, which must be a model name denrei takes (others are left out, as is a second entry with the same slug); its `display_name` without control characters, cut to 64 characters (the slug when it has none); its `supported_reasoning_levels`, strings or objects with an `effort` string, those that are effort levels denrei takes, at most 16; and its `default_reasoning_level` when it is one of them.
+- **Cache.** The models read are kept for an hour. A `launch.models` that comes after that reads them again first; nothing is read before a device asks. A failed read is tried again by the first request a minute later, and keeps the models read before, if any. One read runs at a time, and requests that come meanwhile wait for it. The engine's lock isn't held while it runs.
+- **Checking settings.** A Codex effort is taken if it is on the fixed list or among the levels the cached catalog has for the model; for a model left out, those of the catalog's first model, which Codex runs unless its configuration names another. A `launch.start` or `launch.settings` with a level that isn't on the fixed list reads the catalog first when it hasn't been read yet (after a restart of the daemon, before any device asked for the models), off the engine's lock. Without a catalog, the fixed list only.
+
 ### Limits
 
 - A `launch.start` is refused (`limit`) when `maxLaunched` (default 5, 1 to 50) launches already count: those `starting`, and those bound whose session is active with rc on. rc on at the PC isn't limited, so a launched session turned on again there can make more count. The app lists launched sessions and can end several at once.
 - A `launch.start` whose `sent_at` (corrected by the channel's clock offset) is more than `staleThreshold` (default 10 min) before the channel received it is refused (`stale`), as are other device commands. The time of receipt is taken before the agent's history is read.
-- Launch commands (`launch.candidates`, `launch.start`, `launch.settings`, `session.end`) come from paired devices. A local client (not a paired device) gets `not_allowed`, unless the config sets `[launch] dev_local_clients = true`, for development only.
-- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `codex queue`, `codex app-server daemon start`; a restart's `claude stop` and `claude --bg --resume` each take one); others wait for a place. Each command, the wait for its place included, has 60 seconds. Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output. A launch's timers end when it is over.
+- Launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`) come from paired devices. A local client (not a paired device) gets `not_allowed`, unless the config sets `[launch] dev_local_clients = true`, for development only.
+- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `codex queue`, `codex app-server daemon start`, `codex debug models`; a restart's `claude stop` and `claude --bg --resume` each take one); others wait for a place. Each command, the wait for its place included, has 60 seconds (`codex debug models`, 10). Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output (of `codex debug models`, up to 8 MiB of its output, and none of its error output). A launch's timers end when it is over.
 - `attachments` in `launch.start` go with its prompt, the session's first instruction ([Attachments](#attachments)). A missing or empty `prompt` without attachments launches a session that waits for its first instruction.
 
 ## Mirroring

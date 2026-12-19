@@ -184,6 +184,7 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 
 ```
 [Device] launch.candidates → the daemon returns recent working directories
+[Device] launch.models → the agent's models: Codex's catalog (codex debug models, cached for an hour), or the daemon's list for Claude Code (the config's, if set)
 [Device] launch.start {agent, path, worktree, prompt?, attachments, model?, effort?, mode?}
   → Launches: claude --bg "<launch check with marker>" / codex exec ...
   → EventLog: launch.updated {state: starting}

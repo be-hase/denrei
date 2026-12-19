@@ -37,12 +37,15 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
         return model.utf8.allSatisfy(allowed.contains)
     }
 
-    /// The model names offered for `agent`, besides Default and one typed in.
-    public static func models(_ agent: Agent) -> [String] {
-        agent == .claude ? ["fable", "opus", "sonnet", "haiku"] : []
+    /// Whether `effort` is one the Mac takes from an agent's catalog: 1 to 32 lowercase
+    /// letters, digits, `-` and `_`, not starting with `-`.
+    public static func validEffort(_ effort: String) -> Bool {
+        guard !effort.isEmpty, effort.utf8.count <= 32, !effort.hasPrefix("-") else { return false }
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
+        return effort.utf8.allSatisfy(allowed.contains)
     }
 
-    /// The effort levels offered for `agent`.
+    /// The effort levels offered for `agent` without a catalog entry for the model.
     public static func efforts(_ agent: Agent) -> [String] {
         agent == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
     }
@@ -50,5 +53,58 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
     /// The permission modes offered (Claude Code only). bypassPermissions never is.
     public static func modes(_ agent: Agent) -> [String] {
         agent == .claude ? ["manual", "acceptEdits", "auto", "plan", "dontAsk"] : []
+    }
+}
+
+/// A model of the agent's catalog, as `launch.models` gives it
+/// (docs/spec/05-protocol.md#models): Codex's own, or the Mac's list of Claude Code's, with
+/// the effort levels each takes.
+public struct AgentModel: Sendable, Equatable, Hashable {
+    /// What is sent as `model`.
+    public var model: String
+    /// Its name as shown.
+    public var name: String
+    /// The effort it runs with when none is chosen, one of `efforts`.
+    public var defaultEffort: String?
+    /// The effort levels it takes, in the catalog's order.
+    public var efforts: [String]
+
+    public init(model: String, name: String, defaultEffort: String? = nil, efforts: [String] = []) {
+        self.model = model
+        self.name = name
+        self.defaultEffort = defaultEffort
+        self.efforts = efforts
+    }
+
+    /// From an entry of `data.models`: nil without a model name the Mac takes. Effort levels
+    /// the Mac wouldn't take are left out, and a default that isn't among the others.
+    public init?(json: JSONValue) {
+        guard case .object(let fields) = json, case .string(let model)? = fields["model"],
+              LaunchSettings.validModel(model) else { return nil }
+        self.model = model
+        if case .string(let name)? = fields["name"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.name = name
+        } else {
+            self.name = model
+        }
+        var efforts: [String] = []
+        if case .array(let list)? = fields["efforts"] {
+            for case .string(let e) in list where LaunchSettings.validEffort(e) && !efforts.contains(e) {
+                efforts.append(e)
+            }
+        }
+        self.efforts = efforts
+        if case .string(let d)? = fields["default_effort"], efforts.contains(d) { defaultEffort = d }
+    }
+
+    /// The models of a `launch.models` result's `data`, in its order; an entry that can't be
+    /// read, or names a model already listed, is skipped.
+    public static func list(data: JSONValue?) -> [AgentModel] {
+        guard case .object(let fields)? = data, case .array(let entries)? = fields["models"] else { return [] }
+        var out: [AgentModel] = []
+        for entry in entries {
+            if let m = AgentModel(json: entry), !out.contains(where: { $0.model == m.model }) { out.append(m) }
+        }
+        return out
     }
 }

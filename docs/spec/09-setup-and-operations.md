@@ -119,6 +119,8 @@ max_launched = 5                # 1 to 50
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
 # dev_local_clients = false     # development only: lets local clients (not paired devices) launch
+# claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
+#                               # app's picker, in place of the ones denrei knows
 
 [events]
 retain_per_session = 5000
@@ -150,6 +152,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `limits.stale_threshold` | 10 s to 7 days | How old a device command may be when it arrives | `staleThreshold`, [03 Ordering and freshness](03-session-lifecycle.md#ordering-and-freshness) |
 | `limits.max_launched` | 1 to 50 | Launches from devices that may count at once | `maxLaunched`, [02 Limits](02-agent-adapters.md#limits) |
 | `launch.claude`, `launch.codex` | An absolute path | The agent command a launch runs | [02 Launching sessions from a device](02-agent-adapters.md#launching-sessions-from-a-device) |
+| `launch.claude_models` | Up to 32 entries `{ id = "...", name = "..." }`: each `id` 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`, once; each `name` 1 to 64 characters, without control characters or spaces around it | Claude Code's models in the app's AI Model picker, in this order, in place of the ones denrei knows (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5): list the ones wanted, a newer release's included, and the app shows them with no update. `id` goes to `claude --model`; `name` is shown. Each takes `low` to `max` effort. An empty list leaves Default and Other… only | [02 Models](02-agent-adapters.md#models) |
 | `launch.dev_local_clients` | | Development only: lets local clients (`denrei dev-client` without `--device`, in builds with the `dev-client` feature) launch | |
 | `events.retain_per_session` | 100 or more (a smaller value counts as 100) | Events kept per session. Older ones are deleted once they are also older than 30 days | [01 Persistence](01-architecture.md#persistence-daemon-sqlite) |
 | `events.retain_days` | | Accepted, but not used by this version: the 30 days above are fixed | |

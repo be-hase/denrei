@@ -974,9 +974,9 @@ fn push_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, ClientMessage, Command, CommandOp, Event, EventBody, LaunchInfo, LaunchRef,
-        LaunchSettings, LaunchState, Origin, PromptState, ServerMessage, SessionStatus,
-        SessionSummary, Surface, TurnState,
+        Agent, AgentModel, ClientMessage, Command, CommandOp, CommandResult, Event, EventBody,
+        LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, Origin, PromptState,
+        ServerMessage, SessionStatus, SessionSummary, Surface, TurnState,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -984,6 +984,14 @@ fn message_vectors() -> Value {
             command_id: "0193b2c4-0000-7000-8000-000000000001".into(),
             sent_at: 1_765_700_000_123,
             op,
+        }))
+        .unwrap()
+    };
+    let models_result = |data: LaunchModels| {
+        serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            data: serde_json::to_value(data).ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000001", None)
         }))
         .unwrap()
     };
@@ -1040,6 +1048,50 @@ fn message_vectors() -> Value {
             model: Some("gpt-5.2-codex".into()),
             effort: Some("xhigh".into()),
             mode: None,
+        }),
+        "launch_models": cmd(CommandOp::LaunchModels {
+            agent: Agent::Codex,
+        }),
+        // Its answer: the first model with all its fields, the second without a default,
+        // the third with no effort levels.
+        "launch_models_result": models_result(LaunchModels {
+            models: vec![
+                    AgentModel {
+                        model: "gpt-5.2-codex".into(),
+                        name: "GPT-5.2-Codex".into(),
+                        default_effort: Some("medium".into()),
+                        efforts: vec![
+                            "low".into(),
+                            "medium".into(),
+                            "high".into(),
+                            "xhigh".into(),
+                            "persistent".into(),
+                        ],
+                    },
+                    AgentModel {
+                        model: "gpt-5.2".into(),
+                        name: "GPT-5.2".into(),
+                        default_effort: None,
+                        efforts: vec!["low".into(), "high".into()],
+                    },
+                    AgentModel {
+                        model: "gpt-5.2-mini".into(),
+                        name: "GPT-5.2-Mini".into(),
+                        default_effort: None,
+                        efforts: vec![],
+                    },
+                ],
+        }),
+        // Claude Code's list, as the daemon has it.
+        "launch_models_claude_result": models_result(LaunchModels {
+            models: vec![AgentModel {
+                model: "claude-opus-5-5".into(),
+                name: "Opus 5.5".into(),
+                default_effort: None,
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .map(String::from)
+                    .to_vec(),
+            }],
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),

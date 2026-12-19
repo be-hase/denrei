@@ -10,7 +10,8 @@ queue` runs a turn of the thread with the message. A device client (`denrei dev-
 the candidates from a temporary Claude and Codex history, starts a launch in each agent (the
 Claude one with a model, effort and permission mode), sees it bound, checks the fake got its
 first instruction, changes the settings while it is idle (Claude restarts and binds back;
-Codex takes them with its next wake) and checks an instruction sent meanwhile arrives, and
+Codex takes them with its next wake, with an effort level only its model catalog has, which
+the fake prints for `codex debug models`) and checks an instruction sent meanwhile arrives, and
 ends it.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
@@ -145,6 +146,20 @@ elif AGENT == "codex" and a[:1] == ["exec"]:
     hook("SessionEnd", {"session_id": thread, "transcript_path": rollout, "cwd": cwd,
                         "hook_event_name": "SessionEnd", "model": "gpt-test",
                         "permission_mode": "default", "reason": "other"})
+elif AGENT == "codex" and a == ["debug", "models"]:
+    # The catalog, shaped as Codex prints it: levels as objects, a hidden model.
+    record(argv=a, cwd=os.getcwd())
+    level = lambda e: {"effort": e, "description": e}
+    print(json.dumps({"models": [
+        {"slug": "gpt-test-2", "display_name": "GPT-Test-2", "visibility": "list", "priority": 2,
+         "default_reasoning_level": "high",
+         "supported_reasoning_levels": [level("low"), level("high"), level("persistent")],
+         "base_instructions": "x" * 100000},
+        {"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide", "priority": 0,
+         "supported_reasoning_levels": ["low"]},
+        {"slug": "gpt-test", "display_name": "GPT-Test", "visibility": "list", "priority": 1,
+         "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "medium"]},
+    ]}))
 elif AGENT == "codex" and a[:3] == ["app-server", "daemon", "start"]:
     record(argv=a)
 elif AGENT == "codex" and a[:1] == ["queue"]:
@@ -331,16 +346,29 @@ def main(work):
         print("a Codex launch bound, was woken, and got its instruction")
         send("/ls")
         send(f"/use {session}")
+        # The models of Codex's catalog, read with `codex debug models`; then an effort only
+        # the catalog has for the model is taken.
+        send("/models codex")
+        until(lambda l: l.strip() == "gpt-test (GPT-Test): low* medium", "the first model", 10)
+        until(lambda l: l.strip() == "gpt-test-2 (GPT-Test-2): low high* persistent", "the second model", 10)
+        listed = [r for r in records(log) if r.get("argv") == ["debug", "models"]]
+        assert len(listed) == 1 and listed[0]["cwd"] == "/", listed
+        print("the Codex models came from its catalog")
+        send("/models claude")
+        until(lambda l: l.strip() == "claude-opus-5-5 (Opus 5.5): low medium high xhigh max",
+              "Claude Code's first model", 10)
+        until(lambda l: l.strip().startswith("claude-haiku-5-5 (Haiku 5.5)"), "Claude Code's last model", 10)
+        print("Claude Code's models came from denrei's list")
         # New settings: the next wake is a turn of `codex exec resume --remote` with them,
         # then `codex queue` delivers the instruction.
-        send("/settings model=gpt-test-2 effort=high")
+        send("/settings model=gpt-test-2 effort=persistent")
         until(lambda l: l.strip() == "ok: applies from the next turn", "the Codex launch.settings result", 10)
         send("run the tests")
         resumed = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"],
                            "codex exec resume")
         a = resumed["argv"]
         assert a[:-2] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
-                          "-m", "gpt-test-2", "-c", 'model_reasoning_effort="high"'], a
+                          "-m", "gpt-test-2", "-c", 'model_reasoning_effort="persistent"'], a
         assert a[-1].startswith("[denrei-wake "), a
         got = wait_for(log, lambda r: r.get("delivered") == "[denrei] run the tests",
                        "the instruction after the settings wake")

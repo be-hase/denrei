@@ -10,7 +10,8 @@ pub const MAX_MODEL: usize = 64;
 
 /// `claude --effort`.
 pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-/// Codex's `model_reasoning_effort`.
+/// Codex's `model_reasoning_effort`, besides the levels its catalog has for the model
+/// (`models::Catalog::efforts`).
 pub const CODEX_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
@@ -49,21 +50,31 @@ pub fn of(
     }
 }
 
-/// Checks `s` for `agent`. `allow_unsafe`: `attach.allow_unsafe_modes`.
-pub fn check(agent: Agent, s: &LaunchSettings, allow_unsafe: bool) -> Result<(), &'static str> {
+/// Checks `s` for `agent`. `allow_unsafe`: `attach.allow_unsafe_modes`. `catalog`: the
+/// effort levels Codex's catalog has for the model chosen (`models::Catalog::efforts`),
+/// taken besides the fixed list as long as they are ones `models::valid_effort` takes.
+pub fn check(
+    agent: Agent,
+    s: &LaunchSettings,
+    allow_unsafe: bool,
+    catalog: &[String],
+) -> Result<(), &'static str> {
     if let Some(m) = &s.model
         && !valid_model(m)
     {
         return Err(BAD_MODEL);
     }
-    let efforts = match agent {
-        Agent::Claude => CLAUDE_EFFORTS,
-        Agent::Codex => CODEX_EFFORTS,
-    };
-    if let Some(e) = &s.effort
-        && !efforts.contains(&e.as_str())
-    {
-        return Err(BAD_EFFORT);
+    if let Some(e) = &s.effort {
+        let taken = match agent {
+            Agent::Claude => CLAUDE_EFFORTS.contains(&e.as_str()),
+            Agent::Codex => {
+                CODEX_EFFORTS.contains(&e.as_str())
+                    || (super::models::valid_effort(e) && catalog.iter().any(|c| c == e))
+            }
+        };
+        if !taken {
+            return Err(BAD_EFFORT);
+        }
     }
     match (&s.mode, agent) {
         (None, _) => Ok(()),
@@ -96,7 +107,8 @@ pub fn claude_args(s: &LaunchSettings) -> Vec<String> {
 }
 
 /// The flags of checked settings, for `codex exec` and `codex exec resume`. The effort is
-/// one of a fixed list, written as a TOML string.
+/// one of a fixed list or of the catalog, of characters that need no escaping, written as
+/// a TOML string.
 pub fn codex_args(s: &LaunchSettings) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(m) = &s.model {
@@ -153,11 +165,11 @@ mod tests {
         ] {
             assert!(!valid_model(bad), "{bad:?}");
             assert_eq!(
-                check(Agent::Claude, &s(Some(bad), None, None), true),
+                check(Agent::Claude, &s(Some(bad), None, None), true, &[]),
                 Err(BAD_MODEL)
             );
             assert_eq!(
-                check(Agent::Codex, &s(Some(bad), None, None), true),
+                check(Agent::Codex, &s(Some(bad), None, None), true, &[]),
                 Err(BAD_MODEL)
             );
         }
@@ -166,14 +178,20 @@ mod tests {
     #[test]
     fn efforts_and_modes() {
         assert_eq!(
-            check(Agent::Claude, &LaunchSettings::default(), false),
+            check(Agent::Claude, &LaunchSettings::default(), false, &[]),
             Ok(())
         );
         for e in CLAUDE_EFFORTS {
-            assert_eq!(check(Agent::Claude, &s(None, Some(e), None), false), Ok(()));
+            assert_eq!(
+                check(Agent::Claude, &s(None, Some(e), None), false, &[]),
+                Ok(())
+            );
         }
         for e in CODEX_EFFORTS {
-            assert_eq!(check(Agent::Codex, &s(None, Some(e), None), false), Ok(()));
+            assert_eq!(
+                check(Agent::Codex, &s(None, Some(e), None), false, &[]),
+                Ok(())
+            );
         }
         for bad in [
             "",
@@ -185,17 +203,20 @@ mod tests {
             "-x",
         ] {
             assert_eq!(
-                check(Agent::Claude, &s(None, Some(bad), None), false),
+                check(Agent::Claude, &s(None, Some(bad), None), false, &[]),
                 Err(BAD_EFFORT),
                 "{bad:?}"
             );
         }
         assert_eq!(
-            check(Agent::Codex, &s(None, Some("high\""), None), false),
+            check(Agent::Codex, &s(None, Some("high\""), None), false, &[]),
             Err(BAD_EFFORT)
         );
         for m in CLAUDE_MODES {
-            assert_eq!(check(Agent::Claude, &s(None, None, Some(m)), false), Ok(()));
+            assert_eq!(
+                check(Agent::Claude, &s(None, None, Some(m)), false, &[]),
+                Ok(())
+            );
         }
         for bad in [
             "",
@@ -205,19 +226,66 @@ mod tests {
             "plan ",
         ] {
             assert_eq!(
-                check(Agent::Claude, &s(None, None, Some(bad)), false),
+                check(Agent::Claude, &s(None, None, Some(bad)), false, &[]),
                 Err(BAD_MODE),
                 "{bad:?}"
             );
         }
         // bypassPermissions only where unsafe modes are allowed; Codex has no mode here.
         let bypass = s(None, None, Some(UNSAFE_MODE));
-        assert_eq!(check(Agent::Claude, &bypass, false), Err(UNSAFE));
-        assert_eq!(check(Agent::Claude, &bypass, true), Ok(()));
-        assert_eq!(check(Agent::Codex, &bypass, true), Err(NO_CODEX_MODE));
+        assert_eq!(check(Agent::Claude, &bypass, false, &[]), Err(UNSAFE));
+        assert_eq!(check(Agent::Claude, &bypass, true, &[]), Ok(()));
+        assert_eq!(check(Agent::Codex, &bypass, true, &[]), Err(NO_CODEX_MODE));
         assert_eq!(
-            check(Agent::Codex, &s(None, None, Some("plan")), false),
+            check(Agent::Codex, &s(None, None, Some("plan")), false, &[]),
             Err(NO_CODEX_MODE)
+        );
+    }
+
+    #[test]
+    fn catalog_levels() {
+        let catalog: Vec<String> = ["low", "persistent", "BAD", "-x", "a\"b", "p q"]
+            .iter()
+            .map(|e| e.to_string())
+            .collect();
+        // A Codex level of the catalog is taken; the fixed list still is.
+        for ok in ["persistent", "low", "minimal", "ultra"] {
+            assert_eq!(
+                check(
+                    Agent::Codex,
+                    &s(Some("gpt-x"), Some(ok), None),
+                    false,
+                    &catalog
+                ),
+                Ok(()),
+                "{ok}"
+            );
+        }
+        // Not in either, or in the catalog but not of the characters taken.
+        for bad in ["sustained", "BAD", "-x", "a\"b", "p q", ""] {
+            assert_eq!(
+                check(Agent::Codex, &s(None, Some(bad), None), false, &catalog),
+                Err(BAD_EFFORT),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            check(Agent::Codex, &s(None, Some("persistent"), None), false, &[]),
+            Err(BAD_EFFORT)
+        );
+        // Claude Code takes its fixed list only.
+        assert_eq!(
+            check(
+                Agent::Claude,
+                &s(None, Some("persistent"), None),
+                false,
+                &catalog
+            ),
+            Err(BAD_EFFORT)
+        );
+        assert_eq!(
+            codex_args(&s(Some("gpt-x"), Some("persistent"), None)),
+            ["-m", "gpt-x", "-c", "model_reasoning_effort=\"persistent\""]
         );
     }
 

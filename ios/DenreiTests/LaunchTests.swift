@@ -407,26 +407,38 @@ struct LaunchTests {
         #expect(try !session(turn: "idle", status: "closed").hasSettings)
     }
 
+    /// Claude Code's models as the Mac lists them.
+    private static let claudeCatalog = [("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")].map {
+        AgentModel(model: $0.0, name: $0.1, efforts: ["low", "medium", "high", "xhigh", "max"])
+    }
+
     @Test func settingsAreCheckedAsTheFormHasThem() {
         // A launch: the defaults, which say "Default".
-        var draft = SettingsDraft(agent: .claude)
+        var draft = SettingsDraft(agent: .claude, catalog: Self.claudeCatalog)
         #expect(draft.settings == LaunchSettings() && draft.changed && draft.summary == "Default")
-        draft.model = .named("opus")
+        // The Mac's models by their versioned names; no bare aliases.
+        #expect(draft.models == ["claude-opus-5-5", "claude-haiku-5-5"] && draft.modelName("claude-opus-5-5") == "Opus 5.5")
+        #expect(SettingsDraft(agent: .claude).models.isEmpty, "without the Mac's list: Default and Other… only")
+        draft.pick(.named("claude-opus-5-5"))
         draft.effort = "high"
         draft.mode = "plan"
-        #expect(draft.settings == LaunchSettings(model: "opus", effort: "high", mode: "plan"))
-        #expect(draft.summary == "Opus · High · Plan")
+        #expect(draft.settings == LaunchSettings(model: "claude-opus-5-5", effort: "high", mode: "plan"))
+        #expect(draft.summary == "Opus 5.5 · High · Plan")
+        #expect(draft.efforts == ["low", "medium", "high", "xhigh", "max"] && draft.effortLabel("high") == "High")
         // A model typed in: checked here, as the Mac would.
-        draft.model = .other
+        draft.pick(.other)
         #expect(draft.settings == nil && draft.modelProblem == nil, "nothing typed yet")
         draft.otherModel = "-rf"
         #expect(draft.settings == nil && draft.modelProblem != nil)
         draft.otherModel = " claude-opus-4-1[1m] "
         #expect(draft.settings?.model == "claude-opus-4-1[1m]" && draft.modelProblem == nil)
-        // Read back: an offered name picked, any other typed in.
-        #expect(SettingsDraft(agent: .claude, settings: LaunchSettings(model: "haiku")).model == .named("haiku"))
-        let typed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-x"))
-        #expect(typed.model == .other && typed.otherModel == "claude-x")
+        // Read back: a listed model picked by name, any other (an old alias too) typed in and
+        // shown as it is.
+        let listed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-haiku-5-5"), catalog: Self.claudeCatalog)
+        #expect(listed.model == .named("claude-haiku-5-5") && listed.summary == "Haiku 5.5")
+        let typed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "opus"), catalog: Self.claudeCatalog)
+        #expect(typed.model == .other && typed.otherModel == "opus" && typed.summary == "opus")
+        #expect(SettingsDraft.summary(LaunchSettings(model: "claude-opus-5-5"), agent: .claude) == "claude-opus-5-5")
         // bypassPermissions is never offered; one set elsewhere would still show.
         #expect(!SettingsDraft(agent: .claude).modes.contains("bypassPermissions"))
         #expect(SettingsDraft(agent: .claude, settings: LaunchSettings(mode: "odd")).modes.last == "odd")
@@ -450,6 +462,109 @@ struct LaunchTests {
         #expect(SettingsDraft(agent: .codex).efforts == ["minimal", "low", "medium", "high", "xhigh"])
         // At launch, Codex's defaults are always offered.
         #expect(SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "high")).effortDefaultOffered)
+    }
+
+    @Test func codexPickersComeFromItsCatalog() {
+        let catalog = [
+            AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "medium",
+                       efforts: ["low", "medium", "high", "persistent"]),
+            AgentModel(model: "gpt-b", name: "GPT-B", defaultEffort: "low", efforts: ["low", "high", "ultra"]),
+        ]
+        // Without a catalog: Default and Other…, and the fixed effort list.
+        let none = SettingsDraft(agent: .codex)
+        #expect(none.models.isEmpty && none.efforts == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(none.defaultEffort == nil)
+
+        // The catalog's models by name; for Default, the first model's levels, none marked.
+        var draft = SettingsDraft(agent: .codex, catalog: catalog)
+        #expect(draft.models == ["gpt-a", "gpt-b"])
+        #expect(draft.modelName("gpt-b") == "GPT-B" && draft.modelName("gpt-typed") == "gpt-typed")
+        #expect(draft.efforts == ["low", "medium", "high", "persistent"] && draft.defaultEffort == nil)
+        #expect(draft.effortLabel("medium") == "Medium" && draft.effortLabel("persistent") == "Persistent")
+        // A model picked: its levels, its default marked, and a level shown as it is when
+        // there is no name for it.
+        draft.pick(.named("gpt-b"))
+        #expect(draft.efforts == ["low", "high", "ultra"] && draft.defaultEffort == "low")
+        #expect(draft.effortLabel("low") == "Low (model default)" && draft.effortLabel("high") == "High")
+        #expect(SettingsDraft.effortName("sustained") == "sustained")
+        draft.effort = "ultra"
+        #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "ultra"))
+        #expect(draft.summary == "GPT-B · Ultra")
+        // Another model that doesn't take that level: back to Default.
+        draft.pick(.named("gpt-a"))
+        #expect(draft.effort == nil)
+        draft.effort = "high"
+        draft.pick(.named("gpt-b"))
+        #expect(draft.effort == "high", "taken by both")
+        // A name typed in that the catalog has: its levels; any other: the fixed list. Typing
+        // changes no effort: one set stays offered.
+        draft.pick(.other)
+        draft.otherModel = "gpt-a"
+        #expect(draft.efforts == ["low", "medium", "high", "persistent"] && draft.defaultEffort == "medium")
+        draft.effort = "persistent"
+        draft.otherModel = "gpt-"
+        #expect(draft.effort == "persistent" && draft.efforts == ["minimal", "low", "medium", "high", "xhigh", "persistent"])
+        // An effort remembered that no model of the catalog lists goes when a model is picked.
+        var remembered = SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "sustained"), catalog: catalog)
+        #expect(remembered.efforts.last == "sustained")
+        remembered.pick(.named("gpt-b"))
+        #expect(remembered.effort == nil)
+
+        // A running session can't go back to Default: the model's default instead.
+        var running = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-a", effort: "persistent"),
+                                    current: LaunchSettings(model: "gpt-a", effort: "persistent"), catalog: catalog)
+        #expect(running.model == .named("gpt-a") && !running.changed)
+        running.pick(.named("gpt-b"))
+        #expect(running.effort == "low" && running.settings == LaunchSettings(model: "gpt-b", effort: "low"))
+        // Its model on Default (it had none): the first model's default, not its first level.
+        var onDefault = SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "ultra"),
+                                      current: LaunchSettings(effort: "ultra"), catalog: catalog)
+        onDefault.pick(.named("gpt-a"))
+        #expect(onDefault.effort == "medium")
+        onDefault.effort = "persistent"
+        onDefault.pick(.standard)
+        #expect(onDefault.effort == "persistent", "the first model takes it")
+        var back = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-b", effort: "ultra"),
+                                 current: LaunchSettings(effort: "ultra"), catalog: catalog)
+        back.pick(.standard)
+        #expect(back.effort == "medium" && back.defaultEffort == nil)
+        // An effort set at the Mac that the model doesn't list is still shown.
+        let odd = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-b", effort: "minimal"), catalog: catalog)
+        #expect(odd.efforts == ["low", "high", "ultra", "minimal"])
+    }
+
+    @Test func aCatalogThatComesLaterIsTaken() {
+        let catalog = [AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "low", efforts: ["low", "persistent"])]
+        // Remembered from the last launch before the catalog came: typed in, until it comes.
+        var draft = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-a", effort: "high"))
+        #expect(draft.model == .other && draft.otherModel == "gpt-a" && draft.summary == "gpt-a · High")
+        draft.use(catalog)
+        #expect(draft.model == .named("gpt-a") && draft.otherModel.isEmpty)
+        // The effort stays, shown although the model doesn't list it.
+        #expect(draft.effort == "high" && draft.efforts == ["low", "persistent", "high"])
+        #expect(draft.settings == LaunchSettings(model: "gpt-a", effort: "high") && draft.summary == "GPT-A · High")
+        // A model picked that a later catalog doesn't have stays picked.
+        draft.use([])
+        #expect(draft.model == .named("gpt-a") && draft.models == ["gpt-a"])
+        #expect(draft.efforts == ["minimal", "low", "medium", "high", "xhigh"])
+        // One being typed in when the catalog comes stays typed in, its field with it.
+        var typing = SettingsDraft(agent: .codex)
+        typing.pick(.other)
+        typing.otherModel = "gpt-a"
+        typing.use(catalog)
+        #expect(typing.model == .other && typing.otherModel == "gpt-a")
+        #expect(typing.efforts == ["low", "persistent"] && typing.settings == LaunchSettings(model: "gpt-a"))
+        // Other… keeps the effort until a model is typed in.
+        var other = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-a", effort: "persistent"),
+                                  catalog: catalog)
+        other.pick(.other)
+        #expect(other.effort == "persistent" && other.otherModel.isEmpty)
+        other.otherModel = "gpt-a"
+        #expect(other.settings == LaunchSettings(model: "gpt-a", effort: "persistent"))
+        // Claude Code: its Default model has its fixed levels, whatever the list's first model.
+        let claude = SettingsDraft(agent: .claude, catalog: Self.claudeCatalog)
+        #expect(claude.efforts == ["low", "medium", "high", "xhigh", "max"] && claude.defaultEffort == nil)
+        #expect(SettingsDraft.summary(LaunchSettings(model: "gpt-a"), agent: .codex, catalog: catalog) == "GPT-A")
     }
 
     @Test func theLastSettingsAreRememberedPerAgent() throws {

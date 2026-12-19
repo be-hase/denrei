@@ -59,6 +59,8 @@ commands:
   /rename <label>     set the session's label
   /candidates <claude|codex> [query]
                       list directories a session can be launched in
+  /models <claude|codex>
+                      list the models the agent's catalog offers, with their effort levels
   /launch <claude|codex> <n|path> [-w] [model=..] [effort=..] [mode=..] [prompt]
                       launch a session there (n from /candidates; -w: in a worktree)
   /settings [model=..] [effort=..] [mode=..]
@@ -799,6 +801,34 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (more; narrow it down with a query)");
         }
     }
+    if let Some(list) = data.get("models").and_then(|m| m.as_array()) {
+        for m in list {
+            let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let efforts: Vec<String> = m
+                .get("efforts")
+                .and_then(|e| e.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str())
+                .map(|e| {
+                    if e == text("default_effort") {
+                        format!("{e}*")
+                    } else {
+                        e.to_owned()
+                    }
+                })
+                .collect();
+            println!(
+                "  {} ({}): {}",
+                text("model"),
+                text("name"),
+                efforts.join(" ")
+            );
+        }
+        if list.is_empty() {
+            println!("  (no models)");
+        }
+    }
     if let (Some(a), Some(g)) = (
         data.get("activity").and_then(|a| a.as_str()),
         data.get("gen").and_then(|g| g.as_u64()),
@@ -963,6 +993,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 cursor: None,
             }))
         }
+        "/models" => agent_arg(rest.trim()).map(|agent| Op::Cmd(CommandOp::LaunchModels { agent })),
         "/launch" => {
             let mut words = rest.splitn(3, ' ');
             let agent = agent_arg(words.next().unwrap_or(""))?;

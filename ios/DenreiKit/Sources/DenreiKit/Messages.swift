@@ -456,6 +456,9 @@ public struct Command: Encodable, Sendable {
         /// Recent directories of `agent` (docs/spec/05-protocol.md#launching): the result's
         /// `data` reads as `LaunchCandidates`.
         case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
+        /// The models of `agent`'s own catalog: `data` reads with `AgentModel.list(data:)`
+        /// (an empty list when the Mac has none).
+        case launchModels(agent: Agent)
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
         case launchStart(
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
@@ -496,7 +499,7 @@ public struct Command: Encodable, Sendable {
         /// and downloads, and an instruction with images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
+            case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
                  .attachGet, .vocabGet:
                 true
             case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
@@ -508,7 +511,7 @@ public struct Command: Encodable, Sendable {
     /// The ops of the commands that go only over a channel (`Op.channelOnly`; a
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
-        "launch.candidates", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
+        "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get",
     ]
 
@@ -586,6 +589,9 @@ public struct Command: Encodable, Sendable {
             try c.put(agent, "agent")
             try c.put(query, "query")
             try c.put(cursor, "cursor")
+        case .launchModels(let agent):
+            try c.put("launch.models", "op")
+            try c.put(agent, "agent")
         case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")

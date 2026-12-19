@@ -30,7 +30,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |
 | Model (of an agent) | モデル | The picker: AI Model, AIモデル |
-| Effort | エフォート | |
+| Effort | エフォート | Its levels: None なし, Minimal 最小限, Low 低い, Medium 中程度, High 高い, Extra High 非常に高い, Max 最大, Ultra ウルトラ, Persistent 持続; a level the app has no name for stays as the Mac gave it. The model's own default: 中程度（モデルのデフォルト） |
 | Permission mode | 権限モード | Claude Code's modes: Manual 手動, Accept Edits 編集を許可, Auto 自動, Plan プラン, Don't Ask 確認しない |
 | Default (a setting) | デフォルト | |
 | This device | このデバイス | Where an instruction came from: any paired device, not only the one showing it |

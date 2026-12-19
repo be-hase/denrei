@@ -60,6 +60,8 @@ pub async fn run(
         home: launch::Locations::from_env().home,
     };
     let mut engine = Engine::new(cfg, store)?;
+    // Codex's model catalog, read when a device asks for it.
+    engine.set_codex_models(Arc::new(launch::models::Catalog::new(bins.clone())));
     // Attachments: a private directory inside the data directory; files no attachment names
     // (an upload a crash cut short, one the purge missed) go now.
     match attach::ensure_dir(&paths.attachments()) {

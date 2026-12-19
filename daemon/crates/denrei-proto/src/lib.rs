@@ -296,6 +296,28 @@ impl LaunchSettings {
     }
 }
 
+/// A model a device may pick for a launched session, from the agent's catalog: Codex's own,
+/// or denrei's list of Claude Code's (`launch.models`, docs/spec/05-protocol.md#models).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentModel {
+    /// What `model` names it as in `launch.start` and `launch.settings`.
+    pub model: String,
+    /// Its name as shown.
+    pub name: String,
+    /// The effort it runs with when none is chosen, one of `efforts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    /// The effort levels it takes, in the catalog's order (none: the catalog lists none).
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+/// The `data` of a `launch.models` result: the models, in the catalog's order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchModels {
+    pub models: Vec<AgentModel>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchState {
@@ -634,6 +656,9 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    /// The models the agent's catalog offers (an empty list when there is none).
+    #[serde(rename = "launch.models")]
+    LaunchModels { agent: Agent },
     #[serde(rename = "launch.start")]
     LaunchStart {
         agent: Agent,

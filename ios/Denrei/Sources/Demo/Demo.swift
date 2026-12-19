@@ -271,6 +271,21 @@ enum Demo: String {
                 ["name": $0.0, "path": "/Users/me/src/\($0.0)", "git": $0.1, "last_used": now - Int64($0.2 * 3_600_000)] as [String: Any]
             }]
         }
+        if case .launchModels(.claude) = op {
+            data = ["models": [("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-2", "Fable 5.2"),
+                               ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")].map {
+                ["model": $0.0, "name": $0.1, "efforts": ["low", "medium", "high", "xhigh", "max"]] as [String: Any]
+            }]
+        }
+        if case .launchModels(.codex) = op {
+            data = ["models": [
+                ["model": "gpt-5.2-codex", "name": "GPT-5.2-Codex", "default_effort": "medium",
+                 "efforts": ["low", "medium", "high", "xhigh", "persistent"]],
+                ["model": "gpt-5.2", "name": "GPT-5.2", "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]],
+                ["model": "gpt-5.1-codex-mini", "name": "GPT-5.1-Codex-Mini", "default_effort": "medium",
+                 "efforts": ["medium", "high"]],
+            ]]
+        }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
     }
