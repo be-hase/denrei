@@ -51,6 +51,8 @@ import type { HostRoom } from "./room";
 
 /** The largest request body, in bytes. */
 export const MAX_BODY = 8 * 1024;
+/** The largest relay request body: a 6 KiB message, base64url again in the signed body. */
+export const MAX_RELAY_BODY = 12 * 1024;
 /** How long a challenge, and a renewal's `t`, stay valid: less than 10 minutes. */
 export const CHALLENGE_LIFETIME = 600;
 /** How far ahead a push request's `expires` may be. */
@@ -98,10 +100,11 @@ function json(status: number, value: unknown, headers: Record<string, string> = 
   });
 }
 
-/** Reads a request body of at most `MAX_BODY` bytes, as UTF-8. */
-async function readBody(req: Request): Promise<string> {
+/** Reads a request body of at most `max` bytes, as UTF-8. */
+async function readBody(req: Request, max = MAX_BODY): Promise<string> {
+  const over = `request body over ${max / 1024} KiB`;
   const declared = req.headers.get("content-length");
-  if (declared !== null && Number(declared) > MAX_BODY) throw tooLarge("request body over 8 KiB");
+  if (declared !== null && Number(declared) > max) throw tooLarge(over);
   if (req.body === null) return "";
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -110,9 +113,9 @@ async function readBody(req: Request): Promise<string> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BODY) {
+    if (size > max) {
       await reader.cancel();
-      throw tooLarge("request body over 8 KiB");
+      throw tooLarge(over);
     }
     chunks.push(value);
   }
@@ -140,7 +143,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     "/v1/bind/confirm": async (cfg) => confirm(await readBody(req), cfg, deps),
     "/v1/bind/child": async (cfg) => child(await readBody(req), cfg, deps),
     "/v1/push": async (cfg) => push(await readBody(req), cfg, deps, facts),
-    "/v1/relay": async () => relay(await readBody(req), deps),
+    "/v1/relay": async () => relay(await readBody(req, MAX_RELAY_BODY), deps),
   };
 
   if (path === "/v1/healthz") {

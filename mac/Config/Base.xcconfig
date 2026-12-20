@@ -1,13 +1,14 @@
 // Settings shared by both configurations. Your own values go in Local.xcconfig (not
 // committed): copy Local.xcconfig.example and fill it in.
 
-// The Mac app's bundle ID. It is also the APNs topic the daemon binds.
+// The Mac app's bundle ID.
 DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 
-// The push gateways, one per APNs environment (docs/spec/09-setup-and-operations.md).
-// ("$()" keeps "//" from starting a comment.)
-DENREI_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
-DENREI_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+// The relay gateways, one for Debug builds and one for Release builds
+// (docs/spec/09-setup-and-operations.md). Empty, as here, means no internet path: the daemon
+// then works on the local network only. Write "//" as "/$()/" so it doesn't start a comment.
+DENREI_GATEWAY_URL_DEVELOPMENT =
+DENREI_GATEWAY_URL_PRODUCTION =
 
 // In-app updates (Sparkle): the appcast's https URL and the base64 EdDSA public key its updates
 // are signed with (docs/spec/09-setup-and-operations.md#updating-denrei-for-mac). A build with
@@ -19,7 +20,7 @@ DENREI_SPARKLE_PUBLIC_KEY =
 // (Debug: daemon/target/release/denrei, Release: the universal build in build/daemon/denrei).
 DENREI_DAEMON_BINARY = $(DENREI_DAEMON_BINARY_DEFAULT)
 
-// Signing. Without a team the app is signed to run locally, which runs everything but push.
+// Signing. Without a team the app is signed to run locally.
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = -

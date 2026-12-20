@@ -4,23 +4,9 @@ import Foundation
 import Observation
 import os
 
-/// The app's state: the daemon it runs, what the menu shows, and what it hands the daemon
-/// (the APNs token and every received push). It holds no protocol logic.
+/// The app's state: the daemon it runs, and what the menu shows. It holds no protocol
+/// logic.
 @Observable final class AppModel {
-    enum Registration: Equatable {
-        case pending
-        case registered(Data)
-        case failed(String)
-    }
-
-    enum TokenDelivery: Equatable {
-        case notSent
-        case sent
-        /// The daemon doesn't take the app's requests yet.
-        case unsupported
-        case failed(ControlError)
-    }
-
     let supervisor: DaemonSupervisor
     let loginItem = LoginItem()
     let updater = Updater()
@@ -32,32 +18,12 @@ import os
     private(set) var connectedSessions: [SessionInfo] = []
     /// Why the last status request failed.
     private(set) var statusError: String?
-    private(set) var registration: Registration = .pending
-    private(set) var tokenDelivery: TokenDelivery = .notSent
 
     private var menuOpen = false
     private var refreshes = 0
     private var pollTask: Task<Void, Never>?
     private var observers: [any NSObjectProtocol] = []
     private let log = Logger(subsystem: BuildInfo.bundleID, category: "app")
-    /// `push_token` and pushes go to the daemon through one serial path, in order.
-    private let relay: PushRelay
-    /// What goes to the relay, kept in the order it happened.
-    private let relayEvents: AsyncStream<RelayEvent>.Continuation
-
-    /// Pushes yielded to the relay that it hasn't taken yet, held to the relay's limit too.
-    private let pushesOnTheirWay = Counter()
-
-    private final class Counter {
-        var count = 0
-    }
-
-    private enum RelayEvent: Sendable {
-        case token(PushRegistration)
-        case push(JSONValue)
-        case ready
-        case lost
-    }
 
     static let pollWhileOpen: Duration = .seconds(3)
     static let pollWhileClosed: Duration = .seconds(30)
@@ -67,32 +33,7 @@ import os
         let client = supervisor.client
         pairing = PairingModel(client: client)
         devices = DevicesModel(client: client)
-        let log = log
-        let (events, continuation) = AsyncStream<RelayEvent>.makeStream()
-        relayEvents = continuation
-        weak var weakSelf: AppModel?
-        relay = PushRelay(
-            sendToken: { r in await client.attemptPushToken(r) },
-            sendPush: { p, peer throws(ControlError) in try await client.sendPush(p, to: peer) },
-            onToken: { outcome in await MainActor.run { weakSelf?.tokenSent(outcome) } },
-            note: { log.notice("\($0, privacy: .public)") })
-        weakSelf = self
-        let relay = relay
-        let inFlight = pushesOnTheirWay
-        Task {
-            for await event in events {
-                switch event {
-                case .token(let r): await relay.setToken(r)
-                case .push(let p):
-                    inFlight.count -= 1
-                    await relay.received(p)
-                case .ready: await relay.daemonReady()
-                case .lost: await relay.daemonLost()
-                }
-            }
-        }
         supervisor.onReachable = { [weak self] in self?.daemonReachable() }
-        supervisor.onUnreachable = { [weak self] in self?.relayEvents.yield(.lost) }
     }
 
     #if DEBUG
@@ -124,10 +65,8 @@ import os
         await supervisor.stop()
     }
 
-    /// A daemon started answering: it hears the push registration again, as at every start,
-    /// before the pushes that waited for it.
+    /// A daemon started answering.
     private func daemonReachable() {
-        relayEvents.yield(.ready)
         Task { await refresh() }
         devices.daemonRestarted()
     }
@@ -200,63 +139,6 @@ import os
         }
     }
 
-    // MARK: Push
-
-    func pushRegistered(_ token: Data) {
-        log.info("registered for remote notifications")
-        registration = .registered(token)
-        sendPushToken()
-    }
-
-    func pushRegistrationFailed(_ error: any Error) {
-        let e = error as NSError
-        log.notice("remote notification registration failed: \(e.domain, privacy: .public) \(e.code)")
-        registration = .failed(error.localizedDescription)
-        sendPushToken()
-    }
-
-    /// The registration's outcome, for `push_token`. The relay sends the latest one to
-    /// every daemon that starts.
-    private func sendPushToken() {
-        let token: Data?
-        switch registration {
-        case .pending: return
-        case .registered(let t): token = t
-        case .failed: token = nil
-        }
-        relayEvents.yield(
-            .token(
-                PushRegistration(
-                    token: token, environment: BuildInfo.pushEnvironment, topic: BuildInfo.bundleID,
-                    gateway: BuildInfo.gateway)))
-    }
-
-    private func tokenSent(_ outcome: PushRelay.TokenOutcome) {
-        switch outcome {
-        case .sent:
-            log.info("sent push_token")
-            tokenDelivery = .sent
-        case .unsupported:
-            log.notice("the daemon doesn't take push_token yet")
-            tokenDelivery = .unsupported
-        case .failed(let why):
-            log.error("push_token failed: \(why.description, privacy: .public)")
-            tokenDelivery = .failed(why)
-        }
-    }
-
-    /// Hands a received push to the daemon as it came, in order with the others. Pushes
-    /// wait while the daemon restarts (64 at most, for 10 minutes).
-    func pushReceived(_ userInfo: [AnyHashable: Any]) {
-        guard let payload = JSONValue(foundation: userInfo) else { return }
-        guard pushesOnTheirWay.count < PushRelay.Limits().maxPushes else {
-            log.notice("dropped a push: too many are on their way to the daemon")
-            return
-        }
-        pushesOnTheirWay.count += 1
-        relayEvents.yield(.push(payload))
-    }
-
     // MARK: Menu text
 
     var menuBarSymbol: String {
@@ -325,7 +207,7 @@ import os
             case .codex: lines.append(String(localized: "Update denrei's Codex plugin"))
             }
         }
-        lines.append(pushLine(status.push))
+        lines.append(relayLine(status.relay))
         return lines
     }
 
@@ -339,30 +221,16 @@ import os
         return more > 0 ? shown + [String(localized: "and \(more) more")] : shown
     }
 
-    private func pushLine(_ push: DaemonStatus.Push) -> String {
-        if push == .off { return String(localized: "Local network only: no push notifications or internet path") }
-        if case .failed = registration {
-            return String(localized: "Push: unavailable in this build (local network only)")
-        }
-        switch tokenDelivery {
-        case .unsupported:
-            return String(localized: "Push: not supported by this daemon yet")
-        case .failed(let why):
-            return String(localized: "Push: \(Self.short(why.localizedDescription))")
-        default:
-            break
-        }
-        switch push {
-        case .none: return String(localized: "Push: not set up")
-        case .off: return String(localized: "Local network only: no push notifications or internet path")
-        case .binding: return String(localized: "Push: setting up…")
-        case .bound(let expires?):
-            return String(localized: "Push: ready (until \(expires.formatted(date: .abbreviated, time: .omitted)))")
-        case .bound(nil): return String(localized: "Push: ready")
-        case .failed(let reason): return String(localized: "Push: failed (\(Self.short(DaemonText.shown(reason))))")
-        case .unknown:
-            return registration == .pending
-                ? String(localized: "Push: registering…") : String(localized: "Push: registered")
+    /// The relay carries devices' offers for the internet path: without it, devices reach
+    /// this Mac on the local network only.
+    private func relayLine(_ relay: DaemonStatus.Relay) -> String {
+        switch relay {
+        case .localOnly: String(localized: "Local network only: no internet path")
+        case .off: String(localized: "Internet path: off (no gateway in this build)")
+        case .connecting(nil): String(localized: "Internet path: connecting…")
+        case .connecting: String(localized: "Internet path: reconnecting…")
+        case .connected: String(localized: "Internet path: ready")
+        case .unknown: String(localized: "Internet path: unknown")
         }
     }
 

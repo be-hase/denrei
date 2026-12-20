@@ -2,12 +2,13 @@
 //! (`denrei dev-client --internet`). Only an `e2e-unsignaled-classes` build has it: both sides
 //! use `denrei-rtc` on the loopback interface, which no other build can.
 //!
-//! As the paired dev device it gathers its candidates, prints the gateway request that
-//! carries its `rtc.offer` (sealed to the host, sent with the Mac app's address from the
-//! pairing answer), and reads the push that carries the answer from standard input, as the
-//! APNs payload the app would receive. It then runs the channel handshake and `hello` on
-//! the data channel, prints the `welcome` and exits; with `--switch` it stays, and moves the
-//! channel between this path and the local one on command (channel resumption).
+//! As the paired dev device it gathers its candidates and sends its `rtc.offer`, sealed to
+//! the host, through the gateway's relay with the grant it was given (`POST /v1/relay`): the
+//! gateway's answer carries the host's reply, the `rtc.answer`. A reply without one (the
+//! answer wasn't gathered in time) has it send the offer again. It then runs the channel
+//! handshake and `hello` on the data channel, prints the `welcome` and exits; with
+//! `--switch` it stays, and moves the channel between this path and the local one on
+//! command (channel resumption).
 
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -15,22 +16,24 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use denrei_proto::ids::{b64, decode_id, encode_id, id_of, parse_pub, pub_bytes, unb64};
-use denrei_proto::push::{
-    Address, BINDING_LIFETIME, BindingBody, Purpose, PushBody, RequestBody, Signed,
-};
+use denrei_proto::ids::{b64, decode_id, id_of, parse_pub, unb64};
+use denrei_proto::push::Signed;
+use denrei_proto::relay::{RelayBody, relay_message};
 use denrei_proto::rtc::Ice;
 use denrei_proto::sealed::{self, Kind};
 use denrei_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
 use denrei_rtc::{AttemptId, Event, EventKind, Role, Rtc};
 use rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::devdevice::{DeviceConn, Identity, Pipe};
 
 const WAIT: Duration = Duration::from_secs(20);
+/// Offers sent for one attempt before it gives up.
+const TRIES: usize = 4;
 
 struct Side {
     rtc: Rtc,
@@ -62,39 +65,6 @@ fn random16() -> [u8; 16] {
     a
 }
 
-/// The device's app address for the host, for the offer's `reply`. Its binding is made up:
-/// the end-to-end gateway routes by token and doesn't check bindings.
-fn reply_address(
-    sign: &p256::ecdsa::SigningKey,
-    host_key: &p256::ecdsa::VerifyingKey,
-    token: &str,
-    now: u64,
-) -> anyhow::Result<Signed> {
-    let body = BindingBody {
-        v: 1,
-        token: token.into(),
-        app: "ios".into(),
-        env: "sandbox".into(),
-        topic: "com.example.denrei".into(),
-        owner: b64(&pub_bytes(sign.verifying_key())),
-        issued: now,
-        expires: now + BINDING_LIFETIME,
-    };
-    let binding = Signed {
-        body: b64(&serde_json::to_vec(&body)?),
-        sig: b64(&[0u8; 64]),
-    };
-    // A higher generation each run.
-    Ok(Address::issue(
-        sign,
-        binding,
-        host_key,
-        Purpose::Peer,
-        now,
-        now + 30 * 86_400,
-    )?)
-}
-
 /// What an attempt needs of the paired device.
 struct Keys {
     sign: p256::ecdsa::SigningKey,
@@ -102,7 +72,7 @@ struct Keys {
     host_key: p256::ecdsa::VerifyingKey,
     host_id: [u8; 16],
     host_box: Vec<u8>,
-    host_push: Signed,
+    grant: Signed,
     device_id: [u8; 16],
     enrollment: i64,
 }
@@ -120,10 +90,10 @@ impl Keys {
                     .as_deref()
                     .context("no host box key; pair again")?,
             )?,
-            host_push: id
-                .host_push
+            grant: id
+                .host_grant
                 .clone()
-                .context("no address of the Mac app; pair again while it has a push binding")?,
+                .context("no relay grant; pair again while the daemon has a gateway")?,
             device_id,
             enrollment: id.enrollment.context("no enrollment; pair again")?,
             sign,
@@ -131,7 +101,7 @@ impl Keys {
     }
 }
 
-/// Standard input, a line at a time: pushes (APNs payloads, as JSON) and commands.
+/// Standard input, a line at a time: commands.
 fn stdin_lines() -> mpsc::UnboundedReceiver<String> {
     let (tx, rx) = mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
@@ -145,13 +115,93 @@ fn stdin_lines() -> mpsc::UnboundedReceiver<String> {
     rx
 }
 
-/// Opens a data channel to the host: the offer goes out as a gateway request on standard
-/// output, the answer comes in as a push on `lines`.
-async fn open_attempt(
-    k: &Keys,
-    token: &str,
-    lines: &mut mpsc::UnboundedReceiver<String>,
-) -> anyhow::Result<Pipe> {
+/// `POST` of a JSON body to a gateway on this machine (`http://127.0.0.1:port`): the status
+/// and the JSON answer.
+async fn post(gateway: &url::Url, path: &str, body: &Value) -> anyhow::Result<(u16, Value)> {
+    anyhow::ensure!(gateway.scheme() == "http", "the dev gateway must be http");
+    let host = gateway.host_str().context("no host")?;
+    let port = gateway.port().unwrap_or(80);
+    let mut conn = tokio::net::TcpStream::connect((host, port)).await?;
+    let body = body.to_string();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    conn.write_all(request.as_bytes()).await?;
+    let mut raw = Vec::new();
+    timeout(WAIT, conn.read_to_end(&mut raw))
+        .await
+        .context("the gateway didn't answer")??;
+    let text = String::from_utf8(raw)?;
+    let (head, rest) = text.split_once("\r\n\r\n").context("no HTTP answer")?;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .context("no status")?;
+    // A chunked body: the chunks joined.
+    let body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut out = String::new();
+        let mut rest = rest;
+        while let Some((size, more)) = rest.split_once("\r\n") {
+            let n = usize::from_str_radix(size.trim(), 16)?;
+            if n == 0 {
+                break;
+            }
+            out.push_str(more.get(..n).context("a short chunk")?);
+            rest = more.get(n + 2..).unwrap_or_default();
+        }
+        out
+    } else {
+        rest.to_owned()
+    };
+    Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+}
+
+/// Sends `msg`, sealed to the host, through the relay: the host's reply, opened, if it sent
+/// one.
+async fn relay(k: &Keys, gateway: &url::Url, msg: &Value) -> anyhow::Result<Option<Value>> {
+    let sealed = sealed::seal(
+        Kind::Command,
+        &k.host_id,
+        &k.device_id,
+        &k.sign,
+        &k.host_box,
+        &serde_json::to_vec(msg)?,
+        &mut OsRng,
+    )?;
+    let body = RelayBody::new(
+        &k.sign,
+        k.grant.clone(),
+        random16(),
+        denrei_daemon::util::now_secs(),
+        relay_message(&k.device_id, &sealed),
+    )?;
+    let (status, answer) = post(gateway, "/v1/relay", &serde_json::to_value(&body)?).await?;
+    println!("{}", json!({"relayed": msg["t"], "status": status}));
+    anyhow::ensure!(status == 200, "the gateway answered {status}: {answer}");
+    let Some(reply) = answer.get("reply").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let plain = sealed::open(
+        Kind::Push,
+        &k.host_id,
+        &k.device_id,
+        &k.host_key,
+        &k.boxk.to_bytes(),
+        &unb64(reply)?,
+    )
+    .context("a reply from the host doesn't check out")?;
+    Ok(Some(serde_json::from_slice(&plain)?))
+}
+
+/// Opens a data channel to the host: the offer goes through the relay, and the answer
+/// comes back as its reply.
+async fn open_attempt(k: &Keys, gateway: &url::Url) -> anyhow::Result<Pipe> {
     let (tx, rx) = mpsc::unbounded_channel();
     let rtc = Rtc::with_sink(
         denrei_rtc::Config {
@@ -171,61 +221,24 @@ async fn open_attempt(
     };
     let now = denrei_daemon::util::now_secs();
     let attempt = random16();
-    let offer = json!({
-        "t": "rtc.offer", "id": b64(&random16()), "expires": now + 60,
-        "attempt": b64(&attempt), "ice": serde_json::from_str::<Value>(&ice)?,
-        "reply": reply_address(&k.sign, &k.host_key, token, now)?,
-        "enrollment": k.enrollment,
-    });
-    let sealed = sealed::seal(
-        Kind::Command,
-        &k.host_id,
-        &k.device_id,
-        &k.sign,
-        &k.host_box,
-        &serde_json::to_vec(&offer)?,
-        &mut OsRng,
-    )?;
-    let request = RequestBody {
-        address_sig: String::new(),
-        id: b64(&random16()),
-        kind: "sealed".into(),
-        urgent: Some(true),
-        from: Some(encode_id(&k.device_id)),
-        expires: now + 60,
-        collapse: None,
-        alert: None,
-        payload: Some(Value::String(b64(&sealed))),
-    };
-    let body = PushBody::new(&k.sign, &k.host_push, request)?;
-    println!("{}", json!({"push": body}));
-
-    // The answer, as the APNs payload the app gets. Other pushes (an acknowledgement of
-    // the reply address) are passed over.
-    let answer = loop {
-        let line = timeout(WAIT, lines.recv())
-            .await
-            .context("no answer")?
-            .context("standard input ended before the answer")?;
-        let payload: Value = serde_json::from_str(&line).context("a push payload")?;
-        let s = payload["denrei"]["s"]
-            .as_str()
-            .context("not a sealed push")?;
-        let msg = sealed::open(
-            Kind::Push,
-            &k.host_id,
-            &k.device_id,
-            &k.host_key,
-            &k.boxk.to_bytes(),
-            &unb64(s)?,
-        )
-        .context("a push from the host doesn't check out")?;
-        let msg: Value = serde_json::from_slice(&msg)?;
-        if msg["t"] == "rtc.answer" && msg["attempt"] == b64(&attempt) {
-            break msg;
+    let ice: Value = serde_json::from_str(&ice)?;
+    let mut answer = None;
+    for _ in 0..TRIES {
+        // The same attempt each time, with a new id.
+        let offer = json!({
+            "t": "rtc.offer", "id": b64(&random16()), "expires": now + 60,
+            "attempt": b64(&attempt), "ice": ice, "enrollment": k.enrollment,
+        });
+        match relay(k, gateway, &offer).await? {
+            Some(m) if m["t"] == "rtc.answer" && m["attempt"] == b64(&attempt) => {
+                answer = Some(m);
+                break;
+            }
+            Some(m) => bail!("the host answered {m}"),
+            None => println!("{}", json!({"no_answer_yet": true})),
         }
-        println!("{}", json!({"skipped": msg["t"]}));
-    };
+    }
+    let answer = answer.context("no answer")?;
     let host_ice = Ice::from_value(&answer["ice"])?;
     side.rtc
         .apply_remote(a, &host_ice, Duration::from_secs(10))?;
@@ -293,11 +306,12 @@ fn pipe(side: Side) -> Pipe {
 /// commands from standard input: `/drop` (close the transport without a word),
 /// `/resume local` and `/resume internet` (resume the channel on a new transport, without a
 /// handshake; local at `switch`'s address), `/quit`.
-pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> anyhow::Result<()> {
+pub async fn connect(dir: &Path, gateway: &str, switch: Option<SocketAddr>) -> anyhow::Result<()> {
+    let gateway = url::Url::parse(gateway).context("the gateway URL")?;
     let mut id = Identity::load(dir)?;
     let k = Keys::load(&id)?;
     let mut lines = stdin_lines();
-    let pipe = open_attempt(&k, token, &mut lines).await?;
+    let pipe = open_attempt(&k, &gateway).await?;
     let mut conn = DeviceConn::handshake(pipe, &unb64(&id.host_key)?, &k.sign).await?;
     let hello = ClientMessage::Hello(Hello {
         app: AppInfo {
@@ -320,7 +334,8 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
     if welcome["t"] != "welcome" {
         bail!("expected welcome, got {welcome}");
     }
-    id.learn_enrollment(dir, welcome["host"]["enrollment"].as_i64())?;
+    let grant = serde_json::from_value::<Signed>(welcome["host"]["grant"].clone()).ok();
+    id.learn_welcome(dir, welcome["host"]["enrollment"].as_i64(), grant.as_ref())?;
     println!("{}", json!({"welcome": welcome}));
     let Some(addr) = switch else {
         return Ok(());
@@ -346,7 +361,7 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
                         let pipe = if line.trim().ends_with("local") {
                             Pipe::tcp(addr).await
                         } else {
-                            open_attempt(&k, token, &mut lines).await
+                            open_attempt(&k, &gateway).await
                         };
                         let resumed = match pipe {
                             Ok(pipe) => {
@@ -362,8 +377,6 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
                             Err(e) => println!("{}", json!({"resume_failed": format!("{e:#}")})),
                         }
                     }
-                    // A push meanwhile (an acknowledgement of the reply address).
-                    other if other.starts_with('{') => {}
                     other => println!("{}", json!({"unknown": other})),
                 }
             }

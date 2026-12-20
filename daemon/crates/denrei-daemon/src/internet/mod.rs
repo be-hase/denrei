@@ -1,13 +1,13 @@
 //! The internet path in the daemon (docs/spec/04-transport.md#internet-path).
 //!
-//! Offers arrive as sealed pushes that the Mac app hands over: `rtc.offer` from a paired
-//! device, `pair.offer` from a device pairing with the open ticket. Each accepted offer
-//! starts one `denrei-rtc` attempt, whose answer goes back as a sealed push through the gateway.
+//! Offers arrive through the relay ([`crate::relay`]): `rtc.offer` from a paired device,
+//! `pair.offer` from a device pairing with the open ticket. Each accepted offer starts one
+//! `denrei-rtc` attempt, whose answer goes back as the sealed reply to the offer.
 //! Once the attempt's data channel opens, its frames run through the same channel handshake
 //! and application protocol as a local connection ([`crate::link`]).
 //!
 //! An attempt is keyed by the authenticated peer, the mode and the attempt id. Its remote
-//! `ice` is applied once; a repeated offer with the same `ice` gets the cached answer again,
+//! `ice` is applied once; a repeated offer with the same `ice` gets the kept answer again,
 //! one with another `ice` is dropped, and so is any message for an attempt that is done.
 
 mod session;
@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use denrei_proto::ids::{b64, decode_id, parse_pub, sha256, unb64};
-use denrei_proto::push::{Address, Purpose, Signed};
+use denrei_proto::ids::{b64, decode_id, encode_id, parse_pub, pub_bytes, sha256, unb64};
+use denrei_proto::relay::pair_relay_key;
 use denrei_proto::rtc::{Candidate, Ice};
 use denrei_proto::sealed::{self, Kind};
 use denrei_rtc::{AttemptId, Event, EventKind, Rtc};
@@ -30,25 +30,26 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
+use tokio::time::timeout;
 
 use crate::link::{Expect, LinkCtx};
-use crate::push::{PushService, Recipient, SendFailure, random_id};
+use crate::relay::{RelayService, random_id};
 use crate::store::DeviceRec;
 
 /// Attempts open at once (docs/spec/04-transport.md#signaling).
 pub const MAX_ATTEMPTS: usize = 8;
 /// Offers answered per peer in a minute. Repeats of an attempt don't count.
 pub const OFFERS_PER_MINUTE: usize = 4;
-/// A repeated offer gets the cached answer again at most this often, in seconds: a batch
-/// of repeats that APNs held and delivers at once gets one answer. After the gateway refused
-/// the answer, a repeat gets it at once, and counts against `OFFERS_PER_MINUTE`.
-pub const REPEAT_GAP: u64 = 5;
+/// How long an offer waits for its answer to be gathered before its reply goes back
+/// without one: well within the relay's wait, which `crate::relay::socket::HANDLE_WITHIN`
+/// bounds.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(6);
 /// An attempt's data channel opens within this many seconds of its offer.
 const ATTEMPT_LIFETIME: u64 = 60;
-/// Whether the daemon answers `pair.offer`, and pairing links carry the pairing push
-/// address (`pa`), so devices can pair over the internet path.
+/// Whether the daemon answers `pair.offer`, and pairing links carry the pairing grant
+/// (`g`), so devices can pair over the internet path.
 pub const PAIR_OVER_INTERNET: bool = true;
-const PAIR_OFFER_CONTEXT: &[u8] = b"denrei-pair-offer/1";
+const PAIR_OFFER_CONTEXT: &[u8] = b"denrei-pair-offer/2";
 /// How logs name a device that is pairing.
 const PAIRING_DEVICE: &str = "a pairing device";
 
@@ -168,13 +169,14 @@ struct Attempt {
     /// Unix time: the offer's expiry, which the answer carries too. The attempt is done
     /// for as long.
     expires: u64,
-    /// Where the answer goes: for a paired device, the address it was last sent to.
-    to: Recipient,
-    /// The device mode's enrollment, checked again before each push.
+    /// The device mode's enrollment.
     device: Option<DeviceRec>,
     pairing: Option<PairBind>,
-    /// The answer's `ice` once gathered (and pruned to fit a push).
+    /// The answer's `ice` once gathered (and pruned to fit a reply).
     answer: Option<Value>,
+    /// True once the answer is gathered or the attempt failed: offers waiting for the answer
+    /// go on.
+    settled: watch::Sender<bool>,
     /// Why the attempt failed on this side, ahead of its `closed`.
     failure: Option<String>,
     open: bool,
@@ -185,12 +187,6 @@ struct Attempt {
     task: Option<AbortHandle>,
     /// The device was revoked: nothing more is answered.
     revoked: bool,
-    /// Why the gateway refused an answer, while none was delivered.
-    undelivered: Option<String>,
-    /// The gateway took an answer.
-    delivered: bool,
-    /// Unix time an answer last went out (`REPEAT_GAP`).
-    answered_at: Option<u64>,
 }
 
 /// The last attempt's outcome, for `denrei doctor` and the status.
@@ -282,7 +278,7 @@ impl WeakInternet {
 
 pub struct Inner {
     ctx: Arc<LinkCtx>,
-    push: PushService,
+    relay: RelayService,
     rtc: Arc<dyn Backend>,
     /// End-to-end tests only: candidates of every class are usable.
     allow_any_class: bool,
@@ -296,16 +292,16 @@ pub struct Inner {
 /// What the first checks of an offer found.
 enum Screened {
     Fresh,
-    /// The same attempt again, before it went on; whether its cached answer goes again.
-    Repeat(AttemptId, bool),
+    /// The same attempt again, before it went on: it gets the answer.
+    Repeat(AttemptId),
     Dropped,
 }
 
 /// What an offer's checks decided.
 enum Verdict {
     Started(AttemptId),
-    /// The same attempt again: whether its cached answer goes out again.
-    Repeat(AttemptId, bool),
+    /// The same attempt again.
+    Repeat(AttemptId),
     Reject(&'static str),
     Dropped,
 }
@@ -315,7 +311,7 @@ impl Internet {
     /// the configuration's end-to-end switch.
     pub fn start(
         ctx: Arc<LinkCtx>,
-        push: PushService,
+        relay: RelayService,
         config: denrei_rtc::Config,
         allow_any_class: bool,
     ) -> Self {
@@ -325,27 +321,27 @@ impl Internet {
             sink: tx,
             rtc: Mutex::new(None),
         });
-        let this = Self::new(ctx, push, live, allow_any_class);
+        let this = Self::new(ctx, relay, live, allow_any_class);
         tokio::spawn(Self::run(this.downgrade(), rx));
         this
     }
 
     pub(crate) fn new(
         ctx: Arc<LinkCtx>,
-        push: PushService,
+        relay: RelayService,
         rtc: Arc<dyn Backend>,
         allow_any_class: bool,
     ) -> Self {
         let this = Self(Arc::new(Inner {
             ctx,
-            push,
+            relay,
             rtc,
             allow_any_class,
             pair_over_internet: AtomicBool::new(PAIR_OVER_INTERNET),
             pair_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
         }));
-        this.0.push.set_internet(&this);
+        this.0.relay.set_internet(&this);
         this
     }
 
@@ -372,7 +368,7 @@ impl Internet {
     }
 
     fn now(&self) -> u64 {
-        self.0.push.now()
+        self.0.relay.now()
     }
 
     pub fn pairs_over_internet(&self) -> bool {
@@ -385,10 +381,9 @@ impl Internet {
     }
 
     pub fn status(&self) -> InternetStatus {
-        let push = self.0.push.status();
-        let reason = match push {
-            crate::push::PushStatus::Bound { .. } => None,
-            _ => Some("the Mac app has no push binding".to_owned()),
+        let reason = match self.0.relay.status() {
+            crate::relay::RelayStatus::Connected { .. } => None,
+            _ => Some("not connected to the relay".to_owned()),
         };
         let st = self.state();
         InternetStatus {
@@ -411,41 +406,55 @@ impl Internet {
 
     // ------------------------------------------------------------ offers
 
-    /// An `rtc.offer` from a paired device, already opened and found fresh.
-    pub(crate) async fn rtc_offer(&self, device: DeviceRec, msg: Value) {
-        let Some((attempt, ice, expires)) = offer_fields(&device.name, &msg) else {
-            return;
-        };
+    /// An `rtc.offer` from a paired device, already opened and found fresh. Returns what goes
+    /// back: the answer, a rejection, or nothing.
+    pub(crate) async fn rtc_offer(&self, device: DeviceRec, msg: Value) -> Option<Value> {
+        let (attempt, ice, expires) = offer_fields(&device.name, &msg)?;
         let key = Key {
             peer: device.id.clone(),
             mode: Mode::Device,
             attempt,
         };
-        let (verdict, to, acks) = self.take_device(key, ice, expires, &device, msg.get("reply"));
-        if !acks.is_empty() {
-            let push = self.0.push.clone();
-            tokio::spawn(async move { push.acknowledge(&device, acks).await });
-        }
-        self.follow(verdict, to.as_ref(), attempt, expires);
+        let verdict = self.take_device(key, ice, expires, &device);
+        self.follow(verdict, attempt, expires).await
     }
 
-    /// A sealed push from a device the host doesn't know: a `pair.offer`, if it opens as
-    /// one with the signing key it carries.
-    pub(crate) async fn unknown_sender(&self, from: &str, text: &str) {
-        match self.open_pair_offer(from, text) {
-            Some((sign_key, msg)) => self.pair_offer(from, &sign_key, msg).await,
-            None => tracing::info!("ignored a sealed push from a device that isn't paired"),
+    /// A relayed message under a pairing grant: a `pair.offer` sealed by the signing key it
+    /// carries, whose id must be the sender's, for the open ticket, whose relay key must be
+    /// the grant's `sender`. Returns what goes back and the box key it is sealed to.
+    pub(crate) async fn relayed_pair_offer(
+        &self,
+        device: &denrei_proto::ids::Id,
+        sender: &[u8],
+        sealed: &[u8],
+    ) -> Option<(Value, Vec<u8>)> {
+        let Some(ticket) = self.0.ctx.pairing.current_ticket() else {
+            tracing::info!("ignored a pairing offer: no pairing is open");
+            return None;
+        };
+        let relay_key = pub_bytes(pair_relay_key(&ticket).verifying_key());
+        if sender != relay_key.as_slice() {
+            tracing::info!("ignored a pairing offer under another ticket's grant");
+            return None;
         }
+        let Some((sign_key, msg)) = self.open_pair_offer(device, sealed) else {
+            tracing::info!("ignored a pairing offer that didn't open");
+            return None;
+        };
+        self.pair_offer(&encode_id(device), &ticket, &sign_key, msg)
+            .await
     }
 
-    /// Opens a sealed push from an unknown sender as a `pair.offer`: its seal is checked
+    /// Opens a sealed message from an unknown sender as a `pair.offer`: its seal is checked
     /// with the `sign_key` it carries, whose id must be the sender's.
-    fn open_pair_offer(&self, from: &str, text: &str) -> Option<(Vec<u8>, Value)> {
+    fn open_pair_offer(
+        &self,
+        device_id: &denrei_proto::ids::Id,
+        sealed: &[u8],
+    ) -> Option<(Vec<u8>, Value)> {
         let keys = &self.0.ctx.keys;
-        let device_id = decode_id(from).ok()?;
-        let sealed = unb64(text).ok()?;
-        let info = sealed::info(Kind::Command, &keys.id, &device_id);
-        let pt = sealed::hpke_open(&keys.boxk.to_bytes(), &info, &sealed).ok()?;
+        let info = sealed::info(Kind::Command, &keys.id, device_id);
+        let pt = sealed::hpke_open(&keys.boxk.to_bytes(), &info, sealed).ok()?;
         let len = u32::from_be_bytes(pt.get(..4)?.try_into().ok()?) as usize;
         let peeked: Value = serde_json::from_slice(pt.get(4..4usize.checked_add(len)?)?).ok()?;
         if peeked.get("t").and_then(Value::as_str) != Some("pair.offer") {
@@ -456,69 +465,67 @@ impl Internet {
         let payload = sealed::open(
             Kind::Command,
             &keys.id,
-            &device_id,
+            device_id,
             &key,
             &keys.boxk.to_bytes(),
-            &sealed,
+            sealed,
         )
         .ok()?;
         let msg: Value = serde_json::from_slice(&payload).ok()?;
         Some((sign_key, msg))
     }
 
-    /// A `pair.offer` sealed by `sign_key`, the key of device `peer`
+    /// A `pair.offer` sealed by `sign_key`, the key of device `peer`, for `ticket`
     /// (docs/spec/05-protocol.md#signaling-messages). Everything is checked before the
     /// ticket is reserved; a message that fails a check is dropped.
-    pub(crate) async fn pair_offer(&self, peer: &str, sign_key: &[u8], msg: Value) {
-        let name = PAIRING_DEVICE;
-        let Some(ticket) = self.0.ctx.pairing.current_ticket() else {
-            tracing::info!("ignored a pairing offer: no pairing is open");
-            return;
-        };
-        let Some(checked) = self.check_pair_offer(&ticket, sign_key, &msg) else {
-            return;
-        };
+    pub(crate) async fn pair_offer(
+        &self,
+        peer: &str,
+        ticket: &[u8; 32],
+        sign_key: &[u8],
+        msg: Value,
+    ) -> Option<(Value, Vec<u8>)> {
+        let checked = self.check_pair_offer(ticket, sign_key, &msg)?;
         // Only an offer with a valid proof of the ticket takes a place among the kept ids.
-        if !self.0.push.fresh_signal(name, &msg) {
-            return;
+        if !self.0.relay.fresh_signal(PAIRING_DEVICE, &msg) {
+            return None;
         }
         let PairChecked {
             attempt,
             ice,
             expires,
             box_key,
-            reply,
         } = checked;
-        let to = Recipient {
-            id: peer.to_owned(),
-            name: name.into(),
-            box_key: box_key.clone(),
-            address: reply,
-            slot: "ios".into(),
-            paired: false,
-        };
         let key = Key {
             peer: peer.to_owned(),
             mode: Mode::Pairing,
             attempt,
         };
         let bind = PairBind {
-            ticket,
+            ticket: *ticket,
             sign_key: sign_key.to_vec(),
-            box_key,
+            box_key: box_key.clone(),
         };
-        let verdict = self.take_pairing(key, ice, expires, to.clone(), bind);
+        let verdict = self.take_pairing(key, ice, expires, bind);
         if let Verdict::Started(id) = verdict {
             // A local pairing that proves the ticket first, or a newer ticket, closes it.
             let rtc = self.0.rtc.clone();
             self.0.ctx.pairing.set_reservation_closer(
-                &ticket,
+                ticket,
                 attempt,
                 sign_key,
                 Box::new(move || rtc.close(id)),
             );
         }
-        self.follow(verdict, Some(&to), attempt, expires);
+        let reply = self.follow(verdict, attempt, expires).await?;
+        // The ticket may have gone another way while the answer was gathered.
+        if reply.get("t").and_then(Value::as_str) != Some("rtc.reject")
+            && !self.0.ctx.pairing.holds(ticket, attempt, sign_key)
+        {
+            tracing::info!("dropped a pairing answer: its ticket went on");
+            return None;
+        }
+        Some((reply, box_key))
     }
 
     fn check_pair_offer(
@@ -542,33 +549,17 @@ impl Internet {
         else {
             return drop("no valid box key");
         };
-        let Some(reply) = msg
-            .get("reply")
-            .and_then(|r| serde_json::from_value::<Signed>(r.clone()).ok())
-        else {
-            return drop("no reply address");
-        };
         let (Some(attempt), Some(proof)) = (
             bytes_field(msg, "attempt", 16).and_then(|a| <[u8; 16]>::try_from(a).ok()),
             bytes_field(msg, "proof", 32),
         ) else {
             return drop("malformed");
         };
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
-        mac.update(PAIR_OFFER_CONTEXT);
-        mac.update(&attempt);
-        mac.update(sign_key);
-        mac.update(&box_key);
-        mac.update(&sha256(&[
-            reply.body.as_bytes(),
-            b".",
-            reply.sig.as_bytes(),
-        ]));
-        if mac.verify_slice(&proof).is_err() {
+        if pair_offer_proof(ticket, &attempt, sign_key, &box_key)
+            .verify_slice(&proof)
+            .is_err()
+        {
             return drop("the proof doesn't check out");
-        }
-        if !self.valid_reply(&reply, sign_key) {
-            return drop("the reply address isn't valid");
         }
         let (_, ice, expires) = offer_fields(PAIRING_DEVICE, msg)?;
         if ice.usable_candidates(self.0.allow_any_class).is_empty() {
@@ -579,92 +570,49 @@ impl Internet {
             ice,
             expires,
             box_key,
-            reply,
         })
-    }
-
-    /// A pairing offer's `reply`: signed by `owner`, for the host signing key, unexpired,
-    /// an iOS app's address for peers.
-    fn valid_reply(&self, reply: &Signed, owner: &[u8]) -> bool {
-        let Ok(a) = Address::open(reply) else {
-            return false;
-        };
-        a.body.v == 1
-            && a.binding.v == 1
-            && a.binding.owner == b64(owner)
-            && a.body.sender == b64(&self.0.ctx.keys.public())
-            && a.valid_at(self.now())
-            && a.binding.app == "ios"
-            && a.body.purpose == Purpose::Peer
     }
 
     /// Takes a checked `rtc.offer`: drops it, repeats the answer, rejects it, or starts
     /// the attempt. The enrollment is checked with the engine locked, so a revocation either
-    /// comes first or finds the attempt. The offer's `reply` is kept only once the offer
-    /// passed its checks and the rate limit, so a `busy` rejection goes there too. Returns
-    /// where an answer or a rejection goes, and the acknowledgements due for the `reply`.
-    fn take_device(
-        &self,
-        key: Key,
-        ice: Ice,
-        expires: u64,
-        device: &DeviceRec,
-        reply: Option<&Value>,
-    ) -> (Verdict, Option<Recipient>, Vec<(String, u64)>) {
-        let mut e = self.0.ctx.engine.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.0.push.same_enrollment(&e, device) {
-            return (Verdict::Dropped, None, Vec::new());
+    /// comes first or finds the attempt.
+    fn take_device(&self, key: Key, ice: Ice, expires: u64, device: &DeviceRec) -> Verdict {
+        let e = self.0.ctx.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.0.relay.same_enrollment(&e, device) {
+            return Verdict::Dropped;
         }
         let now = self.now();
         let mut st = self.state();
         st.prune(now);
-        let screened = self.screen(&mut st, &key, &ice, now);
-        if let Screened::Dropped = screened {
-            return (Verdict::Dropped, None, Vec::new());
-        }
-        // A newer address for answers: kept like one from `push.addresses`.
-        let acks = reply
-            .map(|r| self.0.push.take_reply(&mut e, device, r))
-            .unwrap_or_default();
-        if let Screened::Repeat(id, resend) = screened {
-            return (Verdict::Repeat(id, resend), None, acks);
-        }
-        let to = match self.0.push.recipient_in(&e, device) {
-            Ok(to) => to,
-            Err(err) => {
-                tracing::info!(device = device.name, error = ?err, "cannot answer an offer: no push address for the device");
-                self.record(&mut st, Mode::Device, "failed", Some(send_failure(&err)));
-                return (Verdict::Dropped, None, acks);
+        match self.screen(&mut st, &key, &ice, now) {
+            Screened::Dropped => return Verdict::Dropped,
+            Screened::Repeat(id) => {
+                // Only from the enrollment that started it.
+                let same = st
+                    .attempts
+                    .get(&id)
+                    .and_then(|a| a.device.as_ref())
+                    .is_some_and(|d| d.added_at == device.added_at && d.box_key == device.box_key);
+                if !same {
+                    tracing::info!("ignored an offer repeated from another enrollment");
+                    return Verdict::Dropped;
+                }
+                return Verdict::Repeat(id);
             }
-        };
-        if self.busy(&mut st, key.mode) {
-            return (Verdict::Reject("busy"), Some(to), acks);
+            Screened::Fresh => {}
         }
-        let verdict = match self.begin_attempt(
-            &mut st,
-            key,
-            ice,
-            expires,
-            to.clone(),
-            Some(device.clone()),
-            None,
-        ) {
+        if self.busy(&mut st, key.mode) {
+            return Verdict::Reject("busy");
+        }
+        match self.begin_attempt(&mut st, key, ice, expires, Some(device.clone()), None) {
             Some(id) => Verdict::Started(id),
             None => Verdict::Dropped,
-        };
-        (verdict, Some(to), acks)
+        }
     }
 
     /// Takes a checked `pair.offer`. The ticket is reserved only for an offer that passed
     /// the limits, and released again if the attempt can't start.
-    fn take_pairing(
-        &self,
-        key: Key,
-        ice: Ice,
-        expires: u64,
-        to: Recipient,
-        bind: PairBind,
-    ) -> Verdict {
+    fn take_pairing(&self, key: Key, ice: Ice, expires: u64, bind: PairBind) -> Verdict {
         let _one = self.0.pair_lock.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.now();
         let repeat = {
@@ -672,7 +620,23 @@ impl Internet {
             st.prune(now);
             let repeat = match self.screen(&mut st, &key, &ice, now) {
                 Screened::Dropped => return Verdict::Dropped,
-                Screened::Repeat(id, resend) => Some((id, resend)),
+                Screened::Repeat(id) => {
+                    // Only with the ticket and keys that started it.
+                    let same = st
+                        .attempts
+                        .get(&id)
+                        .and_then(|a| a.pairing.as_ref())
+                        .is_some_and(|p| {
+                            p.ticket == bind.ticket
+                                && p.sign_key == bind.sign_key
+                                && p.box_key == bind.box_key
+                        });
+                    if !same {
+                        tracing::info!("ignored a pairing offer repeated with other keys");
+                        return Verdict::Dropped;
+                    }
+                    Some(id)
+                }
                 Screened::Fresh => None,
             };
             if repeat.is_none() && self.busy(&mut st, key.mode) {
@@ -680,7 +644,7 @@ impl Internet {
             }
             repeat
         };
-        if let Some((id, resend)) = repeat {
+        if let Some(id) = repeat {
             // The ticket may have gone another way, with the attempt's close on its way.
             if !self
                 .0
@@ -691,11 +655,7 @@ impl Internet {
                 tracing::info!("ignored a pairing offer repeated after its ticket went on");
                 return Verdict::Dropped;
             }
-            // Its `reply` checked out like the first one's: the answer goes there now.
-            if let Some(a) = self.state().attempts.get_mut(&id) {
-                a.to = to;
-            }
-            return Verdict::Repeat(id, resend);
+            return Verdict::Repeat(id);
         }
         match self
             .0
@@ -722,7 +682,7 @@ impl Internet {
             if self.busy(&mut st, key.mode) {
                 Verdict::Reject("busy")
             } else {
-                match self.begin_attempt(&mut st, key, ice, expires, to, None, Some(bind)) {
+                match self.begin_attempt(&mut st, key, ice, expires, None, Some(bind)) {
                     Some(id) => Verdict::Started(id),
                     None => Verdict::Dropped,
                 }
@@ -735,7 +695,9 @@ impl Internet {
     }
 
     /// The checks every offer goes through first, with the state locked: a finished
-    /// attempt, a repeat, a change of `ice`, and the rate limit.
+    /// attempt, a repeat, a change of `ice`, and the rate limit. A repeat of an attempt that
+    /// hasn't opened is the device asking again for an answer it didn't get; it doesn't count
+    /// against the limit.
     fn screen(&self, st: &mut State, key: &Key, ice: &Ice, now: u64) -> Screened {
         let mode = key.mode.as_str();
         if st.done.contains_key(key) {
@@ -746,7 +708,6 @@ impl Internet {
             let Some(a) = st.attempts.get(&id) else {
                 return Screened::Dropped;
             };
-            let refused = a.undelivered.is_some();
             if a.ice != *ice {
                 tracing::info!(mode, "ignored an offer that changes an attempt's ice");
                 return Screened::Dropped;
@@ -755,28 +716,7 @@ impl Internet {
                 tracing::info!(mode, "ignored an offer repeated after its attempt went on");
                 return Screened::Dropped;
             }
-            if refused {
-                // The gateway refused the answer: a repeat may bring a newer address, and
-                // gets the answer at once, within the offer limit.
-                if !self.allow_offer(st, &key.peer, now) {
-                    return Screened::Dropped;
-                }
-            } else if a.answered_at.is_some_and(|t| now < t + REPEAT_GAP) {
-                tracing::info!(mode, "ignored an offer repeated right after its answer");
-                return Screened::Dropped;
-            }
-            // Decided here, with the state locked, so concurrent repeats send one answer, and
-            // one that came before the answer was cached sends none (the answer is on its
-            // way). A resend after a refusal is in flight: the next repeats wait the gap.
-            let Some(a) = st.attempts.get_mut(&id) else {
-                return Screened::Dropped;
-            };
-            let resend = a.answer.is_some();
-            if resend {
-                a.answered_at = Some(now);
-                a.undelivered = None;
-            }
-            return Screened::Repeat(id, resend);
+            return Screened::Repeat(id);
         }
         if !self.allow_offer(st, &key.peer, now) {
             return Screened::Dropped;
@@ -795,14 +735,12 @@ impl Internet {
     }
 
     /// Starts the attempt for an offer that passed everything. `None` if `denrei-rtc` can't.
-    #[allow(clippy::too_many_arguments)]
     fn begin_attempt(
         &self,
         st: &mut State,
         key: Key,
         ice: Ice,
         expires: u64,
-        to: Recipient,
         device: Option<DeviceRec>,
         pairing: Option<PairBind>,
     ) -> Option<AttemptId> {
@@ -844,19 +782,16 @@ impl Internet {
                 key,
                 ice,
                 expires,
-                to,
                 device,
                 pairing,
                 answer: None,
+                settled: watch::channel(false).0,
                 failure: None,
                 open: false,
                 frames: None,
                 written: None,
                 task: None,
                 revoked: false,
-                undelivered: None,
-                delivered: false,
-                answered_at: None,
             },
         );
         Some(id)
@@ -873,40 +808,42 @@ impl Internet {
         true
     }
 
-    /// What follows an offer's verdict: a repeated answer, or a rejection to `to`.
-    fn follow(&self, verdict: Verdict, to: Option<&Recipient>, attempt: [u8; 16], expires: u64) {
-        match (verdict, to) {
-            (Verdict::Repeat(id, true), _) => self.answer_again(id),
-            (Verdict::Reject(code), Some(to)) => self.reject(to.clone(), attempt, code, expires),
-            _ => {}
-        }
-    }
-
-    /// Sends `rtc.reject` with `code`, for an attempt that was never started (or no longer
-    /// runs), in a task.
-    fn reject(&self, to: Recipient, attempt: [u8; 16], code: &'static str, expires: u64) {
-        let push = self.0.push.clone();
-        tokio::spawn(async move {
-            let now = push.now();
-            let expires = expires.min(now + ATTEMPT_LIFETIME);
-            let msg = json!({
-                "t": "rtc.reject", "id": random_id(), "expires": expires,
-                "attempt": b64(&attempt), "code": code,
-            });
-            let sent = match push.prepare(&to, &msg, true, expires) {
-                Ok(p) => push.post(&to, p).await,
-                Err(e) => Err(e),
-            };
-            if let Err(e) = sent {
-                tracing::info!(device = to.name, code, error = ?e, "cannot send a rejection");
+    /// What goes back for an offer's verdict: the answer once it is gathered (waiting for it
+    /// up to `ANSWER_WITHIN`), a rejection, or nothing.
+    async fn follow(&self, verdict: Verdict, attempt: [u8; 16], expires: u64) -> Option<Value> {
+        match verdict {
+            Verdict::Started(id) | Verdict::Repeat(id) => self.answer_for(id).await,
+            Verdict::Reject(code) => {
+                let expires = expires.min(self.now() + ATTEMPT_LIFETIME);
+                Some(json!({
+                    "t": "rtc.reject", "id": random_id(), "expires": expires,
+                    "attempt": b64(&attempt), "code": code,
+                }))
             }
-        });
+            Verdict::Dropped => None,
+        }
     }
 
     // ------------------------------------------------------------ answers
 
-    /// The attempt gathered its candidates: answers the offer.
-    async fn answer(&self, id: AttemptId, gathered: String) {
+    /// The answer of an attempt, once its candidates are gathered: `None` if it fails first,
+    /// is revoked, opens, expires, or takes longer than `ANSWER_WITHIN`. The device asks
+    /// again with the same offer and gets the answer then.
+    async fn answer_for(&self, id: AttemptId) -> Option<Value> {
+        let mut settled = self.state().attempts.get(&id)?.settled.subscribe();
+        let _ = timeout(ANSWER_WITHIN, settled.wait_for(|s| *s)).await;
+        let now = self.now();
+        let st = self.state();
+        let a = st.attempts.get(&id)?;
+        if a.revoked || a.open || a.failure.is_some() || now >= a.expires {
+            return None;
+        }
+        let ice = a.answer.as_ref()?;
+        Some(answer_message(a.key.attempt, a.expires, ice))
+    }
+
+    /// The attempt gathered its candidates: its answer is kept, pruned to fit a reply.
+    fn gathered(&self, id: AttemptId, gathered: String) {
         let mut ice = match Ice::parse(gathered.as_bytes()) {
             Ok(ice) => ice,
             Err(e) => {
@@ -914,141 +851,29 @@ impl Internet {
                 return;
             }
         };
-        let Some((to, device, attempt, expires)) = self
+        let Some((attempt, expires)) = self
             .state()
             .attempts
             .get(&id)
-            .map(|a| (a.to.clone(), a.device.clone(), a.key.attempt, a.expires))
+            .map(|a| (a.key.attempt, a.expires))
         else {
             return;
         };
-        let to = match &device {
-            // Revoked or paired anew since the offer: no answer.
-            Some(d) => match self.0.push.recipient_if(d, |_| true) {
-                Ok(to) => to,
-                Err(e) => return self.fail(id, send_failure(&e)),
-            },
-            None => to,
-        };
-        let prepared = loop {
-            let msg = answer_message(attempt, expires, &ice.to_value());
-            match self.0.push.prepare(&to, &msg, true, expires) {
-                Ok(p) => break p,
-                Err(SendFailure::TooLarge) if prune(&mut ice) => {}
-                Err(e) => return self.fail(id, send_failure(&e)),
+        loop {
+            let len = serde_json::to_vec(&answer_message(attempt, expires, &ice.to_value()))
+                .map_or(usize::MAX, |v| v.len());
+            if crate::relay::reply_len(len) <= crate::relay::MAX_REPLY {
+                break;
             }
-        };
-        // Cached first, for repeats: this push may wait for a backoff, or fail.
-        let now = self.now();
-        match self.state().attempts.get_mut(&id) {
-            Some(a) => {
-                a.answer = Some(ice.to_value());
-                a.answered_at = Some(now);
+            if !prune(&mut ice) {
+                self.fail(id, "the answer doesn't fit a reply".into());
+                return;
             }
-            None => return,
         }
-        let sent = self
-            .0
-            .push
-            .post_if(&to, prepared, |e| {
-                self.admits(e, id, device.as_ref(), false)
-            })
-            .await;
-        match sent {
-            Ok(()) => {
-                tracing::info!(attempt = id, "answered an offer");
-                self.answered(id, &to);
-            }
-            // Closed or revoked meanwhile.
-            Err(SendFailure::NotPaired) => {}
-            // The attempt lives on to its deadline: a repeated offer may bring a newer
-            // address and get the answer there. An address the gateway dropped is gone
-            // already. The reason is what the attempt reports if it never opens.
-            Err(e) => self.undelivered(id, send_failure(&e)),
-        }
-    }
-
-    /// A repeated offer: the cached answer again, with a fresh `id` and the original
-    /// `expires`.
-    fn answer_again(&self, id: AttemptId) {
-        let Some((to, device, attempt, expires, ice)) =
-            self.state().attempts.get(&id).and_then(|a| {
-                let ice = a.answer.clone()?;
-                Some((
-                    a.to.clone(),
-                    a.device.clone(),
-                    a.key.attempt,
-                    a.expires,
-                    ice,
-                ))
-            })
-        else {
-            // Not gathered yet: the answer is on its way.
-            return;
-        };
-        let this = self.clone();
-        tokio::spawn(async move {
-            let push = &this.0.push;
-            let to = match &device {
-                Some(d) => match push.recipient_if(d, |_| true) {
-                    Ok(to) => to,
-                    // Still refused: the next repeat may bring an address.
-                    Err(e) => return this.undelivered(id, send_failure(&e)),
-                },
-                None => to,
-            };
-            let msg = answer_message(attempt, expires, &ice);
-            let sent = match push.prepare(&to, &msg, true, expires) {
-                Ok(p) => {
-                    push.post_if(&to, p, |e| this.admits(e, id, device.as_ref(), true))
-                        .await
-                }
-                Err(e) => Err(e),
-            };
-            match sent {
-                Ok(()) => {
-                    tracing::info!(attempt = id, "answered a repeated offer");
-                    this.answered(id, &to);
-                }
-                Err(SendFailure::NotPaired) => {}
-                Err(e) => this.undelivered(id, send_failure(&e)),
-            }
-        });
-    }
-
-    /// As an answer leaves, with the engine locked: whether the attempt still wants it. It
-    /// must be neither closed nor revoked, its device still enrolled, and for a repeat
-    /// neither open nor failed.
-    fn admits(
-        &self,
-        e: &crate::engine::Engine,
-        id: AttemptId,
-        device: Option<&DeviceRec>,
-        repeat: bool,
-    ) -> bool {
-        if device.is_some_and(|d| !self.0.push.same_enrollment(e, d)) {
-            return false;
-        }
-        let st = self.state();
-        st.attempts
-            .get(&id)
-            .is_some_and(|a| !a.revoked && !(repeat && (a.open || a.failure.is_some())))
-    }
-
-    /// An answer reached the gateway for `to`: where a rejection would go too.
-    fn answered(&self, id: AttemptId, to: &Recipient) {
         if let Some(a) = self.state().attempts.get_mut(&id) {
-            a.to = to.clone();
-            a.delivered = true;
-            a.undelivered = None;
-        }
-    }
-
-    /// The gateway refused an answer: noted, for the attempt's close if it never opens.
-    fn undelivered(&self, id: AttemptId, reason: String) {
-        tracing::info!(attempt = id, reason, "cannot deliver an answer");
-        if let Some(a) = self.state().attempts.get_mut(&id).filter(|a| !a.delivered) {
-            a.undelivered = Some(reason);
+            a.answer = Some(ice.to_value());
+            a.settled.send_replace(true);
+            tracing::info!(attempt = id, "gathered an answer");
         }
     }
 
@@ -1057,6 +882,7 @@ impl Internet {
         tracing::info!(attempt = id, reason, "an attempt failed");
         if let Some(a) = self.state().attempts.get_mut(&id) {
             a.failure.get_or_insert(reason);
+            a.settled.send_replace(true);
         }
         self.0.rtc.close(id);
     }
@@ -1066,10 +892,7 @@ impl Internet {
     pub(crate) fn on_event(&self, ev: Event) {
         let id = ev.attempt;
         match ev.kind {
-            EventKind::Gathered(ice) => {
-                let this = self.clone();
-                tokio::spawn(async move { this.answer(id, ice).await });
-            }
+            EventKind::Gathered(ice) => self.gathered(id, ice),
             EventKind::Open(_) => self.opened(id),
             EventKind::Frame(f) => {
                 if let Some(tx) = self
@@ -1159,7 +982,6 @@ impl Internet {
             let why = a
                 .failure
                 .clone()
-                .or_else(|| a.undelivered.clone().filter(|_| !a.open))
                 .unwrap_or_else(|| reason.as_str().to_owned());
             self.record(&mut st, a.key.mode, "failed", Some(why));
         }
@@ -1200,33 +1022,26 @@ impl Internet {
     }
 
     /// Closes the open and pending attempts of a revoked device. Call it with the engine
-    /// locked, right after the revocation. Attempts not open yet get `rtc.reject revoked`,
-    /// at the address their offer was answered to.
+    /// locked, right after the revocation. Its next message through the relay is answered
+    /// with `unpaired`.
     pub fn revoke(&self, device: &str) {
         let mut st = self.state();
-        let mut mine: Vec<(AttemptId, bool, Recipient, [u8; 16], u64)> = Vec::new();
+        let mut mine: Vec<AttemptId> = Vec::new();
         for (id, a) in st
             .attempts
             .iter_mut()
             .filter(|(_, a)| a.key.peer == device && a.key.mode == Mode::Device)
         {
             a.revoked = true;
+            a.settled.send_replace(true);
             if let Some(t) = &a.task {
                 t.abort();
             }
-            mine.push((*id, a.open, a.to.clone(), a.key.attempt, a.expires));
+            mine.push(*id);
         }
         drop(st);
-        for (id, open, to, attempt, expires) in mine {
+        for id in mine {
             self.0.rtc.close(id);
-            if !open {
-                // The device's addresses are dropped with it: this one is a copy.
-                let to = Recipient {
-                    paired: false,
-                    ..to
-                };
-                self.reject(to, attempt, "revoked", expires);
-            }
         }
     }
 }
@@ -1236,7 +1051,22 @@ struct PairChecked {
     ice: Ice,
     expires: u64,
     box_key: Vec<u8>,
-    reply: Signed,
+}
+
+/// The proof of a `pair.offer`: HMAC-SHA256 keyed with the ticket secret, over the context,
+/// the attempt and the device's two keys (docs/spec/06-security.md#pairing).
+pub fn pair_offer_proof(
+    ticket: &[u8; 32],
+    attempt: &[u8; 16],
+    sign_key: &[u8],
+    box_key: &[u8],
+) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
+    mac.update(PAIR_OFFER_CONTEXT);
+    mac.update(attempt);
+    mac.update(sign_key);
+    mac.update(box_key);
+    mac
 }
 
 /// A base64url field of exactly `len` bytes.
@@ -1267,19 +1097,6 @@ fn answer_message(attempt: [u8; 16], expires: u64, ice: &Value) -> Value {
         "t": "rtc.answer", "id": random_id(), "expires": expires,
         "attempt": b64(&attempt), "ice": ice,
     })
-}
-
-fn send_failure(e: &SendFailure) -> String {
-    match e {
-        SendFailure::NoRoute => "no_push_address".into(),
-        SendFailure::NotPaired => "revoked".into(),
-        SendFailure::TooLarge => "push_too_large".into(),
-        SendFailure::Gone => "push_address_gone".into(),
-        SendFailure::RateLimited(after) => format!("rate_limited ({after} s)"),
-        SendFailure::Failed(why) | SendFailure::Refused(why) | SendFailure::Unreachable(why) => {
-            format!("gateway: {why}")
-        }
-    }
 }
 
 /// Drops the last candidate that isn't needed: one per address family stays, the

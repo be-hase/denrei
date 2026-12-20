@@ -7,7 +7,7 @@ use denrei_proto::ids::{b64, unb64};
 use rand_core::{OsRng, RngCore};
 
 use super::Engine;
-use crate::store::{DeviceRec, StoreOp, UnpairNotice};
+use crate::store::{DeviceRec, StoreOp};
 use crate::util::{now_ms, now_secs};
 
 const DISCOVERY_KEY: &str = "discovery_key";
@@ -198,21 +198,12 @@ impl Engine {
         }
     }
 
-    /// The pairing was answered: the enrollment is final. The device's push addresses come
-    /// later, over its channels or as sealed pushes, once it has the answer.
-    pub fn confirm_enrollment(&mut self, added: &DeviceRec, now: u64) {
+    /// The pairing was answered: the enrollment is final.
+    pub fn confirm_enrollment(&mut self, added: &DeviceRec) {
         // Remembered here too, in case the record below can't be cleared.
         self.answered_enrollment = Some((added.id.clone(), added.added_at));
         tracing::info!(device = %added.name, id = %added.id, "paired a device");
-        if let Err(e) = self.keep_pairing_addresses(
-            &added.id,
-            &std::collections::BTreeMap::new(),
-            now,
-            PENDING_ENROLLMENT,
-        ) {
-            tracing::warn!(error = %e, "cannot finish a pairing's push state");
-            self.finish_enrollment();
-        }
+        self.finish_enrollment();
     }
 
     /// The pairing was answered, or taken back.
@@ -307,9 +298,6 @@ impl Engine {
             }
         }
         self.store.put_device(&current)?;
-        if current.revoked_at.is_some() {
-            self.drop_push_state(&current.id);
-        }
         if current.revoked_at.is_none() {
             // The earlier record is back: a block from a failed attempt is lifted.
             self.revoked_devices.remove(&current.id);
@@ -457,26 +445,23 @@ impl Engine {
     }
 
     /// The device unpaired itself, in enrollment `enrollment` (its `added_at`): revoked as at
-    /// the Mac, without telling it. Returns the record and the device's app address as it
-    /// was, for the acknowledgement. What it has open is cut off only with `cut_off`: a
-    /// channel that carried the request first writes its answer, then calls
-    /// [`Self::cut_off`].
+    /// the Mac. What it has open is cut off only with `cut_off`: a channel that carried the
+    /// request first writes its answer, then calls [`Self::cut_off`].
     pub fn unpaired_by_device(
         &mut self,
         id: &str,
         enrollment: i64,
         cut_off: bool,
-    ) -> anyhow::Result<(DeviceRec, Option<denrei_proto::push::Signed>)> {
+    ) -> anyhow::Result<()> {
         let d = self
             .active_device(id)
             .filter(|d| d.added_at == enrollment)
             .context("not the device's current enrollment")?;
-        let address = self.device_address(id, "ios", now_secs());
         let d = self.revoke_as(d, Revoker::Device)?;
         if cut_off {
             self.cut_off(&d.id);
         }
-        Ok((d, address))
+        Ok(())
     }
 
     /// Sets what ends a revoked device's connections, channels and internet attempts.
@@ -493,9 +478,9 @@ impl Engine {
         }
     }
 
-    /// Revokes a device: the work it asked for and that hasn't run is dropped, and its push
-    /// state goes, all in one transaction. A revocation at the Mac keeps a notice to tell the
-    /// device, with the address it needs, taken before the push state goes.
+    /// Revokes a device: the work it asked for and that hasn't run is dropped, in one
+    /// transaction. Its next message through the relay is answered with `unpaired`, and its
+    /// next channel gets `unpaired` too.
     pub(crate) fn revoke_as(&mut self, mut d: DeviceRec, by: Revoker) -> anyhow::Result<DeviceRec> {
         // After shutdown another daemon may own the database.
         anyhow::ensure!(!self.stopped, Text::daemon_stopping());
@@ -503,22 +488,16 @@ impl Engine {
             !self.store_failed,
             "cannot revoke the device: the database failed"
         );
-        let notice = match by {
-            Revoker::Mac => self.unpair_notice(&d),
-            Revoker::Device => None,
-        };
         d.revoked_at = Some(now_ms());
-        // The revoked device knows the discovery key: the others get a new one. Its push
-        // state goes in the same transaction, so nothing issued for it can carry the new
-        // key. The others get new addresses, which carry it.
+        // The revoked device knows the discovery key: the others get a new one, on their
+        // channels.
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
         let epoch = next_discovery_epoch(self.stored_discovery_epoch()?).to_string();
-        let live = self.withdraw_live(&d.id);
         // What it asked for and that hasn't run yet doesn't run: its queued instructions,
         // its launches still starting, and the first prompt of one bound but not yet
-        // confirmed. Sessions it launched are the user's now. Its sealed results go with its
-        // push state. All of it is stored with the revocation, in one transaction.
+        // confirmed. Sessions it launched are the user's now. Its sealed results go too. All of
+        // it is stored with the revocation, in one transaction.
         self.discard_queued_from(&d.id, Text::sender_revoked());
         self.cancel_launches_of(&d.id, Text::sender_revoked());
         self.ops.push(StoreOp::RevokeDevice {
@@ -527,7 +506,6 @@ impl Engine {
                 (DISCOVERY_KEY.to_owned(), b64(&key)),
                 (DISCOVERY_EPOCH.to_owned(), epoch),
             ],
-            notice: notice.map(Box::new),
         });
         self.commit();
         anyhow::ensure!(
@@ -545,78 +523,20 @@ impl Engine {
         self.outdated.remove(&d.id);
         self.outdated_unsaved.remove(&d.id);
         self.give_up_uploads(&d.id);
-        self.forget_foreground(&d.id);
-        self.live_withdrawals.extend(live);
-        self.live_changed();
         self.device_epoch += 1;
-        self.push_changed();
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
         Ok(d)
     }
 
-    /// What telling `d` of its revocation needs: its app address, while it has one.
-    fn unpair_notice(&self, d: &DeviceRec) -> Option<UnpairNotice> {
-        let now = now_secs();
-        let a = self
-            .store
-            .device_addresses(&d.id)
-            .ok()?
-            .into_iter()
-            .find(|a| a.slot == "ios" && !a.gone && now < a.expires)?;
-        Some(UnpairNotice {
-            device_id: d.id.clone(),
-            enrollment: d.added_at,
-            box_key: d.box_key.clone(),
-            address: a.address,
-            expires: a.expires,
-            attempts: 0,
-            // Due at once.
-            next_at: 0,
-            last_at: 0,
-        })
-    }
-
-    /// A device's record if its latest enrollment was revoked (and it isn't being paired
-    /// anew): the device may still be told.
+    /// A device's record if its latest enrollment was revoked: the device is told so when it
+    /// next sends something.
     pub fn revoked_record(&self, id: &str) -> Option<DeviceRec> {
         self.store
             .devices()
             .ok()?
             .into_iter()
             .find(|d| d.id == id && d.revoked_at.is_some())
-    }
-
-    /// The revocations still to be told to their devices.
-    pub fn unpair_notices(&self) -> Vec<UnpairNotice> {
-        self.store.unpair_notices().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "cannot read the revocations to tell");
-            Vec::new()
-        })
-    }
-
-    /// Records a try of a revocation's notice.
-    pub fn unpair_notice_tried(&mut self, n: &UnpairNotice) {
-        if let Err(e) = self.store.unpair_notice_tried(
-            &n.device_id,
-            n.enrollment,
-            n.attempts,
-            n.next_at,
-            n.last_at,
-        ) {
-            tracing::warn!(error = %e, "cannot record a notice of a revocation");
-        }
-    }
-
-    /// The device acknowledged its revocation's notice, or it can't be told any more: the
-    /// notice for `enrollment` goes. True if one was kept.
-    pub fn drop_unpair_notice(&mut self, id: &str, enrollment: i64) -> bool {
-        self.store
-            .drop_unpair_notice(id, Some(enrollment))
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "cannot drop the notice of a revocation");
-                false
-            })
     }
 
     pub fn rename_device(&mut self, which: &str, name: &str) -> anyhow::Result<()> {

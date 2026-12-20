@@ -8,6 +8,7 @@ pub mod handshake;
 pub mod ids;
 pub mod local;
 pub mod push;
+pub mod relay;
 pub mod revision;
 pub mod rtc;
 pub mod sealed;
@@ -162,9 +163,6 @@ pub struct HostUpdate {
     /// The epoch of `discovery_key`, present with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_epoch: Option<u64>,
-    /// The Mac app's new push address for this device.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push: Option<push::Signed>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -225,10 +223,11 @@ pub struct Resume {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
-    /// The Mac app's current push address for this device; for paired devices only, and
-    /// absent while the Mac app has no binding.
+    /// The device's grant for the relay, which the Mac issues anew on every `welcome`
+    /// (docs/spec/04-transport.md#relay); for paired devices only, and absent while the Mac
+    /// has no relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push: Option<push::Signed>,
+    pub grant: Option<push::Signed>,
     /// The current discovery key, base64url; for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
@@ -241,7 +240,7 @@ pub struct HostInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<i64>,
     /// False: the Mac uses the local network only, so the device doesn't try the internet
-    /// path or send it pushes. Absent: true.
+    /// path. Absent: true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internet: Option<bool>,
 }
@@ -882,36 +881,6 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
-    /// The device's current push addresses, by slot (the binding's `app`).
-    #[serde(rename = "push.addresses")]
-    PushAddresses { addresses: BTreeMap<String, Value> },
-    /// Acknowledges the host's push address of generation `gen`.
-    #[serde(rename = "address.ack")]
-    AddressAck {
-        slot: String,
-        #[serde(rename = "gen")]
-        generation: u64,
-    },
-    /// The device's notification preferences (docs/spec/08-notifications.md).
-    #[serde(rename = "push.prefs")]
-    PushPrefs { prefs: Value },
-    /// Whether the app showing this channel is in the foreground.
-    #[serde(rename = "app.state")]
-    AppState { foreground: bool },
-    /// The push address of one Live Activity's update token
-    /// (docs/spec/05-protocol.md#live-activities).
-    #[serde(rename = "liveactivity.token")]
-    LiveActivityToken {
-        activity: String,
-        s: String,
-        address: Value,
-        /// For an activity the daemon started: the id of its reference.
-        #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
-        reference: Option<String>,
-    },
-    /// A Live Activity ended on the device.
-    #[serde(rename = "liveactivity.end")]
-    LiveActivityEnd { activity: String },
 }
 
 impl CommandOp {
@@ -934,12 +903,6 @@ impl CommandOp {
         "attach.discard",
         "attach.get",
         "vocab.get",
-        "push.addresses",
-        "address.ack",
-        "push.prefs",
-        "app.state",
-        "liveactivity.token",
-        "liveactivity.end",
     ];
 
     pub fn is_known(op: &str) -> bool {

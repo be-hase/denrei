@@ -29,7 +29,7 @@ enum Demo {
             .running, version: "0.1.0",
             status: DaemonStatus(
                 version: "0.1.0", localPath: .up(port: 51820), devices: 2, pairingOpen: false,
-                push: .bound(expires: .now.addingTimeInterval(86_400 * 29))),
+                relay: .connected(since: .now)),
             sessions: ["my-app", "website", "api-server"].map {
                 SessionInfo(
                     id: $0, agent: $0 == "website" ? "codex" : "claude", cwd: "/Users/me/src/\($0)", label: nil, rc: true,

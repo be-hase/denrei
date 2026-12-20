@@ -2,9 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 import { b64url, concat, utf8 } from "../src/bytes";
-import { handle } from "../src/handlers";
-import { CTX_GRANT, CTX_RELAY_REQUEST, hostAuthMessage } from "../src/relay";
+import { MAX_BODY, handle } from "../src/handlers";
+import { CTX_GRANT, CTX_RELAY_REQUEST, MAX_MESSAGE, hostAuthMessage } from "../src/relay";
 import { type KeyPair, newPair, testDeps, testEnv } from "./helpers";
+import { PER_SENDER_WAITING } from "../src/room";
 
 const ORIGIN = "gateway.example";
 const now = () => Math.floor(Date.now() / 1000);
@@ -86,6 +87,24 @@ async function post(body: string) {
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
 describe("relay", () => {
+  it("takes a message of the largest size, whose body is over the other routes' limit", async () => {
+    const host = await newPair();
+    const device = await newPair();
+    const { ws, box } = await connect(host);
+    expect((await box.next()).t).toBe("ready");
+    const g = await grant(host, device);
+    const message = "A".repeat(MAX_MESSAGE);
+    const body = await relayBody(device, g, { message });
+    expect(body.length).toBeGreaterThan(MAX_BODY);
+    const reply = post(body);
+    const m = await box.next();
+    expect(m.message).toBe(message);
+    ws.send(JSON.stringify({ t: "reply", id: m.id, message: null }));
+    expect((await reply).status).toBe(200);
+    expect((await post(await relayBody(device, g, { message: "A".repeat(MAX_MESSAGE + 4) }))).status).toBe(400);
+    ws.close();
+  });
+
   it("forwards a granted request to the host and returns its reply", async () => {
     const host = await newPair();
     const device = await newPair();
@@ -94,7 +113,7 @@ describe("relay", () => {
     const g = await grant(host, device);
     const reply = post(await relayBody(device, g, { message: "b2ZmZXI" }));
     const m = await box.next();
-    expect(m).toMatchObject({ t: "message", purpose: "peer", message: "b2ZmZXI" });
+    expect(m).toMatchObject({ t: "message", purpose: "peer", sender: device.raw, message: "b2ZmZXI" });
     ws.send(JSON.stringify({ t: "reply", id: m.id, message: "YW5zd2Vy" }));
     expect(await reply).toEqual({ status: 200, body: { reply: "YW5zd2Vy" } });
     // A reply with nothing in it: the host took the message.
@@ -167,6 +186,32 @@ describe("relay", () => {
     fresh.ws.send(JSON.stringify({ t: "reply", id: m.id, message: null }));
     expect((await next).status).toBe(200);
     fresh.ws.close();
+  });
+
+  it("lets one sender wait for only a few replies at once", async () => {
+    const host = await newPair();
+    const device = await newPair();
+    const other = await newPair();
+    const { ws, box } = await connect(host);
+    await box.next();
+    const g = await grant(host, device);
+    const waits = [];
+    for (let i = 0; i < PER_SENDER_WAITING; i++) {
+      waits.push(post(await relayBody(device, g)));
+      await box.next();
+    }
+    expect(await post(await relayBody(device, g))).toEqual({
+      status: 429,
+      body: { error: "rate limited", retry_after: 1 },
+    });
+    // Another sender still gets through.
+    const theirs = post(await relayBody(other, await grant(host, other)));
+    const m = await box.next();
+    expect(m.sender).toBe(other.raw);
+    ws.send(JSON.stringify({ t: "reply", id: m.id, message: null }));
+    expect((await theirs).status).toBe(200);
+    ws.close();
+    for (const w of waits) expect((await w).status).toBe(503);
   });
 
   it("gives up on a host that doesn't reply", async () => {

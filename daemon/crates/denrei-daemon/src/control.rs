@@ -36,15 +36,13 @@ use tokio::time::{sleep_until, timeout};
 
 use crate::codesign::{AuditToken, PeerCheck};
 use crate::engine::{
-    AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall,
-    HookReply, PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal,
-    permission_output,
+    AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, Engine, HookCall, HookReply,
+    PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
 };
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
 use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
-use crate::push::PushService;
 
 /// A hook's input is cut down to 1 MiB by the hook client, but for an image of a tool's
 /// result (`attach::INLINE_MAX`).
@@ -157,9 +155,9 @@ pub struct Services {
     pub local: Option<LocalHandle>,
     pub keys: Option<Arc<HostKeys>>,
     pub pairing: Pairing,
-    /// The push side of the Mac app.
-    pub push: Option<PushService>,
-    /// The internet path, when the host keys and the push service are there.
+    /// The relay, when there are host keys and a gateway.
+    pub relay: Option<crate::relay::RelayService>,
+    /// The internet path, when the relay is there.
     pub internet: Option<crate::internet::Internet>,
     /// Device channels kept for resumption.
     pub channels: crate::channels::Channels,
@@ -848,7 +846,6 @@ async fn handle(
     else {
         return Ok(());
     };
-    let read = crate::push::ReadOrder::next();
     let request: LocalRequest = match serde_json::from_str(&first) {
         Ok(r) => r,
         Err(e) => {
@@ -1000,8 +997,8 @@ async fn handle(
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
-        LocalRequest::App { cmd, args } => {
-            let reply = app(&engine, &services, &cmd, &args, read);
+        LocalRequest::App { cmd, .. } => {
+            let reply = app(&engine, &services, &cmd);
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
@@ -1360,22 +1357,22 @@ async fn pair(
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
-    // With a binding, devices can also pair over the internet path (from M6).
+    // With the relay, devices can also pair over the internet path.
     let over_internet = services
         .internet
         .as_ref()
         .is_some_and(crate::internet::Internet::pairs_over_internet);
-    let pa = services
-        .push
+    let grant = services
+        .relay
         .as_ref()
         .filter(|_| over_internet)
-        .and_then(|p| p.pairing_address(&ticket, crate::pairing::TICKET_TTL));
+        .and_then(|r| r.pairing_grant(&ticket, crate::pairing::TICKET_TTL));
     let link = crate::pairing::link(
         &keys.id_text(),
         &keys.public(),
         &keys.box_public(),
         &ticket,
-        pa.as_ref(),
+        grant.as_ref(),
     );
     let shown = LocalReply::PairTicket {
         link,
@@ -1452,21 +1449,10 @@ async fn pair_wait(
     }
 }
 
-/// Requests from the Mac app. Each is answered at once; work they start runs in tasks.
-pub(crate) fn app(
-    engine: &SharedEngine,
-    services: &Services,
-    cmd: &str,
-    args: &Value,
-    read: crate::push::ReadOrder,
-) -> LocalReply {
-    let ok = || LocalReply::Result {
-        output: Some(json!({"ok": true})),
-        message: None,
-    };
-    let local_only = !lock(engine).config().transport.internet;
-    match (cmd, &services.push) {
-        ("status", push) => {
+/// Requests from the Mac app. Each is answered at once.
+pub(crate) fn app(engine: &SharedEngine, services: &Services, cmd: &str) -> LocalReply {
+    match cmd {
+        "status" => {
             let (devices, outdated, plugins) = {
                 let e = lock(engine);
                 let devices = e
@@ -1489,52 +1475,40 @@ pub(crate) fn app(
                     "outdated": outdated,
                     "plugins": plugins,
                     "pairing": services.pairing.is_open(),
-                    "push": match push {
-                        _ if local_only => json!({"state": "off", "reason": LOCAL_ONLY}),
-                        Some(p) => serde_json::to_value(p.status()).unwrap_or_default(),
-                        None => json!({"state": "failed", "reason": "the push service is not running"}),
-                    },
+                    "relay": serde_json::to_value(relay_status(engine, services)).unwrap_or_default(),
                     "internet": serde_json::to_value(internet_status(engine, services)).unwrap_or_default(),
                 })),
                 message: None,
             }
         }
-        ("push_token", Some(push)) => match push.set_token(args, read) {
-            Ok(crate::engine::TokenApplied::Applied { .. }) => ok(),
-            Ok(crate::engine::TokenApplied::Expired) => LocalReply::Result {
-                output: Some(json!({"ok": false, "code": "expired"})),
-                message: Some("the push_token came after its not_after".into()),
-            },
-            Ok(crate::engine::TokenApplied::Superseded) => LocalReply::Result {
-                output: Some(json!({"ok": false, "code": "superseded"})),
-                message: Some("a push_token read after this one was kept already".into()),
-            },
-            Err(e) => failed(format!("{e:#}")),
-        },
-        ("push", Some(push)) => match args.get("payload") {
-            Some(payload @ Value::Object(_)) => {
-                let size = serde_json::to_vec(payload).map_or(usize::MAX, |b| b.len());
-                if size > crate::push::MAX_PUSH_PAYLOAD {
-                    return failed("payload: too large for a push");
-                }
-                match push.received(payload.clone()) {
-                    Ok(()) => ok(),
-                    Err(e) => failed(format!("{e:#}")),
-                }
+        other => failed(format!("unknown command: {other}")),
+    }
+}
+
+/// Why the internet path and the relay are off when the configuration says so.
+const LOCAL_ONLY: &str = "local network only";
+/// Why there is no relay when the configuration doesn't name a gateway and the Mac app
+/// gave none.
+const NO_GATEWAY: &str = "no relay gateway";
+
+/// The relay's state, or why there is none.
+fn relay_status(engine: &SharedEngine, services: &Services) -> crate::relay::RelayStatus {
+    match &services.relay {
+        Some(r) => r.status(),
+        None => crate::relay::RelayStatus::Off {
+            reason: if services.keys.is_none() {
+                "this Mac has no host keys"
+            } else if !lock(engine).config().transport.internet {
+                LOCAL_ONLY
+            } else {
+                NO_GATEWAY
             }
-            _ => failed("payload: the push's userInfo as a JSON object"),
+            .into(),
         },
-        // Local network only: the Mac app's token and the pushes it receives aren't used.
-        ("push_token" | "push", None) if local_only => ok(),
-        ("push_token" | "push", None) => failed("the push service is not running"),
-        (other, _) => failed(format!("unknown command: {other}")),
     }
 }
 
 /// The internet path's state, or why it doesn't run.
-/// Why the internet path and the push gateway are off when the configuration says so.
-const LOCAL_ONLY: &str = "local network only";
-
 fn internet_status(engine: &SharedEngine, services: &Services) -> crate::internet::InternetStatus {
     match &services.internet {
         Some(i) => i.status(),
@@ -1546,7 +1520,7 @@ fn internet_status(engine: &SharedEngine, services: &Services) -> crate::interne
                 } else if !lock(engine).config().transport.internet {
                     LOCAL_ONLY
                 } else {
-                    "the push service is not running"
+                    NO_GATEWAY
                 }
                 .into(),
             ),
@@ -1588,19 +1562,12 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 env!("CARGO_PKG_VERSION"),
                 e.clients()
             );
-            let now = crate::util::now_secs();
-            let warnings = e.address_warnings(now);
             let outdated = e.outdated_devices();
             let plugins = e.plugins_seen();
-            // The push service reads the engine itself.
+            // The relay's status locks the engine itself.
             drop(e);
-            let push = services.push.as_ref().map(PushService::status);
-            if let Some(p) = &push {
-                text.push_str(&format!("push: {p}\n"));
-            }
-            for w in &warnings {
-                text.push_str(&format!("{}\n", w.describe(now)));
-            }
+            let relay = relay_status(engine, services);
+            text.push_str(&format!("relay: {relay}\n"));
             for (name, too_old) in &outdated {
                 text.push_str(&format!("{}\n", too_old.describe(name)));
             }
@@ -1629,8 +1596,7 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             }
             LocalReply::Result {
                 output: Some(json!({
-                    "sessions": sessions, "push": push, "internet": internet,
-                    "address_warnings": warnings,
+                    "sessions": sessions, "relay": relay, "internet": internet,
                     "outdated": outdated.iter()
                         .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
                         .collect::<Vec<_>>(),
@@ -1675,8 +1641,6 @@ pub trait ClientIo: Send {
         &mut self,
         msg: &ServerMessage,
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
-    /// The engine's number for the channel, once it has one.
-    fn opened(&mut self, _engine_channel: u64) {}
     /// For a channel that can move to another transport: counts the moves.
     fn resumptions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
@@ -1790,9 +1754,6 @@ pub struct Client {
     checked: Option<u64>,
 }
 
-/// How often an open channel offers an unacknowledged host address again.
-pub(crate) const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
-
 /// Longest `command_id` (a UUID) or `id` accepted, in characters.
 const MAX_COMMAND_ID: usize = 64;
 
@@ -1836,36 +1797,32 @@ impl Client {
     }
 }
 
-/// The discovery key and the host's push address for a paired device, as `welcome` and
-/// `host` carry them: an address goes with the key it was issued with.
-fn host_details(
-    e: &mut Engine,
-    device_id: &str,
-) -> (Option<DiscoveryKey>, Option<denrei_proto::push::Signed>) {
-    if let Some((push, key)) = e.host_address_with_key(device_id, crate::util::now_secs()) {
-        return (Some(key), Some(push));
-    }
+/// The discovery key, base64url, with its epoch: messages carry the two together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiscoveryKey {
+    key: String,
+    epoch: u64,
+}
+
+/// The discovery key, as `welcome` and `host` carry it.
+fn discovery_key(e: &mut Engine) -> Option<DiscoveryKey> {
     match e.discovery() {
-        Ok((k, epoch)) => (
-            Some(DiscoveryKey {
-                key: denrei_proto::ids::b64(&k),
-                epoch,
-            }),
-            None,
-        ),
+        Ok((k, epoch)) => Some(DiscoveryKey {
+            key: denrei_proto::ids::b64(&k),
+            epoch,
+        }),
         Err(err) => {
             tracing::warn!(error = %err, "no discovery key");
-            (None, None)
+            None
         }
     }
 }
 
 /// A `host` update with the discovery key, its epoch beside it.
-fn host_update(key: Option<DiscoveryKey>, push: Option<denrei_proto::push::Signed>) -> HostUpdate {
+fn host_update(key: DiscoveryKey) -> HostUpdate {
     HostUpdate {
-        discovery_epoch: key.as_ref().map(|k| k.epoch),
-        discovery_key: key.map(|k| k.key),
-        push,
+        discovery_epoch: Some(key.epoch),
+        discovery_key: Some(key.key),
     }
 }
 
@@ -2205,7 +2162,6 @@ fn prepare(
 fn answer(
     engine: &SharedEngine,
     client: &mut Client,
-    channel: u64,
     cmd: &denrei_proto::Command,
     (received, clock_offset): (i64, i64),
     prepared: Prepared,
@@ -2239,15 +2195,6 @@ fn answer(
                 "bad_request",
                 Text::plain("command ids are at most 64 characters"),
             )
-        }
-    } else if let (denrei_proto::CommandOp::AppState { foreground }, Some(_)) =
-        (&cmd.op, &client.paired_id)
-    {
-        // About this paired device's channel only: nothing to store or run again.
-        e.channel_foreground(channel, *foreground);
-        CommandResult {
-            id: cmd.id.clone(),
-            ..CommandResult::ok(&cmd.command_id, None)
         }
     } else if let Some(id) = &client.paired_id {
         e.device_command(&client.name, id, cmd)
@@ -2321,12 +2268,11 @@ pub async fn serve_client<I: ClientIo>(
     } else {
         0
     };
-    let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
+    let channel = lock(&engine).channel_opened();
     let guard = ClientGuard(engine.clone(), channel);
-    io.opened(channel);
     let mut host_rx;
-    // The host details this channel has: only changes are sent.
-    let mut sent_host: (Option<DiscoveryKey>, Option<denrei_proto::push::Signed>);
+    // The discovery key this channel has: only a change is sent.
+    let mut sent_key: Option<DiscoveryKey>;
     let (mut rx, welcome, bounds, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
@@ -2339,16 +2285,16 @@ pub async fn serve_client<I: ClientIo>(
         host_rx.mark_unchanged();
         let (mut w, r, c) = e.welcome(&hello);
         if let Some(id) = &client.paired_id {
-            let (key, push) = host_details(&mut e, id);
+            let key = discovery_key(&mut e);
             w.host.discovery_epoch = key.as_ref().map(|k| k.epoch);
             w.host.discovery_key = key.as_ref().map(|k| k.key.clone());
-            // Sent until the device acknowledges it (address.ack).
-            w.host.push = push.clone();
+            // A new grant on every welcome, so the device's never runs out while it uses it.
+            w.host.grant = e.device_grant(id);
             w.host.enrollment = Some(client.enrolled_at);
-            sent_host = (key, push);
+            sent_key = key;
             e.clear_outdated(id);
         } else {
-            sent_host = (None, None);
+            sent_key = None;
         }
         let bounds: Vec<(String, i64)> = r
             .into_iter()
@@ -2371,26 +2317,14 @@ pub async fn serve_client<I: ClientIo>(
         )
         .await?;
     }
-    // In the foreground (alerts it saw held back) only from when the device has all of it:
-    // once it has `caught_up`, not when that was queued.
-    let caught_up = engine.clone();
-    io.send_then(
-        &ServerMessage::CaughtUp,
-        Box::new(move || lock(&caught_up).channel_caught_up(channel)),
-    )
-    .await?;
-    // Results of commands the device sent as sealed pushes. Each is forgotten once the
+    io.send(&ServerMessage::CaughtUp).await?;
+    // Results of commands the device sent through the relay. Each is forgotten once the
     // device has it; one the channel loses goes to the next channel. Those stored while the
     // channel had no transport go out once it is resumed.
     let results = SealedResults::default();
     let mut more_results = results.acked.subscribe();
     let mut resumptions = io.resumptions();
     send_sealed_results(&engine, &mut client, &mut io, &results).await?;
-    // An address the device hasn't acknowledged is offered again now and then.
-    let mut offer_again = tokio::time::interval_at(
-        tokio::time::Instant::now() + ADDRESS_OFFER_AGAIN,
-        ADDRESS_OFFER_AGAIN,
-    );
     loop {
         tokio::select! {
             Some(Ok(())) = async {
@@ -2404,46 +2338,18 @@ pub async fn serve_client<I: ClientIo>(
             Ok(()) = more_results.changed() => {
                 send_sealed_results(&engine, &mut client, &mut io, &results).await?;
             }
-            _ = offer_again.tick(), if client.paired_id.is_some() => {
-                let update = {
-                    let mut e = lock(&engine);
-                    if !client.authorized(&e) {
-                        bail!("the device was revoked");
-                    }
-                    let id = client.paired_id.clone().unwrap_or_default();
-                    match e.host_address_state(&id) {
-                        Some((acked, current)) if acked < current => {
-                            e.host_address_with_key(&id, crate::util::now_secs())
-                        }
-                        _ => None,
-                    }
-                };
-                if let Some((push, key)) = update {
-                    sent_host = (Some(key.clone()), Some(push.clone()));
-                    // With its key, as every message that carries the address.
-                    let update = host_update(Some(key), Some(push));
-                    io.send(&ServerMessage::Host(update)).await?;
-                }
-            }
             Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
                 let update = {
                     let mut e = lock(&engine);
                     if !client.authorized(&e) {
                         bail!("the device was revoked");
                     }
-                    let id = client.paired_id.clone().unwrap_or_default();
-                    let now = host_details(&mut e, &id);
-                    let push = now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref());
-                    // A new address always comes with its key, changed or not.
-                    let discovery_key = if push.is_some() {
-                        now.0.clone()
-                    } else {
-                        now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
-                    };
-                    sent_host = now;
-                    host_update(discovery_key, push)
+                    let now = discovery_key(&mut e);
+                    let changed = now.clone().filter(|k| Some(k) != sent_key.as_ref());
+                    sent_key = now;
+                    changed.map(host_update)
                 };
-                if update.discovery_key.is_some() || update.push.is_some() {
+                if let Some(update) = update {
                     io.send(&ServerMessage::Host(update)).await?;
                 }
             }
@@ -2475,7 +2381,7 @@ pub async fn serve_client<I: ClientIo>(
                         };
                         let clock = (received, clock_offset);
                         match prepared {
-                            Ok(p) => answer(&engine, &mut client, channel, &cmd, clock, p)?,
+                            Ok(p) => answer(&engine, &mut client, &cmd, clock, p)?,
                             Err(over) => {
                                 // The channel is over. The command taken in still runs, if
                                 // its sender may run it (an off-lock one does by itself).
@@ -2483,7 +2389,7 @@ pub async fn serve_client<I: ClientIo>(
                                 drop(guard);
                                 if !offlock {
                                     let p = slow.await;
-                                    let _ = answer(&engine, &mut client, channel, &cmd, clock, p)?;
+                                    let _ = answer(&engine, &mut client, &cmd, clock, p)?;
                                 }
                                 return over;
                             }
@@ -2692,7 +2598,7 @@ async fn forward<I: ClientIo>(
 mod tests {
     use super::*;
     use crate::link::tests::{edit_approval, resolved, until};
-    use crate::push::tests::Fixture;
+    use crate::relay::tests::Fixture;
 
     /// A local client's commands run one at a time, in order, and one taken in runs
     /// although the client goes away while it reads.
@@ -2700,7 +2606,7 @@ mod tests {
     async fn a_local_clients_commands_run_in_order_and_to_the_end() {
         let tmp = tempfile::tempdir().unwrap();
         for gone in [false, true] {
-            let fx = Fixture::new().await;
+            let fx = Fixture::new();
             let session = format!("local-{gone}");
             let (_wait, allow) = edit_approval(&fx, tmp.path(), &session);
             let held = HeldReads::new(&format!("base:claude:{session}:{}", allow["n"])).await;
@@ -2742,7 +2648,7 @@ mod tests {
     /// allows local launches, and reads nothing.
     #[tokio::test]
     async fn a_local_client_gets_no_models() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = reads.clone();
         lock(&fx.engine).set_codex_models(Arc::new(crate::launch::models::Catalog::with_fetch(
@@ -2777,7 +2683,7 @@ mod tests {
     #[tokio::test]
     async fn a_catalog_only_effort_reads_the_catalog_first() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let reads = Arc::new(AtomicUsize::new(0));
         let count = reads.clone();
         lock(&fx.engine).set_codex_models(Arc::new(crate::launch::models::Catalog::with_fetch(
@@ -2905,7 +2811,7 @@ mod tests {
             let _ = task.await;
             serde_json::from_str(&line).unwrap()
         }
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let app = PeerCheck::Required {
             requirement: crate::codesign::requirement("ABCDE12345", "com.example.denrei").unwrap(),
             app: "com.example.denrei".into(),
@@ -2974,7 +2880,7 @@ mod tests {
             let _ = task.await;
             serde_json::from_str(&line).unwrap()
         }
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let r = ask(&fx, json!({"type": "app", "cmd": "status"})).await;
         assert_eq!(r["output"]["plugins"], json!([]));
         // A version that isn't a string doesn't fail the hook: it counts as none.

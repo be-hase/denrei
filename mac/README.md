@@ -4,7 +4,7 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 
 - bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
 - offers on its first start to open at login (`SMAppService`), which its menu can change later;
-- registers for remote notifications, and hands its APNs token and every push it receives to the daemon, one at a time and in order: after each start of the daemon the token goes first, and pushes that arrive while the daemon is down wait for it (up to 64, for at most 10 minutes; what is dropped is logged);
+- gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
 - in an official build, updates itself with Sparkle ([Updates](#updates));
@@ -18,7 +18,7 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 
 The app's questions and messages (opening at login on the first start, installing the command-line tool, choosing where to install it, errors) are ordinary windows whose buttons answer, not `NSAlert.runModal()` ([DenreiMac/Sources/Model/Alerts.swift](DenreiMac/Sources/Model/Alerts.swift)).
 
-- **Why.** A modal run loop runs the main run loop in its modal mode until the user answers, and AppKit delivers remote notifications only in the default mode. An open question would hold back the APNs token on the first start, and an internet attempt's offer until after its deadline.
+- **Why.** `runModal()` holds the code that shows a question until the user answers, and runs the main run loop in its modal mode meanwhile: a question on the first start would hold back what follows it, such as starting the daemon.
 - **How.** Code that shows a question awaits `Alerts.present(_:)`, which returns the button chosen as `runModal()` would. `Alerts.show` shows a message and returns at once.
 
 ## Updates
@@ -40,7 +40,7 @@ Trying an update locally needs neither the project's key nor the website: build 
 | --- | --- |
 | `project.yml` | The XcodeGen spec of `DenreiMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
-| `DenreiMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows (`App/`, `Views/`), an AppKit delegate for remote notifications, the daemon's supervisor and the questions (`Model/`), and the made-up data for screenshots (`Demo/`, left out of Release builds) |
+| `DenreiMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows (`App/`, `Views/`), an AppKit delegate, the daemon's supervisor and the questions (`Model/`), and the made-up data for screenshots (`Demo/`, left out of Release builds) |
 | `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, its icon, and `ThirdPartyNotices.txt`, the licenses its Acknowledgements… window shows (written by `scripts/third-party-notices.py`, [09-setup-and-operations](../docs/spec/09-setup-and-operations.md#third-party-notices)) |
 | `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `DenreiMac/Resources/Assets.xcassets/AppIcon.appiconset` |
 | `DenreiControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
@@ -121,7 +121,7 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
 
 ## Running unsigned, for development
 
-The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Only push is missing: registration fails, the app tells the daemon it has no token, and only the local path works.
+The Debug configuration needs no entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Without `DENREI_GATEWAY_URL_DEVELOPMENT` (below) it has no gateway, and only the local path works.
 
 - **No team identifier.** Such a build's daemon works as a `cargo` build does: it keeps the host keys as files in the data directory, and checks no code signature on the control socket, so `denrei pair` and any other process of the user can pair.
 - **Signed by a team** (below). The build keeps the keys in the login keychain and takes pairing and its own requests only from the app ([06-security](../docs/spec/06-security.md#control-socket)).
@@ -139,43 +139,37 @@ DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei for Mac.app/Con
 - **A daemon started elsewhere.** If a daemon already answers on the socket, for example `denrei daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own.
 - **A daemon the app left running** (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled.
 
-## Signing for push
+## Signing and the gateway
 
-APNs delivers only to an app signed with the push entitlement (`com.apple.developer.aps-environment`) and a provisioning profile that grants it. The app never asks to show notifications: it receives pushes only to hand them to the daemon.
+### A Debug build with the internet path
 
-### A Debug build that receives pushes
-
-1. Create an App ID for the Mac app with Push Notifications ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#apple-developer-setup-once)), and deploy a sandbox gateway ([gateway/README.md](../gateway/README.md#deploy)).
+1. Deploy a development gateway ([gateway/README.md](../gateway/README.md#deploy)).
 2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (git ignores it) and set:
 
    | Setting | Value |
    | --- | --- |
-   | `DENREI_MAC_BUNDLE_ID` | The App ID's bundle ID, such as `com.example.denrei.mac` (the official one is `io.github.be-hase.denrei.mac`). It must be the gateway's `topicMac` |
-   | `DEVELOPMENT_TEAM` | Your team ID, such as `ABCDE12345` |
+   | `DENREI_MAC_BUNDLE_ID` | Your bundle ID, such as `com.example.denrei.mac` (the official one is `io.github.be-hase.denrei.mac`) |
+   | `DEVELOPMENT_TEAM` | Your team ID, such as `ABCDE12345`, for a build that keeps its keys in the keychain |
    | `CODE_SIGN_IDENTITY` | `Apple Development` |
-   | `DENREI_GATEWAY_URL_SANDBOX` | The sandbox gateway's URL (write `https:/$()/…`: `//` would start a comment) |
-   | `DENREI_DEBUG_ENTITLEMENTS` | `DenreiMac/DenreiMac.entitlements`, which gives Debug builds the push entitlement (empty by default, so a build without a team runs as it is) |
+   | `DENREI_GATEWAY_URL_DEVELOPMENT` | The development gateway's URL (write `https:/$()/…`: `//` would start a comment) |
 
-3. From the repository root, build the daemon and then the app with automatic signing, letting Xcode make the provisioning profile:
+3. From the repository root, build the daemon and then the app:
 
    ```sh
    (cd daemon && cargo build --release)       # the binary the app bundles
    cd mac
    xcodegen generate
-   xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd \
-     -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+   xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd -allowProvisioningUpdates build
    open "build/dd/Build/Products/Debug/denrei for Mac.app"
    ```
 
-   `-allowProvisioningDeviceRegistration` registers this Mac with the team the first time; later builds need only `-allowProvisioningUpdates`.
-
-Once the daemon has bound the APNs token at the gateway, the menu shows "Push: ready", with the date the binding expires. Debug builds use the APNs sandbox and `DENREI_GATEWAY_URL_SANDBOX`. The environment and the gateway reach the app as the Info.plist keys `DenreiPushEnvironment` and `DenreiGatewayURL`, and the daemon in `push_token`.
+Once the daemon has proved its key to the gateway, the menu shows "Internet path: ready". The gateway reaches the app as the Info.plist key `DenreiGatewayURL`, and the daemon as `denrei daemon --gateway`.
 
 ### Release builds
 
-Release builds use APNs production and `DENREI_GATEWAY_URL_PRODUCTION`, and always carry the push entitlement (production).
+Release builds use `DENREI_GATEWAY_URL_PRODUCTION`.
 
-- **Signing.** They are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (`PROVISIONING_PROFILE_SPECIFIER[config=Release]`; the example shows the settings).
+- **Signing.** They are signed with Developer ID (`CODE_SIGN_IDENTITY[config=Release]` in `Local.xcconfig`; the example shows the settings).
 - **Without that setup** a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles.
 - **Notarization.** A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`); `scripts/release.sh` does all of it ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)).
 - **The bundled `denrei`.** The build phase signs it with the app's identity and the hardened runtime, before the app is signed.

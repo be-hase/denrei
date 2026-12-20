@@ -1,9 +1,5 @@
-// Debug builds: the APNs sandbox, and no push entitlement unless Local.xcconfig asks for
-// one, so a build without a team runs as it is.
+// Debug builds: the development gateway, and a daemon binary that may be missing.
 
-DENREI_PUSH_ENVIRONMENT = sandbox
-DENREI_APS_ENVIRONMENT = development
-DENREI_DEBUG_ENTITLEMENTS =
 // A missing daemon binary is a warning: the app then says the daemon isn't bundled.
 DENREI_DAEMON_REQUIRED = NO
 // The build machine's architecture is enough: Debug builds only that one.
@@ -12,5 +8,4 @@ DENREI_DAEMON_HOWTO = (cd daemon && cargo build --release)
 
 #include "Base.xcconfig"
 
-DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_SANDBOX)
-CODE_SIGN_ENTITLEMENTS = $(DENREI_DEBUG_ENTITLEMENTS)
+DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_DEVELOPMENT)

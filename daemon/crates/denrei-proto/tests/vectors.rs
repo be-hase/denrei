@@ -970,6 +970,95 @@ fn push_vectors() -> Value {
     })
 }
 
+/// The relay (docs/spec/04-transport.md#relay): a device's grant, a pairing link's grant
+/// from the ticket's relay key, a relay request, the host's proof on its connection, and a
+/// `pair.offer` proof.
+fn relay_vectors() -> Value {
+    use denrei_proto::relay::{self, RelayBody};
+    let host = signing("host");
+    let device = signing("device");
+    let t = 1_765_700_000u64;
+    let grant = relay::issue_grant(
+        &host,
+        device.verifying_key(),
+        relay::Purpose::Peer,
+        t + relay::GRANT_LIFETIME,
+    )
+    .unwrap();
+    let ticket = bytes32("ticket");
+    let pair_key = relay::pair_relay_key(&ticket);
+    let pair_grant = relay::issue_grant(
+        &host,
+        pair_key.verifying_key(),
+        relay::Purpose::Pair,
+        t + 300,
+    )
+    .unwrap();
+    let device_id = id_of(device.verifying_key());
+    let message = relay::relay_message(&device_id, b"sealed message");
+    let id: [u8; 16] = bytes32("relay-request-id")[..16].try_into().unwrap();
+    let body = RelayBody::new(&device, grant.clone(), id, t, message.clone()).unwrap();
+    let origin = "gateway.example.com";
+    let nonce = bytes32("relay-nonce");
+    let auth = relay::host_auth_message(origin, &nonce).unwrap();
+    let auth_sig = sign(&host, &auth);
+
+    let attempt = &bytes32("attempt")[..16];
+    let device_box = box_public(&secret("device/box"));
+    let device_sign = pub_bytes(device.verifying_key());
+    let offer_proof = {
+        use hmac::{Hmac, Mac};
+        let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&ticket).unwrap();
+        for part in [
+            &b"denrei-pair-offer/2"[..],
+            attempt,
+            &device_sign,
+            &device_box,
+        ] {
+            m.update(part);
+        }
+        m.finalize().into_bytes().to_vec()
+    };
+
+    // Checked as a reader would.
+    let opened = relay::open_grant(&grant).unwrap();
+    assert_eq!(opened.sender, b64(&device_sign));
+    let r: relay::RequestBody = body
+        .request
+        .open(device.verifying_key(), relay::CTX_RELAY_REQUEST)
+        .unwrap();
+    assert_eq!(r.grant, grant.sig);
+    assert_eq!(relay::read_relay_message(&message).unwrap().0, device_id);
+    verify(host.verifying_key(), &auth, &auth_sig).unwrap();
+
+    json!({
+        "grant": serde_json::to_value(&grant).unwrap(),
+        "grant_json": String::from_utf8(unb64(&grant.body).unwrap()).unwrap(),
+        "pair_relay": {
+            "ticket": hex(&ticket),
+            "secret": hex(&pair_key.to_bytes()),
+            "public": hex(&pub_bytes(pair_key.verifying_key())),
+        },
+        "pair_grant": serde_json::to_value(&pair_grant).unwrap(),
+        "pair_grant_json": String::from_utf8(unb64(&pair_grant.body).unwrap()).unwrap(),
+        "message": message,
+        "body": serde_json::to_value(&body).unwrap(),
+        "request_json": String::from_utf8(unb64(&body.request.body).unwrap()).unwrap(),
+        "host_auth": {
+            "origin": origin, "nonce": hex(&nonce),
+            "message": hex(&auth), "sig": b64(&auth_sig),
+        },
+        "pair_offer": {
+            "ticket": hex(&ticket),
+            "ticket_hash": hex(&sha256(&[&ticket])),
+            "attempt": hex(attempt),
+            "sign_key": hex(&device_sign),
+            "box_key": hex(&device_box),
+            "proof": hex(&offer_proof),
+        },
+    })
+}
+
 /// Application messages whose fields both sides must read and write alike: each one as the
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
@@ -1046,7 +1135,7 @@ fn message_vectors() -> Value {
             host: HostInfo {
                 name: "my-mac".into(),
                 version: "0.1.0".into(),
-                push: None,
+                grant: None,
                 discovery_key: None,
                 discovery_epoch: None,
                 enrollment: None,
@@ -1064,7 +1153,7 @@ fn message_vectors() -> Value {
             host: HostInfo {
                 name: "my-mac".into(),
                 version: "0.1.0".into(),
-                push: None,
+                grant: None,
                 discovery_key: None,
                 discovery_epoch: None,
                 enrollment: None,
@@ -1359,6 +1448,7 @@ fn build() -> Value {
         "sealed": sealed_vectors(),
         "local": local_vectors(),
         "push": push_vectors(),
+        "relay": relay_vectors(),
         "rtc": rtc_vectors(),
         "messages": message_vectors(),
         "texts": text_vectors(),

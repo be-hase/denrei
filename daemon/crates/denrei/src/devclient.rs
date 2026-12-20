@@ -74,17 +74,8 @@ commands:
   /vocab              words of the selected session's project, for speech recognition
   /unpaired           unpair this device from the host; the Mac forgets it
   /help, /quit
-as a paired device (--device), what the app does with pushes and Live Activities:
-  /prefs <json>       set the notification preferences (push.prefs)
-  /bg, /fg            tell the host the app went to the background or the foreground
-  /owner              the device's key, as the gateway names a binding's owner
-  /address <slot> <gen> <binding>
-                      sign an address over a binding (JSON) and send it (push.addresses)
-  /la <activity> <gen> <binding> [ref]
-                      sign the address of a Live Activity's token for the selected session
-                      and send it (liveactivity.token); ref: from a remote start
-  /la-end <activity>  the activity ended on the device
-  /open <sealed>      open something the host sealed to this device, such as a reference
+as a paired device (--device):
+  /open <sealed>      open something the host sealed to this device, such as a relay reply
   /drop               close the connection without a word, as a broken one; the channel is kept
   /resume             resume the channel on a new connection, without a handshake";
 
@@ -510,7 +501,11 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
     let (mut conn, mut device) = connect(&paths, opts.device).await?;
     let welcome = hello(&mut conn, opts.history).await?;
     if let Some(id) = &mut device {
-        id.learn_enrollment(&paths.data, welcome.host.enrollment)?;
+        id.learn_welcome(
+            &paths.data,
+            welcome.host.enrollment,
+            welcome.host.grant.as_ref(),
+        )?;
     }
     let mut st = State {
         sessions: welcome
@@ -882,37 +877,7 @@ fn device_input(st: &State, word: &str, rest: &str) -> Option<Op> {
         return None;
     };
     let args: Vec<&str> = rest.split_whitespace().collect();
-    let address = |generation: &str, binding: &str| -> anyhow::Result<serde_json::Value> {
-        let binding = serde_json::from_str(binding).context("the binding is not JSON")?;
-        let generation = generation
-            .parse()
-            .context("the generation is not a number")?;
-        Ok(serde_json::to_value(id.address(binding, generation)?)?)
-    };
     let result = match (word, args.as_slice()) {
-        ("/owner", []) => id.owner().map(|o| {
-            println!("owner {o}");
-            None
-        }),
-        ("/address", [slot, generation, binding]) => address(generation, binding).map(|a| {
-            Some(Op::Cmd(CommandOp::PushAddresses {
-                addresses: BTreeMap::from([((*slot).to_owned(), a)]),
-            }))
-        }),
-        ("/la", [activity, generation, binding, more @ ..]) if more.len() <= 1 => {
-            let Some(s) = st.current.clone() else {
-                println!("no session selected; /ls then /use <n>");
-                return None;
-            };
-            address(generation, binding).map(|a| {
-                Some(Op::Cmd(CommandOp::LiveActivityToken {
-                    activity: (*activity).to_owned(),
-                    s,
-                    address: a,
-                    reference: more.first().map(|r| (*r).to_owned()),
-                }))
-            })
-        }
         ("/open", [sealed]) => id.open_sealed(sealed).map(|plain| {
             println!("opened {}", String::from_utf8_lossy(&plain));
             None
@@ -1113,20 +1078,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 label: rest.to_owned(),
             })
         }),
-        "/prefs" => match serde_json::from_str(rest) {
-            Ok(prefs) => Some(Op::Cmd(CommandOp::PushPrefs { prefs })),
-            Err(e) => {
-                println!("usage: /prefs <json> ({e})");
-                None
-            }
-        },
-        "/bg" | "/fg" => Some(Op::Cmd(CommandOp::AppState {
-            foreground: word == "/fg",
-        })),
-        "/owner" | "/address" | "/la" | "/open" => device_input(st, word, rest),
-        "/la-end" if !rest.is_empty() => Some(Op::Cmd(CommandOp::LiveActivityEnd {
-            activity: rest.to_owned(),
-        })),
+        "/open" => device_input(st, word, rest),
         w if w.starts_with('/') && !w.starts_with("//") => {
             println!("unknown command {w}; /help for commands (start with // to send a slash)");
             None

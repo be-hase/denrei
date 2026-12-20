@@ -267,16 +267,6 @@
         }
       }
     },
-    "The push registration reached the denrei daemon too late." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知の登録がdenreiデーモンに届くのが遅すぎました。"
-          }
-        }
-      }
-    },
     "There is already %@ named denrei there, and it isn't a link." : {
       "localizations" : {
         "ja" : {
@@ -367,16 +357,6 @@
         }
       }
     },
-    "cannot reach the push gateway: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知のゲートウェイに接続できません：%@"
-          }
-        }
-      }
-    },
     "denrei for Mac on this Mac is too old for the device. Update denrei for Mac." : {
       "localizations" : {
         "ja" : {
@@ -407,62 +387,12 @@
         }
       }
     },
-    "no push arrived to confirm this Mac; check the app's push setup" : {
+    "the app's gateway must be https to a public host name; for another one, set relay.gateway in the config" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacの確認用のプッシュ通知が届きません。アプリのプッシュ通知の設定を確認してください"
-          }
-        }
-      }
-    },
-    "no push gateway is set" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知のゲートウェイが設定されていません"
-          }
-        }
-      }
-    },
-    "the app's push gateway must be https to a public host name; for another one, set push.gateway in the config" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリのプッシュ通知のゲートウェイは、公開ホスト名のhttpsのURLである必要があります。それ以外を使うには、設定ファイルのpush.gatewayで指定してください"
-          }
-        }
-      }
-    },
-    "the push gateway answered %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知のゲートウェイがエラーを返しました：%@"
-          }
-        }
-      }
-    },
-    "the push gateway's answer can't be read" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知のゲートウェイの応答を読み取れません"
-          }
-        }
-      }
-    },
-    "the push service is not running" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュサービスが実行されていません"
+            "value" : "アプリのゲートウェイは、公開ホスト名へのhttpsである必要があります。ほかのゲートウェイを使うには、設定のrelay.gatewayを指定してください"
           }
         }
       }

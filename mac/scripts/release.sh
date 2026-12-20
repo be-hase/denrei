@@ -5,17 +5,15 @@
 #
 #   DEVELOPMENT_TEAM=<team ID> mac/scripts/release.sh [output directory]
 #   DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
-#   DENREI_MAC_PROFILE=<provisioning profile name> NOTARY_PROFILE=<notarytool keychain profile> \
-#     mac/scripts/release.sh [output directory]
+#   NOTARY_PROFILE=<notarytool keychain profile> mac/scripts/release.sh [output directory]
 #   mac/scripts/release.sh --local-check [output directory]
 #
 # With only DEVELOPMENT_TEAM, Xcode signs and notarizes with the Apple account added in Xcode's
-# Settings > Accounts: it makes the Developer ID certificate and provisioning profile when they are
-# missing, and sends the app to Apple's notary service as part of the export.
-# With the other three, the script signs with that identity and profile and notarizes with
-# notarytool: DENREI_MAC_PROFILE names a Developer ID provisioning profile for the app's bundle ID
-# with Push Notifications, and NOTARY_PROFILE is a profile saved with
-# `xcrun notarytool store-credentials`. Give all three or none.
+# Settings > Accounts: it makes the Developer ID certificate when it is missing, and sends the app
+# to Apple's notary service as part of the export.
+# With the other two, the script signs with that identity and notarizes with notarytool:
+# NOTARY_PROFILE is a profile saved with `xcrun notarytool store-credentials`. Give both or
+# neither.
 # DENREI_BUILD_NUMBER, optional, sets the build number (CFBundleVersion). The bundle ID and the
 # gateways come from mac/Config/Local.xcconfig, as in any build; the script refuses the
 # examples. The output directory (by default mac/build/release) gets the archive, the app and
@@ -33,10 +31,9 @@
 # --local-check needs no account: it builds the same Release app unsigned (with the universal
 # daemon if mac/build/daemon/denrei is one, built from this checkout's Cargo.lock and manifests,
 # otherwise a release daemon for this Mac's architecture), signs it ad hoc with the hardened
-# runtime and the release entitlements, Sparkle's code first, and runs the checks that don't need
-# Developer ID: the signature verifies, every executable has the hardened runtime and no
-# get-task-allow, the production APNs environment, a daemon that is a release build without test
-# switches, the pinned Sparkle without its XPC services, the update settings, and the third-party
+# runtime, Sparkle's code first, and runs the checks that don't need Developer ID: the signature
+# verifies, every executable has the hardened runtime and no get-task-allow, a daemon that is a
+# release build without test switches, the pinned Sparkle without its XPC services, the update settings, and the third-party
 # notices. The appcast and its key are optional here: given (both), they are checked as a
 # release's; without them the app has no updater. Gatekeeper rejects an ad hoc signature, so it
 # only shows what spctl says. Both first check that the third-party notices are up to date
@@ -90,8 +87,6 @@ verify_app() {
   [[ -x "$helper" ]] || fail "$app has no Contents/Helpers/denrei"
   "$root/scripts/check-release-build.sh" "$helper" >/dev/null ||
     fail "the bundled daemon was built with a test feature"
-  [[ "$(plist "$info" DenreiPushEnvironment)" == production ]] ||
-    fail "DenreiPushEnvironment isn't production: not a Release build"
   # Debug builds draw made-up screens when this is in their environment.
   if LC_ALL=C grep -raq DENREI_DEMO_SCREENS "$app/Contents/MacOS"; then
     fail "the app has a Debug-only hook: not a Release build"
@@ -157,15 +152,8 @@ verify_app() {
       fi
     done
   done
-  codesign -d --entitlements - --xml "$app" >"$entitlements" 2>/dev/null || fail "$app: can't read its entitlements"
-  [[ "$(plist "$entitlements" com.apple.developer.aps-environment)" == production ]] ||
-    fail "the app's aps-environment entitlement isn't production"
   rm -f "$entitlements"
-  if [[ "$kind" == developer-id ]]; then
-    # Push needs the profile that grants the entitlement.
-    [[ -f "$app/Contents/embedded.provisionprofile" ]] || fail "the app has no embedded provisioning profile"
-  fi
-  echo "$app: $kind signatures, hardened runtime, production APNs, daemon ($(lipo -archs "$helper")) without test switches, Sparkle $sparkle_version, updates ${feed:-off}"
+  echo "$app: $kind signatures, hardened runtime, daemon ($(lipo -archs "$helper")) without test switches, Sparkle $sparkle_version, updates ${feed:-off}"
 }
 
 # The checks a release passes before and after notarization.
@@ -235,16 +223,6 @@ if [[ "${1:-}" == --local-check ]]; then
     public_key=$(plist "$app/Contents/Info.plist" SUPublicEDKey) || public_key=
     check_updates "$feed" "$public_key" no
   fi
-  cat >"$out/entitlements.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>com.apple.developer.aps-environment</key>
-	<string>production</string>
-</dict>
-</plist>
-PLIST
   # As the build signs: Sparkle's helpers and Sparkle, the daemon, then the app around them.
   bundle_id=$(plist "$app/Contents/Info.plist" CFBundleIdentifier)
   sparkle="$app/Contents/Frameworks/Sparkle.framework"
@@ -252,7 +230,7 @@ PLIST
     codesign --force --options runtime --sign - "$code"
   done
   codesign --force --options runtime --identifier "$bundle_id.denrei" --sign - "$app/Contents/Helpers/denrei"
-  codesign --force --options runtime --entitlements "$out/entitlements.plist" --sign - "$app"
+  codesign --force --options runtime --sign - "$app"
   verify_app "$app" adhoc
   echo "spctl (an ad hoc signature is rejected; a notarized release says 'accepted' and 'source=Notarized Developer ID'):"
   spctl -a -t exec -vv "$app" 2>&1 | sed 's/^/  /' || true
@@ -262,19 +240,17 @@ fi
 # What a release needs, all given, none an example.
 team=${DEVELOPMENT_TEAM:-}
 identity=${DENREI_DEVELOPER_ID:-}
-profile=${DENREI_MAC_PROFILE:-}
 notary=${NOTARY_PROFILE:-}
 [[ -n "$team" ]] || fail "set DEVELOPMENT_TEAM to your Apple Developer team ID"
 [[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
-# Manual signing with all three, or Xcode's automatic signing and notarization with none.
-if [[ -n "$identity$profile$notary" ]]; then
+# Manual signing with both, or Xcode's automatic signing and notarization with neither.
+if [[ -n "$identity$notary" ]]; then
   signing=manual
-  [[ -n "$identity" ]] || fail "set DENREI_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)', or unset DENREI_MAC_PROFILE and NOTARY_PROFILE to let Xcode sign"
+  [[ -n "$identity" ]] || fail "set DENREI_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)', or unset NOTARY_PROFILE to let Xcode sign"
   [[ "$identity" == "Developer ID Application"* ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't a Developer ID Application identity"
   [[ "$identity" == *"($team)" ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't team $team's"
-  [[ -n "$profile" ]] || fail "set DENREI_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications), or unset DENREI_DEVELOPER_ID and NOTARY_PROFILE to let Xcode sign"
-  [[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials, or unset DENREI_DEVELOPER_ID and DENREI_MAC_PROFILE to let Xcode sign"
+  [[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials, or unset DENREI_DEVELOPER_ID to let Xcode sign"
   security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null ||
     fail "no valid signing identity '$identity' in the keychain"
 else
@@ -305,7 +281,7 @@ bundle_id=$(setting DENREI_MAC_BUNDLE_ID)
 gateway=$(setting DENREI_GATEWAY_URL)
 [[ -n "$bundle_id" && "$bundle_id" != com.example.* ]] ||
   fail "the bundle ID is the example ${bundle_id:-(none)}: set DENREI_MAC_BUNDLE_ID in mac/Config/Local.xcconfig"
-[[ "$gateway" =~ ^https://[^/]+ ]] || fail "the production gateway ($gateway) isn't an https URL"
+[[ "$gateway" =~ ^https://[^/]+ ]] || fail "the production gateway (${gateway:-none}) isn't an https URL: set DENREI_GATEWAY_URL_PRODUCTION in mac/Config/Local.xcconfig"
 gateway_host=${gateway#https://}
 gateway_host=${gateway_host%%/*}
 [[ "$gateway_host" != *.invalid && "$gateway_host" != *example* ]] ||
@@ -330,7 +306,7 @@ rm -rf "${archive:?}" "${app:?}"
 [[ "$signing" == manual ]] || rm -rf "${out:?}/export" "${out:?}/notarized"
 if [[ "$signing" == manual ]]; then
   provisioning=()
-  sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER="$profile")
+  sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER=)
 else
   # Xcode signs the archive for development; the export re-signs it with Developer ID.
   provisioning=(-allowProvisioningUpdates)

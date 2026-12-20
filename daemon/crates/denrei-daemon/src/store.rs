@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use anyhow::Context;
-use denrei_proto::push::Signed;
 use denrei_proto::{Agent, Event, Origin, SessionStatus, Surface, TurnState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -32,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_launch_settings.sql"),
     include_str!("../migrations/0020_launch_reason_detail.sql"),
     include_str!("../migrations/0021_outdated_devices.sql"),
+    include_str!("../migrations/0022_relay.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -72,53 +72,6 @@ fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlit
     Ok(false)
 }
 
-/// A Live Activity the daemon updates (docs/spec/08-notifications.md#live-activities).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveRec {
-    pub device_id: String,
-    pub activity: String,
-    pub session_id: String,
-    /// The push address of its update token; `None` after a `410`.
-    pub address: Option<Signed>,
-    pub generation: u64,
-    /// When the address (or its binding) ends, Unix seconds.
-    pub expires: u64,
-    /// Another activity of the device shows the session now: this one is ended.
-    pub replaced: bool,
-    /// The device ended it: kept, without an address, only so that a late token doesn't
-    /// bring it back.
-    pub ended: bool,
-    /// What was pushed last, as the sender keeps it.
-    pub sent: Option<String>,
-    /// When the daemon learned of it, Unix seconds.
-    pub created_at: u64,
-}
-
-/// An event that decides what a session's Live Activities show, as [`Store::live_facts`]
-/// reads it: its kind and the fields that matter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FactRow {
-    pub seq: i64,
-    pub kind: String,
-    /// Unix milliseconds.
-    pub at: i64,
-    pub state: Option<String>,
-    pub generation: Option<i64>,
-    pub tool_use_id: Option<String>,
-    pub name: Option<String>,
-}
-
-/// A Live Activity the daemon started by push-to-start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveStartRec {
-    pub device_id: String,
-    pub ref_id: String,
-    pub session_id: String,
-    pub created_at: u64,
-    /// The activity that took it, once its token arrived.
-    pub activity: Option<String>,
-}
-
 /// `meta` key of [`Store::session_floor`].
 const SESSION_FLOOR: &str = "session_floor";
 
@@ -133,51 +86,6 @@ pub struct DeviceRec {
     pub added_at: i64,
     pub revoked_at: Option<i64>,
     pub last_seen_at: Option<i64>,
-}
-
-/// The Mac app's push address for one device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostAddressRec {
-    pub device_id: String,
-    pub address: Signed,
-    pub generation: u64,
-    pub issued_at: u64,
-    pub expires: u64,
-    pub binding_sig: String,
-    pub discovery_key: String,
-    pub acked_gen: u64,
-    /// The epoch of `discovery_key`; 0 for an address issued before epochs were kept.
-    pub discovery_epoch: u64,
-}
-
-/// One of a device's push addresses for this host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceAddressRec {
-    pub device_id: String,
-    pub slot: String,
-    pub generation: u64,
-    pub address: Signed,
-    pub expires: u64,
-    pub gone: bool,
-}
-
-/// A revocation at the Mac to tell the device it revokes (docs/spec/06-security.md#revocation).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnpairNotice {
-    pub device_id: String,
-    /// The revoked enrollment: its `added_at`.
-    pub enrollment: i64,
-    pub box_key: Vec<u8>,
-    /// The device's app address, as it was when the device was revoked.
-    pub address: Signed,
-    /// When `address` expires, Unix s.
-    pub expires: u64,
-    pub attempts: u32,
-    /// When the next push is due, Unix s.
-    pub next_at: u64,
-    /// When the last push was tried, Unix s; 0 before the first. A resend the device's traffic
-    /// asks for waits until a minute after it (pushed forward by a `Retry-After`).
-    pub last_at: u64,
 }
 
 /// Persisted part of a session.
@@ -347,12 +255,11 @@ pub enum StoreOp {
         owner: String,
         result_json: String,
     },
-    /// A device revoked: its record, the metadata that changes with it (the discovery key),
-    /// and its push state dropped. `notice`, when the device is to be told, is kept.
+    /// A device revoked: its record and the metadata that changes with it (the discovery
+    /// key); the results kept for its channels go.
     RevokeDevice {
         device: Box<DeviceRec>,
         meta: Vec<(String, String)>,
-        notice: Option<Box<UnpairNotice>>,
     },
     /// The latest stop `owner` sent to a session, by the device's clock (`sent_at`).
     Stop {
@@ -568,27 +475,19 @@ impl Store {
                         ],
                     )?;
                 }
-                StoreOp::RevokeDevice {
-                    device,
-                    meta,
-                    notice,
-                } => {
+                StoreOp::RevokeDevice { device, meta } => {
                     upsert_device(&tx, device)?;
                     let meta: Vec<(&str, &str)> =
                         meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                     put_metas(&tx, &meta)?;
-                    forget_push_state(&tx, &device.id)?;
                     tx.execute(
-                        "DELETE FROM unpair_notices WHERE device_id = ?1",
+                        "DELETE FROM sealed_results WHERE device_id = ?1",
                         [&device.id],
                     )?;
                     tx.execute(
                         "DELETE FROM outdated_devices WHERE device_id = ?1",
                         [&device.id],
                     )?;
-                    if let Some(n) = notice {
-                        put_unpair_notice(&tx, n)?;
-                    }
                 }
                 StoreOp::Stop {
                     session_id,
@@ -899,20 +798,6 @@ impl Store {
         rows.collect()
     }
 
-    /// Whether a device not revoked is still owed the withdrawal of an approval alert of
-    /// the session, or may be owed a correction of one, sent since `since` (ms).
-    pub fn owes_withdrawal(&self, session_id: &str, since: i64) -> rusqlite::Result<bool> {
-        self.conn
-            .query_row(
-                "SELECT 1 FROM alert_shown a JOIN devices d ON d.id = a.device_id
-                 WHERE a.session_id = ?1 AND d.revoked_at IS NULL AND a.at >= ?2 LIMIT 1",
-                params![session_id, since],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|r| r.is_some())
-    }
-
     pub fn max_host_seq(&self) -> rusqlite::Result<i64> {
         self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ''",
@@ -1087,193 +972,6 @@ impl Store {
         tx.commit()
     }
 
-    pub fn host_addresses(&self) -> rusqlite::Result<Vec<HostAddressRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, address, gen, issued_at, expires, binding_sig, discovery_key,
-               acked_gen, discovery_epoch FROM host_addresses",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(HostAddressRec {
-                device_id: r.get(0)?,
-                address: json_col(r, 1)?,
-                generation: r.get::<_, i64>(2)? as u64,
-                issued_at: r.get::<_, i64>(3)? as u64,
-                expires: r.get::<_, i64>(4)? as u64,
-                binding_sig: r.get(5)?,
-                discovery_key: r.get(6)?,
-                acked_gen: r.get::<_, i64>(7)? as u64,
-                discovery_epoch: r.get::<_, i64>(8)? as u64,
-            })
-        })?;
-        rows.collect()
-    }
-
-    pub fn host_address(&self, device_id: &str) -> rusqlite::Result<Option<HostAddressRec>> {
-        Ok(self
-            .host_addresses()?
-            .into_iter()
-            .find(|a| a.device_id == device_id))
-    }
-
-    /// Writes a newly issued address together with the host-wide generation counter.
-    pub fn put_host_address(&mut self, a: &HostAddressRec, gen_key: &str) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO host_addresses (device_id, address, gen, issued_at, expires, binding_sig,
-               discovery_key, acked_gen, discovery_epoch)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(device_id) DO UPDATE SET address = ?2, gen = ?3, issued_at = ?4,
-               expires = ?5, binding_sig = ?6, discovery_key = ?7, acked_gen = ?8,
-               discovery_epoch = ?9",
-            params![
-                a.device_id,
-                to_json(&a.address),
-                a.generation as i64,
-                a.issued_at as i64,
-                a.expires as i64,
-                a.binding_sig,
-                a.discovery_key,
-                a.acked_gen as i64,
-                a.discovery_epoch as i64
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
-            params![gen_key, a.generation.to_string()],
-        )?;
-        tx.commit()
-    }
-
-    pub fn set_host_acked(&mut self, device_id: &str, acked: u64) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE host_addresses SET acked_gen = MAX(acked_gen, ?2) WHERE device_id = ?1",
-            params![device_id, acked as i64],
-        )?;
-        Ok(())
-    }
-
-    pub fn device_addresses(&self, device_id: &str) -> rusqlite::Result<Vec<DeviceAddressRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, slot, gen, address, expires, gone FROM device_addresses
-             WHERE device_id = ?1 ORDER BY slot",
-        )?;
-        let rows = stmt.query_map([device_id], |r| {
-            Ok(DeviceAddressRec {
-                device_id: r.get(0)?,
-                slot: r.get(1)?,
-                generation: r.get::<_, i64>(2)? as u64,
-                address: json_col(r, 3)?,
-                expires: r.get::<_, i64>(4)? as u64,
-                gone: r.get(5)?,
-            })
-        })?;
-        rows.collect()
-    }
-
-    pub fn put_device_address(&mut self, a: &DeviceAddressRec) -> rusqlite::Result<()> {
-        self.put_device_addresses(std::slice::from_ref(a), None)
-    }
-
-    /// Writes device addresses together, and clears the meta value `clear` (a pending
-    /// enrollment) in the same transaction.
-    pub fn put_device_addresses(
-        &mut self,
-        list: &[DeviceAddressRec],
-        clear: Option<&str>,
-    ) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        for a in list {
-            tx.execute(
-                "INSERT INTO device_addresses (device_id, slot, gen, address, expires, gone)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(device_id, slot) DO UPDATE SET gen = ?3, address = ?4,
-                   expires = ?5, gone = ?6",
-                params![
-                    a.device_id,
-                    a.slot,
-                    a.generation as i64,
-                    to_json(&a.address),
-                    a.expires as i64,
-                    a.gone
-                ],
-            )?;
-        }
-        if let Some(key) = clear {
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES (?1, '') ON CONFLICT(key) DO UPDATE SET value = ''",
-                [key],
-            )?;
-        }
-        tx.commit()
-    }
-
-    /// A device's notification preferences, as stored.
-    pub fn push_prefs(&self, device_id: &str) -> rusqlite::Result<Option<String>> {
-        self.conn
-            .query_row(
-                "SELECT prefs FROM push_prefs WHERE device_id = ?1",
-                params![device_id],
-                |r| r.get(0),
-            )
-            .optional()
-    }
-
-    /// The approval whose alert the device was last sent, per session, until its
-    /// withdrawal is sent: `(device, session, n)`.
-    pub fn alerts_shown(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT device_id, session_id, n FROM alert_shown WHERE withdrawn = 0")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.collect()
-    }
-
-    /// Withdrawals sent saying a device decided, which a correction may still replace:
-    /// `(device, session, n)`.
-    pub fn alerts_withdrawn(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT device_id, session_id, n FROM alert_shown WHERE withdrawn = 1")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.collect()
-    }
-
-    /// The withdrawal of approval `n` sent to a device said a device decided it.
-    pub fn set_alert_withdrawn(
-        &mut self,
-        device_id: &str,
-        session_id: &str,
-        n: i64,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT INTO alert_shown (device_id, session_id, n, at, withdrawn) VALUES (?1, ?2, ?3, ?4, 1)
-             ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3, at = ?4, withdrawn = 1",
-            params![device_id, session_id, n, crate::util::now_ms()],
-        )?;
-        Ok(())
-    }
-
-    /// Keeps (`Some`) or forgets (`None`) the approval alert shown on a device.
-    pub fn set_alert_shown(
-        &mut self,
-        device_id: &str,
-        session_id: &str,
-        n: Option<i64>,
-    ) -> rusqlite::Result<()> {
-        match n {
-            Some(n) => self.conn.execute(
-                "INSERT INTO alert_shown (device_id, session_id, n, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3, at = ?4, withdrawn = 0",
-                params![device_id, session_id, n, crate::util::now_ms()],
-            )?,
-            None => self.conn.execute(
-                "DELETE FROM alert_shown WHERE device_id = ?1 AND session_id = ?2",
-                params![device_id, session_id],
-            )?,
-        };
-        Ok(())
-    }
-
     /// The seq of the `turn.updated` that started the session's latest turn at the PC: the
     /// first of the highest generation with origin `pc`, if the log still has it.
     pub fn pc_turn_start(&self, session_id: &str) -> rusqlite::Result<Option<i64>> {
@@ -1317,15 +1015,6 @@ impl Store {
         Ok(body.and_then(|b| serde_json::from_str::<Event>(&b).ok()))
     }
 
-    pub fn put_push_prefs(&mut self, device_id: &str, prefs: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT INTO push_prefs (device_id, prefs, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(device_id) DO UPDATE SET prefs = ?2, updated_at = ?3",
-            params![device_id, prefs, crate::util::now_ms()],
-        )?;
-        Ok(())
-    }
-
     /// Keeps the result of a command from a sealed push for the device's next channel.
     pub fn put_sealed_result(
         &mut self,
@@ -1364,343 +1053,6 @@ impl Store {
         Ok(())
     }
 
-    /// The revocations still to be told to their devices.
-    pub fn unpair_notices(&self) -> rusqlite::Result<Vec<UnpairNotice>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, enrollment, box_key, address, expires, attempts, next_at, last_at
-             FROM unpair_notices ORDER BY next_at, device_id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(UnpairNotice {
-                device_id: r.get(0)?,
-                enrollment: r.get(1)?,
-                box_key: r.get(2)?,
-                address: json_col(r, 3)?,
-                expires: r.get::<_, i64>(4)?.max(0) as u64,
-                attempts: r.get::<_, i64>(5)?.clamp(0, i64::from(u32::MAX)) as u32,
-                next_at: r.get::<_, i64>(6)?.max(0) as u64,
-                last_at: r.get::<_, i64>(7)?.max(0) as u64,
-            })
-        })?;
-        rows.collect()
-    }
-
-    /// Records a try of the notice for `device_id`'s enrollment `enrollment`, if it is still
-    /// kept.
-    pub fn unpair_notice_tried(
-        &mut self,
-        device_id: &str,
-        enrollment: i64,
-        attempts: u32,
-        next_at: u64,
-        last_at: u64,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE unpair_notices SET attempts = ?3, next_at = ?4, last_at = ?5
-             WHERE device_id = ?1 AND enrollment = ?2",
-            params![
-                device_id,
-                enrollment,
-                i64::from(attempts),
-                next_at.min(i64::MAX as u64) as i64,
-                last_at.min(i64::MAX as u64) as i64
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets the notice for `device_id`, only that of `enrollment` when given. True if one
-    /// was kept.
-    pub fn drop_unpair_notice(
-        &mut self,
-        device_id: &str,
-        enrollment: Option<i64>,
-    ) -> rusqlite::Result<bool> {
-        let n = match enrollment {
-            Some(e) => self.conn.execute(
-                "DELETE FROM unpair_notices WHERE device_id = ?1 AND enrollment = ?2",
-                params![device_id, e],
-            )?,
-            None => self.conn.execute(
-                "DELETE FROM unpair_notices WHERE device_id = ?1",
-                [device_id],
-            )?,
-        };
-        Ok(n > 0)
-    }
-
-    /// Forgets the host's addresses for a device and the results kept for it, and marks the
-    /// device's own addresses unusable (their generations stay).
-    pub fn drop_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        forget_push_state(&tx, device_id)?;
-        tx.commit()
-    }
-
-    /// Every Live Activity kept.
-    pub fn live_activities(&self) -> rusqlite::Result<Vec<LiveRec>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {LIVE_COLUMNS} FROM live_activities ORDER BY created_at, device_id, activity"
-        ))?;
-        let rows = stmt.query_map([], live_rec)?;
-        rows.collect()
-    }
-
-    /// A device's Live Activities.
-    pub fn live_activities_of(&self, device_id: &str) -> rusqlite::Result<Vec<LiveRec>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {LIVE_COLUMNS} FROM live_activities WHERE device_id = ?1
-             ORDER BY created_at, activity"
-        ))?;
-        let rows = stmt.query_map([device_id], live_rec)?;
-        rows.collect()
-    }
-
-    /// One Live Activity, if kept.
-    pub fn live_activity(
-        &self,
-        device_id: &str,
-        activity: &str,
-    ) -> rusqlite::Result<Option<LiveRec>> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {LIVE_COLUMNS} FROM live_activities
-                     WHERE device_id = ?1 AND activity = ?2"
-                ),
-                [device_id, activity],
-                live_rec,
-            )
-            .optional()
-    }
-
-    /// The newest `limit` events of a session that decide what its Live Activities show,
-    /// newest first, with only the fields that matter.
-    pub fn live_facts(&self, session: &str, limit: usize) -> rusqlite::Result<Vec<FactRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT seq, kind, json_extract(body_json, '$.at'), json_extract(body_json, '$.state'),
-                    json_extract(body_json, '$.gen'), json_extract(body_json, '$.tool_use_id'),
-                    json_extract(body_json, '$.name')
-             FROM events
-             WHERE session_id = ?1 AND kind IN ('turn.updated', 'approval.requested',
-               'approval.resolved', 'session.connected', 'tool.started', 'tool.finished')
-             ORDER BY seq DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![session, limit as i64], |r| {
-            Ok(FactRow {
-                seq: r.get(0)?,
-                kind: r.get(1)?,
-                at: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                state: r.get(3)?,
-                generation: r.get(4)?,
-                tool_use_id: r.get(5)?,
-                name: r.get(6)?,
-            })
-        })?;
-        rows.collect()
-    }
-
-    /// Keeps a Live Activity, marks the device's other activities for the same session
-    /// replaced, and the push-to-start reference `start` (if any) taken by it, in one
-    /// transaction.
-    pub fn put_live_activity(&mut self, a: &LiveRec, start: Option<&str>) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO live_activities
-               (device_id, activity, session_id, address, gen, expires, replaced, sent_json,
-                created_at, ended)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(device_id, activity) DO UPDATE SET session_id = ?3, address = ?4,
-               gen = ?5, expires = ?6, replaced = ?7, sent_json = ?8, ended = ?10",
-            params![
-                a.device_id,
-                a.activity,
-                a.session_id,
-                a.address.as_ref().map(to_json),
-                a.generation as i64,
-                a.expires as i64,
-                a.replaced,
-                a.sent,
-                a.created_at as i64,
-                a.ended
-            ],
-        )?;
-        if !a.replaced && !a.ended {
-            tx.execute(
-                "UPDATE live_activities SET replaced = 1
-                 WHERE device_id = ?1 AND session_id = ?2 AND activity != ?3 AND ended = 0",
-                params![a.device_id, a.session_id, a.activity],
-            )?;
-        }
-        if let Some(r) = start {
-            tx.execute(
-                "UPDATE live_activity_starts SET activity = ?3
-                 WHERE device_id = ?1 AND ref_id = ?2 AND activity IS NULL",
-                params![a.device_id, r, a.activity],
-            )?;
-        }
-        tx.commit()
-    }
-
-    /// What was pushed to a Live Activity last, through its address `sig`: kept only
-    /// while that is still its address.
-    pub fn set_live_sent(
-        &mut self,
-        device_id: &str,
-        activity: &str,
-        sig: &str,
-        sent: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE live_activities SET sent_json = ?4
-             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
-            params![device_id, activity, sig, sent],
-        )?;
-        Ok(())
-    }
-
-    /// The gateway answered `410` for the activity's address `sig`: it isn't used again.
-    pub fn live_address_gone(
-        &mut self,
-        device_id: &str,
-        activity: &str,
-        sig: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE live_activities SET address = NULL
-             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
-            params![device_id, activity, sig],
-        )?;
-        Ok(())
-    }
-
-    /// An activity whose `end` went (through whichever of its addresses) becomes an end
-    /// marker, like one the device ended.
-    pub fn ended_live_activity(
-        &mut self,
-        device_id: &str,
-        activity: &str,
-        now: u64,
-        keep: usize,
-    ) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE live_activities SET address = NULL, ended = 1, sent_json = NULL,
-               ended_at = COALESCE(ended_at, ?3)
-             WHERE device_id = ?1 AND activity = ?2",
-            params![device_id, activity, now as i64],
-        )?;
-        keep_ended(&tx, device_id, activity, keep)?;
-        tx.commit()
-    }
-
-    /// The device ended an activity: kept as ended, without its address, so that a late
-    /// token doesn't bring it back; at most `keep` of those per device, the latest ended.
-    pub fn end_live_activity(
-        &mut self,
-        device_id: &str,
-        activity: &str,
-        now: u64,
-        keep: usize,
-    ) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO live_activities
-               (device_id, activity, session_id, address, gen, expires, created_at, ended,
-                ended_at)
-             VALUES (?1, ?2, '', NULL, 0, 0, ?3, 1, ?3)
-             ON CONFLICT(device_id, activity) DO UPDATE SET address = NULL, ended = 1,
-               sent_json = NULL, ended_at = COALESCE(ended_at, ?3)",
-            params![device_id, activity, now as i64],
-        )?;
-        keep_ended(&tx, device_id, activity, keep)?;
-        tx.commit()
-    }
-
-    /// Records that a push-to-start reference was taken by `activity`, if no other took it.
-    pub fn claim_live_start(
-        &mut self,
-        device_id: &str,
-        ref_id: &str,
-        activity: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE live_activity_starts SET activity = ?3
-             WHERE device_id = ?1 AND ref_id = ?2 AND activity IS NULL",
-            params![device_id, ref_id, activity],
-        )?;
-        Ok(())
-    }
-
-    /// Drops the addresses of a device's Live Activities (it paired anew). What else is
-    /// kept of them (end markers, generations, push-to-start references) stays until pruned.
-    pub fn drop_device_live(&mut self, device_id: &str) -> rusqlite::Result<()> {
-        drop_live_addresses(&self.conn, device_id)
-    }
-
-    /// The push-to-start references kept.
-    pub fn live_starts(&self) -> rusqlite::Result<Vec<LiveStartRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, ref_id, session_id, created_at, activity FROM live_activity_starts
-             ORDER BY created_at",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(LiveStartRec {
-                device_id: r.get(0)?,
-                ref_id: r.get(1)?,
-                session_id: r.get(2)?,
-                created_at: r.get::<_, i64>(3)? as u64,
-                activity: r.get(4)?,
-            })
-        })?;
-        rows.collect()
-    }
-
-    pub fn put_live_start(&mut self, s: &LiveStartRec) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, activity)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(device_id, ref_id) DO UPDATE SET activity = ?5",
-            params![
-                s.device_id,
-                s.ref_id,
-                s.session_id,
-                s.created_at as i64,
-                s.activity
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn drop_live_start(&mut self, device_id: &str, ref_id: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM live_activity_starts WHERE device_id = ?1 AND ref_id = ?2",
-            params![device_id, ref_id],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets Live Activities learned of (end markers: ended) at or before
-    /// `activities_before`, and push-to-start
-    /// references made before `starts_before` (Unix seconds).
-    pub fn prune_live(
-        &mut self,
-        activities_before: u64,
-        starts_before: u64,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM live_activities
-             WHERE (ended = 0 AND created_at <= ?1)
-                OR (ended = 1 AND COALESCE(ended_at, created_at) <= ?1)",
-            [activities_before as i64],
-        )?;
-        self.conn.execute(
-            "DELETE FROM live_activity_starts WHERE created_at < ?1",
-            [starts_before as i64],
-        )?;
-        Ok(())
-    }
-
     /// Revokes a device: its record, the meta value replaced with it (the discovery key) and
     /// the end of its push state, in one transaction.
     /// Writes a revoked device with the `meta` values that change with it, and forgets its
@@ -1722,7 +1074,6 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
             params![id, SESSION_FLOOR],
         )?;
-        tx.execute("DELETE FROM alert_shown WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM handoffs WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM stops WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
@@ -1782,103 +1133,6 @@ fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite:
         )?;
     }
     Ok(())
-}
-
-/// Keeps the latest `keep` end markers of a device's Live Activities, `latest` (the one
-/// just ended) always among them.
-fn keep_ended(
-    tx: &rusqlite::Transaction<'_>,
-    device_id: &str,
-    latest: &str,
-    keep: usize,
-) -> rusqlite::Result<()> {
-    tx.execute(
-        "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity != ?3
-           AND activity NOT IN
-           (SELECT activity FROM live_activities
-            WHERE device_id = ?1 AND ended = 1 AND activity != ?3
-            ORDER BY COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT ?2)",
-        params![device_id, keep.saturating_sub(1) as i64, latest],
-    )?;
-    Ok(())
-}
-
-fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlite::Result<()> {
-    tx.execute(
-        "DELETE FROM host_addresses WHERE device_id = ?1",
-        [device_id],
-    )?;
-    tx.execute(
-        "UPDATE device_addresses SET gone = 1 WHERE device_id = ?1",
-        [device_id],
-    )?;
-    tx.execute(
-        "DELETE FROM sealed_results WHERE device_id = ?1",
-        [device_id],
-    )?;
-    tx.execute("DELETE FROM alert_shown WHERE device_id = ?1", [device_id])?;
-    // What else is kept of its Live Activities (end markers, generations) stays until
-    // pruned, so that a late token can't bring one back.
-    drop_live_addresses(tx, device_id)
-}
-
-fn put_unpair_notice(tx: &rusqlite::Transaction<'_>, n: &UnpairNotice) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO unpair_notices
-           (device_id, enrollment, box_key, address, expires, attempts, next_at, last_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT(device_id) DO UPDATE SET enrollment = ?2, box_key = ?3, address = ?4,
-           expires = ?5, attempts = ?6, next_at = ?7, last_at = ?8",
-        params![
-            n.device_id,
-            n.enrollment,
-            n.box_key,
-            to_json(&n.address),
-            n.expires.min(i64::MAX as u64) as i64,
-            i64::from(n.attempts),
-            n.next_at.min(i64::MAX as u64) as i64,
-            n.last_at.min(i64::MAX as u64) as i64
-        ],
-    )?;
-    Ok(())
-}
-
-fn drop_live_addresses(conn: &Connection, device_id: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE live_activities SET address = NULL WHERE device_id = ?1",
-        [device_id],
-    )?;
-    Ok(())
-}
-
-const LIVE_COLUMNS: &str = "device_id, activity, session_id, address, gen, expires, replaced, \
-                            sent_json, created_at, ended";
-
-fn live_rec(r: &Row<'_>) -> rusqlite::Result<LiveRec> {
-    let address: Option<String> = r.get(3)?;
-    Ok(LiveRec {
-        device_id: r.get(0)?,
-        activity: r.get(1)?,
-        session_id: r.get(2)?,
-        address: address.and_then(|a| serde_json::from_str(&a).ok()),
-        generation: r.get::<_, i64>(4)? as u64,
-        expires: r.get::<_, i64>(5)? as u64,
-        replaced: r.get(6)?,
-        sent: r.get(7)?,
-        created_at: r.get::<_, i64>(8)? as u64,
-        ended: r.get(9)?,
-    })
-}
-
-fn to_json<T: Serialize>(v: &T) -> String {
-    serde_json::to_string(v).unwrap_or_default()
-}
-
-fn json_col<T: DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
-    let text: String = r.get(i)?;
-    serde_json::from_str(&text).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
-    })
 }
 
 fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::Result<()> {
@@ -1998,32 +1252,45 @@ mod tests {
     }
 
     #[test]
-    fn an_address_kept_before_discovery_epochs_reads_as_epoch_0() {
+    fn the_upgrade_to_the_relay_drops_what_pushes_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("denrei.db");
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in &MIGRATIONS[..3] {
+            for sql in &MIGRATIONS[..21] {
                 conn.execute_batch(sql).unwrap();
             }
-            conn.pragma_update(None, "user_version", 3).unwrap();
-            conn.execute(
+            conn.pragma_update(None, "user_version", 21).unwrap();
+            conn.execute_batch(
                 "INSERT INTO host_addresses (device_id, address, gen, issued_at, expires,
-                   binding_sig, discovery_key) VALUES ('d', '{\"body\":\"b\",\"sig\":\"s\"}',
-                   4, 1, 2, 'bs', 'k')",
-                [],
+                   binding_sig, discovery_key) VALUES ('d', '{}', 4, 1, 2, 'bs', 'k');
+                 INSERT INTO meta (key, value) VALUES ('push_token', '{}'), ('kept', 'x');",
             )
             .unwrap();
         }
-        let mut store = Store::open(&path).unwrap();
-        let a = store.host_address("d").unwrap().unwrap();
-        assert_eq!((a.generation, a.discovery_epoch), (4, 0));
-        let a = HostAddressRec {
-            discovery_epoch: 3,
-            ..a
-        };
-        store.put_host_address(&a, "gen").unwrap();
-        assert_eq!(store.host_address("d").unwrap().unwrap().discovery_epoch, 3);
+        let store = Store::open(&path).unwrap();
+        let tables: Vec<String> = store
+            .conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for gone in [
+            "host_addresses",
+            "device_addresses",
+            "push_prefs",
+            "alert_shown",
+            "live_activities",
+            "live_activity_starts",
+            "unpair_notices",
+        ] {
+            assert!(!tables.iter().any(|t| t == gone), "{gone}");
+        }
+        assert!(tables.iter().any(|t| t == "sealed_results"));
+        assert_eq!(store.meta("push_token").unwrap(), None);
+        assert_eq!(store.meta("kept").unwrap().as_deref(), Some("x"));
     }
 
     /// A database a newer denrei migrated (the Mac app was downgraded) isn't opened, and is
@@ -2135,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_an_approvals_resolution_and_keeps_alerts_shown() {
+    fn finds_an_approvals_resolution() {
         let mut store = Store::open_in_memory().unwrap();
         let resolved = |seq, n| Event {
             s: "claude:1".into(),
@@ -2156,43 +1423,8 @@ mod tests {
             "older than the latest 100 too"
         );
         assert_eq!(store.approval_resolution("claude:1", 151).unwrap(), None);
-        let mut d = DeviceRec {
-            id: "d".into(),
-            name: "phone".into(),
-            model: "test".into(),
-            sign_key: vec![],
-            box_key: vec![],
-            added_at: 0,
-            revoked_at: None,
-            last_seen_at: None,
-        };
-        store.put_device(&d).unwrap();
-        store.set_alert_shown("d", "claude:1", Some(4)).unwrap();
-        store.set_alert_shown("d", "claude:1", Some(5)).unwrap();
-        assert_eq!(
-            store.alerts_shown().unwrap(),
-            vec![("d".into(), "claude:1".into(), 5)]
-        );
-        // A withdrawal still owed keeps the session, unless it is old or the device revoked.
-        assert!(store.owes_withdrawal("claude:1", 0).unwrap());
-        assert!(!store.owes_withdrawal("claude:1", i64::MAX).unwrap());
-        d.revoked_at = Some(1);
-        store.put_device(&d).unwrap();
-        assert!(!store.owes_withdrawal("claude:1", 0).unwrap());
-        d.revoked_at = None;
-        store.put_device(&d).unwrap();
-        // Once withdrawn (saying a device decided), a correction may still be owed.
-        store.set_alert_withdrawn("d", "claude:1", 5).unwrap();
-        assert!(store.owes_withdrawal("claude:1", 0).unwrap());
-        assert!(store.alerts_shown().unwrap().is_empty());
-        assert_eq!(
-            store.alerts_withdrawn().unwrap(),
-            vec![("d".into(), "claude:1".into(), 5)]
-        );
-        store.set_alert_shown("d", "claude:1", Some(5)).unwrap();
-        // A purge forgets them and raises where new sessions start.
+        // A purge raises where new sessions start.
         store.purge_session("claude:1").unwrap();
-        assert!(store.alerts_shown().unwrap().is_empty());
         assert_eq!(store.session_floor().unwrap(), 3);
     }
 }
@@ -2213,49 +1445,6 @@ mod shown_tests {
             .map(Result::unwrap)
             .collect();
         assert!(plan.iter().any(|p| p.contains("events_diffs")), "{plan:?}");
-    }
-
-    #[test]
-    fn live_activities_of_schema_14_get_end_markers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("denrei.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for sql in &MIGRATIONS[..14] {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 14).unwrap();
-            conn.execute_batch(
-                "INSERT INTO live_activities (device_id, activity, session_id, address, gen,
-                   expires, created_at) VALUES ('d', 'A', 'claude:s', NULL, 1, 0, 100);
-                 INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, used)
-                   VALUES ('d', 'r1', 'claude:s', 100, 1), ('d', 'r2', 'claude:s', 100, 0);",
-            )
-            .unwrap();
-        }
-        let mut store = Store::open(&path).unwrap();
-        let a = store.live_activities().unwrap();
-        assert_eq!((a.len(), a[0].ended), (1, false));
-        let starts = store.live_starts().unwrap();
-        // A used reference counts as taken, by no activity known.
-        assert_eq!(starts[0].activity.as_deref(), Some(""));
-        assert_eq!(starts[1].activity, None);
-        // Markers are kept by when they ended, the latest.
-        store.end_live_activity("d", "A", 1_000, 2).unwrap();
-        store.end_live_activity("d", "B", 900, 2).unwrap();
-        store.end_live_activity("d", "C", 1_100, 2).unwrap();
-        let kept: Vec<String> = store
-            .live_activities()
-            .unwrap()
-            .into_iter()
-            .map(|a| a.activity)
-            .collect();
-        assert_eq!(kept, ["A", "C"]);
-        // Forgotten 8 hours after they ended, not after they were learned of.
-        store.prune_live(999, 0).unwrap();
-        assert_eq!(store.live_activities().unwrap().len(), 2);
-        store.prune_live(1_000, 0).unwrap();
-        assert_eq!(store.live_activities().unwrap().len(), 1);
     }
 
     #[test]

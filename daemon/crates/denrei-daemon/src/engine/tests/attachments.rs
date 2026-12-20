@@ -671,7 +671,7 @@ fn a_check_that_never_reports_is_given_up() {
 #[test]
 fn a_revoked_device_s_upload_is_not_finished() {
     let (mut e, _tmp, _dir) = with_dir();
-    let d = crate::push::tests::Device::new("phone");
+    let d = crate::relay::tests::Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
     let data = png(8, 8, false);
     let begin = cmd(CommandOp::AttachBegin {

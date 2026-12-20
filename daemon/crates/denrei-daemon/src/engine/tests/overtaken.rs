@@ -3,7 +3,7 @@
 //! and a revoked device's queued instructions (docs/spec/06-security.md#revocation).
 
 use super::*;
-use crate::push::tests::Device;
+use crate::relay::tests::Device;
 
 fn at(op: CommandOp, sent_at: i64) -> Command {
     Command { sent_at, ..cmd(op) }

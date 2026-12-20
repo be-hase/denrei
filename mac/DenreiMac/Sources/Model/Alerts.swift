@@ -2,11 +2,9 @@ import AppKit
 
 /// Questions and messages in their own windows, never in a modal run loop.
 ///
-/// `runModal` runs the main run loop in its modal mode until the user answers, and AppKit
-/// delivers remote notifications (the APNs token, and every push for the daemon) only in the
-/// default mode. A question left open would hold back the token on the first start, and an
-/// internet attempt's offer until after its deadline. So an alert's window is shown as an
-/// ordinary panel, and its buttons answer here.
+/// `runModal` runs the main run loop in its modal mode until the user answers, and what is
+/// scheduled in the default mode only (timers among it) waits meanwhile. So an alert's
+/// window is shown as an ordinary panel, and its buttons answer here.
 enum Alerts {
     /// The open alerts, kept alive until answered.
     private static var open: [ObjectIdentifier: Responder] = [:]

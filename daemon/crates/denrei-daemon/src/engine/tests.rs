@@ -1639,44 +1639,6 @@ fn a_held_request_handed_back_is_still_followed_for_a_stop() {
 }
 
 #[test]
-fn open_approvals_are_read_back_from_the_log() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let _p = permission(&mut e, "t1", "ls");
-    let open = e.open_approval_events();
-    assert_eq!(open.len(), 1);
-    let EventBody::ApprovalRequested { n, .. } = open[0].body else {
-        panic!("{:?}", open[0].body)
-    };
-    assert_eq!(Some(n), e.sessions[SID].open_approval().and_then(|a| a.n));
-}
-
-#[test]
-fn a_device_counts_as_shown_an_event_after_3_s_in_the_foreground() {
-    let mut e = engine();
-    let ch = e.channel_opened(Some("phone"));
-    e.channel_caught_up(ch);
-    let opened = now_ms();
-    let at = opened - 10_000;
-    // In the foreground for less than 3 s after it: not known yet.
-    match e.device_saw("phone", at, opened) {
-        Seen::NotYet(when) => assert!(when >= opened + SEEN_AFTER_MS - 1000),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(e.device_saw("phone", at, opened + 5000), Seen::Yes);
-    // Left within the 3 s (the app ignores events while it closes): not shown.
-    e.channel_foreground(ch, false);
-    assert_eq!(e.device_saw("phone", now_ms() - 1, now_ms()), Seen::No);
-    assert_eq!(e.device_saw("other", at, opened), Seen::No);
-    e.channel_closed(ch);
-    assert_eq!(
-        e.device_saw("phone", now_ms() - 1, now_ms() + 10_000),
-        Seen::No
-    );
-}
-
-#[test]
 fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
     let mut e = engine();
     let mut events = e.subscribe();
@@ -1956,147 +1918,12 @@ fn the_digest_is_of_the_sorted_compact_masked_input() {
     );
 }
 
-#[test]
-fn push_prefs_are_stored_per_paired_device_and_app_state_needs_a_channel() {
-    let mut e = engine();
-    let prefs = |e: &mut Engine, who: Option<&str>, v: Value| {
-        e.run_command("phone", who, &cmd(CommandOp::PushPrefs { prefs: v }), None)
-    };
-    let r = prefs(&mut e, None, json!({}));
-    assert_eq!(r.code.as_deref(), Some("not_paired"));
-    let r = prefs(
-        &mut e,
-        Some("dev1"),
-        json!({"turn": "all", "quiet": {"start": 1320, "end": 420, "utc_offset": 32400}}),
-    );
-    assert!(r.ok, "{r:?}");
-    let stored = &r.data.as_ref().unwrap()["prefs"];
-    assert_eq!(stored["turn"], "all");
-    assert_eq!(stored["approval"], true);
-    assert_eq!(e.push_prefs("dev1").turn, TurnPref::All);
-    assert_eq!(e.push_prefs("dev2"), PushPrefs::default());
-    for bad in [
-        json!({"turn": "some"}),
-        json!({"approval": 1}),
-        json!({"quiet": {"start": 1440, "end": 0, "utc_offset": 0}}),
-        json!({"quiet": {"start": 0, "end": 1, "utc_offset": 50401}}),
-        json!({"live_activity": "full"}),
-        json!([]),
-    ] {
-        let r = prefs(&mut e, Some("dev1"), bad.clone());
-        assert_eq!(r.code.as_deref(), Some("bad_request"), "{bad}");
-    }
-    assert_eq!(e.push_prefs("dev1").turn, TurnPref::All, "unchanged");
-    let r = e.run_command(
-        "phone",
-        Some("dev1"),
-        &cmd(CommandOp::AppState { foreground: false }),
-        None,
-    );
-    assert_eq!(r.code.as_deref(), Some("not_allowed"));
-}
-
-#[test]
-fn quiet_hours_wrap_past_midnight_in_local_time() {
-    let q = Quiet {
-        start: 22 * 60,
-        end: 7 * 60,
-        utc_offset: 9 * 3600,
-    };
-    let at = |h: u64, m: u64| (h * 3600 + m * 60 + 86_400 * 20_000 - 9 * 3600) % (86_400 * 20_000);
-    assert!(q.contains(at(23, 0)));
-    assert!(q.contains(at(6, 59)));
-    assert!(!q.contains(at(7, 0)));
-    assert!(!q.contains(at(12, 0)));
-    assert!(q.contains(at(22, 0)));
-    let day = Quiet {
-        start: 9 * 60,
-        end: 17 * 60,
-        utc_offset: 0,
-    };
-    assert!(day.contains(10 * 3600));
-    assert!(!day.contains(18 * 3600));
-    assert!(
-        !Quiet {
-            start: 5,
-            end: 5,
-            utc_offset: 0
-        }
-        .contains(5 * 60)
-    );
-}
-
-#[test]
-fn foreground_follows_app_state_and_closing() {
-    let mut e = engine();
-    let a = e.channel_opened(Some("dev1"));
-    let local = e.channel_opened(None);
-    // While the backlog is still being sent, what the app shows isn't current.
-    assert!(!e.device_in_foreground("dev1"));
-    e.channel_caught_up(a);
-    assert!(e.device_in_foreground("dev1"));
-    e.channel_foreground(a, false);
-    assert!(!e.device_in_foreground("dev1"));
-    e.channel_foreground(a, true);
-    e.channel_closed(a);
-    assert!(!e.device_in_foreground("dev1"));
-    assert_eq!(e.clients(), 1);
-    e.channel_closed(local);
-    assert_eq!(e.clients(), 0);
-}
-
-#[test]
-fn a_push_token_is_committed_only_before_its_not_after() {
-    let mut e = engine();
-    let token = |t: &str| PushToken {
-        token: Some(t.repeat(16)),
-        env: "sandbox".into(),
-        topic: "com.example.denrei.mac".into(),
-        gateway: None,
-    };
-    assert_eq!(
-        e.set_push_token(&token("a1"), 1_000, || 999).unwrap(),
-        TokenApplied::Applied { changed: true }
-    );
-    // At not_after itself, still in time.
-    assert_eq!(
-        e.set_push_token(&token("b2"), 1_000, || 1_000).unwrap(),
-        TokenApplied::Applied { changed: true }
-    );
-    // The clock read right before the write has passed it: nothing is written, even though
-    // the request was in time when it was read.
-    assert_eq!(
-        e.set_push_token(&token("c3"), 1_000, || 1_001).unwrap(),
-        TokenApplied::Expired
-    );
-    assert_eq!(e.push_token(), Some(token("b2")));
-    // The same registration again changes nothing.
-    assert_eq!(
-        e.set_push_token(&token("b2"), 2_000, || 1_500).unwrap(),
-        TokenApplied::Applied { changed: false }
-    );
-}
-
-#[test]
-fn a_push_token_stored_with_a_seq_reads_the_same() {
-    let mut e = engine();
-    let old = json!({"token": null, "env": "sandbox", "topic": "com.example.denrei.mac", "gateway": null, "seq": u64::MAX});
-    e.store.set_meta("push_token", &old.to_string()).unwrap();
-    let t = e.push_token().unwrap();
-    assert_eq!(t.env, "sandbox");
-    assert_eq!(
-        e.set_push_token(&t, 10, || 5).unwrap(),
-        TokenApplied::Applied { changed: false }
-    );
-}
-
 mod attachments;
 mod background;
 mod codex;
 mod fuzz;
 mod launch_settings;
 mod launching;
-mod live;
 mod overtaken;
 mod tail;
 
@@ -2217,8 +2044,6 @@ fn welcome_says_when_the_mac_uses_the_local_network_only() {
     let e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
     let (w, _, _) = e.welcome(&hello);
     assert_eq!(w.host.internet, Some(false));
-    // No binding is used, so no device is given an address through the gateway.
-    assert!(e.current_binding(crate::util::now_secs()).is_none());
 }
 
 #[test]

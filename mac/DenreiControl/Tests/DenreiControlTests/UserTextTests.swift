@@ -13,8 +13,8 @@ struct UserTextTests {
         ("/x/control.sock exists and is not a socket; refusing to replace it", "/x/control.sock isn't a socket, so the daemon doesn't replace it"),
         ("cannot bind /x/control.sock: Permission denied (os error 13)", "cannot open the control socket /x/control.sock: Permission denied (os error 13)"),
         ("the daemon is stopping", "The denrei daemon is stopping."),
-        ("the gateway answered 403 (binding expired)", "the push gateway answered 403 (binding expired)"),
-        ("cannot reach the gateway: timed out", "cannot reach the push gateway: timed out"),
+        ("the Mac app's gateway must be https to a public host name; set relay.gateway in the config for another one",
+         "the app's gateway must be https to a public host name; for another one, set relay.gateway in the config"),
         ("the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac",
          "The daemon's database is from a newer denrei for Mac. Update denrei for Mac."),
         // Anything else, as it came: a pairing's end too, which says by code what it is.

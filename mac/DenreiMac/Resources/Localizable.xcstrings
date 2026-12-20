@@ -367,6 +367,56 @@
         }
       }
     },
+    "Internet path: connecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：接続中…"
+          }
+        }
+      }
+    },
+    "Internet path: off (no gateway in this build)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：オフ（このビルドにはゲートウェイがありません）"
+          }
+        }
+      }
+    },
+    "Internet path: ready" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：準備完了"
+          }
+        }
+      }
+    },
+    "Internet path: reconnecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：再接続中…"
+          }
+        }
+      }
+    },
+    "Internet path: unknown" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：不明"
+          }
+        }
+      }
+    },
     "It is disconnected at once and can't connect again. To use it again, pair it again." : {
       "localizations" : {
         "ja" : {
@@ -397,12 +447,12 @@
         }
       }
     },
-    "Local network only: no push notifications or internet path" : {
+    "Local network only: no internet path" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ローカルネットワークのみ：プッシュ通知とインターネット経由の接続はなし"
+            "value" : "ローカルネットワークのみ：インターネット経由の接続はなし"
           }
         }
       }
@@ -653,106 +703,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリング用QRコード"
-          }
-        }
-      }
-    },
-    "Push: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：%@"
-          }
-        }
-      }
-    },
-    "Push: failed (%@)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：失敗（%@）"
-          }
-        }
-      }
-    },
-    "Push: not set up" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：未設定"
-          }
-        }
-      }
-    },
-    "Push: not supported by this daemon yet" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：このデーモンは未対応"
-          }
-        }
-      }
-    },
-    "Push: ready" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：準備完了"
-          }
-        }
-      }
-    },
-    "Push: ready (until %@)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：準備完了（%@まで）"
-          }
-        }
-      }
-    },
-    "Push: registered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：登録済み"
-          }
-        }
-      }
-    },
-    "Push: registering…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：登録中…"
-          }
-        }
-      }
-    },
-    "Push: setting up…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：設定中…"
-          }
-        }
-      }
-    },
-    "Push: unavailable in this build (local network only)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知：このビルドでは利用不可（ローカルネットワークのみ）"
           }
         }
       }

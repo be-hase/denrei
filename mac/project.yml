@@ -60,8 +60,7 @@ targets:
     info:
       path: DenreiMac/Info.plist
       properties:
-        # Read by the app for push_token (see Config/*.xcconfig).
-        DenreiPushEnvironment: $(DENREI_PUSH_ENVIRONMENT)
+        # The relay gateway the app passes to the daemon (see Config/*.xcconfig).
         DenreiGatewayURL: $(DENREI_GATEWAY_URL)
         NSBonjourServices: [_denrei._tcp]
         # In-app updates (Sparkle), only in a build given both a feed and a key (see

@@ -21,8 +21,8 @@ pub mod pairing;
 pub mod paths;
 pub mod plugins;
 pub mod presence;
-pub mod push;
 pub mod redact;
+pub mod relay;
 pub mod store;
 pub mod transcript;
 pub mod util;
@@ -56,6 +56,7 @@ pub async fn run(
     }
     let store = Store::open(&paths.db)?;
     let transport = cfg.transport.clone();
+    let gateway = cfg.relay.gateway.clone();
     let bins = launch::Bins {
         claude: cfg.claude_bin.clone(),
         codex: cfg.codex_bin.clone(),
@@ -95,30 +96,40 @@ pub async fn run(
     tracing::warn!("control socket: development clients accepted (dev-client feature)");
 
     let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
-    if let Some(k) = &keys {
+    let pairing = pairing::Pairing::default();
+    // Local network only, there is no relay, and so no internet path either. Without a
+    // gateway or host keys there is none either; the local path still works.
+    let relay = match (&keys, &gateway) {
+        _ if !transport.internet => {
+            tracing::info!("local network only: no internet path and no relay");
+            None
+        }
+        (Some(k), Some(url)) => match url::Url::parse(url) {
+            Ok(url) => Some((
+                relay::RelayService::new(engine.clone(), k.clone(), pairing.clone()),
+                url,
+            )),
+            Err(e) => {
+                tracing::error!(error = %e, "the relay gateway URL is malformed");
+                None
+            }
+        },
+        (Some(_), None) => {
+            tracing::info!("no relay gateway: devices reach this Mac on the local network only");
+            None
+        }
+        (None, _) => None,
+    };
+    let relay_task = relay
+        .clone()
+        .map(|(r, url)| tokio::spawn(relay::socket::run(r, url)));
+    let relay = relay.map(|(r, _)| r);
+    if let (Some(_), Some(k)) = (&relay, &keys) {
         engine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_host_keys(k.clone());
+            .set_relay_keys(k.clone());
     }
-    let pairing = pairing::Pairing::default();
-    // Without pushes the local path still works: a failure here doesn't stop the daemon.
-    // Local network only, there is no push service, and so no internet path either.
-    let push = if !transport.internet {
-        tracing::info!("local network only: no internet path and no push gateway");
-        None
-    } else {
-        match push::PushService::new(engine.clone(), keys.clone(), pairing.clone()) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                tracing::error!(error = %format!("{e:#}"), "the push service failed to start");
-                None
-            }
-        }
-    };
-    let push_worker = push.clone().map(|p| tokio::spawn(p.run()));
-    let alerts = push.clone().map(|p| tokio::spawn(push::alerts::run(p)));
-    let live = push.clone().map(|p| tokio::spawn(push::live::run(p)));
     let channels = channels::Channels::default();
     let ctx = keys.as_ref().map(|k| {
         Arc::new(link::LinkCtx {
@@ -128,11 +139,11 @@ pub async fn run(
             channels: channels.clone(),
         })
     });
-    // Offers come as pushes: without the push service there is no internet path.
-    let internet = match (&ctx, &push) {
-        (Some(ctx), Some(push)) => Some(internet::Internet::start(
+    // Offers come through the relay: without it there is no internet path.
+    let internet = match (&ctx, &relay) {
+        (Some(ctx), Some(relay)) => Some(internet::Internet::start(
             ctx.clone(),
-            push.clone(),
+            relay.clone(),
             transport.rtc_config(),
             transport.allows_any_class(),
         )),
@@ -167,7 +178,7 @@ pub async fn run(
         local,
         keys,
         pairing,
-        push,
+        relay,
         internet,
         channels: channels.clone(),
         peers,
@@ -200,14 +211,8 @@ pub async fn run(
     maintenance.abort();
     tails.abort();
     launcher.abort();
-    if let Some(w) = &push_worker {
-        w.abort();
-    }
-    if let Some(a) = &alerts {
-        a.abort();
-    }
-    if let Some(l) = &live {
-        l.abort();
+    if let Some(r) = &relay_task {
+        r.abort();
     }
     if let Some(l) = &local_path {
         l.shutdown().await;

@@ -45,9 +45,9 @@ pub struct Identity {
     /// The host's box key, for sealed messages to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_box: Option<String>,
-    /// The Mac app's push address for this device, from the pairing answer.
+    /// The device's grant for the relay, from the pairing answer or a `welcome`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_push: Option<denrei_proto::push::Signed>,
+    pub host_grant: Option<denrei_proto::push::Signed>,
     /// This enrollment of the device, from the pairing answer or a `welcome`: its sealed
     /// messages name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,32 +65,7 @@ impl Identity {
         Ok(SecretKey::from_slice(&unb64(&self.box_secret)?)?)
     }
 
-    /// The device's public signing key, as a binding names its owner.
-    pub(crate) fn owner(&self) -> anyhow::Result<String> {
-        Ok(b64(&pub_bytes(self.sign_key()?.verifying_key())))
-    }
-
-    /// Signs an address for the host over `binding` (a binding the gateway issued to this
-    /// device's key), as the app does for its push tokens.
-    pub(crate) fn address(
-        &self,
-        binding: denrei_proto::push::Signed,
-        generation: u64,
-    ) -> anyhow::Result<denrei_proto::push::Signed> {
-        let host_key = parse_pub(&unb64(&self.host_key)?)?;
-        let now = denrei_daemon::util::now_secs();
-        Ok(denrei_proto::push::Address::issue(
-            &self.sign_key()?,
-            binding,
-            &host_key,
-            denrei_proto::push::Purpose::Peer,
-            generation,
-            now + denrei_proto::push::DEVICE_ADDRESS_LIFETIME,
-        )?)
-    }
-
-    /// Opens something the host sealed to this device (a push, or a Live Activity's
-    /// reference).
+    /// Opens something the host sealed to this device, such as a relay reply.
     pub(crate) fn open_sealed(&self, sealed: &str) -> anyhow::Result<Vec<u8>> {
         let host_key = parse_pub(&unb64(&self.host_key)?)?;
         let host_id = denrei_proto::ids::decode_id(&self.host_id)?;
@@ -116,14 +91,26 @@ impl Identity {
         Ok(serde_json::from_str(&text)?)
     }
 
-    /// Keeps the enrollment a `welcome` names, when it differs from the one kept.
-    pub(crate) fn learn_enrollment(
+    /// Keeps the enrollment and the grant a `welcome` carries, when they differ from the
+    /// ones kept.
+    pub(crate) fn learn_welcome(
         &mut self,
         dir: &Path,
         enrollment: Option<i64>,
+        grant: Option<&denrei_proto::push::Signed>,
     ) -> anyhow::Result<()> {
+        let mut changed = false;
         if enrollment.is_some() && enrollment != self.enrollment {
             self.enrollment = enrollment;
+            changed = true;
+        }
+        if let Some(g) = grant
+            && self.host_grant.as_ref() != Some(g)
+        {
+            self.host_grant = Some(g.clone());
+            changed = true;
+        }
+        if changed {
             self.save(dir)?;
         }
         Ok(())
@@ -598,7 +585,7 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         sign_secret: b64(&sign_key.to_bytes()),
         box_secret: b64(&box_key.to_bytes()),
         host_box: Some(b64(&l.box_key)),
-        host_push: host.push.clone(),
+        host_grant: host.grant.clone(),
         enrollment: host.enrollment,
     }
     .save(dir)?;

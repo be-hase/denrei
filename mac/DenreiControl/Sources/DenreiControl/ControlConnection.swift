@@ -14,8 +14,6 @@ public enum ControlError: Error, Equatable, Sendable {
     case closed
     /// A different daemon process answered than the one the request was meant for.
     case daemonChanged
-    /// The daemon got the `push_token` after its `not_after`.
-    case expired
     case timedOut
     case badReply(String)
     /// The daemon answered with an error.

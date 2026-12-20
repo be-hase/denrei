@@ -569,19 +569,18 @@ pub struct Engine {
     handed_over: VecDeque<(u64, i64, ApprovalRec)>,
     /// Events made while recovering from a restart, before anything could follow them.
     recovered: Vec<Event>,
-    channels: notify::Channels,
+    /// Open channels, of paired devices and local clients: counted in the agents' `on` and
+    /// `status` lines.
+    channels: std::collections::HashSet<u64>,
+    /// The id of the last channel opened.
+    channel_next: u64,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
     store_failed: bool,
     /// Set at shutdown: nothing is written after it.
     stopped: bool,
-    /// Signs the push addresses the host issues; absent before `denrei init`.
-    host_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
-    /// Bumped when the push state changed (see `push.rs`).
-    push_changes: tokio::sync::watch::Sender<u64>,
-    /// Bumped when Live Activities, or what decides their content outside the sessions,
-    /// changed (see `live.rs`).
-    live_changes: tokio::sync::watch::Sender<u64>,
+    /// The host keys, while the relay runs: they sign the paired devices' grants.
+    relay_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
     /// Bumped when a turn whose transcript is read between hooks starts while none was
     /// (`tails_wanted`).
     tail_changes: tokio::sync::watch::Sender<u64>,
@@ -590,8 +589,6 @@ pub struct Engine {
     /// Where the next `tails_wanted` starts among the sessions to read, so that each gets its
     /// turn when there are more than `MAX_TAILS`.
     tails_next: usize,
-    /// The activities of devices revoked, to end once (`take_live_withdrawals`).
-    live_withdrawals: Vec<crate::store::LiveRec>,
     /// Launches from devices, by id (`launches.rs`).
     launches: HashMap<String, launches::Launch>,
     /// What the launch runner is to do once the state behind it is stored.
@@ -976,16 +973,14 @@ impl Engine {
             handed_over: VecDeque::new(),
             rc_off_typed: HashMap::new(),
             recovered: Vec::new(),
-            channels: notify::Channels::default(),
+            channels: std::collections::HashSet::new(),
+            channel_next: 0,
+            relay_keys: None,
             store_failed: false,
             stopped: false,
-            host_keys: None,
-            push_changes: tokio::sync::watch::Sender::new(0),
-            live_changes: tokio::sync::watch::Sender::new(0),
             tail_changes: tokio::sync::watch::Sender::new(0),
             tails_followed: false,
             tails_next: 0,
-            live_withdrawals: Vec::new(),
             launches: HashMap::new(),
             launch_actions: Vec::new(),
             launch_tx: None,
@@ -4710,92 +4705,6 @@ impl Engine {
                 self.dirty.insert(sid.clone());
                 CommandResult::ok(id, None)
             }
-            CommandOp::PushAddresses { addresses } => {
-                let Some(device_id) = device_id else {
-                    return CommandResult::err(
-                        id,
-                        "not_paired",
-                        Text::plain("only paired devices have push addresses"),
-                    );
-                };
-                let acks =
-                    self.accept_device_addresses(device_id, addresses, crate::util::now_secs());
-                let mut r = CommandResult::ok(id, None);
-                r.data = Some(json!({"acks": acks
-                    .iter()
-                    .map(|(slot, g)| json!({"slot": slot, "gen": g}))
-                    .collect::<Vec<_>>()}));
-                r
-            }
-            CommandOp::AddressAck { slot, generation } => {
-                let Some(device_id) = device_id else {
-                    return CommandResult::err(
-                        id,
-                        "not_paired",
-                        Text::plain("only paired devices have push addresses"),
-                    );
-                };
-                match self.host_address_acked(device_id, slot, *generation) {
-                    Ok(()) => CommandResult::ok(id, None),
-                    Err(e) => CommandResult::err(id, "bad_request", Text::plain(format!("{e:#}"))),
-                }
-            }
-            CommandOp::PushPrefs { prefs } => {
-                let Some(device_id) = device_id else {
-                    return CommandResult::err(
-                        id,
-                        "not_paired",
-                        Text::plain("only paired devices have notification preferences"),
-                    );
-                };
-                match self.set_push_prefs(device_id, prefs) {
-                    Ok(p) => {
-                        let mut r = CommandResult::ok(id, None);
-                        r.data = Some(json!({"prefs": p}));
-                        r
-                    }
-                    Err(e) => CommandResult::err(id, "bad_request", Text::plain(e)),
-                }
-            }
-            CommandOp::LiveActivityToken {
-                activity,
-                s,
-                address,
-                reference,
-            } => {
-                let Some(device_id) = device_id else {
-                    return CommandResult::err(
-                        id,
-                        "not_paired",
-                        Text::plain("only paired devices have Live Activities"),
-                    );
-                };
-                self.live_token(
-                    id,
-                    device_id,
-                    activity,
-                    s,
-                    address,
-                    reference.as_deref(),
-                    crate::util::now_secs(),
-                )
-            }
-            CommandOp::LiveActivityEnd { activity } => {
-                let Some(device_id) = device_id else {
-                    return CommandResult::err(
-                        id,
-                        "not_paired",
-                        Text::plain("only paired devices have Live Activities"),
-                    );
-                };
-                self.live_end(id, device_id, activity)
-            }
-            // Handled by the channel it is about (control.rs).
-            CommandOp::AppState { .. } => CommandResult::err(
-                id,
-                "not_allowed",
-                Text::plain("app.state is sent on a channel"),
-            ),
         }
     }
 
@@ -5142,7 +5051,7 @@ impl Engine {
             host: HostInfo {
                 name: self.cfg.host_name.clone(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                push: None,
+                grant: None,
                 discovery_key: None,
                 discovery_epoch: None,
                 enrollment: None,
@@ -5207,6 +5116,39 @@ impl Engine {
         self.channel_count()
     }
 
+    /// The relay runs with `keys`: paired devices get grants for it.
+    pub fn set_relay_keys(&mut self, keys: std::sync::Arc<crate::keys::HostKeys>) {
+        self.relay_keys = Some(keys);
+    }
+
+    /// A new grant for paired device `device_id`, while the relay runs.
+    pub fn device_grant(&self, device_id: &str) -> Option<denrei_proto::push::Signed> {
+        let d = self.active_device(device_id)?;
+        self.grant_for(&d)
+    }
+
+    /// A new grant for device `d`, while the relay runs.
+    pub fn grant_for(&self, d: &crate::store::DeviceRec) -> Option<denrei_proto::push::Signed> {
+        let keys = self.relay_keys.as_ref()?;
+        crate::relay::device_grant(keys, d, crate::util::now_secs())
+    }
+
+    /// A channel opened, of a paired device or a local client. Returns its id for
+    /// [`Self::channel_closed`].
+    pub fn channel_opened(&mut self) -> u64 {
+        self.channel_next += 1;
+        self.channels.insert(self.channel_next);
+        self.channel_next
+    }
+
+    pub fn channel_closed(&mut self, channel: u64) {
+        self.channels.remove(&channel);
+    }
+
+    fn channel_count(&self) -> usize {
+        self.channels.len()
+    }
+
     // ---------------------------------------------------------------- maintenance
 
     /// Hourly: closes sessions idle and off for too long, purges old closed sessions and
@@ -5246,12 +5188,6 @@ impl Engine {
                     && s.rec.closed_at.is_some_and(|c| now - c > retention)
             })
             .map(|s| s.rec.id.clone())
-            .collect();
-        // A withdrawal still owed to a device keeps the session, for up to a week.
-        let week_ago = now - Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
-        let to_purge: Vec<String> = to_purge
-            .into_iter()
-            .filter(|sid| !self.store.owes_withdrawal(sid, week_ago).unwrap_or(true))
             .collect();
         for sid in to_purge {
             if let Err(e) = self.store.purge_session(&sid) {
@@ -5312,7 +5248,7 @@ pub fn approval_digest(
     input_digest(&v)
 }
 
-/// Why a command from a sealed push is refused before it runs, if it is: only the commands
+/// Why a sealed command from the relay is refused before it runs, if it is: only the commands
 /// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
 /// to what the user saw, sent within the last 10 minutes.
 fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
@@ -5330,7 +5266,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
             if generation.is_none() {
                 return refuse(
                     "bad_request",
-                    Text::plain("a stop sent as a push names its turn (gen)"),
+                    Text::plain("a stop sent through the relay names its turn (gen)"),
                 );
             }
             None
@@ -5345,7 +5281,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
                 return refuse(
                     "bad_request",
                     Text::plain(
-                        "a reply sent as a push has no attachments and names its epoch and event",
+                        "a reply sent through the relay has no attachments and names its epoch and event",
                     ),
                 );
             }
@@ -5355,15 +5291,14 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
             if digest.is_none() {
                 return refuse(
                     "bad_request",
-                    Text::plain("a decision sent as a push names its digest"),
+                    Text::plain("a decision sent through the relay names its digest"),
                 );
             }
             None
         }
-        CommandOp::LiveActivityToken { .. } | CommandOp::LiveActivityEnd { .. } => None,
         _ => refuse(
             "not_allowed",
-            Text::plain("this command can't be sent as a push"),
+            Text::plain("this command can't be sent through the relay"),
         ),
     }
 }
@@ -5374,18 +5309,6 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 pub use launches::Reporter;
-mod live;
-pub use live::{
-    LIVE_APP, LIVE_LIFETIME, LIVE_REF_LIFETIME, LIVE_SLOT, LiveSession, MAX_LIVE_PER_DEVICE,
-    valid_activity,
-};
-mod notify;
-pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
-mod push;
-pub use push::{
-    ADDRESS_WARNING, AddressWarning, DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT,
-    MAC_APP, MAX_SAFE_INTEGER, PendingAddress, PushToken, StoredBinding, TokenApplied,
-};
 
 #[cfg(test)]
 mod tests;

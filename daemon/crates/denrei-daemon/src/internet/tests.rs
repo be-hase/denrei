@@ -1,22 +1,24 @@
-//! The internet path against a stand-in for `denrei-rtc` and the fake gateway of the push
-//! tests: offers and their checks and limits, answers, the channel over the data channel,
-//! revocation, and pairing with its reservation.
+//! The internet path against a stand-in for `denrei-rtc`, with offers sent through the relay
+//! service as the gateway would hand them over: offers and their checks and limits, answers
+//! as replies, the channel over the data channel, revocation, and pairing with its
+//! reservation.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::AtomicU64;
+use std::task::Poll;
 
 use denrei_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, pairing_proof};
 use denrei_proto::ids::{id_of, pub_bytes};
-use denrei_proto::push::{DEVICE_ADDRESS_LIFETIME, RequestBody};
 use denrei_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
 use denrei_rtc::Reason;
+use p256::SecretKey;
 use p256::ecdsa::SigningKey;
 use rand_core::{OsRng, RngCore};
-use tokio::time::timeout;
 
 use super::*;
 use crate::pairing::{PairEvent, PairRequest, PairResponse};
-use crate::push::tests::{Device, Fixture, binding, signal};
+use crate::relay::tests::{Device, Fixture, signal};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -117,11 +119,16 @@ impl Backend for FakeRtc {
     }
 }
 
+/// What the relay service answered to a relayed message: the sealed reply, or none.
+type Reply = Option<String>;
+
 struct Harness {
     fx: Fixture,
     i: Internet,
     rtc: Arc<FakeRtc>,
     frames: mpsc::UnboundedReceiver<(AttemptId, Vec<u8>)>,
+    replies_tx: mpsc::UnboundedSender<Reply>,
+    replies: Mutex<mpsc::UnboundedReceiver<Reply>>,
 }
 
 /// A well-formed `ice` with one global candidate per address family.
@@ -158,7 +165,7 @@ fn random16() -> [u8; 16] {
 
 impl Harness {
     async fn new() -> Self {
-        let fx = Fixture::new().await.bound().await;
+        let fx = Fixture::new();
         let rtc = Arc::new(FakeRtc::default());
         let ctx = Arc::new(LinkCtx {
             engine: fx.engine.clone(),
@@ -166,22 +173,25 @@ impl Harness {
             pairing: fx.pairing.clone(),
             channels: Default::default(),
         });
-        let i = Internet::new(ctx, fx.push.clone(), rtc.clone(), false);
+        let i = Internet::new(ctx, fx.relay.clone(), rtc.clone(), false);
         let (tx, rx) = mpsc::unbounded_channel();
         let (out_tx, frames) = mpsc::unbounded_channel();
         *rtc.events.lock().unwrap() = Some(tx);
         *rtc.out.lock().unwrap() = Some(out_tx);
         tokio::spawn(Internet::run(i.downgrade(), rx));
-        // The binding's requests are done with.
-        fx.gw.take("/v1/push");
-        Self { fx, i, rtc, frames }
+        let (replies_tx, replies) = mpsc::unbounded_channel();
+        Self {
+            fx,
+            i,
+            rtc,
+            frames,
+            replies_tx,
+            replies: Mutex::new(replies),
+        }
     }
 
-    /// A paired device with an app address.
     fn device(&self, name: &str) -> Device {
-        let d = self.fx.pair(name);
-        self.fx.give_address(&d, 1);
-        d
+        self.fx.pair(name)
     }
 
     fn calls(&self) -> Vec<Call> {
@@ -229,27 +239,77 @@ impl Harness {
         m
     }
 
+    /// Sends `msg` from `d` under its grant.
     async fn send(&self, d: &Device, msg: &Value) {
-        self.fx.push.dispatch(d.push(&self.fx.keys, msg)).await;
+        self.relay("peer", d.sender(), d.message(&self.fx.keys, msg))
+            .await;
     }
 
-    /// The pushes sent to the gateway within a moment, opened by `d`.
-    async fn pushes(&self, d: &Device, want: usize) -> Vec<(RequestBody, Value)> {
-        let until = tokio::time::Instant::now() + WAIT;
-        let mut got = Vec::new();
-        loop {
-            got.extend(self.fx.gw.take("/v1/push"));
-            if got.len() >= want || tokio::time::Instant::now() > until {
-                break;
+    /// Hands a relayed message to the relay service, as the connection does. What it does
+    /// before it first waits is done when this returns; its reply comes later, to
+    /// [`Self::replies`].
+    async fn relay(&self, purpose: &'static str, sender: String, message: String) {
+        let relay = self.fx.relay.clone();
+        let mut handling = Box::pin(async move { relay.handle(purpose, &sender, &message).await });
+        let tx = self.replies_tx.clone();
+        match std::future::poll_fn(|cx| Poll::Ready(handling.as_mut().poll(cx))).await {
+            Poll::Ready(reply) => {
+                let _ = tx.send(reply);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            Poll::Pending => {
+                tokio::spawn(async move {
+                    let _ = tx.send(handling.await);
+                });
+            }
         }
-        got.iter().map(|p| d.open(&self.fx.keys, p)).collect()
     }
 
-    async fn no_push(&self) {
+    /// The next `want` replies, with or without a message: within `WAIT` of the longest
+    /// wait for an answer.
+    async fn raw_replies(&self, want: usize) -> Vec<Reply> {
+        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN + WAIT;
+        let mut got = Vec::new();
+        while got.len() < want {
+            if let Ok(r) = self.replies.lock().unwrap().try_recv() {
+                got.push(r);
+                continue;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{} of {want} replies",
+                got.len()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        got
+    }
+
+    /// The next `want` replies that carry a message, opened by `d`; replies without one
+    /// are skipped.
+    async fn replies(&self, d: &Device, want: usize) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let mut got = Vec::new();
+        while got.len() < want {
+            if let Ok(r) = self.replies.lock().unwrap().try_recv() {
+                got.extend(r.map(|r| d.open(&self.fx.keys, &r)));
+                continue;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{} of {want} replies",
+                got.len()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        got
+    }
+
+    /// No reply with a message comes within a moment.
+    async fn no_reply(&self) {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(self.fx.gw.take("/v1/push").is_empty());
+        while let Ok(r) = self.replies.lock().unwrap().try_recv() {
+            assert!(r.is_none(), "a reply came");
+        }
     }
 
     async fn frame(&mut self) -> (AttemptId, Vec<u8>) {
@@ -267,8 +327,8 @@ impl Harness {
         };
         let host = ice(200);
         self.event(id, EventKind::Gathered(host.to_json()));
-        let answers = self.pushes(d, 1).await;
-        assert_eq!(answers.len(), 1);
+        let answers = self.replies(d, 1).await;
+        assert_eq!(answers[0]["t"], "rtc.answer");
         (id, host)
     }
 
@@ -336,13 +396,11 @@ async fn an_offer_is_answered_and_the_channel_runs_on_the_data_channel() {
     assert!(*within <= Duration::from_secs(60) && *within >= Duration::from_secs(59));
     assert_eq!(within, within2);
 
+    // The reply waits for the answer.
+    h.no_reply().await;
     let host = ice(200);
     h.event(*id, EventKind::Gathered(host.to_json()));
-    let answers = h.pushes(&d, 1).await;
-    let [(req, msg)] = &answers[..] else {
-        panic!("{answers:?}")
-    };
-    assert_eq!(req.urgent, Some(true));
+    let msg = h.replies(&d, 1).await.remove(0);
     assert_eq!(msg["t"], "rtc.answer");
     assert_eq!(msg["attempt"], b64(&attempt));
     assert_eq!(msg["expires"], offer["expires"]);
@@ -366,37 +424,39 @@ async fn an_offer_is_answered_and_the_channel_runs_on_the_data_channel() {
     let again = h.offer(attempt, &ice(1), json!({}));
     h.send(&d, &again).await;
     assert!(h.begun().is_empty());
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
 }
 
 #[tokio::test]
-async fn a_repeated_offer_gets_the_cached_answer_and_other_ice_is_dropped() {
+async fn a_repeated_offer_gets_the_kept_answer_and_other_ice_is_dropped() {
     let h = Harness::new().await;
     let d = h.device("phone");
     let attempt = random16();
     let first = h.offer(attempt, &ice(1), json!({}));
     h.send(&d, &first).await;
     let [id] = h.begun()[..] else { panic!() };
-    // Before the answer is ready, a repeat changes nothing.
+    // Before the answer is ready, a repeat waits for it too.
     h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    h.no_push().await;
+    h.no_reply().await;
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    let first_answer = h.pushes(&d, 1).await.remove(0).1;
+    let answers = h.replies(&d, 2).await;
+    assert_eq!(answers[0]["ice"], answers[1]["ice"]);
+    assert_ne!(answers[0]["id"], answers[1]["id"]);
 
     h.fx.advance(5);
     h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    let again = h.pushes(&d, 1).await.remove(0).1;
+    let again = h.replies(&d, 1).await.remove(0);
     assert_eq!(again["t"], "rtc.answer");
-    assert_eq!(again["ice"], first_answer["ice"]);
+    assert_eq!(again["ice"], answers[0]["ice"]);
     // The original expiry, with a fresh id.
     assert_eq!(again["expires"], first["expires"]);
-    assert_ne!(again["id"], first_answer["id"]);
+    assert_ne!(again["id"], answers[0]["id"]);
     // The same sockets: nothing new started or applied.
     assert!(h.calls().is_empty());
 
     // Another ice for the same attempt: dropped.
     h.send(&d, &h.offer(attempt, &ice(2), json!({}))).await;
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
     assert!(h.calls().is_empty());
 
     // Once the channel is open, a repeat gets nothing.
@@ -406,8 +466,45 @@ async fn a_repeated_offer_gets_the_cached_answer_and_other_ice_is_dropped() {
     })
     .await;
     h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
     assert!(h.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_gathered_late_goes_back_on_a_repeat() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let attempt = random16();
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    let [id] = h.begun()[..] else { panic!() };
+    // Not gathered in time: the reply goes back without an answer, within the relay's wait.
+    let start = tokio::time::Instant::now();
+    assert_eq!(h.raw_replies(1).await, vec![None]);
+    let waited = start.elapsed();
+    assert!(waited >= ANSWER_WITHIN && waited < crate::relay::socket::HANDLE_WITHIN);
+    assert!(h.attempt(id, |_| ()).is_some(), "the attempt stays");
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    until("the answer to be kept", || {
+        h.attempt(id, |a| a.answer.is_some()) == Some(true)
+    })
+    .await;
+    // The device asks again: the answer is there at once.
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    let answer = h.replies(&d, 1).await.remove(0);
+    assert_eq!(Ice::from_value(&answer["ice"]).unwrap(), ice(200));
+    assert!(h.calls().is_empty());
+}
+
+#[tokio::test]
+async fn an_attempt_that_closes_before_its_answer_gets_no_reply() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.rtc.close(id);
+    assert_eq!(h.raw_replies(1).await, vec![None]);
+    let last = h.i.status().last.unwrap();
+    assert_eq!(last.result, "failed");
 }
 
 #[tokio::test]
@@ -425,7 +522,7 @@ async fn an_attempt_stays_done_for_as_long_as_its_offer() {
     // The channel must open within a minute, however long the offer lasts.
     assert!(within <= Duration::from_secs(60));
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    let answer = h.pushes(&d, 1).await.remove(0).1;
+    let answer = h.replies(&d, 1).await.remove(0);
     assert_eq!(answer["expires"], expires);
     h.rtc.close(id);
     until("the attempt to go", || h.attempt(id, |_| ()).is_none()).await;
@@ -434,7 +531,7 @@ async fn an_attempt_stays_done_for_as_long_as_its_offer() {
     h.send(&d, &h.offer(attempt, &ice(1), json!({"expires": expires})))
         .await;
     assert!(h.calls().is_empty());
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
 }
 
 #[tokio::test]
@@ -455,6 +552,7 @@ async fn malformed_expired_and_replayed_offers_are_dropped() {
     for msg in &cases {
         h.send(&d, msg).await;
         assert!(h.calls().is_empty(), "{msg}");
+        assert_eq!(h.raw_replies(1).await, vec![None], "{msg}");
     }
     let ok = h.offer(random16(), &ice(1), json!({}));
     h.send(&d, &ok).await;
@@ -462,33 +560,28 @@ async fn malformed_expired_and_replayed_offers_are_dropped() {
     // The same message again: a replay.
     h.send(&d, &ok).await;
     assert!(h.calls().is_empty());
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
 }
 
 #[tokio::test]
-async fn repeats_dont_count_and_a_batch_of_them_gets_one_answer() {
+async fn repeats_dont_count_against_the_limit() {
     let h = Harness::new().await;
     let d = h.device("phone");
     let attempt = random16();
     h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
     let [id] = h.begun()[..] else { panic!() };
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    assert_eq!(h.pushes(&d, 1).await.remove(0).1["t"], "rtc.answer");
-    // Repeats that APNs held and delivers with the offer: no second answer, and they leave
-    // the limit to new attempts.
+    assert_eq!(h.replies(&d, 1).await.remove(0)["t"], "rtc.answer");
+    // Each repeat gets the answer, and they leave the limit to new attempts.
     for _ in 0..OFFERS_PER_MINUTE {
         h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
     }
-    h.no_push().await;
+    let again = h.replies(&d, OFFERS_PER_MINUTE).await;
+    assert!(again.iter().all(|m| m["t"] == "rtc.answer"));
     for _ in 1..OFFERS_PER_MINUTE {
         h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
     }
     assert_eq!(h.begun().len(), OFFERS_PER_MINUTE - 1);
-    // Once the gap has passed, a repeat gets the answer again.
-    h.fx.advance(REPEAT_GAP);
-    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    assert_eq!(h.pushes(&d, 1).await.remove(0).1["t"], "rtc.answer");
-    h.no_push().await;
 }
 
 #[tokio::test]
@@ -504,7 +597,7 @@ async fn offers_per_device_and_open_attempts_are_limited() {
     h.send(&devices[0], &h.offer(random16(), &ice(1), json!({})))
         .await;
     assert!(h.begun().is_empty());
-    h.no_push().await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
 
     for _ in 0..OFFERS_PER_MINUTE {
         h.send(&devices[1], &h.offer(random16(), &ice(1), json!({})))
@@ -516,7 +609,7 @@ async fn offers_per_device_and_open_attempts_are_limited() {
     h.send(&devices[2], &h.offer(attempt, &ice(1), json!({})))
         .await;
     assert!(h.begun().is_empty());
-    let reject = h.pushes(&devices[2], 1).await.remove(0).1;
+    let reject = h.replies(&devices[2], 1).await.remove(0);
     assert_eq!(reject["t"], "rtc.reject");
     assert_eq!(reject["code"], "busy");
     assert_eq!(reject["attempt"], b64(&attempt));
@@ -533,157 +626,6 @@ async fn offers_per_device_and_open_attempts_are_limited() {
     h.send(&devices[0], &h.offer(random16(), &ice(1), json!({})))
         .await;
     assert_eq!(h.begun().len(), 1);
-}
-
-#[tokio::test]
-async fn an_offer_with_a_reply_answers_there_and_keeps_the_address() {
-    let h = Harness::new().await;
-    // A paired device whose address the host doesn't have.
-    let d = h.fx.pair("phone");
-    let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
-    let offer = h.offer(random16(), &ice(1), json!({"reply": reply}));
-    h.send(&d, &offer).await;
-    let [id] = h.begun()[..] else { panic!() };
-    h.event(id, EventKind::Gathered(ice(200).to_json()));
-    let pushes = h.pushes(&d, 2).await;
-    let kinds: Vec<&str> = pushes
-        .iter()
-        .map(|(_, m)| m["t"].as_str().unwrap())
-        .collect();
-    assert!(kinds.contains(&"rtc.answer"), "{kinds:?}");
-    // The address is acknowledged like one from push.addresses.
-    assert!(kinds.contains(&"address.ack"), "{kinds:?}");
-    let answer = pushes.iter().find(|(_, m)| m["t"] == "rtc.answer").unwrap();
-    assert_eq!(answer.0.address_sig, reply.sig);
-    let now = h.fx.now();
-    assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", now), Some(reply));
-}
-
-#[tokio::test]
-async fn the_reply_of_an_offer_that_is_dropped_is_not_kept() {
-    let h = Harness::new().await;
-    let d = h.device("phone");
-    let had = h.fx.e().device_address(&d.rec.id, "ios", h.fx.now());
-    let attempt = random16();
-    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    for _ in 1..OFFERS_PER_MINUTE {
-        h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
-    }
-    assert_eq!(h.begun().len(), OFFERS_PER_MINUTE);
-    // Over the limit, for a changed ice, or for a finished attempt: the reply stays out.
-    let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
-    let with_reply = json!({"reply": reply});
-    h.send(&d, &h.offer(random16(), &ice(1), with_reply.clone()))
-        .await;
-    h.fx.advance(60);
-    h.send(&d, &h.offer(attempt, &ice(2), with_reply.clone()))
-        .await;
-    h.rtc.close(100);
-    until("the attempt to go", || h.attempt(100, |_| ()).is_none()).await;
-    h.send(&d, &h.offer(attempt, &ice(1), with_reply.clone()))
-        .await;
-    assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), had);
-    // Nor is it acknowledged: nothing goes out at all.
-    h.no_push().await;
-}
-
-#[tokio::test]
-async fn an_offer_without_an_address_fails_and_says_why() {
-    let h = Harness::new().await;
-    let d = h.fx.pair("phone");
-    h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
-    assert!(h.calls().is_empty());
-    let last = h.i.status().last.unwrap();
-    assert_eq!(
-        (last.result, last.reason.as_deref()),
-        ("failed", Some("no_push_address"))
-    );
-}
-
-#[tokio::test]
-async fn a_refused_answer_leaves_the_attempt_to_a_repeat() {
-    let h = Harness::new().await;
-    let d = h.device("phone");
-    let attempt = random16();
-    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
-    let [id] = h.begun()[..] else { panic!() };
-    // The gateway has dropped the address the host has.
-    h.fx.gw
-        .answer(|path, _| (path == "/v1/push").then(|| (410, None, json!({"error": "gone"}))));
-    h.event(id, EventKind::Gathered(ice(200).to_json()));
-    assert_eq!(h.pushes(&d, 1).await.len(), 1);
-    until("the refusal to be noted", || {
-        h.attempt(id, |a| a.undelivered.is_some()) == Some(true)
-    })
-    .await;
-    assert!(h.calls().is_empty(), "the attempt stays");
-    assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), None);
-
-    // The device repeats the offer with a newer address: the answer gets there.
-    h.fx.gw.answer(|_, _| None);
-    let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
-    h.send(&d, &h.offer(attempt, &ice(1), json!({"reply": reply})))
-        .await;
-    let pushes = h.pushes(&d, 2).await;
-    let answer = pushes.iter().find(|(_, m)| m["t"] == "rtc.answer").unwrap();
-    assert_eq!(answer.0.address_sig, reply.sig);
-    h.event(id, EventKind::Open("host".into()));
-    until("the channel to open", || {
-        h.i.status().last.map(|l| l.result) == Some("connected")
-    })
-    .await;
-    assert!(!h.calls().contains(&Call::Close(id)));
-}
-
-#[tokio::test]
-async fn an_answer_held_back_by_the_gateway_goes_out_on_a_repeat() {
-    let h = Harness::new().await;
-    let d = h.device("phone");
-    let (first, second) = (random16(), random16());
-    h.send(&d, &h.offer(first, &ice(1), json!({}))).await;
-    h.send(&d, &h.offer(second, &ice(2), json!({}))).await;
-    let [a, b] = h.begun()[..] else { panic!() };
-    // The device's pushes are rate limited for 5 s.
-    h.fx.gw.answer(|path, _| {
-        (path == "/v1/push").then(|| (429, Some(5), json!({"error": "rate_limited"})))
-    });
-    h.event(a, EventKind::Gathered(ice(200).to_json()));
-    assert_eq!(h.pushes(&d, 1).await.len(), 1);
-    h.fx.gw.answer(|_, _| None);
-    // The second answer waits for the limit without leaving.
-    h.event(b, EventKind::Gathered(ice(201).to_json()));
-    h.no_push().await;
-    // After it, a repeat gets the cached answer.
-    h.fx.advance(6);
-    h.send(&d, &h.offer(second, &ice(2), json!({}))).await;
-    let again = h.pushes(&d, 1).await;
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].1["t"], "rtc.answer");
-    assert_eq!(again[0].1["attempt"], b64(&second));
-    assert_eq!(Ice::from_value(&again[0].1["ice"]).unwrap(), ice(201));
-    assert!(h.calls().is_empty());
-}
-
-#[tokio::test]
-async fn an_attempt_whose_answer_never_got_through_says_why() {
-    let h = Harness::new().await;
-    let d = h.device("phone");
-    h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
-    let [id] = h.begun()[..] else { panic!() };
-    h.fx.gw
-        .answer(|path, _| (path == "/v1/push").then(|| (502, None, json!({"error": "apns"}))));
-    h.event(id, EventKind::Gathered(ice(200).to_json()));
-    until("the refusal to be noted", || {
-        h.attempt(id, |a| a.undelivered.is_some()) == Some(true)
-    })
-    .await;
-    assert!(h.calls().is_empty(), "the attempt lives to its deadline");
-    // Its deadline passes.
-    h.rtc.close(id);
-    until("the attempt to go", || h.attempt(id, |_| ()).is_none()).await;
-    let last = h.i.status().last.unwrap();
-    assert_eq!(last.result, "failed");
-    assert!(last.reason.unwrap().starts_with("gateway"));
 }
 
 #[tokio::test]
@@ -714,8 +656,7 @@ async fn revoking_a_device_closes_its_attempts() {
     let mut ch = h.handshake(open, &d).await;
     h.event(open, EventKind::Frame(ch.seal(&hello()).unwrap()));
     assert_eq!(h.message(&mut ch).await["t"], "welcome");
-    let pending = random16();
-    h.send(&d, &h.offer(pending, &ice(3), json!({}))).await;
+    h.send(&d, &h.offer(random16(), &ice(3), json!({}))).await;
     let [waiting] = h.begun()[..] else { panic!() };
 
     {
@@ -725,17 +666,25 @@ async fn revoking_a_device_closes_its_attempts() {
     }
     let calls = h.calls();
     assert!(calls.contains(&Call::Close(open)) && calls.contains(&Call::Close(waiting)));
-    // The attempt not open yet hears why, at the address its offer had.
-    let reject = h.pushes(&d, 1).await.remove(0).1;
-    assert_eq!(
-        (reject["t"].as_str(), reject["code"].as_str()),
-        (Some("rtc.reject"), Some("revoked"))
-    );
-    assert_eq!(reject["attempt"], b64(&pending));
+    // The attempt not open yet gets no answer.
+    assert_eq!(h.raw_replies(1).await, vec![None]);
     until("the attempts to go", || h.i.status().attempts == 0).await;
-    // Its offers are ignored from now on.
+    // Its offers are answered with its removal from now on.
     h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
     assert!(h.begun().is_empty());
+    assert_eq!(h.replies(&d, 1).await[0]["t"], "unpaired");
+}
+
+#[tokio::test]
+async fn the_status_says_whether_the_relay_is_connected() {
+    let h = Harness::new().await;
+    let st = h.i.status();
+    assert!(!st.enabled);
+    assert_eq!(st.reason.as_deref(), Some("not connected to the relay"));
+    h.fx.relay
+        .set_status(crate::relay::RelayStatus::Connected { since: 1 });
+    let st = h.i.status();
+    assert!(st.enabled && st.reason.is_none());
 }
 
 #[test]
@@ -766,46 +715,23 @@ fn pruning_keeps_one_candidate_per_family() {
 
 // ------------------------------------------------------------ pairing over the internet
 
-/// A device pairing over the internet: its keys and its address for the host.
+/// A device pairing over the internet: its keys.
 struct Pairer {
     d: Device,
-    reply: Signed,
 }
 
 impl Pairer {
-    fn new(h: &Harness) -> Self {
-        let d = Device::new("new phone");
-        let owner = b64(&pub_bytes(d.sign.verifying_key()));
-        let now = h.fx.now();
-        let reply = Address::issue(
-            &d.sign,
-            binding(
-                "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-                "ios",
-                &owner,
-                now,
-            ),
-            h.fx.keys.sign.verifying_key(),
-            Purpose::Peer,
-            1,
-            now + DEVICE_ADDRESS_LIFETIME,
-        )
-        .unwrap();
-        Self { d, reply }
+    fn new() -> Self {
+        Self {
+            d: Device::new("new phone"),
+        }
     }
 
     fn proof(&self, t: &[u8; 32], attempt: &[u8; 16]) -> Vec<u8> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(t).unwrap();
-        mac.update(PAIR_OFFER_CONTEXT);
-        mac.update(attempt);
-        mac.update(&self.d.rec.sign_key);
-        mac.update(&self.d.rec.box_key);
-        mac.update(&sha256(&[
-            self.reply.body.as_bytes(),
-            b".",
-            self.reply.sig.as_bytes(),
-        ]));
-        mac.finalize().into_bytes().to_vec()
+        pair_offer_proof(t, attempt, &self.d.rec.sign_key, &self.d.rec.box_key)
+            .finalize()
+            .into_bytes()
+            .to_vec()
     }
 
     fn offer(&self, h: &Harness, t: &[u8; 32], attempt: [u8; 16], ice: &Ice) -> Value {
@@ -813,7 +739,7 @@ impl Pairer {
             "pair.offer",
             h.fx.now() + 60,
             json!({
-                "attempt": b64(&attempt), "ice": ice.to_value(), "reply": self.reply,
+                "attempt": b64(&attempt), "ice": ice.to_value(),
                 "ticket": b64(&sha256(&[t])), "sign_key": b64(&self.d.rec.sign_key),
                 "box_key": b64(&self.d.rec.box_key), "proof": b64(&self.proof(t, &attempt)),
             }),
@@ -821,28 +747,61 @@ impl Pairer {
     }
 }
 
+/// The `sender` of the pairing link's grant for ticket `t`.
+fn pair_sender(t: &[u8; 32]) -> String {
+    b64(&pub_bytes(pair_relay_key(t).verifying_key()))
+}
+
+impl Harness {
+    /// Sends `msg` from `p` under the pairing grant of ticket `t`.
+    async fn send_pair(&self, p: &Pairer, t: &[u8; 32], msg: &Value) {
+        self.relay("pair", pair_sender(t), p.d.message(&self.fx.keys, msg))
+            .await;
+    }
+}
+
+#[test]
+fn the_pairing_offer_proof_matches_the_vectors() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../protocol/vectors/denrei-1.json"
+    );
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let o = &v["relay"]["pair_offer"];
+    let hex = |k: &str| {
+        data_encoding::HEXLOWER
+            .decode(o[k].as_str().unwrap().as_bytes())
+            .unwrap()
+    };
+    let ticket: [u8; 32] = hex("ticket").try_into().unwrap();
+    let attempt: [u8; 16] = hex("attempt").try_into().unwrap();
+    let proof = pair_offer_proof(&ticket, &attempt, &hex("sign_key"), &hex("box_key"));
+    assert_eq!(proof.finalize().into_bytes().to_vec(), hex("proof"));
+    assert_eq!(sha256(&[&ticket]).to_vec(), hex("ticket_hash"));
+}
+
 async fn pairing_harness() -> (Harness, [u8; 32], mpsc::Receiver<PairEvent>, Pairer) {
     let h = Harness::new().await;
     h.i.set_pair_over_internet(true);
     let (t, events) = h.fx.pairing.open();
-    let p = Pairer::new(&h);
-    (h, t, events, p)
+    (h, t, events, Pairer::new())
 }
 
 #[tokio::test]
 async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
     let (mut h, t, mut events, p) = pairing_harness().await;
     let attempt = random16();
-    h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
     let [id] = h.begun()[..] else { panic!() };
     assert_eq!(
         h.fx.pairing.reservation(&t),
         Some((attempt, p.d.rec.sign_key.clone()))
     );
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    let (req, answer) = h.pushes(&p.d, 1).await.remove(0);
+    // Sealed to the offer's box key.
+    let answer = h.replies(&p.d, 1).await.remove(0);
     assert_eq!(answer["t"], "rtc.answer");
-    assert_eq!(req.address_sig, p.reply.sig);
 
     h.event(id, EventKind::Open("host".into()));
     let (hs, m1) = DeviceHandshake::start(
@@ -883,6 +842,10 @@ async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
     reply.send(Some(true)).unwrap();
     let answer: PairResponse = serde_json::from_value(h.message(&mut ch).await).unwrap();
     assert!(answer.ok, "{:?}", answer.message);
+    // The answer carries the device's grant for the relay.
+    let grant = denrei_proto::relay::open_grant(&answer.host.unwrap().grant.unwrap()).unwrap();
+    assert_eq!(grant.sender, p.d.sender());
+    assert_eq!(grant.purpose, denrei_proto::relay::Purpose::Peer);
     assert!(matches!(
         timeout(WAIT, events.recv()).await.unwrap(),
         Some(PairEvent::Done { ok: true, .. })
@@ -908,60 +871,45 @@ async fn a_pairing_offer_that_fails_a_check_reserves_nothing() {
     m["ice"] = no_usable.to_value();
     m["proof"] = json!(b64(&p.proof(&t, &attempt)));
     cases.push(("no usable candidate", m));
-    // A reply for another sender: the proof covers it, the check doesn't pass.
-    let other = Pairer {
-        reply: Address::issue(
-            &p.d.sign,
-            binding("aa", "ios", &b64(&p.d.rec.sign_key), h.fx.now()),
-            p.d.sign.verifying_key(),
-            Purpose::Peer,
-            1,
-            h.fx.now() + 3600,
-        )
-        .unwrap(),
-        d: Device {
-            rec: p.d.rec.clone(),
-            sign: p.d.sign.clone(),
-            boxk: p.d.boxk.clone(),
-        },
-    };
-    cases.push((
-        "a reply for another sender",
-        other.offer(&h, &t, attempt, &ice(1)),
-    ));
-    // A reply that is the QR code's kind of address.
-    let pair_kind = Pairer {
-        reply: Address::issue(
-            &p.d.sign,
-            binding("aa", "ios", &b64(&p.d.rec.sign_key), h.fx.now()),
-            h.fx.keys.sign.verifying_key(),
-            Purpose::Pair,
-            1,
-            h.fx.now() + 3600,
-        )
-        .unwrap(),
-        d: Device {
-            rec: p.d.rec.clone(),
-            sign: p.d.sign.clone(),
-            boxk: p.d.boxk.clone(),
-        },
-    };
-    cases.push((
-        "a pairing address as reply",
-        pair_kind.offer(&h, &t, attempt, &ice(1)),
-    ));
+    // The signing key as the box key too, with a proof that covers it.
+    let mut m = good.clone();
+    m["box_key"] = json!(b64(&p.d.rec.sign_key));
+    m["proof"] = json!(b64(&pair_offer_proof(
+        &t,
+        &attempt,
+        &p.d.rec.sign_key,
+        &p.d.rec.sign_key
+    )
+    .finalize()
+    .into_bytes()));
+    cases.push(("one key for both", m));
+    let mut m = good.clone();
+    m["t"] = json!("rtc.offer");
+    cases.push(("not a pairing offer", m));
     for (what, msg) in &cases {
-        h.send(&p.d, msg).await;
+        h.send_pair(&p, &t, msg).await;
         assert!(h.calls().is_empty(), "{what}");
         assert_eq!(h.fx.pairing.reservation(&t), None, "{what}");
+        assert_eq!(h.raw_replies(1).await, vec![None], "{what}");
     }
-    h.no_push().await;
+    // Under the grant of another ticket, or a paired device's.
+    h.relay(
+        "pair",
+        pair_sender(&[9; 32]),
+        p.d.message(&h.fx.keys, &good),
+    )
+    .await;
+    h.relay("peer", p.d.sender(), p.d.message(&h.fx.keys, &good))
+        .await;
+    assert!(h.calls().is_empty());
+    assert_eq!(h.raw_replies(2).await, vec![None, None]);
     // Pairing over the internet off: ignored too.
     h.i.set_pair_over_internet(false);
-    h.send(&p.d, &good).await;
+    h.send_pair(&p, &t, &good).await;
     assert!(h.calls().is_empty());
     h.i.set_pair_over_internet(true);
-    h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
     assert_eq!(h.begun().len(), 1);
 }
 
@@ -969,14 +917,15 @@ async fn a_pairing_offer_that_fails_a_check_reserves_nothing() {
 async fn the_ticket_has_one_reservation_released_only_by_its_attempt() {
     let (h, t, _events, p) = pairing_harness().await;
     let attempt = random16();
-    h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
     let [id] = h.begun()[..] else { panic!() };
 
     // Another attempt for the same ticket, even by the same device: pairing_closed.
     let second = random16();
-    h.send(&p.d, &p.offer(&h, &t, second, &ice(2))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, second, &ice(2))).await;
     assert!(h.begun().is_empty());
-    let reject = h.pushes(&p.d, 1).await.remove(0).1;
+    let reject = h.replies(&p.d, 1).await.remove(0);
     assert_eq!(
         (reject["code"].as_str(), reject["attempt"].as_str()),
         (Some("pairing_closed"), Some(b64(&second).as_str()))
@@ -994,18 +943,43 @@ async fn the_ticket_has_one_reservation_released_only_by_its_attempt() {
     .await;
     assert!(h.fx.pairing.open_ticket().is_some());
     // That attempt is done: offering it again is dropped. A new attempt may reserve.
-    h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
     assert!(h.begun().is_empty());
     let third = random16();
-    h.send(&p.d, &p.offer(&h, &t, third, &ice(3))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, third, &ice(3))).await;
     assert_eq!(h.begun().len(), 1);
     assert_eq!(h.fx.pairing.reservation(&t).map(|r| r.0), Some(third));
 }
 
 #[tokio::test]
+async fn a_pairing_offer_repeated_with_another_box_key_is_dropped() {
+    let (h, t, _events, mut p) = pairing_harness().await;
+    let attempt = random16();
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.no_reply().await;
+    // The same attempt, ticket and signing key, with a proof for another box key.
+    p.d.boxk = SecretKey::random(&mut OsRng);
+    p.d.rec.box_key = sealed::box_public(&p.d.boxk).to_vec();
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    let replies = h.raw_replies(2).await;
+    assert_eq!(
+        replies.iter().filter(|r| r.is_none()).count(),
+        1,
+        "{replies:?}"
+    );
+    assert!(h.calls().is_empty());
+}
+
+#[tokio::test]
 async fn a_local_pairing_that_proves_the_ticket_first_closes_the_reserved_attempt() {
     let (h, t, _events, p) = pairing_harness().await;
-    h.send(&p.d, &p.offer(&h, &t, random16(), &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, random16(), &ice(1)))
+        .await;
     let [id] = h.begun()[..] else { panic!() };
     assert!(h.fx.pairing.claim(&t).is_some());
     assert_eq!(h.calls(), vec![Call::Close(id)]);
@@ -1018,10 +992,11 @@ async fn a_local_pairing_that_proves_the_ticket_first_closes_the_reserved_attemp
 async fn a_pairing_channel_must_use_the_offers_keys() {
     let (mut h, t, _events, p) = pairing_harness().await;
     let attempt = random16();
-    h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
+    h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
+        .await;
     let [id] = h.begun()[..] else { panic!() };
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    h.pushes(&p.d, 1).await;
+    h.replies(&p.d, 1).await;
     h.event(id, EventKind::Open("host".into()));
     // The handshake of another device id: refused before the ticket is used.
     let stranger = SigningKey::random(&mut OsRng);
@@ -1098,17 +1073,15 @@ mod live {
 
     #[tokio::test]
     async fn offer_answer_and_a_channel_over_denrei_rtc() {
-        let fx = Fixture::new().await.bound().await;
-        fx.gw.take("/v1/push");
+        let fx = Fixture::new();
         let ctx = Arc::new(LinkCtx {
             engine: fx.engine.clone(),
             keys: fx.keys.clone(),
             pairing: fx.pairing.clone(),
             channels: Default::default(),
         });
-        let _internet = Internet::start(ctx, fx.push.clone(), loopback(), true);
+        let _internet = Internet::start(ctx, fx.relay.clone(), loopback(), true);
         let d = fx.pair("phone");
-        fx.give_address(&d, 1);
 
         let mut dev = DeviceRtc::new();
         let a = dev
@@ -1124,16 +1097,12 @@ mod live {
             fx.now() + 60,
             json!({"attempt": b64(&attempt), "ice": serde_json::from_str::<Value>(&offer_ice).unwrap()}),
         );
-        fx.push.dispatch(d.push(&fx.keys, &offer)).await;
-
-        let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        let answer = loop {
-            if let Some(p) = fx.gw.take("/v1/push").pop() {
-                break d.open(&fx.keys, &p).1;
-            }
-            assert!(tokio::time::Instant::now() < until, "no answer");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
+        let reply = fx
+            .relay
+            .handle("peer", &d.sender(), &d.message(&fx.keys, &offer))
+            .await
+            .expect("an answer");
+        let answer = d.open(&fx.keys, &reply);
         assert_eq!(answer["t"], "rtc.answer");
         assert_eq!(answer["attempt"], b64(&attempt));
         let host_ice = Ice::from_value(&answer["ice"]).unwrap();

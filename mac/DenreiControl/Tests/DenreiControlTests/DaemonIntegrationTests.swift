@@ -43,18 +43,8 @@ struct DaemonIntegrationTests {
         let status = try await client.status()
         #expect(status.localPath != .down && status.localPath != .unknown)
         #expect(status.devices == 0)
-        let registration = PushRegistration(
-            token: nil, environment: .sandbox, topic: "com.example.denrei.mac",
-            gateway: "https://gateway.example.invalid")
-        // The app's push registration: taken within its window only.
-        #expect(await pushTokenError(client, registration) == nil)
-        #expect(await pushTokenError(client, registration, now: .now.addingTimeInterval(-10)) == .expired)
-        let tooFar = await pushTokenError(client, registration, now: .now.addingTimeInterval(120))
-        guard case .failed(let why)? = tooFar else {
-            Issue.record("a not_after far ahead: \(String(describing: tooFar))")
-            return
-        }
-        #expect(why.hasPrefix("not_after:"))
+        // No gateway is set: no relay runs.
+        #expect(status.relay == .off(reason: "no relay gateway"))
 
         let session = try await client.pair()
         var events = session.events.makeAsyncIterator()
@@ -102,17 +92,6 @@ struct DaemonIntegrationTests {
         #expect(try await client.devices().isEmpty)
         await #expect(throws: ControlError.self) {
             try await client.revokeDevice(id: id)
-        }
-    }
-
-    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration, now: Date = .now) async
-        -> ControlError?
-    {
-        do {
-            try await client.sendPushToken(r, now: now)
-            return nil
-        } catch {
-            return error
         }
     }
 

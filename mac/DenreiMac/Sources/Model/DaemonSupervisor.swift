@@ -30,10 +30,8 @@ import os
     private(set) var state: State = .stopped
     private(set) var version: String?
     /// Called on the main actor whenever a daemon starts answering: the app's own after
-    /// each start, or another one. What the daemon must hear at its start goes here.
+    /// each start, or another one.
     var onReachable: (() -> Void)?
-    /// Called when the daemon that answered is gone, or being replaced.
-    var onUnreachable: (() -> Void)?
 
     let paths: DaemonPaths
     let client: ControlClient
@@ -100,9 +98,7 @@ import os
     var logFile: URL { paths.logs.appending(path: "daemon.stderr.log") }
 
     private func setState(_ next: State) {
-        let was = isReachable
         state = next
-        if was, !isReachable { onUnreachable?() }
     }
 
     // MARK: Starting
@@ -249,7 +245,8 @@ import os
     private func spawn(_ gen: Int) {
         let p = Process()
         p.executableURL = helper
-        p.arguments = ["daemon"]
+        // The build's gateway, for the relay; the daemon's config may name another.
+        p.arguments = ["daemon"] + (BuildInfo.gateway.isEmpty ? [] : ["--gateway", BuildInfo.gateway])
         p.standardInput = FileHandle.nullDevice
         if let output = openLog() {
             p.standardOutput = output
@@ -393,7 +390,6 @@ import os
         self.version = version
         if pid != answeringPID {
             answeringPID = pid
-            onUnreachable?()
             onReachable?()
         }
     }

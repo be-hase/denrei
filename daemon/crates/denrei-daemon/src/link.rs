@@ -257,8 +257,6 @@ impl PeerTask {
                 };
                 let member = Member {
                     membership,
-                    engine: self.ctx.engine.clone(),
-                    engine_channel: None,
                     detached_at: None,
                 };
                 let io = ChannelIo::new(channel, link, Some(member));
@@ -458,8 +456,8 @@ impl PeerTask {
 
     /// A device whose latest enrollment was revoked: the device handshake with its key, then
     /// `unpaired` naming that enrollment as the only message. The device can trust it, as it
-    /// can't trust a cleartext refusal, and removes the host. Its `unpaired.ack` drops the
-    /// notice still to be pushed to it.
+    /// can't trust a cleartext refusal, and removes the host. Its `unpaired.ack` ends the
+    /// exchange.
     async fn tell_unpaired(
         &mut self,
         m1: &[u8],
@@ -473,7 +471,7 @@ impl PeerTask {
     }
 
     /// Sends `unpaired` for the revoked `rec` as the first message on an authenticated
-    /// channel, and waits a moment for the device's `unpaired.ack`, which ends the notice.
+    /// channel, and waits a moment for the device's `unpaired.ack`, which ends the exchange.
     async fn say_unpaired(
         &mut self,
         channel: Arc<Mutex<Channel>>,
@@ -507,9 +505,6 @@ impl PeerTask {
         })
         .await
         .unwrap_or(false);
-        if acked {
-            lock(&self.ctx.engine).drop_unpair_notice(&rec.id, enrollment);
-        }
         tracing::info!(
             device = rec.name,
             acked,
@@ -582,19 +577,14 @@ impl PeerTask {
                 {
                     e.discovery()
                         .context("cannot read the discovery key")
-                        .map(|(k, epoch)| {
-                            // The Mac app's address for it, when there is a binding. The
-                            // device's own are kept once the answer is written.
-                            let now = crate::util::now_secs();
-                            PairedHost {
-                                id: self.ctx.keys.id_text(),
-                                name: e.host_name().to_owned(),
-                                box_key: b64(&self.ctx.keys.box_public()),
-                                discovery_key: Some(b64(&k)),
-                                discovery_epoch: Some(epoch),
-                                push: e.host_address_for(&en.rec.id, now),
-                                enrollment: Some(en.rec.added_at),
-                            }
+                        .map(|(k, epoch)| PairedHost {
+                            id: self.ctx.keys.id_text(),
+                            name: e.host_name().to_owned(),
+                            box_key: b64(&self.ctx.keys.box_public()),
+                            discovery_key: Some(b64(&k)),
+                            discovery_epoch: Some(epoch),
+                            grant: e.grant_for(&en.rec),
+                            enrollment: Some(en.rec.added_at),
                         })
                 } else {
                     Err(anyhow::anyhow!(Text::revoked_meanwhile()))
@@ -788,8 +778,7 @@ impl Drop for Enrolled {
     fn drop(&mut self) {
         let mut e = lock(&self.engine);
         if self.confirmed {
-            // The device gives its push addresses over its channels once it has the answer.
-            e.confirm_enrollment(&self.rec, crate::util::now_secs());
+            e.confirm_enrollment(&self.rec);
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
         }
@@ -957,9 +946,6 @@ struct Link {
 /// What a device channel needs to outlive its transport.
 struct Member {
     membership: Membership,
-    engine: SharedEngine,
-    /// The engine's number for the channel, once the application protocol has one.
-    engine_channel: Option<u64>,
     /// Since when it has had no transport.
     detached_at: Option<Instant>,
 }
@@ -1253,9 +1239,6 @@ impl ChannelIo {
         self.ack_due = None;
         if let Some(m) = &mut self.member {
             m.detached_at = Some(since);
-            if let Some(c) = m.engine_channel {
-                lock(&m.engine).channel_attached(c, false);
-            }
         }
         Ok(())
     }
@@ -1270,9 +1253,6 @@ impl ChannelIo {
             && m.membership.channels.detached(&m.membership.id)
         {
             m.detached_at = Some(Instant::now());
-            if let Some(c) = m.engine_channel {
-                lock(&m.engine).channel_attached(c, false);
-            }
             tracing::debug!("a device channel lost its transport");
         }
     }
@@ -1325,9 +1305,6 @@ impl ChannelIo {
         }
         if let Some(m) = &mut self.member {
             m.detached_at = None;
-            if let Some(c) = m.engine_channel {
-                lock(&m.engine).channel_attached(c, true);
-            }
         }
         self.pump();
         Ok(())
@@ -1435,12 +1412,6 @@ impl ChannelIo {
 }
 
 impl ClientIo for ChannelIo {
-    fn opened(&mut self, engine_channel: u64) {
-        if let Some(m) = &mut self.member {
-            m.engine_channel = Some(engine_channel);
-        }
-    }
-
     fn resumptions(&self) -> Option<watch::Receiver<u64>> {
         self.member.as_ref().map(|_| self.resumed.subscribe())
     }
@@ -1531,7 +1502,7 @@ fn too_large(r: &denrei_proto::CommandResult) -> denrei_proto::CommandResult {
 pub(crate) mod tests {
     use super::*;
     use crate::engine::{HookCall, HookReply};
-    use crate::push::tests::{Device, Fixture};
+    use crate::relay::tests::{Device, Fixture};
     use denrei_proto::Agent;
     use denrei_proto::handshake::{DeviceAuth, DeviceHandshake, DeviceResume};
     use serde_json::{Value, json};
@@ -1741,7 +1712,7 @@ pub(crate) mod tests {
     /// channels is served.
     #[tokio::test]
     async fn a_device_of_revisions_the_daemon_doesnt_speak_is_refused() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::open(&ctx, fx.pair("phone")).await;
         // Revision 0: older than any the daemon speaks.
@@ -1807,7 +1778,7 @@ pub(crate) mod tests {
     /// under the command's ids. Fields it doesn't know are ignored.
     #[tokio::test]
     async fn a_newer_apps_messages_are_ignored_or_answered() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -1853,7 +1824,7 @@ pub(crate) mod tests {
     /// to update.
     #[tokio::test]
     async fn an_m1_of_another_version_says_which_side_to_update() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let d = fx.pair("phone");
         for (version, reason) in [
@@ -1883,7 +1854,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_channel_moves_to_a_new_connection_and_nothing_is_lost() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -1923,7 +1894,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_resumption_while_the_old_connection_lives_takes_the_channel_over() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -1948,7 +1919,7 @@ pub(crate) mod tests {
     /// anything else on it, and the earlier connection is let go.
     #[tokio::test]
     async fn of_two_resumptions_at_once_the_later_takes_the_channel() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -1987,7 +1958,7 @@ pub(crate) mod tests {
     /// new connection with the records sent again.
     #[tokio::test]
     async fn the_old_connection_failing_during_a_move_leaves_the_channel() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -2027,7 +1998,7 @@ pub(crate) mod tests {
     /// A gap on a live connection closes it, and the channel resumes on the next.
     #[tokio::test]
     async fn a_gap_closes_the_connection_and_the_channel_resumes() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         assert_eq!(phone.message().await["t"], "caught_up");
@@ -2061,7 +2032,6 @@ pub(crate) mod tests {
     /// the device sends it again on the new one.
     #[tokio::test]
     async fn a_committed_resumption_comes_before_what_the_old_transport_holds() {
-        let fx = Fixture::new().await;
         let (mut dc, hc) = crate::channels::tests::channel_pair();
         let id = hc.channel_id;
         let channel = Arc::new(Mutex::new(hc));
@@ -2084,8 +2054,6 @@ pub(crate) mod tests {
         };
         let member = Member {
             membership,
-            engine: fx.engine.clone(),
-            engine_channel: None,
             detached_at: None,
         };
         let mut io = ChannelIo::new(channel.clone(), link, Some(member));
@@ -2126,7 +2094,6 @@ pub(crate) mod tests {
     /// for another resumption.
     #[tokio::test]
     async fn a_resumption_taken_up_too_late_leaves_the_channel_waiting() {
-        let fx = Fixture::new().await;
         let (_, hc) = crate::channels::tests::channel_pair();
         let id = hc.channel_id;
         let channel = Arc::new(Mutex::new(hc));
@@ -2149,8 +2116,6 @@ pub(crate) mod tests {
         };
         let member = Member {
             membership,
-            engine: fx.engine.clone(),
-            engine_channel: None,
             detached_at: None,
         };
         let mut io = ChannelIo::new(channel, link, Some(member));
@@ -2208,7 +2173,7 @@ pub(crate) mod tests {
     /// results in the commands' order.
     #[tokio::test]
     async fn a_channel_goes_on_while_a_command_reads() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let _one = no_history(&fx).await;
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
@@ -2262,7 +2227,7 @@ pub(crate) mod tests {
     /// A resumption is taken up while a command reads for longer than a resumption may take.
     #[tokio::test]
     async fn a_resumption_does_not_wait_for_a_command_that_reads() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let _one = no_history(&fx).await;
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
@@ -2335,7 +2300,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_allow_of_a_device_revoked_during_its_check_is_not_run() {
         for ended in [false, true] {
-            let fx = Fixture::new().await;
+            let fx = Fixture::new();
             let tmp = tempfile::tempdir().unwrap();
             let ctx = ctx(&fx);
             let clients = Arc::strong_count(&fx.engine);
@@ -2369,7 +2334,7 @@ pub(crate) mod tests {
     /// A command taken in runs although its channel ends while it reads.
     #[tokio::test]
     async fn a_command_runs_although_its_channel_ends_meanwhile() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
@@ -2392,7 +2357,7 @@ pub(crate) mod tests {
     /// that the channel ends.
     #[tokio::test]
     async fn messages_waiting_for_a_command_are_bounded() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let _one = no_history(&fx).await;
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
@@ -2429,7 +2394,7 @@ pub(crate) mod tests {
     /// An upload's check goes on to its end although the channel ends meanwhile.
     #[tokio::test]
     async fn an_upload_is_ended_although_its_channel_ends_meanwhile() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let tmp = tempfile::tempdir().unwrap();
         let dir = crate::attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
         lock(&fx.engine).set_attachments_dir(dir);
@@ -2466,7 +2431,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_unknown_channel_is_refused_and_a_handshake_may_follow() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let d = fx.pair("phone");
         // A channel the daemon doesn't keep (another daemon's, or one that ended).
@@ -2493,7 +2458,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_resumption_needs_the_channel_secret_and_a_paired_device() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         let device_id = id_of(phone.d.sign.verifying_key());
@@ -2647,7 +2612,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_pairing_needs_both_confirmations_in_either_order() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         for mac_first in [true, false] {
             let mut p = Pairer::start(&ctx, &format!("phone {mac_first}")).await;
@@ -2671,18 +2636,17 @@ pub(crate) mod tests {
             assert!(ok);
             assert_eq!(message, Text::paired(&format!("phone {mac_first}")));
             assert!(p.added(&fx));
-            // The device's addresses come only after `paired`, on a channel or by push.
-            let now = crate::util::now_secs();
-            assert_eq!(
-                lock(&fx.engine).device_address(&p.phone.d.rec.id, "ios", now),
-                None
-            );
+            // The answer carries the device's grant for the relay.
+            let grant = answer["host"]["grant"].clone();
+            let grant =
+                denrei_proto::relay::open_grant(&serde_json::from_value(grant).unwrap()).unwrap();
+            assert_eq!(grant.sender, p.phone.d.sender());
         }
     }
 
     #[tokio::test]
     async fn a_cancel_on_either_side_ends_the_pairing_on_both() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         // The Mac cancels after the device confirmed.
         let mut p = Pairer::start(&ctx, "new phone").await;
@@ -2729,7 +2693,7 @@ pub(crate) mod tests {
     /// so is the Mac's pairing window.
     #[tokio::test]
     async fn a_pairing_app_of_revisions_the_daemon_doesnt_speak_is_refused() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         for (revisions, text) in [
             (json!({"rev": 0, "min_rev": 0}), Text::app_too_old()),
@@ -2758,7 +2722,7 @@ pub(crate) mod tests {
     /// cancel.
     #[tokio::test]
     async fn a_cancel_for_the_hosts_revisions_names_the_side_to_update() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let outdated = |side: &str| json!({"code": "outdated", "detail": {"code": side}});
         for (extra, mac_confirmed, code, text) in [
@@ -2822,7 +2786,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_device_leaving_ends_the_pairing() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut p = Pairer::start(&ctx, "new phone").await;
         p.mac.send(Some(true)).unwrap();
@@ -2848,7 +2812,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_pairing_left_unconfirmed_expires() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut p = Pairer::start(&ctx, "new phone").await;
         p.confirm(true).await;
@@ -2866,7 +2830,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_device_unpairing_itself_on_its_channel_is_revoked_and_acknowledged() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
         phone.send(&json!({"t": "unpaired"})).await;
@@ -2879,8 +2843,6 @@ pub(crate) mod tests {
         assert_eq!(ack["t"], "unpaired.ack");
         assert_eq!(ack["enrollment"], json!(phone.d.rec.added_at));
         assert!(lock(&fx.engine).device_revoked(&phone.d.rec.id));
-        // Nothing is pushed to tell it again: it asked.
-        assert!(lock(&fx.engine).unpair_notices().is_empty());
     }
 
     /// The device's side of a handshake that ends in the host's `unpaired`.
@@ -2909,45 +2871,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_device_removed_at_the_mac_is_told_on_its_next_channel() {
-        let fx = Fixture::new().await.bound().await;
+    async fn a_device_removed_at_the_mac_is_told_on_each_channel() {
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let d = fx.pair("phone");
-        fx.give_address(&d, 1);
         lock(&fx.engine).revoke_device("phone").unwrap();
-        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
-
-        // Unacknowledged: the notice stays.
-        let (conn, _, first) = removed(&ctx, &d).await;
-        let first = first.unwrap();
-        assert_eq!(first["t"], "unpaired");
-        assert_eq!(first["enrollment"], json!(d.rec.added_at));
-        drop(conn);
-        settle().await;
-        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
-
-        // Acknowledged for another enrollment: still kept.
-        let (conn, mut channel, _) = removed(&ctx, &d).await;
-        let wrong = json!({"t": "unpaired.ack", "enrollment": d.rec.added_at + 1});
-        conn.send(channel.seal(&serde_json::to_vec(&wrong).unwrap()).unwrap())
-            .await;
-        settle().await;
-        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
-
-        // Acknowledged: no pushes tell it any more.
-        let (conn, mut channel, _) = removed(&ctx, &d).await;
-        let ack = json!({"t": "unpaired.ack", "enrollment": d.rec.added_at});
-        conn.send(channel.seal(&serde_json::to_vec(&ack).unwrap()).unwrap())
-            .await;
-        until("the notice to go", || {
-            lock(&fx.engine).unpair_notices().is_empty()
-        })
-        .await;
+        for _ in 0..2 {
+            let (conn, mut channel, first) = removed(&ctx, &d).await;
+            let first = first.unwrap();
+            assert_eq!(first["t"], "unpaired");
+            assert_eq!(first["enrollment"], json!(d.rec.added_at));
+            let ack = json!({"t": "unpaired.ack", "enrollment": d.rec.added_at});
+            conn.send(channel.seal(&serde_json::to_vec(&ack).unwrap()).unwrap())
+                .await;
+            settle().await;
+        }
     }
 
     #[tokio::test]
     async fn a_device_revoked_during_its_handshake_is_told_on_that_channel() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let d = fx.pair("phone");
         let mut conn = Conn::open(&ctx);
@@ -2978,7 +2921,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_device_never_paired_gets_only_the_cleartext_refusal() {
-        let fx = Fixture::new().await;
+        let fx = Fixture::new();
         let ctx = ctx(&fx);
         let d = Device::new("stranger");
         let mut conn = Conn::open(&ctx);

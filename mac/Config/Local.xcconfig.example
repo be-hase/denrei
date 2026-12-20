@@ -1,18 +1,16 @@
 // Copy to Local.xcconfig (ignored by git) and fill in your own values.
 
-// The Mac app's bundle ID, with Push Notifications enabled for its App ID.
+// The Mac app's bundle ID.
 DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 // Your Apple Developer team ID. Debug builds are signed for development.
 DEVELOPMENT_TEAM = ABCDE12345
 CODE_SIGN_IDENTITY = Apple Development
-// Optional: Release builds made in Xcode itself, signed by hand with Developer ID and a Developer
-// ID provisioning profile that includes Push Notifications (its entitlement is the production APNs
-// environment). mac/scripts/release.sh passes its own signing settings.
+// Optional: Release builds made in Xcode itself, signed by hand with Developer ID.
+// mac/scripts/release.sh passes its own signing settings.
 CODE_SIGN_STYLE[config=Release] = Manual
 CODE_SIGN_IDENTITY[config=Release] = Developer ID Application
-PROVISIONING_PROFILE_SPECIFIER[config=Release] = denrei for Mac Developer ID
-// Your gateways ("$()" keeps "//" from starting a comment).
-DENREI_GATEWAY_URL_SANDBOX = https:/$()/denrei-gateway-sandbox.example.workers.dev
+// Your relay gateways ("$()" keeps "//" from starting a comment).
+DENREI_GATEWAY_URL_DEVELOPMENT = https:/$()/denrei-gateway-sandbox.example.workers.dev
 DENREI_GATEWAY_URL_PRODUCTION = https:/$()/denrei-gateway.example.workers.dev
 // In-app updates: the appcast's URL and the public key that Sparkle's generate_keys prints (a "//"
 // in the key too must be written "/$()/"). Leave both empty for a build that doesn't update itself;
@@ -20,7 +18,5 @@ DENREI_GATEWAY_URL_PRODUCTION = https:/$()/denrei-gateway.example.workers.dev
 // https:/$()/denrei.hsbrysk.dev/appcast.xml.
 DENREI_SPARKLE_FEED_URL =
 DENREI_SPARKLE_PUBLIC_KEY =
-// Receive pushes in Debug builds too (needs the team above).
-DENREI_DEBUG_ENTITLEMENTS = DenreiMac/DenreiMac.entitlements
 // Another denrei binary, for example a debug build of the daemon.
 // DENREI_DAEMON_BINARY = $(SRCROOT)/../daemon/target/debug/denrei

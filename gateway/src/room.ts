@@ -15,6 +15,8 @@ export const STALE_AFTER = 75_000;
 export const REPLY_WITHIN = 10_000;
 /** Requests waiting for a reply at once. */
 export const MAX_WAITING = 16;
+/** Requests of one sender waiting at once: a sender can't take every place. */
+export const PER_SENDER_WAITING = 4;
 /** Requests a sender may make a minute. */
 export const PER_SENDER = 30;
 /** Connections that haven't proved the key yet, at once. */
@@ -46,6 +48,7 @@ export interface RelayAnswer {
 
 interface Waiter {
   conn: string;
+  sender: string;
   done(answer: RelayAnswer): void;
 }
 
@@ -145,6 +148,9 @@ export class HostRoom extends DurableObject<Env> {
     for (const [id, until] of this.seen) if (until <= now) this.seen.delete(id);
     if (this.seen.has(r.id)) return { status: 409, body: { error: "replayed" } };
     if (this.seen.size >= MAX_SEEN || this.waiting.size >= MAX_WAITING) return busy(5);
+    let mine = 0;
+    for (const w of this.waiting.values()) if (w.sender === r.sender) mine += 1;
+    if (mine >= PER_SENDER_WAITING) return busy(1);
     if (!this.take(r.sender, now)) return busy(60);
     const host = this.current(now);
     if (host === undefined) return offline;
@@ -157,10 +163,10 @@ export class HostRoom extends DurableObject<Env> {
         if (this.waiting.get(r.id)?.conn === a.conn) this.waiting.delete(r.id);
         resolve(x);
       };
-      this.waiting.set(r.id, { conn: a.conn, done: finish });
+      this.waiting.set(r.id, { conn: a.conn, sender: r.sender, done: finish });
     });
     try {
-      ws.send(JSON.stringify({ t: "message", id: r.id, purpose: r.purpose, message: r.message }));
+      ws.send(JSON.stringify({ t: "message", id: r.id, purpose: r.purpose, sender: r.sender, message: r.message }));
     } catch {
       this.waiting.get(r.id)?.done(offline);
     }

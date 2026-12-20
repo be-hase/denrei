@@ -66,8 +66,8 @@ import Testing
                 conn.result(message: "unknown command: \(cmd)")
             }
         }
-        await #expect(throws: ControlError.unsupported("push_token")) {
-            _ = try await daemon.client.app("push_token")
+        await #expect(throws: ControlError.unsupported("brand_new")) {
+            _ = try await daemon.client.app("brand_new")
         }
         await #expect(throws: ControlError.unsupported("devices.nope")) {
             _ = try await daemon.client.cli("devices.nope")
@@ -143,7 +143,7 @@ import Testing
         #expect(ContinuousClock.now - start < .milliseconds(500))
     }
 
-    @Test func aPushMeantForAnotherDaemonIsNotSent() async throws {
+    @Test func aRequestMeantForAnotherDaemonIsNotSent() async throws {
         let requests = Inbox<JSONValue>()
         let daemon = try FakeDaemon { conn in
             if let r = conn.readJSON() { requests.append(r) }
@@ -152,11 +152,12 @@ import Testing
         let me = try #require(ProcessIdentity.of(getpid()))
         // The same PID, started at another time: another process.
         await #expect(throws: ControlError.daemonChanged) {
-            try await daemon.client.sendPush(["n": 1], to: ProcessIdentity(pid: me.pid, started: me.started + 1))
+            _ = try await daemon.client.request(
+                ["type": "app", "cmd": "x", "args": ["n": 1]], peer: ProcessIdentity(pid: me.pid, started: me.started + 1))
         }
         // The fake daemon runs in this process.
-        try await daemon.client.sendPush(["n": 2], to: me)
-        #expect(await requests.next()?["args"]?["payload"] == ["n": 2])
+        _ = try await daemon.client.request(["type": "app", "cmd": "x", "args": ["n": 2]], peer: me)
+        #expect(await requests.next()?["args"] == ["n": 2])
         #expect(await requests.next(timeout: .milliseconds(100)) == nil)
     }
 
@@ -172,107 +173,6 @@ import Testing
         }
     }
 
-    @Test func pushTokenArguments() async throws {
-        let requests = Inbox<JSONValue>()
-        let daemon = try FakeDaemon { conn in
-            if let r = conn.readJSON() { requests.append(r) }
-            conn.result(output: [:])
-        }
-        var registration = PushRegistration(
-            token: Data([0x00, 0xAB, 0x7F, 0xFF]), environment: .sandbox,
-            topic: "com.example.denrei.mac", gateway: "https://gateway.example.invalid")
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(try await daemon.client.sendPushToken(registration, now: now) == ProcessIdentity.of(getpid()))
-        #expect(
-            await requests.next()
-                == [
-                    "type": "app", "cmd": "push_token",
-                    "args": [
-                        "token": "00ab7fff", "env": "sandbox", "topic": "com.example.denrei.mac",
-                        "gateway": "https://gateway.example.invalid", "not_after": 1_800_000_005_000,
-                    ],
-                ])
-        // A failed registration: no token at all.
-        registration.token = nil
-        try await daemon.client.sendPushToken(registration)
-        let args = try #require(await requests.next()?["args"]?.objectValue)
-        #expect(args["token"] == nil)
-        #expect(args["env"] == "sandbox")
-    }
-
-    @Test func anExpiredPushTokenIsReported() async throws {
-        let daemon = try FakeDaemon { conn in
-            _ = conn.readLine()
-            conn.result(output: ["ok": false, "code": "expired"])
-        }
-        let registration = PushRegistration(
-            token: nil, environment: .sandbox, topic: "com.example.denrei.mac",
-            gateway: "https://gateway.example.invalid")
-        await #expect(throws: ControlError.expired) {
-            try await daemon.client.sendPushToken(registration)
-        }
-    }
-
-    @Test func aSupersededPushTokenCountsAsTaken() async throws {
-        let daemon = try FakeDaemon { conn in
-            _ = conn.readLine()
-            conn.result(output: ["ok": false, "code": "superseded"])
-        }
-        let registration = PushRegistration(
-            token: nil, environment: .sandbox, topic: "com.example.denrei.mac",
-            gateway: "https://gateway.example.invalid")
-        let (peer, error) = await daemon.client.attemptPushToken(registration)
-        #expect(error == nil)
-        #expect(peer != nil)
-    }
-
-    @Test func thePushTokenWaitOutlastsItsWindow() async throws {
-        #expect(ControlClient.pushTokenTimeout > ControlClient.pushTokenWindow)
-        // A daemon that never answers: the app waits past the window, whatever its own
-        // timeout, so the request has expired by the time it gives up.
-        let daemon = try FakeDaemon { conn in
-            _ = conn.readLine()
-            usleep(8_000_000)
-        }
-        var client = daemon.client
-        client.timeout = .milliseconds(100)
-        let registration = PushRegistration(
-            token: nil, environment: .sandbox, topic: "com.example.denrei.mac",
-            gateway: "https://gateway.example.invalid")
-        let start = ContinuousClock.now
-        await #expect(throws: ControlError.timedOut) {
-            try await client.sendPushToken(registration)
-        }
-        let waited = ContinuousClock.now - start
-        #expect(waited > ControlClient.pushTokenWindow)
-        #expect(waited < ControlClient.pushTokenTimeout + .seconds(1))
-    }
-
-    @Test func pushPassesTheUserInfoAsReceived() async throws {
-        let requests = Inbox<JSONValue>()
-        let daemon = try FakeDaemon { conn in
-            if let r = conn.readJSON() { requests.append(r) }
-            conn.result()
-        }
-        let userInfo: [AnyHashable: Any] = [
-            "aps": ["content-available": 1],
-            "s": "c2VhbGVk",
-            "flag": true,
-            "ratio": 0.5,
-            "list": [1, "two", NSNull()],
-        ]
-        let payload = try #require(JSONValue(foundation: userInfo))
-        try await daemon.client.sendPush(payload)
-        let sent = try #require(await requests.next())
-        #expect(sent["cmd"] == "push")
-        #expect(
-            sent["args"]?["payload"]
-                == [
-                    "aps": ["content-available": 1], "s": "c2VhbGVk", "flag": true,
-                    "ratio": 0.5, "list": [1, "two", nil],
-                ])
-    }
-
     @Test func statusFromTheAppRequest() async throws {
         let daemon = try FakeDaemon { conn in
             let r = conn.readJSON()
@@ -282,7 +182,7 @@ import Testing
                 "local": ["up": true, "port": 51234],
                 "devices": 2,
                 "pairing": false,
-                "push": ["state": "bound", "expires_at": 1_800_000_000_000],
+                "relay": ["state": "connected", "since": 1_800_000_000],
             ])
         }
         let status = try await daemon.client.status()
@@ -290,7 +190,7 @@ import Testing
         #expect(status.localPath == .up(port: 51234))
         #expect(status.devices == 2)
         #expect(status.pairingOpen == false)
-        #expect(status.push == .bound(expires: Date(timeIntervalSince1970: 1_800_000_000)))
+        #expect(status.relay == .connected(since: Date(timeIntervalSince1970: 1_800_000_000)))
     }
 
     @Test func statusFromAnOlderDaemon() async throws {
@@ -319,7 +219,7 @@ import Testing
         #expect(status.localPath == .up(port: 6000))
         #expect(status.devices == 1)
         #expect(status.pairingOpen == nil)
-        #expect(status.push == .unknown)
+        #expect(status.relay == .unknown)
     }
 
     @Test func statusShapes() {
@@ -328,12 +228,17 @@ import Testing
         #expect(DaemonStatus(appStatus: ["local": ["port": 7]]).localPath == .up(port: 7))
         #expect(DaemonStatus(appStatus: [:]).localPath == .unknown)
         #expect(DaemonStatus(appStatus: ["devices": [["id": "a"], ["id": "b", "revoked": true]]]).devices == 1)
-        #expect(DaemonStatus(appStatus: ["push": "none"]).push == .none)
-        #expect(DaemonStatus(appStatus: ["push": "binding"]).push == .binding)
-        #expect(DaemonStatus(appStatus: ["push": ["state": "off", "reason": "local network only"]]).push == .off)
-        #expect(DaemonStatus(appStatus: ["push": ["state": "failed", "reason": "gateway down"]]).push
-            == .failed(reason: "gateway down"))
-        #expect(DaemonStatus(appStatus: ["push": ["state": "bound"]]).push == .bound(expires: nil))
+        #expect(DaemonStatus(appStatus: ["relay": "connecting"]).relay == .connecting(reason: nil))
+        #expect(
+            DaemonStatus(appStatus: ["relay": ["state": "off", "reason": "local network only"]]).relay == .localOnly)
+        #expect(
+            DaemonStatus(appStatus: ["relay": ["state": "off", "reason": "no relay gateway"]]).relay
+                == .off(reason: "no relay gateway"))
+        #expect(
+            DaemonStatus(appStatus: ["relay": ["state": "connecting", "reason": "no pong"]]).relay
+                == .connecting(reason: "no pong"))
+        #expect(DaemonStatus(appStatus: ["relay": ["state": "connected"]]).relay == .connected(since: nil))
+        #expect(DaemonStatus(appStatus: ["relay": ["state": "brand new"]]).relay == .unknown)
         #expect(DaemonStatus(appStatus: ["pairing": ["open": true]]).pairingOpen == true)
         #expect(DaemonStatus(appStatus: [:]).outdated == [])
         #expect(
@@ -352,22 +257,22 @@ import Testing
                     ["agent": "gemini", "outdated": true], ["outdated": true],
                 ]
             ]).outdatedPlugins == [.claude])
-        // As the daemon writes it: the local path's port or null, the binding's expiry in
-        // Unix seconds.
+        // As the daemon writes it: the local path's port or null, the relay's connection time
+        // in Unix seconds.
         let s = DaemonStatus(appStatus: [
             "version": "0.1.0", "local": ["port": 50000], "devices": 1, "pairing": true,
-            "push": ["state": "bound", "expires": 1_900_000_000],
+            "relay": ["state": "connected", "since": 1_900_000_000],
         ])
         #expect(s.localPath == .up(port: 50000))
         #expect(s.devices == 1)
         #expect(s.pairingOpen == true)
-        #expect(s.push == .bound(expires: Date(timeIntervalSince1970: 1_900_000_000)))
+        #expect(s.relay == .connected(since: Date(timeIntervalSince1970: 1_900_000_000)))
         let off = DaemonStatus(appStatus: [
             "local": nil, "devices": 0, "pairing": false,
-            "push": ["state": "failed", "reason": "the push service is not running"],
+            "relay": ["state": "off", "reason": "this Mac has no host keys"],
         ])
         #expect(off.localPath == .down)
-        #expect(off.push == .failed(reason: "the push service is not running"))
+        #expect(off.relay == .off(reason: "this Mac has no host keys"))
     }
 
     @Test func sessionsFromTheCLIStatus() async throws {

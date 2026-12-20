@@ -1,9 +1,7 @@
-// Release builds: APNs production, the push entitlement, and the daemon must be bundled.
-// They are signed with Developer ID (see Local.xcconfig.example); without that setup, build
-// them with CODE_SIGNING_ALLOWED=NO.
+// Release builds: the production gateway, and the daemon must be bundled. They are signed
+// with Developer ID (see Local.xcconfig.example); without that setup, build them with
+// CODE_SIGNING_ALLOWED=NO.
 
-DENREI_PUSH_ENVIRONMENT = production
-DENREI_APS_ENVIRONMENT = production
 DENREI_DAEMON_REQUIRED = YES
 // Universal, like the app: made by scripts/build-universal-daemon.sh.
 DENREI_DAEMON_BINARY_DEFAULT = $(SRCROOT)/build/daemon/denrei
@@ -12,4 +10,3 @@ DENREI_DAEMON_HOWTO = mac/scripts/build-universal-daemon.sh
 #include "Base.xcconfig"
 
 DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_PRODUCTION)
-CODE_SIGN_ENTITLEMENTS = DenreiMac/DenreiMac.entitlements

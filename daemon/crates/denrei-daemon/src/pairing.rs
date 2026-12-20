@@ -540,22 +540,22 @@ pub struct PairedHost {
     /// The epoch of `discovery_key`, present with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_epoch: Option<u64>,
-    /// The Mac app's push address for the device, when the Mac app has a binding.
+    /// The device's grant for the relay, when the Mac has one (docs/spec/04-transport.md#relay).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push: Option<Signed>,
+    pub grant: Option<Signed>,
     /// The device's enrollment, which its sealed messages name (`enrollment`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<i64>,
 }
 
-/// The pairing link shown as a QR code (docs/spec/06-security.md#pairing). `pa`, the
-/// pairing push address, is its `body` and `sig` joined by a `.`.
+/// The pairing link shown as a QR code (docs/spec/06-security.md#pairing). `g`, the
+/// pairing grant for the relay, is its `body` and `sig` joined by a `.`.
 pub fn link(
     host_id: &str,
     host_key: &[u8],
     box_key: &[u8],
     ticket: &[u8; 32],
-    pa: Option<&Signed>,
+    grant: Option<&Signed>,
 ) -> String {
     let mut u = url::Url::parse("denrei://pair").expect("valid");
     {
@@ -565,8 +565,8 @@ pub fn link(
             .append_pair("hk", &denrei_proto::ids::b64(host_key))
             .append_pair("bk", &denrei_proto::ids::b64(box_key))
             .append_pair("t", &denrei_proto::ids::b64(ticket));
-        if let Some(a) = pa {
-            q.append_pair("pa", &format!("{}.{}", a.body, a.sig));
+        if let Some(g) = grant {
+            q.append_pair("g", &format!("{}.{}", g.body, g.sig));
         }
     }
     u.to_string()
@@ -578,8 +578,8 @@ pub struct PairLink {
     pub host_key: Vec<u8>,
     pub box_key: Vec<u8>,
     pub ticket: [u8; 32],
-    /// The pairing push address, when the link has one.
-    pub pa: Option<Signed>,
+    /// The pairing grant, when the link has one.
+    pub grant: Option<Signed>,
 }
 
 pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
@@ -611,11 +611,11 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
     let ticket: [u8; 32] = denrei_proto::ids::unb64(&get("t")?)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("bad ticket"))?;
-    let pa = match q.get("pa") {
+    let grant = match q.get("g") {
         Some(text) => {
             let (body, sig) = text
                 .split_once('.')
-                .ok_or_else(|| anyhow::anyhow!("bad pairing push address"))?;
+                .ok_or_else(|| anyhow::anyhow!("bad pairing grant"))?;
             Some(Signed {
                 body: body.to_owned(),
                 sig: sig.to_owned(),
@@ -628,7 +628,7 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
         host_key,
         box_key,
         ticket,
-        pa,
+        grant,
     })
 }
 
@@ -649,14 +649,14 @@ mod tests {
         assert_eq!(p.host_id, id);
         assert_eq!(p.box_key, bk);
         assert_eq!(p.ticket, [7; 32]);
-        assert!(p.pa.is_none());
-        let pa = Signed {
+        assert!(p.grant.is_none());
+        let grant = Signed {
             body: "Ym9keQ".into(),
             sig: "c2ln".into(),
         };
-        let with = link(&id, &pk, &bk, &[7; 32], Some(&pa));
-        assert!(with.contains("&pa=Ym9keQ.c2ln"), "{with}");
-        assert_eq!(parse_link(&with).unwrap().pa, Some(pa));
+        let with = link(&id, &pk, &bk, &[7; 32], Some(&grant));
+        assert!(with.contains("&g=Ym9keQ.c2ln"), "{with}");
+        assert_eq!(parse_link(&with).unwrap().grant, Some(grant));
         let bad = link(&id, &bk, &bk, &[7; 32], None);
         assert!(parse_link(&bad).is_err());
         assert!(parse_link("denrei://pair?v=1&host=x").is_err());

@@ -11,7 +11,6 @@ extension ControlError: LocalizedError, CustomStringConvertible {
         case .unsupported(let what): "this denrei daemon doesn't support \(what) yet"
         case .closed: "the denrei daemon closed the connection"
         case .daemonChanged: "a different denrei daemon answered"
-        case .expired: "the push registration reached the denrei daemon too late"
         case .timedOut: "the denrei daemon didn't answer in time"
         case .badReply(let why): "the denrei daemon sent a reply the app can't read: \(why)"
         case .failed(let message): message
@@ -29,7 +28,6 @@ extension ControlError: LocalizedError, CustomStringConvertible {
             String(localized: "This denrei daemon doesn't support \(what) yet.", bundle: .module)
         case .closed: String(localized: "The denrei daemon closed the connection.", bundle: .module)
         case .daemonChanged: String(localized: "A different denrei daemon answered.", bundle: .module)
-        case .expired: String(localized: "The push registration reached the denrei daemon too late.", bundle: .module)
         case .timedOut: String(localized: "The denrei daemon didn't answer in time.", bundle: .module)
         case .badReply(let why):
             String(localized: "The denrei daemon sent a reply the app can't read: \(why)", bundle: .module)
@@ -133,19 +131,13 @@ public enum DaemonText {
             return String(localized: "The denrei daemon is stopping.", bundle: .module)
         case "cannot revoke the device: the database failed":
             return String(localized: "The device couldn't be revoked: the daemon's database failed.", bundle: .module)
-        // Push.
+        // The relay.
         case "this Mac has no host keys; run denrei init":
             return String(localized: "no host keys; run denrei init", bundle: .module)
-        case "no gateway URL": return String(localized: "no push gateway is set", bundle: .module)
-        case "the Mac app's gateway must be https to a public host name; set push.gateway in the config for another one":
+        case "the Mac app's gateway must be https to a public host name; set relay.gateway in the config for another one":
             return String(
-                localized: "the app's push gateway must be https to a public host name; for another one, set push.gateway in the config",
+                localized: "the app's gateway must be https to a public host name; for another one, set relay.gateway in the config",
                 bundle: .module)
-        case "no bind challenge arrived; check the Mac app's push setup":
-            return String(localized: "no push arrived to confirm this Mac; check the app's push setup", bundle: .module)
-        case "the gateway's answer is malformed":
-            return String(localized: "the push gateway's answer can't be read", bundle: .module)
-        case "the push service is not running": return String(localized: "the push service is not running", bundle: .module)
         case DaemonStatus.unknownReason: return String(localized: "unknown reason", bundle: .module)
         default: break
         }
@@ -168,12 +160,6 @@ public enum DaemonText {
         // The path, then why.
         if let what = message.dropping(prefix: "cannot bind ") {
             return String(localized: "cannot open the control socket \(what)", bundle: .module)
-        }
-        if let why = message.dropping(prefix: "cannot reach the gateway: ") {
-            return String(localized: "cannot reach the push gateway: \(why)", bundle: .module)
-        }
-        if let answer = message.dropping(prefix: "the gateway answered ") {
-            return String(localized: "the push gateway answered \(answer)", bundle: .module)
         }
         if let name = message.dropping(prefix: "a device named ")?.dropping(suffix: " is already paired") {
             return String(localized: "A device named \(name) is already paired.", bundle: .module)

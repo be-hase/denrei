@@ -44,7 +44,12 @@ enum AgentArg {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the daemon in the foreground.
-    Daemon,
+    Daemon {
+        /// The relay gateway, as the Mac app gives it (https to a public host). `[relay]
+        /// gateway` in the config takes precedence.
+        #[arg(long)]
+        gateway: Option<String>,
+    },
     /// Hook client, run by the agent plugins. Reads the hook input from stdin.
     Hook {
         #[arg(long, value_enum, default_value = "claude")]
@@ -80,15 +85,15 @@ enum Cmd {
         #[arg(long, default_value = "dev-client")]
         name: String,
         /// End-to-end test builds only: connect as the paired dev device over the internet
-        /// path on the loopback interface. Prints the gateway request with the offer, reads
-        /// the answer push from standard input, and exits after the welcome.
+        /// path on the loopback interface. Sends the offer through the relay at --gateway,
+        /// and exits after the welcome.
         #[cfg(feature = "e2e-unsignaled-classes")]
         #[arg(long)]
         internet: bool,
-        /// The device's APNs token, for the address its offer carries (with --internet).
+        /// The gateway on this machine whose relay carries the offer (with --internet).
         #[cfg(feature = "e2e-unsignaled-classes")]
-        #[arg(long, value_name = "HEX", default_value = "")]
-        token: String,
+        #[arg(long, value_name = "URL", default_value = "")]
+        gateway: String,
         /// With --internet: stay after the welcome, and take /drop, /resume local and
         /// /resume internet from standard input (local at --addr).
         #[cfg(feature = "e2e-unsignaled-classes")]
@@ -164,7 +169,7 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     // Commands that make denrei's files make them private. Programs the daemon starts get the
     // user's own umask back (`paths::user_umask`).
     let makes_files = match &cmd {
-        Cmd::Daemon | Cmd::Init => true,
+        Cmd::Daemon { .. } | Cmd::Init => true,
         #[cfg(feature = "dev-client")]
         Cmd::DevClient { .. } => true,
         _ => false,
@@ -173,10 +178,19 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
         denrei_daemon::paths::private_umask();
     }
     match cmd {
-        Cmd::Daemon => {
+        Cmd::Daemon { gateway } => {
             init_daemon_log(&paths);
             write_default_config(&paths);
-            let cfg = Config::load(&paths.config_file)?;
+            let mut cfg = Config::load(&paths.config_file)?;
+            // An empty one (a build without a gateway) is none.
+            if let Some(url) = gateway.filter(|u| !u.trim().is_empty())
+                && cfg.relay.gateway.is_none()
+            {
+                match denrei_daemon::relay::check_public_url(&url) {
+                    Ok(url) => cfg.relay.gateway = Some(url),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"), "ignored the gateway"),
+                }
+            }
             runtime()?.block_on(denrei_daemon::run(&paths, cfg, shutdown_signal()))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -202,7 +216,7 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             #[cfg(feature = "e2e-unsignaled-classes")]
             internet,
             #[cfg(feature = "e2e-unsignaled-classes")]
-            token,
+            gateway,
             #[cfg(feature = "e2e-unsignaled-classes")]
             switch,
         } => {
@@ -215,7 +229,7 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             if internet {
                 let switch = if switch { Some(local_addr()?) } else { None };
                 let rt = runtime()?;
-                let result = rt.block_on(devinternet::connect(&paths.data, &token, switch));
+                let result = rt.block_on(devinternet::connect(&paths.data, &gateway, switch));
                 rt.shutdown_background();
                 result?;
                 return Ok(ExitCode::SUCCESS);

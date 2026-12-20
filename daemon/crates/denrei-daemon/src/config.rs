@@ -15,13 +15,12 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 
 # [transport]
 # local = true                    # the local path (Bonjour and TCP)
-# internet = true                 # false: local network only; no internet path, STUN, port mapping or push gateway
+# internet = true                 # false: local network only; no internet path, STUN, port mapping or relay
 # listen_port = 0                 # 0: a port the system chooses
 # stun = ["stun:stun.cloudflare.com:3478"]   # an empty list turns STUN lookups off; host candidates and any router mapping remain
 # port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
 
-# [push]
-# alerts_per_hour = 60
+# [relay]
 # gateway = "https://..."         # set by the Mac app; only self-built apps change it (https, or http to localhost)
 
 # [attach]
@@ -80,25 +79,15 @@ pub struct Config {
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
-    pub push: Push,
+    pub relay: Relay,
 }
 
-/// `[push]`.
-#[derive(Debug, Clone)]
-pub struct Push {
-    /// Overrides the gateway URL the Mac app gives (for self-built apps).
+/// `[relay]`.
+#[derive(Debug, Clone, Default)]
+pub struct Relay {
+    /// The gateway the relay connection goes to: from the config (for self-built apps), or
+    /// else the one the Mac app gives. None: devices reach the Mac on the local network only.
     pub gateway: Option<String>,
-    /// Most alert pushes per device and hour (used once alerts are sent).
-    pub alerts_per_hour: u32,
-}
-
-impl Default for Push {
-    fn default() -> Self {
-        Self {
-            gateway: None,
-            alerts_per_hour: 60,
-        }
-    }
 }
 
 impl Default for Config {
@@ -121,7 +110,7 @@ impl Default for Config {
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
-            push: Push::default(),
+            relay: Relay::default(),
         }
     }
 }
@@ -131,8 +120,8 @@ impl Default for Config {
 pub struct Transport {
     pub local: bool,
     /// False: local network only. The daemon then never reaches the internet: no internet
-    /// path (no STUN lookups, no port mapping) and no push gateway (no binding, alerts or
-    /// Live Activity updates), and devices are told not to try it.
+    /// path (no STUN lookups, no port mapping) and no relay connection, and devices are told
+    /// not to try it.
     pub internet: bool,
     pub listen_port: u16,
     /// The internet path's STUN servers (`stun:host[:port]`); empty turns STUN lookups off
@@ -217,6 +206,8 @@ struct RawConfig {
     redact: RawRedact,
     #[serde(default)]
     host: RawHost,
+    #[serde(default)]
+    relay: RawRelay,
     #[serde(default)]
     push: RawPush,
     #[serde(default)]
@@ -323,8 +314,16 @@ struct RawRedact {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawRelay {
+    gateway: Option<String>,
+}
+
+/// `[push]` of earlier configurations: its `gateway` is the relay's, and the rest is unused.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawPush {
     gateway: Option<String>,
+    #[allow(dead_code)]
     alerts_per_hour: Option<u32>,
 }
 
@@ -458,17 +457,13 @@ impl Config {
         };
         let claude_bin = bin("launch.claude", raw.launch.claude)?;
         let codex_bin = bin("launch.codex", raw.launch.codex)?;
-        let gateway = match raw.push.gateway {
+        let gateway = match raw.relay.gateway.or(raw.push.gateway) {
             Some(url) => Some(
-                crate::push::gateway::check_url(&url)
-                    .context("push.gateway: an https URL without credentials")?,
+                crate::relay::check_url(&url)
+                    .context("relay.gateway: an https URL without credentials")?,
             ),
             None => None,
         };
-        let alerts_per_hour = raw.push.alerts_per_hour.unwrap_or(d.push.alerts_per_hour);
-        if !(1..=3600).contains(&alerts_per_hour) {
-            bail!("push.alerts_per_hour: must be between 1 and 3600");
-        }
         Ok(Self {
             transport: Transport {
                 local: raw.transport.local.unwrap_or(d.transport.local),
@@ -542,10 +537,7 @@ impl Config {
                 .max(100),
             redact_extra_patterns: raw.redact.extra_patterns,
             host_name: raw.host.name.unwrap_or(d.host_name),
-            push: Push {
-                gateway,
-                alerts_per_hour,
-            },
+            relay: Relay { gateway },
         })
     }
 }
@@ -638,18 +630,26 @@ mod tests {
     }
 
     #[test]
-    fn push_section() {
-        let p = Config::parse("").unwrap().push;
-        assert!(p.gateway.is_none() && p.alerts_per_hour == 60);
-        let p = Config::parse("[push]\ngateway = \"https://gw.example/\"\nalerts_per_hour = 5\n")
+    fn relay_section() {
+        assert!(Config::parse("").unwrap().relay.gateway.is_none());
+        let r = Config::parse("[relay]\ngateway = \"https://gw.example/\"\n")
             .unwrap()
-            .push;
-        assert_eq!(p.gateway.as_deref(), Some("https://gw.example"));
-        assert_eq!(p.alerts_per_hour, 5);
-        assert!(Config::parse("[push]\ngateway = \"http://gw.example\"\n").is_err());
-        assert!(Config::parse("[push]\ngateway = \"https://u:p@gw.example\"\n").is_err());
-        assert!(Config::parse("[push]\nalerts_per_hour = 0\n").is_err());
-        assert!(Config::parse("[push]\nother = 1\n").is_err());
+            .relay;
+        assert_eq!(r.gateway.as_deref(), Some("https://gw.example"));
+        assert!(Config::parse("[relay]\ngateway = \"http://gw.example\"\n").is_err());
+        assert!(Config::parse("[relay]\ngateway = \"https://u:p@gw.example\"\n").is_err());
+        assert!(Config::parse("[relay]\nother = 1\n").is_err());
+        // An earlier configuration's `[push]`: its gateway is the relay's.
+        let r = Config::parse("[push]\ngateway = \"https://old.example\"\nalerts_per_hour = 5\n")
+            .unwrap()
+            .relay;
+        assert_eq!(r.gateway.as_deref(), Some("https://old.example"));
+        let r = Config::parse(
+            "[relay]\ngateway = \"https://new.example\"\n[push]\ngateway = \"https://old.example\"\n",
+        )
+        .unwrap()
+        .relay;
+        assert_eq!(r.gateway.as_deref(), Some("https://new.example"));
     }
 
     #[test]

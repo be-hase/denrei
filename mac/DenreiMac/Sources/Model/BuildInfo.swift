@@ -1,17 +1,13 @@
-import DenreiControl
 import Foundation
 
 /// Values the build put in Info.plist (see Config/*.xcconfig).
 enum BuildInfo {
     static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.example.denrei.mac" }
 
-    static var pushEnvironment: PushRegistration.Environment {
-        let value = Bundle.main.object(forInfoDictionaryKey: "DenreiPushEnvironment") as? String
-        return value == PushRegistration.Environment.production.rawValue ? .production : .sandbox
-    }
-
+    /// The gateway whose relay the daemon connects to; empty in a build without one.
     static var gateway: String {
-        Bundle.main.object(forInfoDictionaryKey: "DenreiGatewayURL") as? String ?? ""
+        let value = Bundle.main.object(forInfoDictionaryKey: "DenreiGatewayURL") as? String ?? ""
+        return value.trimmingCharacters(in: .whitespaces)
     }
 
     static var version: String {

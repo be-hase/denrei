@@ -8,15 +8,17 @@ public struct DaemonStatus: Sendable, Equatable {
         case unknown
     }
 
-    public enum Push: Sendable, Equatable {
-        case none
-        case binding
-        case bound(expires: Date?)
-        case failed(reason: String)
-        /// The Mac uses the local network only (`transport.internet = false`): no push
-        /// gateway, and no internet path.
-        case off
-        /// The daemon doesn't report it (it predates the app's requests).
+    /// The daemon's connection to the gateway's relay, which carries devices' offers for
+    /// the internet path.
+    public enum Relay: Sendable, Equatable {
+        /// The Mac uses the local network only (`transport.internet = false`).
+        case localOnly
+        /// No relay runs, for `reason` (no gateway is set, for one).
+        case off(reason: String)
+        /// Connecting, or waiting to connect again; `reason` says why the last try ended.
+        case connecting(reason: String?)
+        case connected(since: Date?)
+        /// The daemon doesn't report it.
         case unknown
     }
 
@@ -25,7 +27,7 @@ public struct DaemonStatus: Sendable, Equatable {
     /// Paired devices that aren't revoked.
     public var devices: Int?
     public var pairingOpen: Bool?
-    public var push: Push
+    public var relay: Relay
     /// Paired devices the daemon refused for their revisions since they last connected.
     public var outdated: [Outdated]
     /// The agents whose plugin's latest hook came from a plugin older than the daemon needs.
@@ -56,27 +58,27 @@ public struct DaemonStatus: Sendable, Equatable {
 
     public init(
         version: String? = nil, localPath: LocalPath = .unknown, devices: Int? = nil,
-        pairingOpen: Bool? = nil, push: Push = .unknown, outdated: [Outdated] = [],
+        pairingOpen: Bool? = nil, relay: Relay = .unknown, outdated: [Outdated] = [],
         outdatedPlugins: [Plugin] = []
     ) {
         self.version = version
         self.localPath = localPath
         self.devices = devices
         self.pairingOpen = pairingOpen
-        self.push = push
+        self.relay = relay
         self.outdated = outdated
         self.outdatedPlugins = outdatedPlugins
     }
 
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
     /// object for the local path, a count or a list for the devices, a word or an object
-    /// for the push state.
+    /// for the relay state.
     public init(appStatus o: JSONValue) {
         version = o["version"]?.stringValue
         localPath = Self.localPath(o["local"] ?? o["local_path"])
         devices = Self.count(o["devices"] ?? o["paired_devices"])
         pairingOpen = Self.flag(o["pairing"] ?? o["pairing_open"])
-        push = Self.push(o["push"])
+        relay = Self.relay(o["relay"])
         outdated = Self.outdated(o["outdated"])
         outdatedPlugins = Self.outdatedPlugins(o["plugins"])
     }
@@ -145,7 +147,9 @@ public struct DaemonStatus: Sendable, Equatable {
 
     static let unknownReason = "unknown reason"
 
-    static func push(_ v: JSONValue?) -> Push {
+    /// What the daemon writes for its relay (`relay::RelayStatus`): `local network only`
+    /// as the reason it is off means the local-only mode.
+    static func relay(_ v: JSONValue?) -> Relay {
         let state: String?
         var detail: [String: JSONValue] = [:]
         switch v {
@@ -157,17 +161,13 @@ public struct DaemonStatus: Sendable, Equatable {
         default:
             return .unknown
         }
+        let reason = detail["reason"]?.stringValue
         switch state {
-        case "none": return .none
-        case "off": return .off
-        case "binding": return .binding
-        case "bound":
-            return .bound(expires: date(detail["expires_at"] ?? detail["expires"]))
-        case "failed":
-            let reason =
-                (detail["reason"] ?? detail["message"] ?? detail["error"])?.stringValue
-                ?? Self.unknownReason
-            return .failed(reason: reason)
+        case "off":
+            if reason == "local network only" { return .localOnly }
+            return .off(reason: reason ?? Self.unknownReason)
+        case "connecting": return .connecting(reason: reason)
+        case "connected": return .connected(since: date(detail["since"]))
         default: return .unknown
         }
     }
@@ -213,50 +213,6 @@ public struct Device: Sendable, Equatable, Identifiable, Hashable {
         addedAt = DaemonStatus.date(v["added_at"])
         lastSeenAt = DaemonStatus.date(v["last_seen_at"])
         revoked = v["revoked"]?.boolValue ?? false
-    }
-}
-
-/// The app's APNs registration, for `push_token`.
-public struct PushRegistration: Sendable, Equatable {
-    public enum Environment: String, Sendable {
-        case sandbox
-        case production
-    }
-
-    /// The device token, or `nil` when registration failed.
-    public var token: Data?
-    public var environment: Environment
-    /// The app's bundle ID.
-    public var topic: String
-    public var gateway: String
-
-    public init(token: Data?, environment: Environment, topic: String, gateway: String) {
-        self.token = token
-        self.environment = environment
-        self.topic = topic
-        self.gateway = gateway
-    }
-
-    public var args: JSONValue {
-        var o: [String: JSONValue] = [
-            "env": .string(environment.rawValue),
-            "topic": .string(topic),
-            "gateway": .string(gateway),
-        ]
-        if let token { o["token"] = .string(Self.hex(token)) }
-        return .object(o)
-    }
-
-    /// Lowercase hex.
-    public static func hex(_ data: Data) -> String {
-        let digits = Array("0123456789abcdef".utf8)
-        var out = [UInt8]()
-        out.reserveCapacity(data.count * 2)
-        for b in data {
-            out.append(digits[Int(b >> 4)])
-            out.append(digits[Int(b & 0x0F)])
-        }
-        return String(decoding: out, as: UTF8.self)
     }
 }
 

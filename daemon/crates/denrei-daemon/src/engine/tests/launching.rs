@@ -2188,7 +2188,7 @@ fn a_launch_s_images_go_with_its_first_instruction() {
 fn revoking_a_device_cancels_its_starting_launches_and_leaves_its_sessions() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
-    let d = crate::push::tests::Device::new("phone");
+    let d = crate::relay::tests::Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
     let start = |e: &mut Engine, path: &str| device_start(&lab, e, &d, path);
     // One bound and confirmed, one still starting, and one from another sender.
@@ -2226,7 +2226,7 @@ fn revoking_a_device_cancels_its_starting_launches_and_leaves_its_sessions() {
 }
 
 /// A Claude launch from paired device `d`.
-fn device_start(lab: &Lab, e: &mut Engine, d: &crate::push::tests::Device, path: &str) -> String {
+fn device_start(lab: &Lab, e: &mut Engine, d: &crate::relay::tests::Device, path: &str) -> String {
     let c = cmd(CommandOp::LaunchStart {
         agent: Agent::Claude,
         path: path.to_owned(),
@@ -2247,7 +2247,7 @@ fn device_start(lab: &Lab, e: &mut Engine, d: &crate::push::tests::Device, path:
 fn a_revoked_devices_launch_bound_before_confirming_never_gets_its_prompt() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
-    let d = crate::push::tests::Device::new("phone");
+    let d = crate::relay::tests::Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
     let id = device_start(&lab, &mut e, &d, &lab.repo);
     // Bound by its first prompt before `claude --bg` named the session: the prompt waits.

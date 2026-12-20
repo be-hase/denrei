@@ -1,7 +1,7 @@
 import AppKit
 import Dispatch
 
-/// The AppKit side: remote notifications, and stopping the daemon before the app quits.
+/// The AppKit side: starting, and stopping the daemon before the app quits.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var signalSources: [any DispatchSourceSignal] = []
@@ -10,34 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOnSignals()
         model.launch()
-        // The token goes to the daemon. The app never asks to show notifications: it
-        // receives pushes only to hand them over.
-        NSApplication.shared.registerForRemoteNotifications()
         Task {
             // After the menu bar item is up.
             try? await Task.sleep(for: .milliseconds(500))
             await model.loginItem.askOnce()
         }
-    }
-
-    func application(
-        _ application: NSApplication,
-        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
-    ) {
-        model.pushRegistered(deviceToken)
-    }
-
-    func application(
-        _ application: NSApplication,
-        didFailToRegisterForRemoteNotificationsWithError error: any Error
-    ) {
-        model.pushRegistrationFailed(error)
-    }
-
-    func application(
-        _ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]
-    ) {
-        model.pushReceived(userInfo)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

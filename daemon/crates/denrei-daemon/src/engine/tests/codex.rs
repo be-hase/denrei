@@ -1229,28 +1229,6 @@ fn input_of_an_older_turn_handled_late_starts_and_settles_nothing() {
 }
 
 #[test]
-fn a_delivery_left_unknown_at_a_restart_is_kept_for_alerts() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        let mut w = lab.on_and_wait(&mut e);
-        lab.deliver(&mut e, &mut w, "go on").unwrap();
-    }
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let recovered = e.take_recovered_events();
-    assert!(recovered.iter().any(|ev| matches!(
-        ev.body,
-        EventBody::PromptState {
-            state: PromptState::Unknown,
-            ..
-        }
-    )));
-    assert!(e.take_recovered_events().is_empty(), "once");
-}
-
-#[test]
 fn with_rc_off_a_newer_turns_first_tool_ends_the_earlier_turns_stop() {
     let lab = Lab::new();
     let mut e = engine();
