@@ -1,6 +1,22 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        }
+      }
+    },
     "%@ (%lld)" : {
       "localizations" : {
         "en" : {
@@ -790,6 +806,16 @@
         }
       }
     },
+    "Ask the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに依頼"
+          }
+        }
+      }
+    },
     "Asking the Mac over the internet…" : {
       "localizations" : {
         "ja" : {
@@ -941,6 +967,16 @@
         }
       }
     },
+    "Close Connection" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切断"
+          }
+        }
+      }
+    },
     "Closed" : {
       "localizations" : {
         "ja" : {
@@ -1029,6 +1065,26 @@
         }
       }
     },
+    "Connect" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続"
+          }
+        }
+      }
+    },
+    "Connect directly" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接接続"
+          }
+        }
+      }
+    },
     "Connected and disconnected" : {
       "localizations" : {
         "ja" : {
@@ -1059,6 +1115,16 @@
         }
       }
     },
+    "Connected to %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@に接続しました"
+          }
+        }
+      }
+    },
     "Connecting to the Mac…" : {
       "localizations" : {
         "ja" : {
@@ -1085,6 +1151,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続中… %@"
+          }
+        }
+      }
+    },
+    "Connection" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続状況"
           }
         }
       }
@@ -2037,6 +2113,16 @@
         }
       }
     },
+    "Keeping your Macs connected" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの接続を保っています"
+          }
+        }
+      }
+    },
     "Label" : {
       "localizations" : {
         "ja" : {
@@ -2289,6 +2375,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アプリをロック"
+          }
+        }
+      }
+    },
+    "Looking for the Mac…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macを探しています…"
           }
         }
       }
@@ -3819,6 +3915,16 @@
         }
       }
     },
+    "The Mac answers" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macの応答"
+          }
+        }
+      }
+    },
     "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once." : {
       "localizations" : {
         "ja" : {
@@ -4469,6 +4575,16 @@
         }
       }
     },
+    "Time connecting" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続にかかっている時間"
+          }
+        }
+      }
+    },
     "To" : {
       "localizations" : {
         "ja" : {
@@ -4569,6 +4685,16 @@
         }
       }
     },
+    "Try Now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今すぐ再試行"
+          }
+        }
+      }
+    },
     "Try again" : {
       "localizations" : {
         "ja" : {
@@ -4596,6 +4722,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ウルトラ"
+          }
+        }
+      }
+    },
+    "Under way" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進行中"
           }
         }
       }
@@ -4846,6 +4982,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスからは再接続できません。再接続するには、Macのセッションで/denrei:onを実行してください。"
+          }
+        }
+      }
+    },
+    "You closed the connection to this Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacとの接続を切断しました。"
           }
         }
       }

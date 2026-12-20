@@ -388,6 +388,7 @@ fn deadlines() {
     let (reason, detail) = dev.closed(a);
     assert_eq!(reason, Reason::NotConnected);
     assert!(detail.contains("no address family in common"), "{detail}");
+    assert!(detail.contains("the peer none"), "{detail}");
 }
 
 #[test]

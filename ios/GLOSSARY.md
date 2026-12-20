@@ -22,6 +22,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
 | Launch | 起動 | |
 | Connect, disconnect (a session) | 接続、接続解除 | The state Disconnected: 接続解除済み |
+| Connect, close the connection (to a Mac) | 接続、切断 | Not 接続解除, which is for a session |
 | Remote control | リモートコントロール | |
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |

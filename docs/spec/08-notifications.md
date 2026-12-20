@@ -42,7 +42,7 @@ Alerts go to every paired device that:
 - has the kind on ([preferences](#quiet-hours-and-preferences)), and
 - has no channel open in the foreground: with one, the app shows the event itself.
 
-**Foreground.** A channel counts as in the foreground while it has a transport (one kept for [resumption](06-security.md#channel-resumption) without one doesn't count). It counts from when its `caught_up` has been written to the connection (before that the app may not have the event yet). It stops counting when the app sends `app.state` with `foreground: false` (when it moves to the background and keeps the channel only to finish its work) or the channel closes ([05-protocol](05-protocol.md#commands-device--daemon)).
+**Foreground.** A channel counts as in the foreground while it has a transport (one kept for [resumption](06-security.md#channel-resumption) without one doesn't count). It counts from when its `caught_up` has been written to the connection (before that the app may not have the event yet). It stops counting when the app sends `app.state` with `foreground: false` (when it moves to the background, and keeps the channel only to finish its work or stays connected there, [07-ios-app](07-ios-app.md#lifecycle)) or the channel closes ([05-protocol](05-protocol.md#commands-device--daemon)).
 
 **Shown in the app.** Whether a device was shown an event there is judged as the alert leaves:
 
@@ -175,7 +175,7 @@ An action sends a sealed one-shot command as an urgent `sealed` push to the Mac 
   - A command that was sent stays in the outbox as unconfirmed until the app sees its result.
   - A command too long for a channel's message is never put in the outbox, and one a channel won't take is taken out and reported, so it can't hold up those after it.
   - A full outbox refuses a new command, and an outbox file that can't be read is kept aside, never written over; nothing waiting is dropped to make room.
-  - When the app leaves the foreground, each channel sends what waits in the outbox, and reads its results, before it closes.
+  - When the app leaves the foreground, each channel it closes sends what waits in the outbox, and reads its results, before it closes; one that stays connected sends it and stays open ([07-ios-app](07-ios-app.md#lifecycle)).
 
 #### Opening from a notification
 

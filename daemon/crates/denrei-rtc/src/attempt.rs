@@ -1163,18 +1163,39 @@ impl Attempt {
         }
     }
 
-    fn not_connected_detail(&self) -> String {
-        if !self.remote_applied {
-            return "the peer's candidates never arrived".into();
-        }
+    /// Which families (IPv4, IPv6) this side has live sockets in, and the peer candidates.
+    fn families(&self) -> ((bool, bool), (bool, bool)) {
         let ours = |v6: bool| {
             self.socks
                 .iter()
                 .any(|s| !s.dead && s.local.is_ipv6() == v6)
         };
         let theirs = |v6: bool| self.remote.iter().any(|c| c.addr.is_ipv6() == v6);
-        if !(ours(false) && theirs(false)) && !(ours(true) && theirs(true)) {
-            return "the two sides have no address family in common".into();
+        ((ours(false), ours(true)), (theirs(false), theirs(true)))
+    }
+
+    fn common_family(&self) -> bool {
+        let ((o4, o6), (t4, t6)) = self.families();
+        (o4 && t4) || (o6 && t6)
+    }
+
+    fn not_connected_detail(&self) -> String {
+        if !self.remote_applied {
+            return "the peer's candidates never arrived".into();
+        }
+        if !self.common_family() {
+            let (ours, theirs) = self.families();
+            let name = |(v4, v6): (bool, bool)| match (v4, v6) {
+                (true, true) => "IPv4 and IPv6",
+                (true, false) => "IPv4",
+                (false, true) => "IPv6",
+                (false, false) => "none",
+            };
+            return format!(
+                "the two sides have no address family in common (this side {}, the peer {})",
+                name(ours),
+                name(theirs)
+            );
         }
         if !self.guard.answered {
             return "no candidate pair answered".into();

@@ -38,7 +38,7 @@ struct SessionsView: View {
         List {
             if host.state != .online {
                 Section {
-                    StateLabel(host: host).foregroundStyle(.secondary)
+                    ConnectionCard(host: host)
                 }
             }
             if let target = model.openSession, target.host == host.id, let record = target.record {
@@ -115,6 +115,7 @@ struct SessionsView: View {
             }
         }
         .navigationTitle(host.hostName)
+        .navigationSubtitle(ConnectionSubtitle.text(host))
         // The app connects to the Mac whose screens are open (until the host list shows).
         .onAppear { model.shownHost = host.id }
         .task {
@@ -133,6 +134,7 @@ struct SessionsView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                ConnectionMenu(host: host)
                 if !LaunchedListView.items(host).isEmpty {
                     Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
                 }

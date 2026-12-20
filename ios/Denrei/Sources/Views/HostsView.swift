@@ -51,6 +51,9 @@ struct HostsView: View {
                     .swipeActions {
                         Button("Forget", role: .destructive) { model.remove(host) }
                     }
+                    .contextMenu {
+                        ConnectionButton(host: host)
+                    }
                     // Refused in cleartext, which proves nothing: never acted on by itself, but
                     // the user may forget the Mac here.
                     if host.refused {
@@ -163,14 +166,13 @@ private struct HostRow: View {
         // At the largest text sizes, the name gets the whole width.
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         layout {
-            Image(systemName: "laptopcomputer")
-                .foregroundStyle(host.state == .online ? .green : .secondary)
-                .accessibilityHidden(true)
+            HostIcon(host: host)
             VStack(alignment: .leading) {
                 Text(host.hostName).font(.headline)
                 StateLabel(host: host).font(.caption).foregroundStyle(.secondary)
             }
             if !typeSize.isAccessibilitySize { Spacer() }
+            RowConnectionButton(host: host)
             if host.needsAttention > 0 {
                 Text("\(host.needsAttention)")
                     .font(.caption.bold())
@@ -189,30 +191,24 @@ struct StateLabel: View {
     let host: HostConnection
 
     var body: some View {
-        // Which side to update, also while it tries again.
-        if let side = host.outdated, host.state != .online, host.state != .offline {
-            Text(host.update(side))
-        } else {
-            label
-        }
+        Text(Self.text(host))
     }
 
-    @ViewBuilder private var label: some View {
+    static func text(_ host: HostConnection) -> String {
+        // Which side to update, also while it tries again.
+        if let side = host.outdated, host.state != .online, host.state != .offline { return host.update(side) }
         switch host.state {
-        case .offline: Text("Not connected")
+        case .offline: return String(localized: "Not connected")
         case .connecting:
-            if let note = host.note {
-                Text("Connecting… \(note)")
-            } else {
-                Text("Connecting…")
-            }
+            if let note = host.note { return String(localized: "Connecting… \(note)") }
+            return String(localized: "Connecting…")
         case .online:
             switch host.path {
-            case .internet?: Text("Online · internet")
-            case .local?: Text("Online · local network")
-            case nil: Text("Online")
+            case .internet?: return String(localized: "Online · internet")
+            case .local?: return String(localized: "Online · local network")
+            case nil: return String(localized: "Online")
             }
-        case .failed(let why): Text("Not connected: \(why)")
+        case .failed(let why): return String(localized: "Not connected: \(why)")
         }
     }
 }

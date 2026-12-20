@@ -25,11 +25,28 @@ final class HostConnection: Identifiable {
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
-    private(set) var state: State = .offline
+    private(set) var state: State = .offline {
+        didSet {
+            guard state != oldValue else { return }
+            connectingSince = state == .connecting ? .now : nil
+        }
+    }
+    /// When the try under way began, while `connecting`.
+    private(set) var connectingSince: Date?
     /// The path of the channel while online.
     private(set) var path: ChannelPath?
-    /// How far connecting has got, while `connecting` (an internet attempt waits for the Mac).
-    private(set) var note: String?
+    /// How far an internet attempt has got, while `connecting` (it waits for the Mac).
+    private(set) var progress: InternetProgress?
+    /// What `progress` says.
+    var note: String? {
+        switch progress {
+        case .offered?: String(localized: "Asking the Mac over the internet…")
+        case .noAnswerYet?:
+            String(localized: "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…")
+        case .answered?: String(localized: "The Mac answered. Connecting directly…")
+        case nil: nil
+        }
+    }
     private(set) var sessions: [String: SessionModel] = [:]
     /// Launches from devices, by id: those the welcome listed (starting, or bound to an
     /// active session) and every one updated since.
@@ -207,6 +224,8 @@ final class HostConnection: Identifiable {
     /// While online over the internet: looks for the Mac on the local network, to move the
     /// channel there.
     private var lookingLocal: Task<Void, Never>?
+    /// The last `app.state` sent by `tellForeground`, which the next one waits for.
+    private var foregroundSend: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     /// Commands waiting for their result, by id; `attempt` tells a retry of the same command
     /// from an earlier try.
@@ -295,7 +314,17 @@ final class HostConnection: Identifiable {
         guard loop == nil else { return }
         generation += 1
         let generation = generation
-        loop = Task { await run(generation) }
+        // The stop before this one, taken now: a stop before the reader runs sets its own
+        // `closing`, which waits for this reader.
+        let previous = closing
+        loop = Task { await run(generation, after: previous) }
+    }
+
+    /// The user asked to connect: one waiting to try again (or that stopped trying) tries
+    /// now.
+    func connectNow() {
+        if loop != nil, state != .online, state != .connecting { stop(keep: true) }
+        start()
     }
 
     /// Closes the connection (the app went to the background, or the host was removed). The
@@ -391,7 +420,7 @@ final class HostConnection: Identifiable {
         failPending(ConnectionError.closed)
         state = .offline
         path = nil
-        note = nil
+        progress = nil
         return closing
     }
 
@@ -460,9 +489,9 @@ final class HostConnection: Identifiable {
         mutating func reset() { self = Backoff() }
     }
 
-    private func run(_ generation: Int) async {
+    private func run(_ generation: Int, after previous: Task<Void, Never>?) async {
         // The channel the last stop drains is kept, or closed, first.
-        await closing?.value
+        await previous?.value
         guard reachable else {
             // Nothing to look for on the network.
             guard generation == self.generation else { return }
@@ -474,7 +503,7 @@ final class HostConnection: Identifiable {
         var retryAfter: UInt64?
         while wanted, current(generation) {
             state = .connecting
-            note = nil
+            progress = nil
             var wasOnline = false
             let offered = Offered()
             do {
@@ -522,7 +551,7 @@ final class HostConnection: Identifiable {
                 path = nil
                 state = .failed(error.userText)
             }
-            note = nil
+            progress = nil
             guard wanted, current(generation) else { break }
             // No longer wanted (the user left its screens): no more offers. A kept channel
             // stays, to be resumed by the next start, and so do commands waiting for results.
@@ -543,7 +572,7 @@ final class HostConnection: Identifiable {
         guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }
         path = nil
-        note = nil
+        progress = nil
         loop = nil
     }
 
@@ -557,14 +586,7 @@ final class HostConnection: Identifiable {
     /// What the host list shows while an internet attempt is under way.
     private func progressed(_ progress: InternetProgress, _ generation: Int) {
         guard current(generation), state == .connecting else { return }
-        note = switch progress {
-        case .offered:
-            String(localized: "Asking the Mac over the internet…")
-        case .noAnswerYet:
-            String(localized: "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…")
-        case .answered:
-            String(localized: "The Mac answered. Connecting directly…")
-        }
+        self.progress = progress
     }
 
     /// How long to wait before trying a Mac again that said one side is too old.
@@ -665,7 +687,7 @@ final class HostConnection: Identifiable {
         }
         self.session = session
         path = channelPath
-        note = nil
+        self.progress = nil
         unstored = false
         // Found here: the next search tries this address if no tag answers. Only a cache: if
         // it can't be stored, that is logged and nothing else changes. The internet path has
@@ -692,8 +714,12 @@ final class HostConnection: Identifiable {
         if state == .online { online = true }
         lookForLocal(session, generation)
         defer {
-            lookingLocal?.cancel()
-            lookingLocal = nil
+            // Only its own: after a stop (which cancels it), a later start may have begun
+            // another search while this reader unwinds.
+            if generation == self.generation {
+                lookingLocal?.cancel()
+                lookingLocal = nil
+            }
         }
         let reoffer = Task { [weak self] in
             while !Task.isCancelled {
@@ -1142,8 +1168,15 @@ final class HostConnection: Identifiable {
     /// app comes back to it with the channel open).
     func tellForeground() {
         guard let session, state == .online, !replaying else { return }
-        let shown = foreground?() ?? true
-        Task { try? await session.send(Command(.appState(foreground: shown))) }
+        // One after the other, each saying what holds when its turn comes: a kept channel
+        // stays open in the background, so an older `true` must not arrive last.
+        let previous = foregroundSend
+        foregroundSend = Task { [weak self] in
+            await previous?.value
+            guard let self, self.session === session else { return }
+            let shown = foreground?() ?? true
+            try? await session.send(Command(.appState(foreground: shown)))
+        }
     }
 
     // MARK: Outbox and preferences

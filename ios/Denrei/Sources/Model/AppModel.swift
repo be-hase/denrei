@@ -24,6 +24,8 @@ final class AppModel: PushHosts {
     let internet: InternetPath?
     /// The Live Activities of this device's sessions.
     let liveActivities = LiveActivities()
+    /// Keeps the app running in the background while Macs are kept connected.
+    let stay = StayConnected()
     /// Instructions shared from other apps that won't be sent, until discarded.
     var failedShares: [SharedInstruction] = []
     /// A Mac removed this device, or one is left to remove this device there: told in the
@@ -49,8 +51,20 @@ final class AppModel: PushHosts {
     /// The Mac whose screens are open: its sessions, or one of them, a launch. The app
     /// connects to a Mac only while it is wanted (`wanted(_:)`), not to every paired one.
     var shownHost: String? {
-        didSet { if let shownHost, shownHost != oldValue { want(shownHost) } }
+        didSet {
+            guard let shownHost, shownHost != oldValue else { return }
+            // Opening a Mac asks to connect to it: it stays connected, in the background too,
+            // until the user closes the connection.
+            keep(shownHost)
+            want(shownHost)
+        }
     }
+    /// The Macs the user opened or connected to: kept connected, in the background too
+    /// (`stay`), until they close the connection.
+    private(set) var kept: Set<String> = []
+    /// Macs whose connection the user closed, until they open or connect to one again: not
+    /// connected for being shown or the only Mac either (`wanted(_:)`).
+    private(set) var closed: Set<String> = []
 
     init(
         push: PushService = PushService(), store: HostStore = .standard, notifier: Notifier = Notifier(),
@@ -72,6 +86,14 @@ final class AppModel: PushHosts {
         unpairDelivery.model = self
         push.unpairings.changed = { [weak self] in self?.unpairingsChanged() }
         liveActivities.model = self
+        stay.statuses = { [weak self] in
+            guard let self else { return [:] }
+            return Dictionary(uniqueKeysWithValues: hosts.filter { kept.contains($0.id) }.map {
+                ($0.id, StayConnected.Status(mac: $0.hostName, online: $0.state == .online))
+            })
+        }
+        stay.ended = { [weak self] in self?.letGo() }
+        stay.inBackground = { [weak self] in self?.active == false }
         push.activityAcked = { [weak self] host, activity, gen in
             self?.liveActivities.acked(host: host, activity: activity, gen: gen)
         }
@@ -126,6 +148,8 @@ final class AppModel: PushHosts {
         watchNetwork()
         // What the share extension left counts in which Macs are wanted.
         takeShares()
+        // Back to kept Macs: they go on in the background again.
+        if !kept.isEmpty { stay.begin(asked: false) }
         for h in hosts {
             if wanted(h) { h.start() }
             // A channel still open (the app was only briefly away): it shows events again.
@@ -158,14 +182,26 @@ final class AppModel: PushHosts {
         PushRefresh.schedule(push)
         // The extensions see the sessions as they were last.
         shareSessions()
-        monitor?.cancel()
-        monitor = nil
-        network = nil
+        let staying = stay.keeping ? kept : []
+        if staying.isEmpty {
+            monitor?.cancel()
+            monitor = nil
+            network = nil
+        }
         unpairDelivery.stop()
         // Each Mac is told the app left the foreground, so alerts reach it again, and the
         // channel lets its transport go, kept to be resumed when the app comes back: in the
-        // time iOS gives a suspending app.
-        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
+        // time iOS gives a suspending app. The kept Macs stay connected while the continued
+        // processing task runs.
+        let closing = hosts.compactMap { h -> Task<Void, Never>? in
+            guard !staying.contains(h.id) else {
+                h.tellForeground()
+                // What waits in its outbox goes now, as it would on closing.
+                h.flushOutbox()
+                return nil
+            }
+            return h.stop(sendOutbox: true, keep: true)
+        }
         if !closing.isEmpty {
             let task = BackgroundTask(name: "denrei.close")
             Task {
@@ -174,6 +210,22 @@ final class AppModel: PushHosts {
             }
         }
         push.enteredBackground()
+    }
+
+    /// The task that kept Macs connected ended: in the background, they go as the others did
+    /// when the app left the foreground.
+    private func letGo() {
+        guard !active else { return }
+        monitor?.cancel()
+        monitor = nil
+        network = nil
+        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
+        guard !closing.isEmpty else { return }
+        let task = BackgroundTask(name: "denrei.close")
+        Task {
+            for c in closing { await c.value }
+            task.end()
+        }
     }
 
     /// Gives the internet path the interfaces in the order `NWPathMonitor` reports them (the
@@ -191,7 +243,7 @@ final class AppModel: PushHosts {
     }
 
     private func networkChanged(satisfied: Bool, interfaces: [String]) {
-        guard active else { return }
+        guard active || stay.keeping else { return }
         let before = network
         network = (satisfied, interfaces)
         internet?.setInterfaces(interfaces)
@@ -213,23 +265,58 @@ final class AppModel: PushHosts {
 
     // MARK: Which Macs to connect to
 
-    /// Whether the app connects to `host` in the foreground: it is the only Mac, its screens
-    /// are open, or the user sent it something that waits for a channel (commands in the
-    /// outbox that may still go, a share). Each try over the internet costs pushes, so the
-    /// other Macs wait until they are opened, and what else waits for them (notification
+    /// Whether the app connects to `host`: it is the only Mac, its screens are open, or the
+    /// user opened or connected to it (`kept`), unless they closed its connection since; or
+    /// the user sent it something that waits for a channel (commands in
+    /// the outbox that may still go, a share). Each try over the internet costs pushes, so
+    /// the other Macs wait until they are opened, and what else waits for them (notification
     /// preferences, a Live Activity's end) goes on their next channel.
     func wanted(_ host: HostConnection) -> Bool {
         let now = Date.now.unixMilliseconds
-        return hosts.count == 1 || shownHost == host.id
+        return connects(host)
             || notifier.outbox.entries(host: host.id).contains { !$0.stale(nowMS: now) }
             || SharedPaths.shares.entries.contains {
                 $0.host == host.id && $0.failure == nil && now - $0.created <= OutboxEntry.staleAfter
             }
     }
 
+    /// Whether the app connects to `host` of the user's accord: it is the only Mac, its
+    /// screens are open, or the user opened or connected to it, and they haven't closed its
+    /// connection since. What `ConnectionButton` offers follows this.
+    func connects(_ host: HostConnection) -> Bool {
+        let open = hosts.count == 1 || shownHost == host.id || kept.contains(host.id)
+        return open && !closed.contains(host.id)
+    }
+
+    /// The user asked to connect to `id` (its row, or its screen): as opening it, it is kept
+    /// connected, and one waiting to try again tries now.
+    func connect(_ id: String) {
+        // Gone meanwhile (a menu's action after the Mac was removed): nothing to keep.
+        guard let connection = host(id) else { return }
+        keep(id)
+        guard active else { return }
+        connection.connectNow()
+    }
+
+    /// `id` is kept connected, in the background too, until the user closes the connection.
+    private func keep(_ id: String) {
+        closed.remove(id)
+        kept.insert(id)
+        if active { stay.begin(asked: true) }
+    }
+
+    /// The user closed the connection to `id`: it isn't connected again, in the foreground
+    /// or the background, until they open it or connect to it, or send it something.
+    func closeConnection(_ id: String) {
+        closed.insert(id)
+        kept.remove(id)
+        if kept.isEmpty { stay.end() }
+        host(id)?.stop(sendOutbox: true)
+    }
+
     /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
     /// opened, or something for it waits. It stays connected until the app goes to the
-    /// background.
+    /// background, or longer if it is kept (`kept`).
     func want(_ id: String) {
         guard active, let connection = host(id), wanted(connection) else { return }
         connection.start()
@@ -384,6 +471,13 @@ final class AppModel: PushHosts {
         // What was shared to it won't go.
         shareSessions()
         if shownHost == connection.id { shownHost = nil }
+        kept.remove(connection.id)
+        closed.remove(connection.id)
+        if kept.isEmpty, stay.keeping {
+            stay.end()
+            // In the background, nothing keeps the app running now: the others go too.
+            letGo()
+        }
         // The one left is the only Mac.
         for h in hosts { want(h.id) }
         return saved
