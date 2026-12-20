@@ -20,6 +20,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q14](#q14-push-delivery-for-signaling) | Push delivery for signaling | Open |
 | [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
+| [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
 
 ## Questions
 
@@ -161,6 +162,14 @@ Does Bonjour discovery from the iOS app work on Personal Hotspot and on typical 
 - **How to check:** test on devices, M4.
 - **Status: Open.** The local path is built (M4). `scripts/local-e2e.py` checks the daemon's Bonjour announcement and the connection on one Mac; discovery from an iPhone on these networks hasn't been tested.
 
+### Q17. Codex subagent hooks in the plugin
+
+When should the Codex plugin register `SubagentStart` and `SubagentStop`, so that devices list a Codex session's subagents as they do Claude Code's?
+
+- **Impact:** whether a Codex session shows its subagents; whether a daemon too old for these hooks misreads them.
+- **How to check:** once a denrei for Mac that handles them has been released for a while.
+- **Status: Open.** The daemon handles them ([02-agent-adapters](spec/02-agent-adapters.md#subagents-and-background-tasks)), but the plugin doesn't register them. The plugin installs from this repository and updates apart from denrei for Mac, and a daemon without that handling reads a subagent's hook, which names the subagent's own turn, as a new turn started at the PC. Codex also asks to trust each new hook. Claude Code's plugin registers them: there a daemon without that handling treats them like a subagent's tool calls.
+
 ## Checked behavior
 
 Hook behavior the implementation relies on, checked against real builds.
@@ -224,3 +233,17 @@ With a temporary `CODEX_HOME`, a placeholder API key and a hook that blocks the 
 - `codex queue --thread <id> --message <text> --resume` without a running local app-server queues the message, warns "could not resume thread … start a local daemon or specify a server with --remote" and exits 0. The message stays in Codex's queue and runs when the thread is next resumed.
 - `codex app-server daemon start` starts the local app-server (under `$CODEX_HOME`) when it isn't running. With it running, `codex queue … --resume` resumes a thread that `exec` started and ended, and runs the message as a user turn whose hooks (`SessionStart`, `UserPromptSubmit` with the message as `prompt`, the thread's id as `session_id`) are children of that app-server.
 - Hooks that aren't trusted don't run there (`--dangerously-bypass-hook-trust` applies only to the `exec` it is given to).
+
+### 2026-12-20, Claude Code 2.1.353: background tasks and subagents
+
+- `SubagentStart` has `agent_id` and `agent_type`. `SubagentStop` adds `agent_transcript_path`, `last_assistant_message`, `stop_hook_active` and `background_tasks`. A subagent's hooks, tool hooks included, carry its `agent_id` and the session's latest `prompt_id` (a background subagent's, after its turn ended, that of the prompt that came since).
+- `background_tasks` is `[]` when nothing runs.
+- `Stop` has `background_tasks` (each with `id`, `type` `shell` or `subagent`, `status`, `description`, and `command` or `agent_type`) and `session_crons`. A background subagent's `id` is its `agent_id`.
+- A finished background task arrives as a `UserPromptSubmit` whose `prompt` is a `<task-notification>` (with `<task-id>`, `<tool-use-id>`, `<output-file>`, `<status>` and `<summary>`), with a new `prompt_id`, and the agent goes on with it. It arrives only once no `Stop` hook runs: a task that finished while the hook waited was taken up when the hook returned.
+- An `Agent` call ran in the background, its `PostToolUse` coming at once, also without `run_in_background`.
+
+### 2026-12-20, Codex CLI 0.179.0: subagents
+
+- `SubagentStart` and `SubagentStop` (with a `matcher`) come in the parent's session (`session_id`) with the subagent's own `turn_id`, `agent_id` and `agent_type` (`default`). `SubagentStart`'s `transcript_path` is the subagent's rollout; `SubagentStop` has the parent's, and adds `agent_transcript_path`, `last_assistant_message` and `stop_hook_active`.
+- The subagent's tool hooks (`PreToolUse`, `PostToolUse`) come the same way: the parent's `session_id`, the subagent's `turn_id`, `agent_id` and rollout.
+- The parent spawns and waits for its subagents with tools of its own (`collaborationspawn_agent`, `collaborationwait_agent`) within its turn, and its `Stop` has no background tasks.

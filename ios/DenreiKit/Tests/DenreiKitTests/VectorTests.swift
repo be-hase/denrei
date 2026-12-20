@@ -481,6 +481,20 @@ import Testing
             #expect(summary.launchRestarting == restarting, "\(name)")
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
             #expect(summary.launchSettings.isDefault == !restarting)
+            #expect(summary.background.isEmpty && summary.subagents.isEmpty && !summary.resumesByItself)
         }
+
+        guard case .event(let event) = try ServerMessage(json: message("session_running")),
+              case .sessionUpdated(let running) = event.body
+        else { Issue.record("session_running isn't a session.updated event"); return }
+        #expect(running.surface == .terminal && running.turn == .idle && running.launchID == nil)
+        #expect(running.background == [
+            BackgroundTask(
+                id: "a1e745a84c9b23f96", kind: "subagent", description: "Look for the config loader",
+                agentType: "Explore"),
+            BackgroundTask(id: "b5k2x9", kind: "shell", description: "npm run dev"),
+        ])
+        #expect(running.subagents == [Subagent(id: "a1e745a84c9b23f96", agentType: "Explore")])
+        #expect(running.resumesByItself)
     }
 }

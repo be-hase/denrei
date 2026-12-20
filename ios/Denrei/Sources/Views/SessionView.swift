@@ -35,6 +35,9 @@ struct SessionView: View {
                     if let activity = session.activity {
                         ActivityRow(activity: activity, since: session.turnSince).id("activity")
                     }
+                    if session.summary.rc, !session.summary.background.isEmpty || !session.summary.subagents.isEmpty {
+                        RunningRow(summary: session.summary).id("running")
+                    }
                     Color.clear.frame(height: 0).id(Self.end)
                 }
                 .padding()
@@ -411,6 +414,61 @@ struct ActivityRow: View {
         case .thinking, .tool, .stopping:
             ThinkingDots(animated: !reduceMotion)
         }
+    }
+}
+
+/// What a session runs besides its turn: its subagents, and the background tasks a turn left
+/// running.
+struct RunningRow: View {
+    let summary: SessionSummary
+
+    private struct Entry: Identifiable {
+        var id: String
+        var icon: String
+        var text: String
+    }
+
+    private var entries: [Entry] {
+        let tasks = summary.background.map { task in
+            Entry(id: "task-" + task.id, icon: task.kind == "subagent" ? "person.2" : "terminal",
+                  text: task.kind == "subagent"
+                      ? Self.subagent(task.agentType, task.description)
+                      : task.description.isEmpty
+                          ? String(localized: "A background command")
+                          : String(localized: "In the background: \(task.description)"))
+        }
+        // The subagents of the running turn; a background one is listed above.
+        let subagents = summary.subagents.filter { a in !summary.background.contains { $0.id == a.id } }.map {
+            Entry(id: "subagent-" + $0.id, icon: "person.2", text: Self.subagent($0.agentType, ""))
+        }
+        return tasks + subagents
+    }
+
+    private static func subagent(_ type: String?, _ description: String) -> String {
+        switch (type, description.isEmpty) {
+        case (let type?, false): String(localized: "Subagent (\(type)): \(description)")
+        case (let type?, true): String(localized: "Subagent (\(type))")
+        case (nil, false): String(localized: "Subagent: \(description)")
+        case (nil, true): String(localized: "Subagent")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(entries) { entry in
+                Label {
+                    Text(entry.text).lineLimit(2).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: entry.icon)
+                }
+            }
+            if summary.resumesByItself, summary.turn == .idle {
+                Text("The agent goes on when its subagents finish. What you send is delivered after that.")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -881,7 +881,7 @@ async fn handle(
         LocalRequest::Hook {
             agent,
             event,
-            input,
+            mut input,
             plugin,
         } => {
             // When and in which turn the hook arrived, before anything is read for it.
@@ -889,6 +889,7 @@ async fn handle(
             let turn_gen = {
                 let mut e = lock(&engine);
                 e.plugin_hook(agent, plugin.as_ref().and_then(Value::as_str), arrival);
+                e.of_parent_turn(agent, &mut input);
                 e.hook_turn_gen_for(agent, &event, &input)
             };
             let EditReads {

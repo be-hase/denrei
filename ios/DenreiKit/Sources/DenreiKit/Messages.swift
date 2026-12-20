@@ -846,6 +846,14 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var launchSettings = LaunchSettings()
     /// For launched sessions: Claude Code is restarting with new settings.
     public var launchRestarting = false
+    /// Claude Code: the background tasks its turn left running.
+    public var background: [BackgroundTask] = []
+    /// The subagents running now, oldest first.
+    public var subagents: [Subagent] = []
+
+    /// A background subagent runs: the agent goes on by itself when it finishes, and an
+    /// instruction sent meanwhile waits for that turn to end.
+    public var resumesByItself: Bool { background.contains { $0.kind == "subagent" } }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -865,6 +873,52 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let id) = launch?["id"] { launchID = id }
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
+        background = c.get("background", [])
+        subagents = c.get("subagents", [])
+    }
+}
+
+/// A background task an agent left running (`session.updated` `background`).
+public struct BackgroundTask: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// `shell`, `subagent`, or another kind the agent names.
+    public var kind: String
+    /// What the agent said it does.
+    public var description: String
+    /// A subagent's type, such as `Explore`.
+    public var agentType: String?
+
+    public init(id: String, kind: String, description: String = "", agentType: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.description = description
+        self.agentType = agentType
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = try c.req("id")
+        kind = c.get("kind", "")
+        description = c.get("description", "")
+        agentType = c.opt("agent_type")
+    }
+}
+
+/// A running subagent (`session.updated` `subagents`).
+public struct Subagent: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// Its type, such as `Explore` (Claude Code) or `default` (Codex).
+    public var agentType: String?
+
+    public init(id: String, agentType: String? = nil) {
+        self.id = id
+        self.agentType = agentType
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = try c.req("id")
+        agentType = c.opt("agent_type")
     }
 }
 

@@ -974,10 +974,11 @@ fn push_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, AgentModel, AppInfo, ClientMessage, Command, CommandOp, CommandResult, Event,
-        EventBody, Fit, Hello, HostInfo, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings,
-        LaunchState, MIN_REVISION, NoticeLevel, Origin, PromptState, REVISION, Refused, Resume,
-        ServerMessage, SessionStatus, SessionSummary, Surface, Text, TurnState, Want, Welcome,
+        Agent, AgentModel, AppInfo, BackgroundTask, ClientMessage, Command, CommandOp,
+        CommandResult, Event, EventBody, Fit, Hello, HostInfo, LaunchInfo, LaunchModels, LaunchRef,
+        LaunchSettings, LaunchState, MIN_REVISION, NoticeLevel, Origin, PromptState, REVISION,
+        Refused, Resume, ServerMessage, SessionStatus, SessionSummary, Subagent, Surface, Text,
+        TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1019,6 +1020,8 @@ fn message_vectors() -> Value {
                 queue: 1,
                 last_seq: 12,
                 launch: Some(launch),
+                background: vec![],
+                subagents: vec![],
             }),
         }))
         .unwrap()
@@ -1146,6 +1149,46 @@ fn message_vectors() -> Value {
             settings: LaunchSettings::default(),
             restarting: false,
         }),
+        // A session with a background subagent and a background shell running, after its turn
+        // ended.
+        "session_running": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 13,
+            at: 1_765_700_000_456,
+            body: EventBody::SessionUpdated(SessionSummary {
+                id: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+                agent: Agent::Claude,
+                cwd: "/Users/u/src/my-repo".into(),
+                label: None,
+                surface: Surface::Terminal,
+                rc: true,
+                status: SessionStatus::Active,
+                turn: TurnState::Idle,
+                synced: true,
+                queue: 0,
+                last_seq: 13,
+                launch: None,
+                background: vec![
+                    BackgroundTask {
+                        id: "a1e745a84c9b23f96".into(),
+                        kind: "subagent".into(),
+                        description: "Look for the config loader".into(),
+                        agent_type: Some("Explore".into()),
+                    },
+                    BackgroundTask {
+                        id: "b5k2x9".into(),
+                        kind: "shell".into(),
+                        description: "npm run dev".into(),
+                        agent_type: None,
+                    },
+                ],
+                subagents: vec![Subagent {
+                    id: "a1e745a84c9b23f96".into(),
+                    agent_type: Some("Explore".into()),
+                }],
+            }),
+        }))
+        .unwrap(),
         // A device's instruction as delivered, and its state, under the same command_id.
         "message_user_device": serde_json::to_value(ServerMessage::Event(Event {
             s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),

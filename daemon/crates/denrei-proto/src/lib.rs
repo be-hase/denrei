@@ -326,6 +326,36 @@ pub struct SessionSummary {
     /// Launched sessions: the launch and how to continue at the PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchRef>,
+    /// Claude Code: the background tasks its latest `Stop` reported as running. The agent
+    /// goes on by itself when one finishes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundTask>,
+    /// The subagents running now, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<Subagent>,
+}
+
+/// A background task an agent left running (`session.updated` `background`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BackgroundTask {
+    pub id: String,
+    /// `shell`, `subagent`, or another kind the agent names.
+    pub kind: String,
+    /// What the agent said it does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// A subagent's type, such as `Explore`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+}
+
+/// A running subagent (`session.updated` `subagents`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Subagent {
+    pub id: String,
+    /// Its type, such as `Explore` (Claude Code) or `default` (Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
 }
 
 /// A launched session's launch (`session.updated`).

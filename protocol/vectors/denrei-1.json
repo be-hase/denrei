@@ -634,6 +634,42 @@
       "t": "event",
       "turn": "idle"
     },
+    "session_running": {
+      "agent": "claude",
+      "at": 1765700000456,
+      "background": [
+        {
+          "agent_type": "Explore",
+          "description": "Look for the config loader",
+          "id": "a1e745a84c9b23f96",
+          "kind": "subagent"
+        },
+        {
+          "description": "npm run dev",
+          "id": "b5k2x9",
+          "kind": "shell"
+        }
+      ],
+      "cwd": "/Users/u/src/my-repo",
+      "id": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "kind": "session.updated",
+      "last_seq": 13,
+      "queue": 0,
+      "rc": true,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 13,
+      "status": "active",
+      "subagents": [
+        {
+          "agent_type": "Explore",
+          "id": "a1e745a84c9b23f96"
+        }
+      ],
+      "surface": "terminal",
+      "synced": true,
+      "t": "event",
+      "turn": "idle"
+    },
     "welcome_revisions": {
       "clock": 1765700000456,
       "host": {
@@ -2259,6 +2295,13 @@
         "waiting": 20
       },
       "english": "20 instructions are already waiting; resuming the Codex session to deliver them"
+    },
+    {
+      "detail": {
+        "code": "background_done",
+        "what": "Agent \"Look for the config loader\" completed"
+      },
+      "english": "A background task finished: Agent \"Look for the config loader\" completed"
     },
     {
       "detail": {

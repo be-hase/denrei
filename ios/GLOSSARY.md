@@ -26,6 +26,8 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
 | Reply | 返信 | What an agent writes: 返答 |
+| Subagent | サブエージェント | |
+| Background task | バックグラウンドタスク | Something a turn left running, such as a command: バックグラウンドのコマンド |
 | Dictation | 音声入力 | |
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |

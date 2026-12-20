@@ -370,6 +370,16 @@ impl Text {
         .with("position", position)
     }
 
+    /// A background task of the agent's finished, and the agent goes on with it. `what` is the
+    /// agent's summary of it.
+    pub fn background_done(what: &str) -> Self {
+        Self::coded(
+            "background_done",
+            format!("A background task finished: {what}"),
+        )
+        .with("what", what)
+    }
+
     /// The queue is full.
     pub fn queue_full(waiting: usize) -> Self {
         Self::coded(
@@ -622,6 +632,7 @@ impl Text {
             Text::queued_behind(2),
             Text::queue_full(20),
             Text::queue_full_waking(20),
+            Text::background_done("Agent \"Look for the config loader\" completed"),
             Text::launches_full(4),
             Text::command_not_found("codex"),
             Text::ended_from("my iPhone"),

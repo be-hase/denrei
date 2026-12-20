@@ -8,7 +8,7 @@
 #
 # The plugin's version goes along, for `denrei status` and `denrei doctor` to say when the
 # plugin is older than the daemon needs. A `denrei` that doesn't know it ignores it.
-DENREI_PLUGIN_VERSION=0.1.0
+DENREI_PLUGIN_VERSION=0.2.0
 export DENREI_PLUGIN_VERSION
 run_if() {
   candidate=$1

@@ -132,9 +132,10 @@ A bound Claude launch is also `restarting` while it restarts with new settings (
 | Allowed at the PC | `terminalAllow` | PC | Seen as the linked `PostToolUse`. If a stop was requested, it takes effect at the next `PreToolUse` |
 | Denied at the PC | `localTurnStart` | PC | Seen only at the next `UserPromptSubmit`: the approval is closed as decided at the PC, and a new turn starts |
 | Turn starts at the PC | `localTurnStart` | PC | `UserPromptSubmit` with a new `prompt_id` / `turn_id`. Queued instructions are kept, except replies (`after_seq`) to what came before, which are discarded. A waiting `Stop` hook is released. A stop still to be confirmed counts as confirmed |
+| Background work | `localTurnStart` | agent | Claude Code: between turns, while no `Stop` hook waits, a background subagent's tool hook or a `<task-notification>` prompt, a background task's result ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)). A turn starts as at the PC, but of the latest turn's origin. Queued instructions are kept, except replies (`after_seq`) to what came before |
 | Codex newer turn | `codexNewerTurn` | PC | A Codex hook whose `turn_id` names a turn newer than the current one: the current turn ends, with any stop asked for it, and the new turn is running (or, for a `Stop`, ended) |
 | Turn starts from a device | `deliver` | daemon | The head of the queue is delivered through a waiting `Stop` hook. Only while rc is on |
-| Stop wait ends | `stopWaitEnds` | PC / daemon | The `Stop` hook's wait ends without an instruction: `stopWait`, Esc, rc off, input at the PC, or an `Interrupt` |
+| Stop wait ends | `stopWaitEnds` | PC / daemon | The `Stop` hook's wait ends without an instruction: `stopWait`, Esc, rc off, input at the PC, or an `Interrupt`. A `Stop` that leaves a background subagent running (Claude Code) ends its wait at once, with nothing queued |
 | Turn ends | `finishTurn` | PC | `Stop` hook. Codex also uses `Interrupt` |
 | Stop confirmed | `stopConfirmed` | PC | `Stop` hook while Stopping. Codex also uses `Interrupt` |
 | Re-sync | `resyncIdle`, `preToolUse`, `localTurnStart` | PC | The first hook after an unsynced period: `UserPromptSubmit`, `PreToolUse` or `PostToolUse` means running; `Stop` means idle |

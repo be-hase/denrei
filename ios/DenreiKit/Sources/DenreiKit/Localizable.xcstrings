@@ -137,6 +137,16 @@
         }
       }
     },
+    "A background task finished: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクが終わりました：%@"
+          }
+        }
+      }
+    },
     "A file of the app's couldn't be read." : {
       "localizations" : {
         "ja" : {

@@ -36,6 +36,10 @@ pub const CHECK_REASON: &str = "denrei launch check: no tools. Reply only 'ready
 /// it out of what it prints.
 pub const LAUNCH_CONFIRMED: &str = "denrei_launch_confirmed";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
+/// The most background tasks and subagents a session summary lists.
+const MAX_RUNNING: usize = 16;
+/// The longest description of a background task in a summary, in characters.
+const MAX_RUNNING_TEXT: usize = 200;
 /// How long text a running turn's transcript ends with is held back between hooks, as it
 /// may be the final reply that `Stop` brings (`apply_tail`).
 pub const TAIL_GRACE: Duration = Duration::from_secs(4);
@@ -269,6 +273,9 @@ struct Approval {
     digest: Option<String>,
     /// A file edit: its files when the request was shown.
     base: Option<FileBase>,
+    /// Codex: a subagent's request, the subagent's rollout, whose sandbox an allow is checked
+    /// against. A request of the session's own agent is checked against the session's.
+    rollout: Option<String>,
 }
 
 /// Codex: what becomes of a device's allow after its final check (`finish_allow`).
@@ -289,6 +296,8 @@ struct Allowing {
     n: i64,
     rc_epoch: i64,
     turn_gen: i64,
+    /// The request's rollout (`Approval::rollout`).
+    rollout: Option<String>,
     rec: ApprovalRec,
     resolution: ApprovalResolution,
     by: String,
@@ -356,6 +365,19 @@ pub struct Session {
     /// The transcript wasn't there when last read between hooks: it isn't read that way
     /// again until a hook reads it or a new turn starts.
     tail_gone: bool,
+    /// Claude Code: the background tasks the latest `Stop` reported as running (in memory).
+    background: Vec<denrei_proto::BackgroundTask>,
+    /// The subagents running now, from `SubagentStart` and `SubagentStop` (in memory).
+    subagents: Vec<denrei_proto::Subagent>,
+    /// The generation a turn of the agent's own background work followed
+    /// (`Engine::background_turn`).
+    background_from: Option<i64>,
+    /// When (`Engine::hook_arrival`) the `Stop` that ended the latest turn arrived.
+    idle_since: u64,
+    /// Claude Code: prompt ids that are the current turn's too (with the turn's generation):
+    /// those before a task notification became the turn's latest prompt, the latest last.
+    /// Hooks that came in before it still name one of them.
+    prompts_before: Option<(i64, Vec<String>)>,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -400,6 +422,11 @@ impl Session {
             stops: HashMap::new(),
             tail_hold: None,
             tail_gone: false,
+            background: Vec::new(),
+            subagents: Vec::new(),
+            background_from: None,
+            idle_since: 0,
+            prompts_before: None,
         }
     }
 
@@ -417,6 +444,8 @@ impl Session {
             queue: self.queue.len(),
             last_seq: self.rec.last_seq,
             launch: self.launch.clone(),
+            background: self.background.clone(),
+            subagents: self.subagents.clone(),
         }
     }
 
@@ -856,6 +885,14 @@ fn prompt_id(input: &Value) -> Option<String> {
     s_str(input, "prompt_id")
         .or_else(|| s_str(input, "turn_id"))
         .map(str::to_owned)
+}
+
+/// Codex: the rollout a subagent's hook names (its own), or `None` for a hook of the
+/// session's own agent. A subagent's hook with no rollout names `""`, which no reading
+/// matches.
+fn subagent_rollout(agent: Agent, input: &Value) -> Option<&str> {
+    (agent == Agent::Codex && s_str(input, "agent_id").is_some_and(|a| !a.is_empty()))
+        .then(|| s_str(input, "transcript_path").unwrap_or(""))
 }
 
 /// JSON pointers the hook client left out because they were too large.
@@ -1599,6 +1636,9 @@ impl Engine {
             return;
         }
         s.rec.rc = false;
+        // Not followed without rc: what an rc on finds running is learnt from its hooks.
+        s.background.clear();
+        s.subagents.clear();
         self.dirty.insert(sid.to_owned());
         self.launch_rc_off(sid);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
@@ -1850,6 +1890,15 @@ impl Engine {
         if diff.is_some() && diff_token != self.diff_token(&sid) {
             diff = None;
         }
+        // A subagent starting or stopping only changes what the session shows as running.
+        if matches!(event.as_str(), "SubagentStart" | "SubagentStop") {
+            // A start handled after a newer turn or rc on began (its hook waited meanwhile)
+            // is of what came before.
+            if event == "SubagentStop" || !self.stop_from_before(&sid) {
+                self.on_subagent(&sid, &event, &input);
+            }
+            return HookReply::Done(None);
+        }
         // An end handled after the session moved on (resumed meanwhile) is of the earlier run.
         if event == "SessionEnd" && self.stop_from_before(&sid) {
             return HookReply::Done(None);
@@ -1887,8 +1936,12 @@ impl Engine {
                 if !prompt {
                     self.wake_progressed(&sid);
                 }
-                // Codex: the sandbox is read from the rollout the latest hook named.
+                // Codex: the sandbox is read from the rollout the latest hook of the session's
+                // own agent named. A subagent's hook names the subagent's rollout, and its
+                // sandbox is checked on its own.
+                let subagent = subagent_rollout(agent, &input);
                 if agent == Agent::Codex
+                    && subagent.is_none()
                     && let Some(s) = self.sessions.get_mut(&sid)
                 {
                     s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
@@ -1898,8 +1951,17 @@ impl Engine {
                 }
                 // Any current hook can be the first to report a switch to an unsafe mode, or
                 // (Codex) a sandbox that is off or can't be verified.
+                // A subagent's hook vouches for its own sandbox, not the session's (checked
+                // from the session's own hooks, and before each delivery).
                 if !self.check_unsafe(&sid, &input) && event != "SessionEnd" {
-                    self.drop_unsafe_codex(&sid);
+                    match subagent {
+                        Some(rollout) => {
+                            self.drop_unsafe_subagent(&sid, Some(rollout), sandbox.as_ref());
+                        }
+                        None => {
+                            self.drop_unsafe_codex(&sid);
+                        }
+                    }
                 }
             }
         }
@@ -2046,6 +2108,23 @@ impl Engine {
     pub fn hook_turn_gen_for(&self, agent: Agent, event: &str, input: &Value) -> Option<i64> {
         self.hook_turn_gen(agent, input)
             .or_else(|| (event == "SessionEnd").then_some(NO_SESSION_GEN))
+    }
+
+    /// Codex: a subagent's hooks come in its parent's session, naming the subagent
+    /// (`agent_id`) and its own turn. As one arrives, it is made a hook of the session's turn
+    /// then, which waits for the subagent: a hook handled after that turn ended is a late
+    /// hook of it like any other. (Its `transcript_path` stays the subagent's rollout, whose
+    /// sandbox is the one its tools run in.) Called before anything else reads the input.
+    pub fn of_parent_turn(&self, agent: Agent, input: &mut Value) {
+        if agent != Agent::Codex || s_str(input, "agent_id").is_none_or(str::is_empty) {
+            return;
+        }
+        if let Some(turn) = session_key(agent, input)
+            .and_then(|sid| self.sessions.get(&sid))
+            .and_then(|s| s.rec.turn_prompt_id.clone())
+        {
+            input["turn_id"] = Value::String(turn);
+        }
     }
 
     pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
@@ -2199,14 +2278,42 @@ impl Engine {
         }
     }
 
+    /// Codex: turns rc off when a subagent's sandbox, read from its own rollout, is off or
+    /// can't be verified. Returns true when it did.
+    fn drop_unsafe_subagent(
+        &mut self,
+        sid: &str,
+        rollout: Option<&str>,
+        reading: Option<&SandboxReading>,
+    ) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        if !self.rc_is_on(sid) {
+            return false;
+        }
+        match self.codex_verdict(s.rec.agent, sid, rollout, reading) {
+            Ok(()) => false,
+            Err(Unsafe::Unsandboxed(why)) => {
+                self.turn_off_unsafe(sid, why);
+                true
+            }
+            Err(Unsafe::Unverified) => {
+                self.turn_off_unsafe(sid, UnsafeMode::Unverifiable);
+                true
+            }
+        }
+    }
+
     /// Codex: the rollout to read right before a device's allow reaches the hook waiting
-    /// with `key`, or `None` when no allow awaits that check (`finish_allow`).
+    /// with `key` (the session's, or a subagent's own), or `None` when no allow awaits that
+    /// check (`finish_allow`).
     pub fn allow_gate(&self, sid: &str, key: u64) -> Option<Option<String>> {
         let s = self.sessions.get(sid)?;
         s.allowing
             .iter()
-            .any(|a| a.key == key)
-            .then(|| s.rollout.clone())
+            .find(|a| a.key == key)
+            .map(|a| a.rollout.clone().or_else(|| s.rollout.clone()))
     }
 
     /// Codex: the final check of a device's allow, with the sandbox just read from the
@@ -2234,7 +2341,7 @@ impl Engine {
         let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
         let fresh = reading
             .as_ref()
-            .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
+            .is_some_and(|(p, _)| a.rollout.as_ref().or(s.rollout.as_ref()) == Some(p));
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
         // A stop is of the current turn: a request of an earlier one goes back to the PC.
         let check = if !current || !same_turn {
@@ -2246,8 +2353,16 @@ impl Engine {
             // session moved on during it: what was read can't vouch for it.
             AllowCheck::HandBack
         } else {
-            self.note_sandbox(sid, reading.expect("fresh"));
-            if self.drop_unsafe_codex(sid) {
+            let reading = reading.expect("fresh");
+            let unsafe_ = match &a.rollout {
+                // A subagent's request: its own sandbox.
+                Some(rollout) => self.drop_unsafe_subagent(sid, Some(rollout), Some(&reading)),
+                None => {
+                    self.note_sandbox(sid, reading);
+                    self.drop_unsafe_codex(sid)
+                }
+            };
+            if unsafe_ {
                 AllowCheck::HandBack
             } else {
                 AllowCheck::Allow
@@ -2336,6 +2451,19 @@ impl Engine {
             Agent::Claude => None,
         };
         if s.rec.synced {
+            // Claude Code: a background subagent's hook between turns is the agent's own work.
+            if s.rec.agent == Agent::Claude
+                && s.rec.turn == TurnState::Idle
+                && s.waiter.is_none()
+                && s_str(input, "agent_id").is_some_and(|a| {
+                    s.background
+                        .iter()
+                        .any(|t| t.kind == "subagent" && t.id == a)
+                })
+            {
+                self.background_turn(sid, prompt_id(input));
+                return;
+            }
             // A late hook of the Codex turn that already ended starts nothing.
             if s.rec.turn == TurnState::Idle && (seen.is_none() || seen != s.rec.turn_prompt_id) {
                 // A turn we didn't see start (for example input queued at the PC during a wait).
@@ -2379,10 +2507,15 @@ impl Engine {
         let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
             return false;
         };
+        let before = s
+            .prompts_before
+            .as_ref()
+            .is_some_and(|(g, list)| *g == s.rec.turn_gen && list.contains(&pid));
         // A hook of a turn an interrupt already ended (handled late) ends or opens nothing.
         let stale = s.interrupted.as_ref() == Some(&pid)
             || s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
                 *cur != pid
+                    && !before
                     && match turn_newer(cur, &pid) {
                         // Codex turn ids tell which turn is older, after a restart too.
                         Some(newer) => !newer,
@@ -2402,12 +2535,42 @@ impl Engine {
     /// A hook that arrived in an earlier turn generation than the current one: of an
     /// earlier turn, unless it names the current Codex turn (which a device continued).
     fn stale_gen(&self, sid: &str, input: &Value) -> bool {
-        self.stop_from_before(sid)
-            && !self.codex_newer_turn(sid, input)
-            && !self.sessions.get(sid).is_some_and(|s| {
-                s.rec.agent == Agent::Codex
-                    && prompt_id(input).is_some()
-                    && prompt_id(input) == s.rec.turn_prompt_id
+        self.before_the_stop(sid)
+            || self.stop_from_before(sid)
+                && !self.codex_newer_turn(sid, input)
+                && !self.sessions.get(sid).is_some_and(|s| {
+                    s.rec.agent == Agent::Codex
+                        && prompt_id(input).is_some()
+                        && prompt_id(input) == s.rec.turn_prompt_id
+                })
+                && !self.of_background_turn(sid, input)
+    }
+
+    /// Claude Code: a hook that arrived before the `Stop` that ended the latest turn, handled
+    /// after it (its reads took a while), is of the turn that ended. (Claude's `Stop` starts
+    /// no generation, and its hooks name no turn of their own.)
+    fn before_the_stop(&self, sid: &str) -> bool {
+        self.sessions.get(sid).is_some_and(|s| {
+            s.rec.agent == Agent::Claude
+                && s.rec.turn == TurnState::Idle
+                && self.hook_arrival < s.idle_since
+        })
+    }
+
+    /// Claude Code: a background subagent's hook that arrived between turns, while another
+    /// hook started the turn of the agent's own background work, is of that turn.
+    fn of_background_turn(&self, sid: &str, input: &Value) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        s.rec.agent == Agent::Claude
+            && s.background_from
+                .is_some_and(|g| self.hook_turn_gen == Some(g) && s.rec.turn_gen == g + 1)
+            && self.hook_arrival > s.idle_since
+            && s_str(input, "agent_id").is_some_and(|a| {
+                s.background
+                    .iter()
+                    .any(|t| t.kind == "subagent" && t.id == a)
             })
     }
 
@@ -2614,7 +2777,11 @@ impl Engine {
             return None;
         }
         if !is_user {
-            // Background notifications are not the user taking over.
+            // Background notifications are not the user taking over. A task notification
+            // wakes the session to go on with what finished.
+            if prompt.trim_start().starts_with("<task-notification>") {
+                self.on_task_notification(sid, pid, &prompt);
+            }
             return None;
         }
         let s = &self.sessions[sid];
@@ -2734,6 +2901,9 @@ impl Engine {
         self.launch_rc_off(sid);
         if let Some(s) = self.sessions.get_mut(sid) {
             s.provisional = false;
+            // Learnt again from the next hooks of this epoch.
+            s.background.clear();
+            s.subagents.clear();
         }
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
         let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
@@ -3009,7 +3179,15 @@ impl Engine {
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
         }
-        if self.drop_unsafe_codex(sid) {
+        // A subagent's request runs in its own sandbox.
+        let unsafe_ = match subagent_rollout(self.sessions[sid].rec.agent, input) {
+            Some(rollout) => {
+                let reading = self.hook_sandbox.clone();
+                self.drop_unsafe_subagent(sid, Some(rollout), reading.as_ref())
+            }
+            None => self.drop_unsafe_codex(sid),
+        };
+        if unsafe_ {
             // Codex asks at the PC.
             return HookReply::Done(None);
         }
@@ -3102,6 +3280,7 @@ impl Engine {
                 tx: None,
                 digest: None,
                 base: None,
+                rollout: None,
             });
             let why = if crowded {
                 AtPc::TooManyWaiting
@@ -3155,6 +3334,7 @@ impl Engine {
             tx: Some(tx),
             digest: None,
             base,
+            rollout: subagent_rollout(agent, input).map(str::to_owned),
         });
         self.show_next_approval(sid);
         HookReply::PermWait(PermWait {
@@ -3347,12 +3527,26 @@ impl Engine {
             );
         }
         self.close_approvals(sid, ApprovalResolution::Expired);
+        let background = self.running_background(input);
         let s = self.sessions.get_mut(sid).expect("rc on");
+        s.idle_since = self.hook_arrival;
         s.inflight.clear();
         s.on_turn = false;
         s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
+        // What still runs after the turn: Claude Code's background tasks; a subagent that
+        // isn't one of them has ended with the turn (Codex waits for its subagents in it).
+        s.subagents.retain(|a| {
+            background
+                .iter()
+                .any(|t| t.kind == "subagent" && t.id == a.id)
+        });
+        if s.background != background {
+            s.background = background;
+            self.dirty.insert(sid.to_owned());
+        }
+        let s = self.sessions.get_mut(sid).expect("rc on");
         if s.rec.agent == Agent::Codex {
             // The turn whose Stop hook waits, also when it is the first hook seen after a
             // gap: an interrupt of it ends the wait.
@@ -3390,6 +3584,18 @@ impl Engine {
         });
         match self.take_for_delivery(sid) {
             Some(d) => HookReply::Deliver(d),
+            // A background subagent still runs: the hook returns, so that Claude Code takes up
+            // its result when it finishes (it can't while the hook waits). What a device sends
+            // meanwhile is delivered at the next Stop. Background shells don't count: one may
+            // run for good, like a server, and the hook would never wait again.
+            None if self.sessions[sid]
+                .background
+                .iter()
+                .any(|t| t.kind == "subagent") =>
+            {
+                self.release_waiter(sid);
+                HookReply::Done(None)
+            }
             None => HookReply::StopWait(StopWait {
                 sid: sid.to_owned(),
                 waiter: id,
@@ -3795,11 +4001,13 @@ impl Engine {
             return;
         }
         // Waiting for input only between turns: one handled after a newer turn started (its
-        // hook waited on the transcript meanwhile) is about an earlier turn.
+        // hook waited on the transcript meanwhile) is about an earlier turn. While a background
+        // subagent runs, the agent goes on by itself when it finishes.
         if kind == "idle_prompt"
             && (s.waiter.is_some()
                 || s.rec.turn != TurnState::Idle
-                || self.hook_turn_gen.is_some_and(|g| g != s.rec.turn_gen))
+                || self.hook_turn_gen.is_some_and(|g| g != s.rec.turn_gen)
+                || s.background.iter().any(|t| t.kind == "subagent"))
         {
             return;
         }
@@ -3825,6 +4033,162 @@ impl Engine {
         );
     }
 
+    /// `SubagentStart` and `SubagentStop`: the session's list of running subagents, while rc
+    /// is on.
+    fn on_subagent(&mut self, sid: &str, event: &str, input: &Value) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let Some(id) = s_str(input, "agent_id").filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let agent_type = s_str(input, "agent_type")
+            .filter(|t| !t.is_empty())
+            .map(|t| self.clip(t, MAX_RUNNING_TEXT));
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let before = s.subagents.len();
+        if event == "SubagentStart" {
+            if s.subagents.iter().any(|a| a.id == id) || s.subagents.len() >= MAX_RUNNING {
+                return;
+            }
+            s.subagents.push(denrei_proto::Subagent {
+                id: id.to_owned(),
+                agent_type,
+            });
+        } else {
+            s.subagents.retain(|a| a.id != id);
+            // A background subagent that ended is no longer one of the session's tasks.
+            let tasks = s.background.len();
+            s.background.retain(|t| t.id != id);
+            if s.background.len() != tasks {
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        if s.subagents.len() != before {
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    /// A `<task-notification>` prompt: a background task finished, and Claude Code goes on
+    /// with it in a turn of its own. That turn belongs to whoever started the one that left the
+    /// task running, so its approvals wait as long.
+    fn on_task_notification(&mut self, sid: &str, pid: Option<String>, prompt: &str) {
+        let field = |name: &str| {
+            let open = format!("<{name}>");
+            let start = prompt.find(&open)? + open.len();
+            let end = prompt[start..].find(&format!("</{name}>"))? + start;
+            Some(prompt[start..end].trim().to_owned())
+        };
+        let summary = field("summary").filter(|t| !t.is_empty());
+        let task = field("task-id");
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if let Some(task) = &task {
+            let before = s.background.len();
+            s.background.retain(|t| &t.id != task);
+            if s.background.len() != before {
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if s.rec.turn == TurnState::Idle && s.waiter.is_none() {
+            self.background_turn(sid, pid);
+        } else if s.rec.turn != TurnState::Idle && pid.is_some() && pid != s.rec.turn_prompt_id {
+            // The running (or stopping) turn goes on with it, and its next hooks name its
+            // prompt; those that came in before still name the one before.
+            if let Some(old) = s.rec.turn_prompt_id.take() {
+                let gen_ = s.rec.turn_gen;
+                match &mut s.prompts_before {
+                    Some((g, list)) if *g == gen_ => {
+                        list.push(old);
+                        if list.len() > MAX_RUNNING {
+                            list.remove(0);
+                        }
+                    }
+                    other => *other = Some((gen_, vec![old])),
+                }
+            }
+            s.rec.turn_prompt_id = pid;
+            self.dirty.insert(sid.to_owned());
+        }
+        if let Some(summary) = summary {
+            let text = self.clip(&summary, MAX_RUNNING_TEXT);
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "background.done",
+                    Text::background_done(&text),
+                    None,
+                ),
+            );
+        }
+    }
+
+    /// Claude Code: a turn the agent starts by itself between turns, for its background work
+    /// (a task's result, or a background subagent's tool call). It belongs to whoever started
+    /// the latest turn, so its approvals wait as long. As with a turn started at the PC,
+    /// replies to what came before no longer answer it.
+    fn background_turn(&mut self, sid: &str, pid: Option<String>) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let origin = s.rec.turn_origin.unwrap_or(Origin::Pc);
+        s.background_from = Some(s.rec.turn_gen);
+        s.prompts_before = s
+            .rec
+            .turn_prompt_id
+            .clone()
+            .map(|p| (s.rec.turn_gen + 1, vec![p]));
+        s.inflight.clear();
+        s.on_turn = false;
+        s.rec.check_turn = false;
+        s.rec.stop_requested = false;
+        s.rec.synced = true;
+        s.rec.turn_prompt_id = pid;
+        self.set_turn(sid, TurnState::Running, Some(origin));
+        // The hook being handled belongs to the turn it just started.
+        if let Some(s) = self.sessions.get(sid) {
+            self.hook_turn_gen = Some(s.rec.turn_gen);
+        }
+        // `set_turn` does this for a PC turn.
+        if origin != Origin::Pc
+            && let Some(s) = self.sessions.get_mut(sid)
+        {
+            s.pc_turn_seq = s.rec.last_seq;
+            self.drop_bound_replies(sid);
+        }
+    }
+
+    /// Claude Code's `background_tasks` in a `Stop`: the ones still running, which wake the
+    /// session by themselves when they finish.
+    fn running_background(&self, input: &Value) -> Vec<denrei_proto::BackgroundTask> {
+        let Some(tasks) = input.get("background_tasks").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut tasks: Vec<denrei_proto::BackgroundTask> = tasks
+            .iter()
+            .filter(|t| s_str(t, "status") == Some("running"))
+            .filter_map(|t| {
+                Some(denrei_proto::BackgroundTask {
+                    id: s_str(t, "id").filter(|id| !id.is_empty())?.to_owned(),
+                    kind: self.clip(s_str(t, "type").unwrap_or("task"), MAX_RUNNING_TEXT),
+                    description: self.clip(s_str(t, "description").unwrap_or(""), MAX_RUNNING_TEXT),
+                    agent_type: s_str(t, "agent_type")
+                        .filter(|a| !a.is_empty())
+                        .map(|a| self.clip(a, MAX_RUNNING_TEXT)),
+                })
+            })
+            // Subagents first, so that the cap never hides one (`on_stop` looks for them).
+            .collect::<Vec<_>>();
+        tasks.sort_by_key(|t| t.kind != "subagent");
+        tasks.truncate(MAX_RUNNING);
+        tasks
+    }
+
     fn on_session_end(&mut self, sid: &str) {
         let Some(s) = self.sessions.get(sid) else {
             return;
@@ -3840,6 +4204,8 @@ impl Engine {
         self.close_approvals(sid, ApprovalResolution::Expired);
         let s = self.sessions.get_mut(sid).expect("checked");
         s.inflight.clear();
+        s.background.clear();
+        s.subagents.clear();
         s.rec.rc = false;
         s.rec.stop_requested = false;
         s.rec.status = SessionStatus::Closed;
@@ -4503,8 +4869,11 @@ impl Engine {
             self.hand_back_approvals(sid);
             return CommandResult::err(id, "handed_back", Text::wait_ended());
         }
-        // Checked again right before an allow: the request may have waited for days.
-        if decision != Decision::Deny && self.drop_unsafe_codex(sid) {
+        // Checked again right before an allow: the request may have waited for days. A
+        // subagent's request is checked against its own rollout, read again at the hand-over
+        // (`finish_allow`).
+        let subagents = self.sessions[sid].approvals[pos].rollout.is_some();
+        if decision != Decision::Deny && !subagents && self.drop_unsafe_codex(sid) {
             return CommandResult::err(id, "handed_back", Text::unsandboxed_now());
         }
         // An allow of a file edit holds only for the files as they were shown: the diff of
@@ -4598,6 +4967,7 @@ impl Engine {
                 n,
                 rc_epoch: s.rec.rc_epoch,
                 turn_gen: a.turn_gen,
+                rollout: a.rollout.clone(),
                 rec,
                 resolution,
                 by: device.to_owned(),

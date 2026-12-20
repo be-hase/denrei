@@ -1,0 +1,10 @@
+{
+  "session_id": "01a27876-ba84-7133-bdc9-e83b6569ac35",
+  "turn_id": "01a27877-2a10-7c31-8f4e-5b0d9e1c4a77",
+  "agent_transcript_path": "/Users/u/.codex/sessions/2026/12/15/rollout-2026-12-15T15-52-10-01a27877-29f8-7d02-b1c6-0e4f7a3b9d21.jsonl",
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_id": "01a27877-29f8-7d02-b1c6-0e4f7a3b9d21",
+  "agent_type": "default",
+  "last_assistant_message": "ok"
+}

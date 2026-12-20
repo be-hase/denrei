@@ -364,6 +364,9 @@ public struct MacText: Hashable, Sendable {
             guard let n = count("waiting") else { return nil }
             return LocalizedStringResource(
                 "\(n) instructions are already waiting; resuming the Codex session to deliver them", bundle: kit)
+        case "background_done":
+            guard let what = string("what") else { return nil }
+            return LocalizedStringResource("A background task finished: \(what)", bundle: kit)
         case "launches_full":
             guard let n = count("running") else { return nil }
             return LocalizedStringResource("\(n) launched sessions are already running; end one first", bundle: kit)

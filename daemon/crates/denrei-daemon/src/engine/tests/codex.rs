@@ -43,6 +43,7 @@ impl Lab {
             input[k] = x.clone();
         }
         let event = input["hook_event_name"].as_str().unwrap().to_owned();
+        e.of_parent_turn(Agent::Codex, &mut input);
         let sandbox = e
             .sandbox_wanted(Agent::Codex, &event, &input)
             .map(|p| (p.clone(), crate::codex::sandbox(&p)));
@@ -71,6 +72,7 @@ impl Lab {
             input[k] = x.clone();
         }
         let event = input["hook_event_name"].as_str().unwrap().to_owned();
+        e.of_parent_turn(Agent::Codex, &mut input);
         let turn_gen = e.hook_turn_gen(Agent::Codex, &input);
         let base = read_base(e, Agent::Codex, &event, &input);
         let transcript = e
@@ -1694,4 +1696,187 @@ fn the_rollout_is_read_between_hooks() {
     let _w = lab.hook(&mut e, "stop_done");
     assert_eq!(texts(&drain(&mut events)), vec![(true, "done".to_owned())]);
     assert!(e.tails_wanted().is_empty());
+}
+
+#[test]
+fn codex_subagents_show_while_the_turn_runs() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "ask a subagent");
+    // The subagent's hooks name its own turn, not the session's: the turn isn't disturbed.
+    done(lab.hook(&mut e, "subagent_start"));
+    let s = e.session(&lab.sid).unwrap();
+    assert_eq!(s.turn, TurnState::Running);
+    assert_eq!(s.subagents.len(), 1);
+    assert_eq!(s.subagents[0].agent_type.as_deref(), Some("default"));
+    // Its tool calls name its turn too, and are of the session's turn all the same.
+    let mut events = e.subscribe();
+    let sub = fixture("subagent_start");
+    let of_subagent =
+        json!({"turn_id": sub["turn_id"], "agent_id": sub["agent_id"], "agent_type": "default"});
+    done(lab.hook_with(&mut e, "pre_tool_use_bash", of_subagent.clone()));
+    done(lab.hook_with(&mut e, "post_tool_use_bash", of_subagent));
+    let evs = drain(&mut events);
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::TurnUpdated { .. })),
+        "no new turn: {evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .any(|b| matches!(b, EventBody::ToolStarted { .. }))
+    );
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Running);
+    done(lab.hook(&mut e, "subagent_stop"));
+    let s = e.session(&lab.sid).unwrap();
+    assert!(s.subagents.is_empty());
+    assert_eq!(s.turn, TurnState::Running);
+
+    // One that didn't report its end is over with the turn: Codex waits for its subagents.
+    done(lab.hook(&mut e, "subagent_start"));
+    match lab.hook(&mut e, "stop_done") {
+        HookReply::StopWait(_) => {}
+        _ => panic!("expected a wait"),
+    }
+    let s = e.session(&lab.sid).unwrap();
+    assert!(s.subagents.is_empty());
+    assert!(s.background.is_empty());
+}
+
+#[test]
+fn a_late_codex_subagent_hook_is_of_the_turn_it_came_in() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "ask a subagent");
+    // A subagent's tool call arrives in this turn, and its reads take a while.
+    let sub = fixture("subagent_start");
+    let mut input = lab.input("pre_tool_use_bash");
+    input["turn_id"] = sub["turn_id"].clone();
+    input["agent_id"] = sub["agent_id"].clone();
+    e.of_parent_turn(Agent::Codex, &mut input);
+    let turn_gen = e.hook_turn_gen(Agent::Codex, &input);
+    // Meanwhile a newer turn starts at the PC.
+    done(lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000001"}),
+    ));
+    let generation = e.sessions[&lab.sid].rec.turn_gen;
+    let mut events = e.subscribe();
+    done(e.hook(HookCall {
+        agent: Agent::Codex,
+        event: "PreToolUse".into(),
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen,
+        base: None,
+        arrival: None,
+    }));
+    let evs = drain(&mut events);
+    assert!(
+        !evs.iter().any(|b| matches!(
+            b,
+            EventBody::ToolStarted { .. } | EventBody::TurnUpdated { .. }
+        )),
+        "not the newer turn's: {evs:?}"
+    );
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, generation);
+}
+
+/// A subagent's hook fields, with its own rollout at `rollout`.
+fn of_subagent(rollout: &std::path::Path) -> Value {
+    let sub = fixture("subagent_start");
+    json!({"turn_id": sub["turn_id"], "agent_id": sub["agent_id"], "agent_type": "default",
+           "transcript_path": rollout.to_str().unwrap()})
+}
+
+#[test]
+fn a_subagents_request_is_checked_against_its_own_rollout() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "ask a subagent").unwrap();
+    let theirs = lab.dir.path().join("subagent.jsonl");
+    std::fs::copy(&lab.rollout, &theirs).unwrap();
+    lab.hook_with(&mut e, "pre_tool_use_bash", of_subagent(&theirs));
+    let HookReply::PermWait(p) = lab.hook_with(&mut e, "permission_request", of_subagent(&theirs))
+    else {
+        panic!("expected an approval wait")
+    };
+    // The session's rollout stays its own agent's.
+    assert_eq!(
+        e.sessions[&lab.sid].rollout.as_deref(),
+        lab.rollout.to_str()
+    );
+    assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+    let rollout = e.allow_gate(&lab.sid, p.key).unwrap().unwrap();
+    assert_eq!(rollout, theirs.to_str().unwrap());
+    // The session's own agent goes on meanwhile.
+    lab.hook(&mut e, "post_tool_use_bash");
+    let reading = (rollout.clone(), crate::codex::sandbox(&rollout));
+    assert_eq!(
+        e.finish_allow(&lab.sid, p.key, Some(reading), far()),
+        AllowCheck::Allow
+    );
+}
+
+#[test]
+fn a_request_of_the_session_survives_a_subagents_hook() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+    let rollout = e.allow_gate(&lab.sid, p.key).unwrap().unwrap();
+    assert_eq!(rollout, lab.rollout.to_str().unwrap());
+    let theirs = lab.dir.path().join("subagent.jsonl");
+    std::fs::copy(&lab.rollout, &theirs).unwrap();
+    lab.hook_with(&mut e, "post_tool_use_bash", of_subagent(&theirs));
+    let reading = (rollout.clone(), crate::codex::sandbox(&rollout));
+    assert_eq!(
+        e.finish_allow(&lab.sid, p.key, Some(reading), far()),
+        AllowCheck::Allow
+    );
+}
+
+#[test]
+fn a_subagent_without_a_sandbox_turns_rc_off() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "ask a subagent").unwrap();
+    let theirs = lab.dir.path().join("subagent.jsonl");
+    std::fs::write(&theirs, "").unwrap();
+    lab.hook_with(&mut e, "pre_tool_use_bash", of_subagent(&theirs));
+    assert!(!e.session(&lab.sid).unwrap().rc);
+}
+
+#[test]
+fn after_a_restart_a_subagents_first_hooks_keep_rc_on() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "ask a subagent").unwrap();
+    }
+    // The session's sandbox isn't read yet: a subagent's hooks vouch for their own.
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let theirs = lab.dir.path().join("subagent.jsonl");
+    std::fs::copy(&lab.rollout, &theirs).unwrap();
+    lab.hook_with(&mut e, "pre_tool_use_bash", of_subagent(&theirs));
+    assert!(e.session(&lab.sid).unwrap().rc);
+    let r = lab.hook_with(&mut e, "permission_request", of_subagent(&theirs));
+    assert!(matches!(r, HookReply::PermWait(_)), "shown on devices");
+    assert!(e.session(&lab.sid).unwrap().rc);
 }
