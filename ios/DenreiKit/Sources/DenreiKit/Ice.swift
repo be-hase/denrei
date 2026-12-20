@@ -4,7 +4,7 @@ import Network
 /// The compact `ice` object of the signaling messages: `{"u", "p", "fp", "c"}`
 /// (docs/spec/05-protocol.md#signaling-messages). `denrei-rtc` produces this device's and checks
 /// the host's again; it is parsed here so that a malformed one is dropped before it goes
-/// anywhere, and so an offer that doesn't fit a push can lose candidates from the end.
+/// anywhere, and so an offer that doesn't fit a relay request can lose candidates from the end.
 public struct Ice: Sendable, Equatable {
     /// At most this many candidates.
     public static let maxCandidates = 8

@@ -27,11 +27,11 @@ struct HostsView: View {
                             .buttonStyle(.borderedProminent)
                     }
                 }
-                if let notice = model.removalNotice {
+                if let notice = model.notice {
                     Section {
                         Label(notice, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Color.badText)
-                        Button("OK") { model.removalNotice = nil }
+                        Button("OK") { model.notice = nil }
                     }
                 }
                 // Forgotten here, the Mac not told yet: it gets this device's unpairing once
@@ -100,7 +100,7 @@ struct HostsView: View {
                 } else if model.pendingLink != nil, !pairingVisible {
                     pairing = true
                 } else if let id = model.openHost, !pairingVisible {
-                    // A notification opened while locked.
+                    // A widget link opened while locked.
                     model.openHost = nil
                     path = NavigationPath([id])
                 }
@@ -115,17 +115,11 @@ struct HostsView: View {
                 if path.isEmpty { model.shownHost = nil }
             }
             .onChange(of: model.openHost, initial: true) { _, id in
-                // A notification was opened: its Mac's sessions.
+                // A Mac to show (one just paired, or the widget's session): its sessions.
                 guard let id, !pairingVisible, !lock.locked else { return }
                 model.openHost = nil
                 settings = false
                 path = NavigationPath([id])
-            }
-            .alert("Get notified on this device?", isPresented: askingForNotifications) {
-                Button("Allow Notifications") { Task { await model.notifier.requestPermission() } }
-                Button("Not Now", role: .cancel) { model.notifier.declined() }
-            } message: {
-                Text("denrei tells you when Claude or Codex needs your approval, asks a question, or finishes a turn you started, and lets you answer from the notification. What a notification says is encrypted from your Mac to this device.")
             }
             .onAppear {
                 if !openedSingle, model.hosts.count == 1, let only = model.hosts.first {
@@ -134,13 +128,6 @@ struct HostsView: View {
                 }
             }
         }
-    }
-
-    /// Asks after the first pairing, once the pairing sheet has closed.
-    private var askingForNotifications: Binding<Bool> {
-        Binding(
-            get: { model.notifier.askForPermission && !pairingVisible && !lock.locked },
-            set: { if !$0, model.notifier.askForPermission { model.notifier.declined() } })
     }
 
     /// The pairing sheet has closed. A link that arrived meanwhile (and wasn't taken) opens

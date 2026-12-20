@@ -36,8 +36,6 @@ catalogs=(
   "Denrei.build/Debug-iphonesimulator/Denrei.build|Denrei/Resources/Localizable.xcstrings"
   "Denrei.build/Debug-iphonesimulator/DenreiWidgets.build|DenreiWidgets/Localizable.xcstrings"
   "Denrei.build/Debug-iphonesimulator/DenreiShare.build|DenreiShare/Localizable.xcstrings"
-  "Denrei.build/Debug-iphonesimulator/DenreiNotificationContent.build|DenreiNotificationContent/Localizable.xcstrings"
-  "Denrei.build/Debug-iphonesimulator/DenreiNotificationService.build|DenreiNotificationService/Localizable.xcstrings"
   "DenreiKit.build/Debug-iphonesimulator/DenreiKit.build|DenreiKit/Sources/DenreiKit/Localizable.xcstrings"
 )
 if [[ $app == mac ]]; then

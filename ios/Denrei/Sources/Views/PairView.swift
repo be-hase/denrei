@@ -232,11 +232,8 @@ struct PairView: View {
         task = Task {
             do {
                 let keys = try model.deviceKeys()
-                // Where the Mac answers an offer over the internet path: an address of this
-                // device's that soon expires. Its usual ones go once the Mac is paired.
-                let reply = model.internet == nil ? nil : model.push.pairingReply(hostKey: link.hostKey, keys: keys)
                 let pairing = try await Pairing.start(
-                    link, keys: keys, name: name, model: AppModel.model, reply: reply, progress: progress,
+                    link, keys: keys, name: name, model: AppModel.model, progress: progress,
                     internet: model.internet)
                 guard !Task.isCancelled, attempt == mine else {
                     await pairing.cancel()
@@ -355,7 +352,7 @@ struct PairView: View {
         case .network(let why):
             String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for denrei, turn it on in Settings.")
         case .noAnswer:
-            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code? Its app may not be running, or the push was delayed.")
+            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code, with denrei for Mac running?")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         default:

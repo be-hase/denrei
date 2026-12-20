@@ -165,18 +165,17 @@ extension ChannelSession {
     /// Connects to a paired host on whichever path finishes its handshake first
     /// (docs/spec/04-transport.md#choosing-a-path): the local network as in
     /// `connect(to:keys:hello:browsing:)`, and, through `internet` when the host has given
-    /// this device a push address, the internet path once no local candidate has shown up
-    /// within `internetAfter` or one has failed. Browsing goes on while the internet path
+    /// this device a grant for the relay, the internet path once no local candidate has shown
+    /// up within `internetAfter` or one has failed. Browsing goes on while the internet path
     /// tries. The other path closes before it sends `hello`; the winner then sends `hello`
-    /// and waits for `welcome`. `reply` is this device's push address for the host while the
-    /// host hasn't acknowledged it.
+    /// and waits for `welcome`.
     public static func connect(
-        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?, reply: Signed? = nil,
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?,
         browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Connected {
         let reconnection = try await reconnect(
-            to: host, keys: keys, hello: hello, internet: internet, reply: reply, kept: nil, browsing: timeout,
+            to: host, keys: keys, hello: hello, internet: internet, kept: nil, browsing: timeout,
             internetAfter: internetAfter, progress: progress)
         guard case .connected(let connected) = reconnection else { throw .unexpected("resumed no channel") }
         return connected
@@ -189,7 +188,7 @@ extension ChannelSession {
     /// candidates run the device handshake. A kept channel that isn't resumed this time
     /// stays kept, unless it ended.
     public static func reconnect(
-        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?, reply: Signed? = nil,
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?,
         kept: ChannelSession?, browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Reconnection {
@@ -197,12 +196,12 @@ extension ChannelSession {
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         // The offer is a sealed message, which names the enrollment: a host stored without
         // one is reached on the local network until a `welcome` gives it.
-        let reachable = internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil
+        let reachable = internet != nil && host.usableGrant(device: keys.signer.publicKey) != nil
             && host.enrollment != nil
         let canBrowse = host.discoveryKey != nil || fallback != nil
         let internetPath: (@Sendable () async throws(ConnectionError) -> Established)? = if let internet, reachable {
             { () throws(ConnectionError) -> Established in
-                try await internet.establish(to: host, keys: keys, reply: reply, kept: kept, progress: progress)
+                try await internet.establish(to: host, keys: keys, kept: kept, progress: progress)
             }
         } else {
             nil

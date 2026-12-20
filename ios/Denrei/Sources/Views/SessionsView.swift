@@ -23,7 +23,7 @@ struct SessionsView: View {
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
-    /// Opens the session a notification named, once it is listed.
+    /// Opens the session the widget named, once it is listed.
     private func openTarget() {
         guard let target = model.openSession, target.host == host.id, let s = host.sessions[target.session] else { return }
         model.openSession = nil
@@ -39,12 +39,6 @@ struct SessionsView: View {
             if host.state != .online {
                 Section {
                     ConnectionCard(host: host)
-                }
-            }
-            if let target = model.openSession, target.host == host.id, let record = target.record {
-                // Opened from a notification: what it showed, until the Mac lists the session.
-                Section("From the notification") {
-                    AlertPreview(record: record)
                 }
             }
             OutboxSection(host: host, now: now)
@@ -121,7 +115,7 @@ struct SessionsView: View {
         .task {
             // The commands waiting: read off the main thread, every few seconds while shown.
             while !Task.isCancelled {
-                await model.notifier.refreshOutbox()
+                await model.refreshOutbox()
                 now = .now
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -373,17 +367,18 @@ private struct SessionRow: View {
     }
 }
 
-/// Commands from notifications the Mac hasn't confirmed (docs/spec/04-transport.md#connection-lifecycle-device):
-/// sent and waiting for its result, waiting to be sent, or too old to send without asking.
+/// Instructions shared from other apps that the Mac hasn't confirmed
+/// (docs/spec/04-transport.md#connection-lifecycle-device): sent and waiting for its result,
+/// waiting to be sent, or too old to send without asking.
 private struct OutboxSection: View {
     let host: HostConnection
     let now: Date
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let entries = model.notifier.waiting(host: host.id)
+        let entries = model.waiting(host: host.id)
         if !entries.isEmpty {
-            Section("From notifications and shares") {
+            Section("Shared from other apps") {
                 ForEach(entries) { entry in
                     let stale = entry.stale(nowMS: now.unixMilliseconds)
                     VStack(alignment: .leading, spacing: 2) {
@@ -392,34 +387,13 @@ private struct OutboxSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .swipeActions {
-                        Button("Discard", role: .destructive) { Task { await model.notifier.discard(entry) } }
+                        Button("Discard", role: .destructive) { Task { await model.discard(entry) } }
                         if stale, entry.renewable(nowMS: now.unixMilliseconds) {
-                            Button("Send Again") { Task { await model.notifier.sendAgain(entry, via: host) } }
+                            Button("Send Again") { Task { await model.sendAgain(entry) } }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-/// What an alert showed, from its verified record: read only.
-private struct AlertPreview: View {
-    let record: AlertRecord
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(record.title).font(.headline)
-            Text(record.body)
-            if let approval = record.approval {
-                if let command = approval.command {
-                    Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                } else {
-                    Text(approval.summary).font(.footnote)
-                }
-            }
-            Text("The session opens once the Mac has sent its current state; answer it there.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

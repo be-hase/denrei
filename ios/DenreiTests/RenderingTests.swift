@@ -120,8 +120,7 @@ struct UnifiedDiffTests {
         // DenreiKit's, which the extensions use too.
         let kit = try #require(Bundle.main.url(forResource: "DenreiKit_DenreiKit", withExtension: "bundle").flatMap(Bundle.init(url:)))
         let kitJapanese = try #require(kit.path(forResource: "ja", ofType: "lproj").flatMap(Bundle.init(path:)))
-        #expect(kitJapanese.localizedString(forKey: "Allow", value: nil, table: nil) == "許可")
-        #expect(kitJapanese.localizedString(forKey: "%@ needs approval", value: nil, table: nil) == "%@：承認が必要です")
+        #expect(kitJapanese.localizedString(forKey: "The Mac closed the connection.", value: nil, table: nil) == "Macが接続を閉じました。")
         for count in [1, 2] {
             #expect(String(localized: "\(count) lines added") == (count == 1 ? "1 line added" : "2 lines added"))
         }

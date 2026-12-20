@@ -7,8 +7,8 @@ import Security
 
 /// The App Group container, named by the bundle's `DenreiAppGroup`.
 public enum AppGroup {
-    /// The group of the app and its notification extensions (the hosts, the device outbox,
-    /// the replay guard, the verified alerts), from the bundle's Info.plist.
+    /// The app's own group (the hosts, the device outbox, its settings), from the bundle's
+    /// Info.plist.
     public static var identifier: String? { info("DenreiAppGroup") }
     /// The group of the app and its widgets only: what the attention widget shows.
     public static var widgetIdentifier: String? { info("DenreiWidgetGroup") }
@@ -148,7 +148,7 @@ public struct SharedFile<Value: Codable>: Sendable {
             let current = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? Int) ?? 0
             if data.count > current { throw SharedFileError.full }
         }
-        // Read by pushes and actions in the background, after the first unlock.
+        // Read in the background too (a kept connection), after the first unlock.
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else
@@ -263,8 +263,7 @@ public enum Keychain {
     }
 }
 
-/// The device box key, which opens the pushes hosts seal to this device: the app creates it,
-/// and the Notification Service Extension reads it.
+/// The device box key, which opens the replies hosts seal to this device through the relay.
 public enum DeviceBox {
     public static let account = "device.box"
 
@@ -278,9 +277,6 @@ public enum DeviceBox {
 public enum SharedPaths {
     public static var hosts: URL { AppGroup.directory.appending(path: "hosts.json") }
     public static var outbox: URL { AppGroup.directory.appending(path: "outbox.json") }
-    public static var alerts: URL { AppGroup.directory.appending(path: "alerts", directoryHint: .isDirectory) }
-    public static var seenAlerts: URL { AppGroup.directory.appending(path: "alerts-seen.json") }
-    public static var extensionLog: URL { AppGroup.directory.appending(path: "extension-log.txt") }
     /// The sessions that need you, for the attention widget (`SharedSessions`), in the
     /// widgets' own group.
     public static var attention: URL { AppGroup.widgetDirectory.appending(path: "attention.json") }
@@ -308,16 +304,8 @@ public enum SharedPaths {
         AppGroup.identifier.flatMap { UserDefaults(suiteName: $0) } ?? .standard
     }
 
-    /// The setting that makes approvals open the app (with Face ID) instead of offering
-    /// their actions on the notification.
+    /// The setting that asks for Face ID before an approval.
     public static let faceIDForApprovals = "faceIDForApprovals"
-
-    /// This device's id (public), which the app keeps here for the extensions: sealed
-    /// pushes name it.
-    public static var deviceID: KeyID? {
-        get { defaults.string(forKey: "deviceID").flatMap { try? KeyID(text: $0) } }
-        set { defaults.set(newValue?.text, forKey: "deviceID") }
-    }
 
     /// The paired hosts, as the app stores them: id, keys and name. Entries that can't be
     /// read are skipped.
@@ -327,16 +315,26 @@ public enum SharedPaths {
         else { return [] }
         return entries.compactMap(\.value)
     }
+}
 
-    /// A line for the extensions' debug log, which the app shows with its own (no content,
-    /// only events and ids). Kept short: the oldest half goes past 32 KiB.
-    public static func log(_ line: String, at url: URL = extensionLog) {
-        let stamp = ISO8601DateFormatter().string(from: .now)
-        try? FileLock.with(url) {
-            var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            text += "\(stamp) \(line)\n"
-            if text.utf8.count > 32 * 1024 { text = String(text.suffix(text.count / 2)) }
-            try text.write(to: url, atomically: true, encoding: .utf8)
-        }
+/// The links that open the app at a session (the attention widget's).
+public enum SessionLinks {
+    /// `denrei://session?host=<id>&s=<session>`.
+    public static func url(host: String, session: String) -> URL {
+        var c = URLComponents()
+        c.scheme = "denrei"
+        c.host = "session"
+        c.queryItems = [URLQueryItem(name: "host", value: host), URLQueryItem(name: "s", value: session)]
+        return c.url!
+    }
+
+    /// The session a link opens.
+    public static func target(in url: URL) -> (host: String, session: String)? {
+        guard url.scheme == "denrei", url.host() == "session",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let host = items.first(where: { $0.name == "host" })?.value,
+              let s = items.first(where: { $0.name == "s" })?.value
+        else { return nil }
+        return (host, s)
     }
 }

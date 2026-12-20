@@ -92,7 +92,6 @@ struct LocalizationTests {
         for path in [
             "ios/Denrei/Resources/Localizable.xcstrings", "ios/Denrei/Resources/InfoPlist.xcstrings",
             "ios/DenreiWidgets/Localizable.xcstrings", "ios/DenreiShare/Localizable.xcstrings",
-            "ios/DenreiNotificationContent/Localizable.xcstrings", "ios/DenreiNotificationService/Localizable.xcstrings",
             "ios/DenreiKit/Sources/DenreiKit/Localizable.xcstrings",
             "mac/DenreiMac/Resources/Localizable.xcstrings", "mac/DenreiMac/Resources/InfoPlist.xcstrings",
             "mac/DenreiControl/Sources/DenreiControl/Localizable.xcstrings",
@@ -156,17 +155,6 @@ struct LocalizationTests {
         }
     }
 
-    /// iOS words these pushes itself, from the app's catalog: the Mac's push-to-start alert
-    /// (daemon/crates/denrei-daemon/src/push/live.rs) and the gateway's fixed texts
-    /// (gateway/src/payloads.ts) name their key.
-    @Test func thePushesKeysAreInTheAppsCatalog() throws {
-        let app = try #require(Self.catalogs.first { $0.path == "ios/Denrei/Resources/Localizable.xcstrings" })
-        for key in ["%@ needs you", "A session needs you", "New activity", "Your Mac answered"] {
-            let japanese = Self.texts(app.strings[key]?.members?["localizations"]?.members?["ja"])
-            #expect(!japanese.isEmpty, "“\(key)”")
-        }
-    }
-
     @Test func formatsAreReadByPosition() {
         #expect(Self.specifiers("%lld of %@") == [1: "lld", 2: "@"])
         #expect(Self.specifiers("%2$@（%1$lld）") == [1: "lld", 2: "@"])
@@ -211,28 +199,11 @@ private extension JSONValue {
 
 /// The text the kit makes for the user.
 struct UserTextTests {
-    func alert(_ fields: String) throws -> AlertContent {
-        let json = #"{"t":"alert","id":"AAAAAAAAAAAAAAAAAAAAAA","s":"claude:1","agent":"claude","dir":"my-app",\#(fields)}"#
-        return try #require(AlertContent(json: Data(json.utf8)))
-    }
-
-    @Test func whatTheMacWritesIsKeptWhenItIsntKnown() throws {
-        // As the Mac writes it now: shown in the app's language (here, English).
-        let known = try alert(#""kind":"approval","title":"Claude · my-app needs approval","body":"Bash: ls""#)
-        #expect(AlertText.shown(known) == ("Claude · my-app needs approval", "Bash: ls"))
-        // Any other words are the Mac's.
-        let other = try alert(#""kind":"approval","title":"Something new","body":"Bash: ls""#)
-        #expect(AlertText.shown(other) == ("Something new", "Bash: ls"))
-        let resolved = try alert(
-            #""kind":"approval.resolved","title":"Claude · my-app","body":"Allowed from my phone","event":{"t":"event","s":"claude:1","seq":4,"kind":"approval.resolved","n":3,"decision":"allow","by":"my phone"}"#)
-        #expect(AlertText.shown(resolved) == ("Claude · my-app", "Allowed from my phone"))
-    }
-
     @Test func errorsSayTheirOwnReasonsAndTheMacs() {
         #expect(ConnectionError.network(LocalBrowser.deniedMessage).userText.contains("local network access is off"))
         #expect(ConnectionError.pairingRefused(MacText("a reason of the Mac's")).userText == "Not paired: a reason of the Mac's")
         #expect(ConnectionError.unexpected("100% odd %@").userText == "Something went wrong: 100% odd %@")
-        #expect(ConnectionError.unexpected(ConnectionError.Reason.noPushAddress).userText
+        #expect(ConnectionError.unexpected(ConnectionError.Reason.noGrant).userText
             == "Something went wrong: connect to the Mac on the local network once first")
         // The log's words stay as they are.
         #expect(ConnectionError.notFound.description == "the Mac was not found on the local network")
@@ -255,14 +226,6 @@ struct UserTextTests {
         // The log keeps what came, quoted, as the peer's unauthenticated words.
         #expect(ConnectionError.channel(.aborted("odd\nline")).description
             == #"the handshake was aborted, unauthenticated reason "odd\nline""#)
-    }
-
-    /// What may have been cut on the way isn't taken for what it starts with.
-    @Test func cutTextIsShownAsItCame() throws {
-        let by = String(repeating: "x", count: 400)
-        let cut = try alert(
-            #""kind":"approval.resolved","title":"Claude · my-app","body":"Allowed from \#(by)","event":{"t":"event","s":"claude:1","seq":4,"kind":"approval.resolved","n":3,"decision":"allow","by":"\#(by)"}"#)
-        #expect(AlertText.shown(cut).body == String("Allowed from \(by)".prefix(AlertContent.maxBody)))
     }
 
     /// Each code the Mac writes to a device is one of the kit's strings, translated, which
@@ -321,27 +284,6 @@ struct UserTextTests {
             == "Not paired: denrei pair was stopped")
         #expect(ConnectionError.network(ConnectionError.Reason.shortRead).userText
             == "Network error: the connection ended in the middle of a message")
-    }
-
-    /// An alert's body in the app's language, from its event's code.
-    @Test func anAlertsBodyIsWordedByItsEventsCode() throws {
-        let unsafe = try alert(
-            #""kind":"problem","title":"Claude · my-app","body":"The session switched to bypassPermissions, so rc was turned off.","event":{"t":"event","s":"claude:1","seq":4,"kind":"notice","level":"warn","code":"session.unsafe_mode","text":"The session switched to bypassPermissions, so rc was turned off.","detail":{"code":"unsafe_mode_off","mode":"switched_to_bypass"}}"#)
-        #expect(AlertText.shown(unsafe).body == "The session switched to bypassPermissions, so rc was turned off.")
-        let lost = try alert(
-            #""kind":"problem","title":"Claude · my-app: a message may not have arrived","body":"this instruction may not have arrived; resend it if needed","event":{"t":"event","s":"claude:1","seq":5,"kind":"prompt.state","command_id":"c","state":"unknown","reason":"this instruction may not have arrived; resend it if needed","detail":{"code":"may_not_have_arrived"}}"#)
-        #expect(AlertText.shown(lost) == ("Claude · my-app: a message may not have arrived", "this instruction may not have arrived; resend it if needed"))
-        let off = try alert(
-            #""kind":"connection","title":"Claude · my-app disconnected","body":"turned off at the PC","event":{"t":"event","s":"claude:1","seq":6,"kind":"session.disconnected","by":"pc","reason":"turned off at the PC","detail":{"code":"turned_off_at_pc"}}"#)
-        #expect(AlertText.shown(off).body == "turned off at the Mac")
-        // Without a code, the Mac's words.
-        let plain = try alert(
-            #""kind":"connection","title":"Claude · my-app disconnected","body":"turned off at the PC","event":{"t":"event","s":"claude:1","seq":6,"kind":"session.disconnected","by":"pc","reason":"turned off at the PC"}"#)
-        #expect(AlertText.shown(plain).body == "turned off at the PC")
-        // A body the Mac made one line still matches its event's words.
-        let allowed = try alert(
-            #""kind":"approval.resolved","title":"Claude · my-app","body":"Allowed from Work iPhone","event":{"t":"event","s":"claude:1","seq":6,"kind":"approval.resolved","n":2,"decision":"allow","by":"Work  iPhone"}"#)
-        #expect(AlertText.shown(allowed).body == "Allowed from Work  iPhone")
     }
 
     @Test func anOutboxEntryNamesItsCommand() throws {

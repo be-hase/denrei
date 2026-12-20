@@ -118,21 +118,6 @@ struct SessionView: View {
                     ProgressView()
                 }
             }
-            if session.summary.rc, session.summary.status != .closed {
-                ToolbarItem(placement: .secondaryAction) {
-                    if model.liveActivities.tracking(host: host.id, session: session.id) {
-                        Button("Stop Tracking on Lock Screen", systemImage: "rectangle.badge.xmark") {
-                            model.liveActivities.end(host: host.id, session: session.id)
-                        }
-                    } else {
-                        Button("Track on Lock Screen", systemImage: "rectangle.badge.checkmark") {
-                            if !model.liveActivities.start(session, on: host, byHand: true) {
-                                error = model.liveActivities.refusal
-                            }
-                        }
-                    }
-                }
-            }
             if session.hasSettings {
                 ToolbarItem(placement: .secondaryAction) {
                     // Open also while it can't change: the sheet shows the settings, and why.

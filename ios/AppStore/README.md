@@ -59,19 +59,18 @@ scripts/build-rtc-xcframework.sh
 ios/scripts/app-store-screenshots.sh          # ios/build/app-store/screenshots/<device>/<en|ja>/
 ```
 
-The script runs the `DenreiScreens` UI tests, which show the app's screens with made-up data, on an iPhone with a 6.9-inch display (1320 × 2868) and an iPad with a 13-inch display (2064 × 2752), in English and Japanese, light, with the status bar at 9:41. App Store Connect scales them for the smaller displays. It copies the ones to upload into `ios/build/app-store/screenshots/upload/<device>/<en|ja>/`, numbered from 1 in the order below, so the iPad's are numbered 1 to 5:
+The script runs the `DenreiScreens` UI tests, which show the app's screens with made-up data, on an iPhone with a 6.9-inch display (1320 × 2868) and an iPad with a 13-inch display (2064 × 2752), in English and Japanese, light, with the status bar at 9:41. App Store Connect scales them for the smaller displays. It copies the ones to upload into `ios/build/app-store/screenshots/upload/<device>/<en|ja>/`, numbered from 1 in the order below, the same on both:
 
-| # | iPhone | iPad | Shows |
-| --- | --- | --- | --- |
-| 1 | `04-session-markdown` | `04-session-markdown` | A session's timeline: the agent's reply |
-| 2 | `06-approval-command` | `06-approval-command` | An approval in the app |
-| 3 | `17-notification-expanded` | | An approval in a notification, with its actions |
-| 4 | `05-session-tools-diff` | `05-session-tools-diff` | The tools the agent ran, and a diff |
-| 5 | `15-live-activity-lock-screen` | | The Live Activity on the Lock Screen |
-| 6 | `10-launch` | `10-launch` | Launching a new session |
-| 7 | `02-pairing-words` | `02-pairing-words` | Pairing: the six words |
+| # | Screen | Shows |
+| --- | --- | --- |
+| 1 | `04-session-markdown` | A session's timeline: the agent's reply |
+| 2 | `06-approval-command` | An approval in the app |
+| 3 | `05-session-tools-diff` | The tools the agent ran, and a diff |
+| 4 | `18-turn-tool` | A turn under way: the tool running |
+| 5 | `10-launch` | Launching a new session |
+| 6 | `02-pairing-words` | Pairing: the six words |
 
-The iPad has only the app's own screens: its simulator keeps the system's notifications from earlier runs on the Lock Screen, and doesn't open a notification's actions. Look at every screenshot before uploading: a banner of the system's own can still come up over a screen.
+Look at every screenshot before uploading: a banner of the system's own can still come up over a screen.
 
 ## App Review
 

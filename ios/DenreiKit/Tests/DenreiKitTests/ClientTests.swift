@@ -19,9 +19,9 @@ import Testing
     }
 
     @Test func parsesALink() throws {
-        let l = try PairingLink(" " + link() + "&pa=e30.AAAA\n")
-        #expect(l.pairingAddress == Signed(body: "e30", sig: "AAAA"))
-        #expect(try PairingLink(link()).pairingAddress == nil)
+        let l = try PairingLink(" " + link() + "&g=e30.AAAA\n")
+        #expect(l.grant == Signed(body: "e30", sig: "AAAA"))
+        #expect(try PairingLink(link()).grant == nil)
         #expect(l.hostID == KeyID(publicKey: hostKey))
         #expect(l.hostKey.sec1 == hostKey.sec1)
         #expect(l.boxKey.x963Representation == boxKey.x963Representation)
@@ -49,7 +49,7 @@ import Testing
             (link(v: "3"), .unsupportedVersion),
             (link().replacingOccurrences(of: "&t=", with: "&x="), .missing("t")),
             (link().replacingOccurrences(of: "&bk=", with: "&x="), .missing("bk")),
-            (link() + "&pa=later", .invalid("pa")),
+            (link() + "&g=later", .invalid("g")),
             (link(host: KeyID(publicKey: other).text), .hostMismatch),
             (link(host: "nope"), .invalid("host")),
             (link(hk: "AAAA"), .invalid("hk")),
@@ -374,7 +374,7 @@ import Testing
         #expect(defaults["model"] == nil && defaults["effort"] == nil && defaults["mode"] == nil)
         #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(.launch("k")).channelOnly)
         #expect(!Command.Op.turnStop(session: "s").channelOnly)
-        // Never in the outbox, so never in a sealed push.
+        // Never in the outbox: it goes only on a channel.
         #expect(throws: OutboxEntry.ChannelOnly.self) {
             try OutboxEntry(command: Command(.sessionEnd(.session("claude:n"))), host: "h", session: "claude:n", summary: "End")
         }
@@ -1611,7 +1611,7 @@ final class MemoryTransport: FrameTransport {
         #expect(all["rev"] as? Int == 1 && all["min_rev"] as? Int == 1)
         let fields = all.compactMapValues { $0 as? String }
         #expect(fields["t"] == "pair" && fields["name"] == "phone" && fields["model"] == "test")
-        // No push addresses before the host is paired.
+        // Only what pairing needs.
         #expect(Set(all.keys) == ["t", "name", "model", "sign_key", "box_key", "proof", "rev", "min_rev"])
         let signKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try #require(fields["sign_key"])))
         try PairingProof.verify(

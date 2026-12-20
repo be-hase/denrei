@@ -24,8 +24,8 @@
 # has the same version and a privacy manifest, the app declares its encryption, usage strings
 # and Bonjour service and carries this checkout's third-party notices, and no code has a test
 # switch or a Debug-only hook; the export's signatures also verify, by an Apple distribution
-# identity, with the production APNs environment and no get-task-allow. The build number is the one given: the export never
-# changes it. --verify runs the checks on an archive (without the signature checks) or on an
+# identity, with no get-task-allow. The build number is the one given: the export never changes
+# it. --verify runs the checks on an archive (without the signature checks) or on an
 # exported .ipa. The output directory (by default ios/build/release) gets Denrei.xcarchive and
 # export/.
 set -euo pipefail
@@ -33,7 +33,7 @@ set -euo pipefail
 ios=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$ios/.." && pwd)
 placeholder_team=ABCDE12345
-extensions=(DenreiNotificationContent DenreiNotificationService DenreiShare DenreiWidgets)
+extensions=(DenreiShare DenreiWidgets)
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
@@ -119,10 +119,6 @@ verify_app() {
     fi
     exe="$b/$(plist "$b/Info.plist" CFBundleExecutable)"
     [[ -s "$exe" ]] || fail "$name has no executable"
-    # Without it the extension stops as it starts, and an expanded approval shows nothing.
-    if [[ "$name" == DenreiNotificationContent.appex ]]; then
-      otool -L "$exe" | grep UserNotificationsUI.framework >/dev/null || fail "$name doesn't link UserNotificationsUI"
-    fi
   done
 
   # Every Mach-O file in the app, extensions and frameworks included.
@@ -146,7 +142,7 @@ verify_app() {
 
   local info="$app/Info.plist" key
   [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption isn't true"
-  [[ "$(plist "$info" DenreiPushEnvironment)" == production ]] || fail "Denrei.app: DenreiPushEnvironment isn't production"
+  [[ "$(plist "$info" DenreiGatewayURL)" == https://* ]] || fail "Denrei.app: DenreiGatewayURL isn't an https URL"
   plist "$info" NSBonjourServices | grep '_denrei\._tcp' >/dev/null || fail "Denrei.app: NSBonjourServices lacks _denrei._tcp"
   for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription \
     NSLocalNetworkUsageDescription NSFaceIDUsageDescription; do
@@ -165,9 +161,6 @@ verify_app() {
       [[ "$(plist "$work/entitlements.plist" get-task-allow)" != true ]] ||
         fail "$name: get-task-allow is on: signed for development, not distribution"
     done
-    codesign -d --entitlements - --xml "$app" >"$work/entitlements.plist" 2>/dev/null
-    [[ "$(plist "$work/entitlements.plist" aps-environment)" == production ]] ||
-      fail "Denrei.app: aps-environment isn't production"
   fi
   echo "Denrei.app $version ($build) and ${#extensions[@]} extensions check out$([[ "$signed" == yes ]] && echo ", signed for distribution")"
 }

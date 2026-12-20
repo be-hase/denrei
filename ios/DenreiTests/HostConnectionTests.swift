@@ -134,10 +134,12 @@ struct HostConnectionTests {
         #expect(backoff.next(offered: false) <= .milliseconds(1250))
     }
 
-    @Test func aHostWithOnlyAPushAddressIsReachedOverTheInternet() async throws {
+    @Test func aHostWithOnlyAGrantIsReachedOverTheInternet() async throws {
         let hosts = FakeHosts()
-        let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
-                              discoveryKey: nil, hostPush: try hosts.macAddress(gen: 1), enrollment: 1_765_600_000_000)
+        var host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
+                              discoveryKey: nil, enrollment: 1_765_600_000_000)
+        let given = host.update(grant: try hosts.grant(), device: hosts.device.signing.publicKey)
+        #expect(given)
         // Nothing to look for on the local network, and no internet path in this build.
         let local = HostConnection(host: host, keys: hosts.device.deviceKeys)
         local.start()
@@ -145,7 +147,7 @@ struct HostConnectionTests {
         local.stop()
         // With one, it tries.
         let connection = HostConnection(host: host, keys: hosts.device.deviceKeys)
-        connection.internet = InternetPath(post: { _ throws(GatewayError) in })
+        connection.internet = InternetPath(send: { _, _, _ throws(RelayError) in nil })
         let paths = FakePaths()
         connection.connect = { _, _, _, progress throws(ConnectionError) in
             try await paths.connect(progress: [.offered], progress, error: .noAnswer)

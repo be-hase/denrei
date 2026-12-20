@@ -138,14 +138,8 @@ final class SessionModel: Identifiable {
     private(set) var latestReply: Reply?
     /// The images of the instruction being written.
     let images = ImageDraft()
-    /// The running turn's generation, and when it started (Unix seconds).
-    private(set) var turnGen: Int64?
-    private(set) var turnStarted: Int?
-    /// When the open approval was asked, the last one was resolved, and the turn went idle
-    /// (Unix seconds): when the session entered the state a Live Activity shows.
-    private(set) var approvalAt: Int?
-    private(set) var resolvedAt: Int?
-    private(set) var idleSince: Int?
+    /// The running turn's generation: a new one means the last turn's tools aren't running.
+    private var turnGen: Int64?
     /// The tools running (tool use id, name, summary), the latest last.
     private var running: [(id: String?, name: String, summary: String)] = []
     /// The tool running that started last.
@@ -333,7 +327,6 @@ final class SessionModel: Identifiable {
             lastLine = nil
             pending.removeAll()
             turnGen = nil
-            turnStarted = nil
             turnSince = nil
             running = []
             // The welcome said whether a turn runs; the replay may not show its start.
@@ -435,7 +428,6 @@ final class SessionModel: Identifiable {
             // request not resolved later in the replay is that one.
             if live || summary.turn == .awaitingApproval {
                 approval = a
-                approvalAt = Int(event.at / 1000)
             }
         case let .approvalResolved(n, decision, _):
             if let asked = approval, asked.n == n {
@@ -453,27 +445,21 @@ final class SessionModel: Identifiable {
                     }
                 }
             }
-            resolvedAt = Int(event.at / 1000)
             resolutions[n] = decision
             if resolutions.count > 64, let oldest = resolutions.keys.min() { resolutions[oldest] = nil }
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, generation, _):
             if live { summary.turn = state }
-            // The turn a Live Activity's Stop names, and when it started.
             if state == .idle {
                 turnGen = nil
-                turnStarted = nil
                 turnSince = nil
-                if idleSince == nil { idleSince = Int(event.at / 1000) }
                 running = []
             } else {
-                idleSince = nil
                 if generation != turnGen {
                     // A new turn: the last one's tools aren't running (its idle may be missed).
                     if turnGen != nil { running = [] }
                     turnGen = generation
-                    turnStarted = Int(event.at / 1000)
                     turnSince = at
                 }
             }

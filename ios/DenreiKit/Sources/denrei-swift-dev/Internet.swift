@@ -4,8 +4,8 @@ import Foundation
 import Network
 import Synchronization
 
-// The internet path of denrei-swift-dev: offers go through the gateway, and the pushes the
-// device receives come in on stdin.
+// The internet path of denrei-swift-dev: offers go through the relay, and the answers come
+// back in its replies.
 
 /// The denrei-rtc configuration from --rtc-config: `stun` and `interfaces`, and switches (such
 /// as those of a test build) as booleans.
@@ -25,91 +25,53 @@ func rtcConfig(_ text: String?) -> RtcInstance.Config {
     return config
 }
 
-/// The internet path, sending through the gateway at `url`.
+/// The internet path, sending through the relay at `url`.
 func internetPath(gateway url: String, config: String?) -> InternetPath {
-    let gateway: GatewayClient
-    do { gateway = try GatewayClient(base: url) } catch { fail("--gateway: \(error)") }
-    return InternetPath(config: rtcConfig(config)) { body throws(GatewayError) in
-        try await gateway.push(body)
+    let relay: RelayClient
+    do { relay = try RelayClient(base: url) } catch { fail("--gateway: \(error)") }
+    return InternetPath(config: rtcConfig(config)) { message, grant, signer throws(RelayError) in
         printJSON(["t": "offer.sent"])
+        return try await relay.send(message, grant: grant, signer: signer)
     }
 }
 
-/// Reads the pushes the device receives from stdin, and hands answers and rejections from the
-/// host whose pinned key is `hostKey` to `path`. Other messages are printed as skipped. Lines
-/// starting with "/" go to `commands`, if given.
-func readPushes(
-    into path: InternetPath, hostKey: P256.Signing.PublicKey, keys: SoftwareDeviceKeys,
-    commands: AsyncStream<String>.Continuation? = nil
-) {
+/// The lines starting with "/" read from stdin, for --switch.
+func readCommands() -> AsyncStream<String> {
+    let (stream, continuation) = AsyncStream<String>.makeStream()
     Task.detached {
-        var replay = ReplayGuard()
         do {
-            for try await line in FileHandle.standardInput.bytes.lines {
-                if line.hasPrefix("/"), let commands {
-                    commands.yield(line.trimmingCharacters(in: .whitespaces))
-                    continue
-                }
-                guard let data = line.data(using: .utf8),
-                      let userInfo = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      case .sealed(_, let sealed)? = PushPayload(userInfo)
-                else {
-                    warn("not a sealed push; skipped")
-                    continue
-                }
-                let json: Data
-                do {
-                    json = try SealedPush.fromHost(sealed, hostKey: hostKey, deviceID: keys.deviceKeys.id, box: keys.box)
-                } catch {
-                    warn("a push that doesn't check out: \(error)")
-                    continue
-                }
-                let now = unixNow()
-                replay.prune(now: now)
-                guard let signal = Signal.parse(json, now: now, replay: &replay) else {
-                    warn("a signaling message that is malformed, expired or replayed")
-                    continue
-                }
-                switch signal {
-                case .rtcAnswer, .rtcReject:
-                    if !path.answers.deliver(signal, from: KeyID(publicKey: hostKey)) {
-                        warn("an answer for no pending attempt; dropped")
-                    }
-                case .hostAddress: printJSON(["skipped": "host.address"])
-                case .addressAck: printJSON(["skipped": "address.ack"])
-                case .unpaired: printJSON(["skipped": "unpaired"])
-                case .unpairedAck: printJSON(["skipped": "unpaired.ack"])
-                case .other(let t): printJSON(["skipped": t])
-                }
+            for try await line in FileHandle.standardInput.bytes.lines where line.hasPrefix("/") {
+                continuation.yield(line.trimmingCharacters(in: .whitespaces))
             }
         } catch {
             warn("stdin: \(error)")
         }
-        commands?.finish()
+        continuation.finish()
     }
+    return stream
 }
 
 func connectInternet(dir: String, gateway: String, config: String?, switchTo local: NWEndpoint?) async {
     var identity = Identity.load(dir: dir)
     let (host, keys) = (identity.paired, identity.keys.deviceKeys)
     let path = internetPath(gateway: gateway, config: config)
-    let commands = local == nil ? nil : AsyncStream<String>.makeStream()
-    readPushes(into: path, hostKey: host.key, keys: identity.keys, commands: commands?.continuation)
-    // The host may not have this device's latest address for answers yet.
-    let reply = identity.push?.pending(for: host.id, owner: keys.signer.publicKey, now: unixNow())?.address
+    let commands = local == nil ? nil : readCommands()
     let hello = Hello(app: .init(version: "dev"))
     let progress: @Sendable (InternetProgress) -> Void = { progress in printJSON(["progress": "\(progress)"]) }
     let connected: ChannelSession.Connected
     do {
-        connected = try await path.connect(to: host, keys: keys, hello: hello, reply: reply, progress: progress)
+        connected = try await path.connect(to: host, keys: keys, hello: hello, progress: progress)
     } catch {
         fail("\(error)")
     }
     if case .internet(let pair) = connected.path { printJSON(["open": printable(pair)]) }
-    // The enrollment the next sealed messages carry.
-    if case .welcome(let welcome)? = try? ServerMessage(json: connected.welcome),
-       identity.host?.update(enrollment: welcome.host.enrollment) == true {
-        do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
+    // The enrollment the next sealed messages carry, and the new grant.
+    if case .welcome(let welcome)? = try? ServerMessage(json: connected.welcome) {
+        let enrolled = identity.host?.update(enrollment: welcome.host.enrollment) == true
+        let granted = identity.host?.update(grant: welcome.host.grant, device: keys.signer.publicKey) == true
+        if enrolled || granted {
+            do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
+        }
     }
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
     let session = connected.session
@@ -135,7 +97,7 @@ func connectInternet(dir: String, gateway: String, config: String?, switchTo loc
             }
         }
     }
-    for await line in commands.stream {
+    for await line in commands {
         do {
             switch line {
             case "/quit":
@@ -150,7 +112,7 @@ func connectInternet(dir: String, gateway: String, config: String?, switchTo loc
                 printJSON(["resumed": "local"])
             case "/resume internet":
                 let reconnection = try await path.reconnect(
-                    to: host, keys: keys, hello: hello, reply: reply, kept: session, progress: progress)
+                    to: host, keys: keys, hello: hello, kept: session, progress: progress)
                 guard case .resumed = reconnection else { fail("a new channel instead of the resumption") }
                 dropped.withLock { $0 = false }
                 printJSON(["resumed": "internet"])
@@ -171,18 +133,9 @@ func pairInternet(link text: String, dir: String, name: String, gateway: String,
     var identity = Identity.stored(dir: dir) ?? Identity(name: name, keys: SoftwareDeviceKeys())
     identity.name = name
     let keys = identity.keys
-    guard var registration = identity.push else { fail("pairing over the internet needs a binding: bind first") }
     do {
-        // A one-off address for the Mac's answer: it expires in minutes if pairing fails.
-        guard let reply = try registration.replyAddress(for: link.hostKey, signer: keys.signing, now: unixNow()) else {
-            fail("pairing over the internet needs a binding: bind first")
-        }
-        identity.push = registration
-        // Kept before it is sent, so a generation once given out is never reused.
-        try identity.save(dir: dir)
         let path = internetPath(gateway: gateway, config: config)
-        readPushes(into: path, hostKey: link.hostKey, keys: keys)
-        let pairing = try await path.pair(link, keys: keys.deviceKeys, name: name, model: "denrei-swift-dev", reply: reply)
+        let pairing = try await path.pair(link, keys: keys.deviceKeys, name: name, model: "denrei-swift-dev")
         let host = try await decide(pairing, decline: decline)
         try paired(host, identity: &identity, dir: dir)
         print(printable("Paired with \(host.name) as \(name) over the internet."))

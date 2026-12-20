@@ -13,7 +13,7 @@ public enum Sealed {
     public enum Kind: Sendable {
         /// Device to host: a command.
         case command
-        /// Host to device: a push payload.
+        /// Host to device: a reply through the relay.
         case push
     }
 
@@ -43,7 +43,7 @@ public enum Sealed {
     }
 
     /// Opens a sealed payload and checks the sender's signature. The sender must be the party
-    /// whose id is in `info`: the device for commands, the host for pushes.
+    /// whose id is in `info`: the device for commands, the host for replies.
     public static func open(
         _ kind: Kind, hostID: KeyID, deviceID: KeyID, sender: P256.Signing.PublicKey,
         recipient: P256.KeyAgreement.PrivateKey, sealed: Data

@@ -1,3 +1,4 @@
+import DenreiKit
 import SwiftUI
 
 @main
@@ -35,17 +36,10 @@ struct DenreiApp: App {
                 }
                 #endif
             }
-            .onChange(of: lock.locked, initial: true) { _, locked in
-                // Behind the lock screen, events aren't seen.
-                delegate.model.setLocked(locked)
-            }
             .onOpenURL { url in
                 if url.scheme == "denrei", url.host() == "pair" {
                     delegate.model.pendingLink = url.absoluteString
-                } else if let activity = LiveActivityLinks.activity(in: url),
-                          let target = delegate.model.liveActivities.target(of: activity) {
-                    delegate.model.open(host: target.host, session: target.session)
-                } else if let target = LiveActivityLinks.session(in: url) {
+                } else if let target = SessionLinks.target(in: url) {
                     delegate.model.open(host: target.host, session: target.session)
                 }
             }
@@ -62,8 +56,7 @@ struct DenreiApp: App {
                 lock.didEnterBackground()
                 delegate.model.enteredBackground()
             case .inactive:
-                // Covered (a system alert, Control Center): events aren't seen meanwhile.
-                delegate.model.becameInactive()
+                break
             @unknown default:
                 break
             }

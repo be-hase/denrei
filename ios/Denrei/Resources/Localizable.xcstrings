@@ -44,17 +44,6 @@
         }
       }
     },
-    "%@ accepted this device. Tap Words match only if the Mac showed these six words." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@がこのデバイスを受け入れました。Macに表示された単語がこの6つと同じ場合にのみ、「単語が一致」をタップしてください。"
-          }
-        }
-      }
-    },
     "%@ hasn't been used in any directory on this Mac yet." : {
       "localizations" : {
         "ja" : {
@@ -107,16 +96,6 @@
         }
       }
     },
-    "%@ needs you" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@が対応待ちです"
-          }
-        }
-      }
-    },
     "%@ removed this device. To use it from here again, pair it again." : {
       "localizations" : {
         "ja" : {
@@ -133,6 +112,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に6つの単語が表示されています。同じであれば「単語が一致」をタップし、Macでも確認してください。違う場合は「キャンセル」をタップしてください。ほかの人がペアリングしようとしている可能性があります。"
+          }
+        }
+      }
+    },
+    "%@ wasn't forgotten: the list of Macs couldn't be saved. Try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を登録解除できませんでした。Macの一覧を保存できませんでした。もう一度お試しください。"
           }
         }
       }
@@ -399,16 +388,6 @@
         }
       }
     },
-    "A Live Activity shows a session's state on the Lock Screen and in the Dynamic Island: the agent, the session's name and how long it has been in its state; Standard adds the directory and the tool running. Started by the Mac: a session that needs you shows one by itself, outside quiet hours." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブアクティビティは、セッションの状態をロック画面とDynamic Islandに表示します。表示されるのはエージェント、セッション名、その状態になってからの時間です。「標準」ではディレクトリと実行中のツールも表示されます。「Macから開始」をオンにすると、おやすみ時間以外は、対応待ちになったセッションが自動で表示されます。"
-          }
-        }
-      }
-    },
     "A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel." : {
       "localizations" : {
         "ja" : {
@@ -479,16 +458,6 @@
         }
       }
     },
-    "A session needs you" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションが対応待ちです"
-          }
-        }
-      }
-    },
     "A shared instruction wasn't sent: %@" : {
       "localizations" : {
         "ja" : {
@@ -540,16 +509,6 @@
         }
       }
     },
-    "Activity" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アクティビティ"
-          }
-        }
-      }
-    },
     "Added: %@" : {
       "localizations" : {
         "ja" : {
@@ -580,32 +539,12 @@
         }
       }
     },
-    "All" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すべて"
-          }
-        }
-      }
-    },
     "Allow" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "許可"
-          }
-        }
-      }
-    },
-    "Allow Notifications" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知を許可"
           }
         }
       }
@@ -720,16 +659,6 @@
         }
       }
     },
-    "Answer approvals and replies from notifications." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知から承認リクエストへの応答や返信ができます。"
-          }
-        }
-      }
-    },
     "Answered at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -782,16 +711,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@の承認リクエスト：%2$@"
-          }
-        }
-      }
-    },
-    "Approvals" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認"
           }
         }
       }
@@ -857,12 +776,12 @@
         }
       }
     },
-    "Background App Refresh is off for denrei. Notifications from your Mac may stop if you don't open the app for about 20 days." : {
+    "Away from the Mac's network, the app reaches it through the gateway's relay, which forwards only encrypted messages." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのAppのバックグラウンド更新がオフです。アプリを約20日間開かないと、Macからの通知が届かなくなることがあります。"
+            "value" : "Macと別のネットワークにいるときは、ゲートウェイの中継を通してMacに接続します。中継されるのは暗号化されたメッセージだけです。"
           }
         }
       }
@@ -1085,16 +1004,6 @@
         }
       }
     },
-    "Connected and disconnected" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続と接続解除"
-          }
-        }
-      }
-    },
     "Connected at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1111,16 +1020,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスから接続しました"
-          }
-        }
-      }
-    },
-    "Connected to %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@に接続しました"
           }
         }
       }
@@ -1507,16 +1406,6 @@
         }
       }
     },
-    "During quiet hours, notifications arrive without sound." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "おやすみ時間中は、通知音が鳴りません。"
-          }
-        }
-      }
-    },
     "Each stops its current turn and its agent on the Mac." : {
       "localizations" : {
         "ja" : {
@@ -1686,32 +1575,12 @@
         }
       }
     },
-    "Failed (%@)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "失敗（%@）"
-          }
-        }
-      }
-    },
     "Failed: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "失敗：%@"
-          }
-        }
-      }
-    },
-    "Finished turns" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンの完了"
           }
         }
       }
@@ -1766,52 +1635,12 @@
         }
       }
     },
-    "From" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開始"
-          }
-        }
-      }
-    },
-    "From notifications and shares" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知と共有から"
-          }
-        }
-      }
-    },
     "From the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macから"
-          }
-        }
-      }
-    },
-    "From the notification" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知から"
-          }
-        }
-      }
-    },
-    "Get notified on this device?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスで通知を受け取りますか？"
           }
         }
       }
@@ -2033,6 +1862,16 @@
         }
       }
     },
+    "Internet" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット"
+          }
+        }
+      }
+    },
     "It ended while this device wasn't connected." : {
       "localizations" : {
         "ja" : {
@@ -2223,16 +2062,6 @@
         }
       }
     },
-    "Lets your Mac reach this device when it isn't on the same network." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同じネットワークにいないときも、Macからこのデバイスに届くようにします。"
-          }
-        }
-      }
-    },
     "Line %lld" : {
       "localizations" : {
         "ja" : {
@@ -2309,52 +2138,12 @@
         }
       }
     },
-    "Live Activities" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブアクティビティ"
-          }
-        }
-      }
-    },
-    "Live Activities are off in Notifications settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「通知」の設定で、ライブアクティビティがオフになっています。"
-          }
-        }
-      }
-    },
-    "Live Activities are turned off for denrei in Settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「設定」で、denreiのライブアクティビティがオフになっています。"
-          }
-        }
-      }
-    },
     "Load More" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "さらに読み込む"
-          }
-        }
-      }
-    },
-    "Lock Screen" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ロック画面"
           }
         }
       }
@@ -2544,16 +2333,6 @@
         }
       }
     },
-    "New activity" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいアクティビティがあります"
-          }
-        }
-      }
-    },
     "New settings apply from Codex's next turn." : {
       "localizations" : {
         "ja" : {
@@ -2615,32 +2394,12 @@
         }
       }
     },
-    "Not Now" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "今はしない"
-          }
-        }
-      }
-    },
     "Not answered yet" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答待ち"
-          }
-        }
-      }
-    },
-    "Not applied: %@. The request changed: answer it at the Mac, or look at it again in denrei" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "適用されませんでした：%@。リクエストの内容が変わっています。Macで応答するか、denreiで確認し直してください"
           }
         }
       }
@@ -2701,16 +2460,6 @@
         }
       }
     },
-    "Not registered (%@)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未登録（%@）"
-          }
-        }
-      }
-    },
     "Not sent" : {
       "localizations" : {
         "ja" : {
@@ -2727,36 +2476,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自動では送信していません。内容を確認してから送信してください。"
-          }
-        }
-      }
-    },
-    "Not sent yet: denrei can't reach the Mac from here. It goes when denrei next connects to it, within 10 minutes." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "まだ送信していません。ここからはMacに接続できません。10分以内にdenreiがMacに接続すれば送信します。"
-          }
-        }
-      }
-    },
-    "Not sent yet: it goes when denrei next connects to the Mac, within 10 minutes." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "まだ送信していません。10分以内にdenreiがMacに接続すれば送信します。"
-          }
-        }
-      }
-    },
-    "Not sent — open denrei to retry" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信できませんでした。denreiを開いてもう一度お試しください"
           }
         }
       }
@@ -2781,142 +2500,12 @@
         }
       }
     },
-    "Not sent: approvals are answered in denrei, with Face ID. Tap to open the request." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信していません。承認にはdenreiでFace IDが必要です。タップするとリクエストが開きます。"
-          }
-        }
-      }
-    },
     "Not sent: the connection ended. Send again to go on." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続が切れたため、送信できませんでした。もう一度送信すると続きから再開します。"
-          }
-        }
-      }
-    },
-    "Not sent: the outbox can't take it. Open denrei to send it there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信待ちに追加できなかったため、送信していません。denreiを開いて送信してください。"
-          }
-        }
-      }
-    },
-    "Not sent: the request is no longer open" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信していません。このリクエストにはもう応答できません"
-          }
-        }
-      }
-    },
-    "Not sent: the request went back to the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信していません。このリクエストはMacに戻りました"
-          }
-        }
-      }
-    },
-    "Not sent: too long. Open denrei to write it there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "長すぎるため、送信していません。denreiを開いて書いてください。"
-          }
-        }
-      }
-    },
-    "Not set up in this build" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このビルドでは設定されていません"
-          }
-        }
-      }
-    },
-    "Not stopped: denrei no longer tracks this session. Open denrei to stop it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションの追跡は終了しているため、停止していません。停止するにはdenreiを開いてください。"
-          }
-        }
-      }
-    },
-    "Not stopped: nothing is running in this session." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションでは何も実行されていないため、停止していません。"
-          }
-        }
-      }
-    },
-    "Not stopped: the outbox can't take it. Open denrei to stop the turn." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信待ちに追加できなかったため、停止していません。停止するにはdenreiを開いてください。"
-          }
-        }
-      }
-    },
-    "Not stopped: the turn shown has ended, and another one runs. Open denrei to stop it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "表示中のターンは終わり、別のターンが実行中のため、停止していません。停止するにはdenreiを開いてください。"
-          }
-        }
-      }
-    },
-    "Notifications" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知"
-          }
-        }
-      }
-    },
-    "Notifications are off for denrei in Settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「設定」で、denreiの通知がオフになっています。"
-          }
-        }
-      }
-    },
-    "Notify about" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知する内容"
           }
         }
       }
@@ -2931,23 +2520,12 @@
         }
       }
     },
-    "Off" : {
+    "Off in this build" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "オフ"
-          }
-        }
-      }
-    },
-    "Offline" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オフライン"
+            "value" : "このビルドではオフ"
           }
         }
       }
@@ -3012,16 +2590,6 @@
         }
       }
     },
-    "Only a session under remote control can be shown." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "表示できるのは、リモートコントロール中のセッションだけです。"
-          }
-        }
-      }
-    },
     "Only sessions started from a device can be ended here. End this one at the Mac." : {
       "localizations" : {
         "ja" : {
@@ -3038,16 +2606,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ここで設定を変更できるのは、デバイスから起動したセッションだけです。"
-          }
-        }
-      }
-    },
-    "Open Settings" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定を開く"
           }
         }
       }
@@ -3185,36 +2743,6 @@
         }
       }
     },
-    "Problems" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "問題"
-          }
-        }
-      }
-    },
-    "Push" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知"
-          }
-        }
-      }
-    },
-    "Questions" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "質問"
-          }
-        }
-      }
-    },
     "Queue" : {
       "localizations" : {
         "ja" : {
@@ -3245,16 +2773,6 @@
         }
       }
     },
-    "Quiet hours" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "おやすみ時間"
-          }
-        }
-      }
-    },
     "Read replies aloud" : {
       "localizations" : {
         "ja" : {
@@ -3281,26 +2799,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "理由（任意）"
-          }
-        }
-      }
-    },
-    "Registered until %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登録済み（%@まで）"
-          }
-        }
-      }
-    },
-    "Registering" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登録中"
           }
         }
       }
@@ -3591,6 +3089,16 @@
         }
       }
     },
+    "Shared from other apps" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのアプリから共有"
+          }
+        }
+      }
+    },
     "Shared, not sent" : {
       "localizations" : {
         "ja" : {
@@ -3699,36 +3207,6 @@
         }
       }
     },
-    "Standard" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "標準"
-          }
-        }
-      }
-    },
-    "Started by the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから開始"
-          }
-        }
-      }
-    },
-    "Started from a device" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "デバイスから開始したもの"
-          }
-        }
-      }
-    },
     "Starting" : {
       "localizations" : {
         "ja" : {
@@ -3755,16 +3233,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止"
-          }
-        }
-      }
-    },
-    "Stop Tracking on Lock Screen" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ロック画面への表示を終了"
           }
         }
       }
@@ -3805,16 +3273,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止中…"
-          }
-        }
-      }
-    },
-    "Stops the turn the Live Activity shows." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブアクティビティに表示中のターンを停止します。"
           }
         }
       }
@@ -3895,16 +3353,6 @@
         }
       }
     },
-    "The Live Activity couldn't start." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブアクティビティを開始できませんでした。"
-          }
-        }
-      }
-    },
     "The Mac answered. Connecting directly…" : {
       "localizations" : {
         "ja" : {
@@ -3921,16 +3369,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macの応答"
-          }
-        }
-      }
-    },
-    "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macのアプリから新しいアドレスを受け取るまで、インターネット経由では接続できません。一度、同じWi-Fiで接続してください。"
           }
         }
       }
@@ -3985,12 +3423,22 @@
         }
       }
     },
-    "The Mac didn't answer over the internet. Is it still showing the QR code? Its app may not be running, or the push was delayed." : {
+    "The Mac didn't answer over the internet in time." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由でMacから応答がありませんでした。MacにQRコードが表示されたままになっているか確認してください。Macのアプリが起動していないか、プッシュ通知が遅れている可能性があります。"
+            "value" : "インターネット経由で、時間内にMacから応答がありませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac didn't answer over the internet. Is it still showing the QR code, with denrei for Mac running?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由でMacから応答がありませんでした。MacにQRコードが表示されたままで、denrei for Macが起動しているか確認してください。"
           }
         }
       }
@@ -4005,22 +3453,12 @@
         }
       }
     },
-    "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…" : {
+    "The Mac didn't answer yet. It may be busy finding a way to connect. Still trying…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macからまだ応答がありません。Macのアプリが起動していない、Macがスリープ中かオフライン、またはプッシュ通知が遅れている可能性があります。接続を試しています…"
-          }
-        }
-      }
-    },
-    "The Mac didn't answer. Its app may not be running, the Mac may be asleep or offline, or the push was delayed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから応答がありませんでした。Macのアプリが起動していない、Macがスリープ中かオフライン、またはプッシュ通知が遅れている可能性があります。"
+            "value" : "まだMacから応答がありません。接続経路を探している可能性があります。試行を続けています…"
           }
         }
       }
@@ -4111,6 +3549,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macがこのセッションを確認しています。少し待ってから、もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由でMacに接続できません。Macがスリープしておらず、denrei for Macが起動しているか確認してください。"
           }
         }
       }
@@ -4365,16 +3813,6 @@
         }
       }
     },
-    "The session opens once the Mac has sent its current state; answer it there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから現在の状態が届くと、セッションが開きます。そこで応答してください。"
-          }
-        }
-      }
-    },
     "The settings can't be changed right now." : {
       "localizations" : {
         "ja" : {
@@ -4411,16 +3849,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "考え中…"
-          }
-        }
-      }
-    },
-    "This Mac already shows 16 Live Activities on this iPhone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このiPhoneには、このMacのライブアクティビティがすでに16件表示されています。"
           }
         }
       }
@@ -4585,22 +4013,22 @@
         }
       }
     },
+    "Through the gateway" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイ経由"
+          }
+        }
+      }
+    },
     "Time connecting" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続にかかっている時間"
-          }
-        }
-      }
-    },
-    "To" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "終了"
           }
         }
       }
@@ -4621,16 +4049,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "縮小しても大きすぎて送信できません（最大10 MB）。"
-          }
-        }
-      }
-    },
-    "Too long to send from a notification — open denrei to send it" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "長すぎて通知からは送信できません。denreiを開いて送信してください"
           }
         }
       }
@@ -4675,16 +4093,6 @@
         }
       }
     },
-    "Track on Lock Screen" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ロック画面に表示"
-          }
-        }
-      }
-    },
     "Try Again" : {
       "localizations" : {
         "ja" : {
@@ -4711,16 +4119,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試行"
-          }
-        }
-      }
-    },
-    "Turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターン"
           }
         }
       }
@@ -4842,16 +4240,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "音声"
-          }
-        }
-      }
-    },
-    "Waiting for APNs" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "APNsの応答待ち"
           }
         }
       }
@@ -5006,26 +4394,6 @@
         }
       }
     },
-    "Your Mac answered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macが応答しました"
-          }
-        }
-      }
-    },
-    "Your Macs send no notifications while this app is open with them." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このアプリを開いてMacに接続している間は、通知は届きません。"
-          }
-        }
-      }
-    },
     "denrei" : {
       "shouldTranslate" : false
     },
@@ -5045,16 +4413,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiにマイクの使用が許可されていません。「設定」で許可してください。"
-          }
-        }
-      }
-    },
-    "denrei tells you when Claude or Codex needs your approval, asks a question, or finishes a turn you started, and lets you answer from the notification. What a notification says is encrypted from your Mac to this device." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ClaudeやCodexが承認や質問への回答を待っているとき、始めたターンが完了したときに通知します。通知からそのまま応答できます。通知の内容は、Macからこのデバイスまで暗号化されます。"
           }
         }
       }

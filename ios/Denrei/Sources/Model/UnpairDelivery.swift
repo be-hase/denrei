@@ -1,25 +1,36 @@
+import CryptoKit
 import DenreiKit
 import Foundation
 import Network
 
-/// Tells the Macs this device unpaired itself from on the local network
-/// (docs/spec/06-security.md#unpairing), for a Mac no push reaches: one whose app gave this
-/// device no address, whose address expired or was refused, or that doesn't take the push.
-/// While the app is in the foreground, it looks for each such Mac with Bonjour and at its
-/// last address, connects only to send `unpaired` (`UnpairChannel`), and keeps the record
-/// until the Mac's `unpaired.ack` or until the record expires. Tries run when the app comes
-/// to the foreground, when the network changes, when an unpairing is kept, and when Bonjour
-/// shows one of the Macs, and otherwise with a backoff.
+/// What telling the Macs needs of the app.
+@MainActor
+protocol UnpairHosts: AnyObject {
+    func host(_ id: String) -> HostConnection?
+    func deviceKeys() throws -> DeviceKeys
+}
+
+/// Tells the Macs this device unpaired itself from (docs/spec/06-security.md#unpairing).
+/// While the app is in the foreground, it sends each one `unpaired` through the relay
+/// (`UnpairRelay`) while the Mac's grant lasts, with its own backoff; and it looks for each
+/// with Bonjour and at its last address, and connects only to send `unpaired`
+/// (`UnpairChannel`). A record is kept until the Mac's `unpaired.ack` or until it expires.
+/// Tries run when the app comes to the foreground, when the network changes, when an
+/// unpairing is kept, and when Bonjour shows one of the Macs, and otherwise with a backoff.
 @MainActor
 final class UnpairDelivery {
-    typealias Send = @MainActor (PairedHost, DeviceKeys, _ still: @escaping @Sendable () async -> Bool) async throws(ConnectionError)
+    typealias Local = @MainActor (PairedHost, DeviceKeys, _ still: @escaping @Sendable () async -> Bool) async throws(ConnectionError)
         -> UnpairChannel.Outcome
+    typealias Relay = @MainActor (PairedHost, DeviceKeys) async throws(ConnectionError) -> UnpairChannel.Outcome
 
     /// Opens the channel and sends `unpaired`, as a test sets it. Otherwise `UnpairChannel`
     /// on the local network.
-    var send: Send?
+    var local: Local?
+    /// Sends `unpaired` through the relay; `nil` when the build has no gateway.
+    var relay: Relay?
     /// The app's state; set by its owner.
-    weak var model: (any PushHosts)?
+    weak var model: (any UnpairHosts)?
+    let unpairings: Unpairings
     /// The wait between rounds: 30 s, doubling up to 10 minutes. A change of network, the app
     /// coming to the foreground, a new unpairing, or one of the Macs showing up with Bonjour
     /// ends it.
@@ -28,7 +39,6 @@ final class UnpairDelivery {
     /// tried: only one that shows up after this long ends the wait.
     static let settle: Duration = .seconds(3)
 
-    private let push: PushService
     private var active = false
     private var loop: Task<Void, Never>?
     /// Counts the loops started, so a loop that was stopped doesn't clear its successor.
@@ -40,8 +50,13 @@ final class UnpairDelivery {
     /// until that is over (`release`). Held in memory only, so after a restart they are tried.
     private var held: Set<String> = []
 
-    init(push: PushService) {
-        self.push = push
+    init(unpairings: Unpairings, relay send: InternetPath.Send?) {
+        self.unpairings = unpairings
+        if let send {
+            relay = { @MainActor host, keys throws(ConnectionError) in
+                try await UnpairRelay.send(to: host, keys: keys, send: send)
+            }
+        }
     }
 
     /// The app came to the foreground: tries at once.
@@ -95,7 +110,9 @@ final class UnpairDelivery {
                 await attempt(record)
             }
             let left = due()
-            guard !left.isEmpty, active, !Task.isCancelled else {
+            // One reached only through the relay waits out its backoff here.
+            let relayIn = nextRelayTry()
+            guard !left.isEmpty || relayIn != nil, active, !Task.isCancelled else {
                 // A new one may have been kept as the last round ended.
                 if again, active, !Task.isCancelled, !due().isEmpty { continue }
                 return
@@ -104,51 +121,90 @@ final class UnpairDelivery {
                 delay = Self.retry.lowerBound
                 continue
             }
-            await wait(delay, for: left)
+            await wait(min(delay, relayIn ?? delay), for: left)
             delay = again ? Self.retry.lowerBound : min(delay * 2, Self.retry.upperBound)
         }
     }
 
     /// The records to try now, after dropping those of no more use (past their time, or
-    /// with no way to reach the Mac: also in a build without a gateway, where no push step
-    /// drops them). Not one whose `unpaired` is still being tried on the channel open at
-    /// Forget, nor one of a Mac paired here again.
+    /// with no way to reach the Mac). Not one whose `unpaired` is still being tried on the
+    /// channel open at Forget, nor one of a Mac paired here again.
     private func due() -> [Unpairing] {
         let now = unixNow()
-        if let device = try? model?.deviceKeys().signer.publicKey {
-            for record in push.unpairings.all
-            where !record.kept(device: device, now: now) || !push.canPush && !record.findable(now: now) {
-                push.unpairings.remove(record.id)
-                Log.shared.add("unpairing: gave up on the Mac \(record.id.prefix(6)) (past its time, or no way to reach it)")
-            }
+        guard let device = try? model?.deviceKeys().signer.publicKey else { return [] }
+        for record in unpairings.all where !record.kept(device: device, now: now) {
+            unpairings.remove(record.id)
+            Log.shared.add("unpairing: gave up on the Mac \(record.id.prefix(6)) (past its time, or no way to reach it)")
         }
-        return push.unpairings.all.filter { record in
-            record.findable(now: now) && !held.contains(record.id) && model?.host(record.id) == nil
+        return unpairings.all.filter { record in
+            !held.contains(record.id) && model?.host(record.id) == nil
+                && (record.findable() || viaRelay(record, device: device, now: now))
         }
     }
 
+    /// How long until the next try through the relay of a record waiting out its backoff;
+    /// `nil` if none waits for one.
+    private func nextRelayTry() -> Duration? {
+        guard relay != nil, let device = try? model?.deviceKeys().signer.publicKey else { return nil }
+        let now = unixNow()
+        let next = unpairings.all.filter {
+            !held.contains($0.id) && model?.host($0.id) == nil && $0.reachable(device: device, now: now)
+        }.map(\.next).min()
+        return next.map { .seconds(Int64(clamping: $0 > now ? $0 - now : 0)) }
+    }
+
+    /// Whether `record` goes through the relay now: the build has a gateway, the Mac's grant
+    /// is good, and the relay's backoff is over.
+    private func viaRelay(_ record: Unpairing, device: P256.Signing.PublicKey, now: UInt64) -> Bool {
+        relay != nil && record.reachable(device: device, now: now) && record.due(now: now)
+    }
+
+    /// Through the relay first, if it is due; on the local network, if the Mac can be looked
+    /// for there.
     private func attempt(_ record: Unpairing) async {
         guard let keys = try? model?.deviceKeys() else { return }
         let (id, enrollment) = (record.host.id, record.host.enrollment)
+        let now = unixNow()
+        if let relay, viaRelay(record, device: keys.signer.publicKey, now: now) {
+            guard pending(id.text, enrollment) else { return }
+            do throws(ConnectionError) {
+                let outcome = try await relay(record.host, keys)
+                settled(id, enrollment, outcome, "through the relay")
+                return
+            } catch {
+                Log.shared.add("unpairing: the Mac \(id.text.prefix(6)) not told through the relay: \(error.description)")
+                // Called off (the app left the foreground): not a try that counts.
+                guard !Task.isCancelled else { return }
+                // Unless it was settled or replaced meanwhile.
+                if var current = unpairings.record(for: id.text), current.host.enrollment == enrollment {
+                    current.tried(now: now, retryAfter: error.retryAfter)
+                    unpairings.put(current)
+                }
+            }
+        }
+        guard record.findable(), pending(id.text, enrollment) else { return }
         // Right before `unpaired` goes: still to be told, and not paired here again.
         let still: @Sendable () async -> Bool = { [weak self] in
             await self?.pending(id.text, enrollment) ?? false
         }
         do throws(ConnectionError) {
-            let outcome = try await (send ?? Self.local)(record.host, keys, still)
-            Log.shared.add(outcome == .acknowledged
-                ? "unpairing: the Mac \(id.text.prefix(6)) took this device's unpairing on the local network"
-                : "unpairing: the Mac \(id.text.prefix(6)) no longer holds this pairing")
-            push.unpairAcknowledged(host: id, enrollment: enrollment)
+            let outcome = try await (local ?? Self.local)(record.host, keys, still)
+            settled(id, enrollment, outcome, "on the local network")
         } catch {
             Log.shared.add("unpairing: the Mac \(id.text.prefix(6)) not told on the local network: \(error.description)")
         }
     }
 
+    private func settled(_ id: KeyID, _ enrollment: Int64?, _ outcome: UnpairChannel.Outcome, _ how: String) {
+        Log.shared.add(outcome == .acknowledged
+            ? "unpairing: the Mac \(id.text.prefix(6)) took this device's unpairing \(how)"
+            : "unpairing: the Mac \(id.text.prefix(6)) no longer holds this pairing")
+        unpairings.settled(id.text, enrollment: enrollment)
+    }
+
     private func pending(_ id: String, _ enrollment: Int64?) -> Bool {
-        guard let record = push.unpairings.record(for: id) else { return false }
-        return active && record.kind == .telling && record.host.enrollment == enrollment
-            && !record.expired(now: unixNow()) && model?.host(id) == nil
+        guard let record = unpairings.record(for: id) else { return false }
+        return active && record.host.enrollment == enrollment && !record.expired(now: unixNow()) && model?.host(id) == nil
     }
 
     private static func local(
@@ -161,7 +217,7 @@ final class UnpairDelivery {
 
     /// Waits `delay`, or until one of the Macs shows up with Bonjour, or `poke`.
     private func wait(_ delay: Duration, for records: [Unpairing]) async {
-        let tags = Set(records.flatMap(\.host.discoveryTags))
+        let tags = Set(records.filter { $0.findable() }.flatMap(\.host.discoveryTags))
         let task = Task {
             let start = ContinuousClock.now
             if !tags.isEmpty {

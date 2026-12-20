@@ -2,105 +2,85 @@ import CryptoKit
 import DenreiKit
 import Foundation
 
-/// A Mac this device is no longer paired with, kept until both ends have dropped the
-/// pairing (docs/spec/06-security.md#unpairing). Kept in the Keychain: it holds the Mac app's
-/// address for this device and, while the Mac is to be told, what finds it on the local
-/// network (its discovery key and last address), and only this device needs them.
+/// A Mac this device unpaired itself from (Forget, or a pairing it didn't keep), kept until
+/// the Mac takes its `unpaired` (docs/spec/06-security.md#unpairing): through the relay, or on
+/// a channel opened for it on the local network (`UnpairDelivery`). Kept in the Keychain: it
+/// holds what reaches the Mac (its grant for this device, its discovery key and last
+/// address), and only this device needs them.
 struct Unpairing: Codable {
-    enum Kind: String, Codable {
-        /// This device unpaired itself (Forget, or a pairing it didn't keep): its `unpaired`
-        /// goes to the Mac, with backoff, until the Mac's `unpaired.ack`: by push, and on a
-        /// channel opened for it on the local network (`UnpairDelivery`).
-        case telling
-        /// The Mac removed this device: a repeat of its `unpaired` is acknowledged again.
-        case told
-    }
-
-    /// How long this device keeps telling a Mac it unpaired itself from: about as long as the
-    /// Mac app's address for it lasts (30 days), and as long as a Mac that is away (a laptop
-    /// on a trip) can be expected back on the same network, with the same discovery key.
+    /// How long this device keeps telling a Mac it unpaired itself from: as long as a Mac
+    /// that is away (a laptop on a trip) can be expected back.
     static let lifetime: UInt64 = 30 * 86_400
 
-    var kind: Kind
-    /// The Mac as it was paired: its keys, the enrollment, and the Mac app's address for
-    /// this device; while telling, its discovery key and last address too.
+    /// The Mac as it was paired: its keys, the enrollment, its grant, its discovery key and
+    /// last address.
     private(set) var host: PairedHost
-    /// This device's address for the Mac, where its `unpaired.ack` goes.
-    var reply: Signed?
-    /// The tries by push so far, and when the next is due (Unix seconds).
-    var attempts = 0
-    var next: UInt64 = 0
-    /// While telling: when it is given up (Unix seconds). `nil` for one kept by a version
-    /// that told the Mac by push only (and kept nothing that finds it on the network).
-    private(set) var expires: UInt64?
+    /// The tries through the relay so far, and when the next is due (Unix seconds).
+    private(set) var attempts = 0
+    private(set) var next: UInt64 = 0
+    /// When it is given up (Unix seconds).
+    private(set) var expires: UInt64
 
-    init(kind: Kind, host: PairedHost, reply: Signed?, now: UInt64 = unixNow()) {
-        self.kind = kind
+    init(host: PairedHost, now: UInt64 = unixNow()) {
         self.host = host
-        self.reply = reply
-        if kind == .telling {
-            expires = now + Self.lifetime
-        } else {
-            forgetWhereToFind()
+        expires = now + Self.lifetime
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, host, attempts, next, expires
+    }
+
+    /// Only a record of this device telling the Mac reads: any other kind is of no more use.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decodeIfPresent(String.self, forKey: .kind) ?? "telling" == "telling" else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "not telling")
         }
+        host = try c.decode(PairedHost.self, forKey: .host)
+        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+        next = try c.decodeIfPresent(UInt64.self, forKey: .next) ?? 0
+        // One without an end is past it.
+        expires = try c.decodeIfPresent(UInt64.self, forKey: .expires) ?? 0
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode("telling", forKey: .kind)
+        try c.encode(host, forKey: .host)
+        try c.encode(attempts, forKey: .attempts)
+        try c.encode(next, forKey: .next)
+        try c.encode(expires, forKey: .expires)
     }
 
     var id: String { host.id.text }
 
-    /// Whether the Mac can still be reached by push: past that it can't be told, nor
-    /// answered, and the record goes.
+    /// Whether the Mac can be told through the relay: its grant for this device is good.
     func reachable(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
-        host.usableHostPush(device: device, now: now) != nil
+        host.usableGrant(device: device, now: now) != nil
     }
 
-    /// Whether the Mac can be looked for on the local network to be told: until the record
-    /// expires, with its discovery key or last address, and the enrollment to compare with
-    /// the Mac's (`UnpairChannel`).
-    func findable(now: UInt64) -> Bool {
-        guard kind == .telling, let expires, now < expires, host.enrollment != nil else { return false }
-        return host.discoveryKey != nil || host.lastAddress != nil
+    /// Whether the Mac can be looked for on the local network to be told: with its discovery
+    /// key or last address.
+    func findable() -> Bool {
+        host.discoveryKey != nil || host.lastAddress != nil
     }
 
-    /// A telling record past its time.
-    func expired(now: UInt64) -> Bool {
-        kind == .telling && expires.map { now >= $0 } == true
-    }
+    func expired(now: UInt64) -> Bool { now >= expires }
 
-    /// Whether the record is still of use: the Mac can be told (by push or on the local
-    /// network), or, once it removed this device, answered.
+    /// Whether the record is still of use: not past its time, with the enrollment to name
+    /// (`UnpairChannel`, `UnpairRelay`), and a way to reach the Mac.
     func kept(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
-        guard !expired(now: now) else { return false }
-        return reachable(device: device, now: now) || findable(now: now)
+        !expired(now: now) && host.enrollment != nil && (reachable(device: device, now: now) || findable())
     }
 
-    /// The Mac removed this device too: from now on only its repeats are answered, so
-    /// nothing that finds it is kept.
-    mutating func becameTold() {
-        kind = .told
-        forgetWhereToFind()
-    }
+    /// Whether a try through the relay is due.
+    func due(now: UInt64) -> Bool { now >= next }
 
-    private mutating func forgetWhereToFind() {
-        host.restore(discoveryKey: nil, epoch: 0)
-        host.lastAddress = nil
-        expires = nil
-    }
-
-    /// The gateway refused the Mac app's address for good.
-    mutating func gone(sig: String) {
-        _ = host.hostPushGone(sig: sig)
-    }
-
-    /// Whether a message names this record's enrollment. One held without an enrollment
-    /// (a Mac stored before it was kept) matches none: an old message can't be told from a
-    /// current one.
-    func names(_ enrollment: Int64) -> Bool {
-        host.enrollment == enrollment
-    }
-
-    var schedule: PushSchedule {
-        get { PushSchedule(attempts: attempts, next: next) }
-        set { (attempts, next) = (newValue.attempts, newValue.next) }
+    /// The wait after relay try number `attempts` (from 0): from a minute, doubling up to 6
+    /// hours, or what the gateway asked for if longer.
+    mutating func tried(now: UInt64, retryAfter: UInt64? = nil) {
+        next = now + max(min(6 * 3600, 60 << UInt64(min(attempts, 9))), retryAfter ?? 0)
+        attempts += 1
     }
 }
 
@@ -146,6 +126,24 @@ final class Unpairings {
         change(id, to: nil)
     }
 
+    /// The Mac took this device's `unpaired` for `enrollment`, or no longer holds it: nothing
+    /// more to tell it, unless a later pairing replaced the record meanwhile.
+    func settled(_ id: String, enrollment: Int64?) {
+        guard let record = record(for: id), record.host.enrollment == enrollment else { return }
+        remove(id)
+    }
+
+    /// Keeps telling the Mac `host` this device unpaired itself, unless a record for this
+    /// pairing or a later one is kept already.
+    func tell(_ host: PairedHost) {
+        if let kept = record(for: host.id.text), let later = kept.host.enrollment, let this = host.enrollment,
+           later >= this
+        {
+            return
+        }
+        put(Unpairing(host: host))
+    }
+
     private func change(_ id: String, to record: Unpairing?) -> Bool {
         defer { changed?() }
         read()
@@ -170,7 +168,11 @@ final class Unpairings {
         if stored == nil {
             do {
                 let data = try secrets.read(Self.account)
-                stored = try data.map { try JSONDecoder().decode([Unpairing].self, from: $0) } ?? []
+                let entries = try data.map { try JSONDecoder().decode([Stored].self, from: $0) } ?? []
+                let records = entries.compactMap(\.record)
+                stored = records
+                // Those of no more use (another kind, from an earlier version) leave the item.
+                if records.count < entries.count { _ = write(records) }
             } catch {
                 Log.shared.add("cannot read the Macs to unpair from: \(error)")
                 return
@@ -199,5 +201,14 @@ final class Unpairings {
             Log.shared.add("cannot keep the Macs to unpair from: \(error)")
             return false
         }
+    }
+}
+
+/// One stored record, or none for one that doesn't read.
+private struct Stored: Decodable {
+    let record: Unpairing?
+
+    init(from decoder: any Decoder) throws {
+        record = try? Unpairing(from: decoder)
     }
 }

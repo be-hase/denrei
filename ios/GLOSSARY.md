@@ -39,16 +39,14 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | This device | このデバイス | Where an instruction came from: any paired device, not only the one showing it |
 | Daemon | デーモン | |
 | rc on | rc on | As typed; its sentence form is リモートコントロール |
-| Push (its state on the Mac) | プッシュ通知 | |
 | Worktree | ワークツリー | |
 | Needs you | 対応待ち | |
-| Waiting for you, idle | 待機中 | In an alert that asks for an answer: 入力を待っています |
+| Waiting for you, idle | 待機中 | |
 | Running | 実行中 | |
-| Notification | 通知 | |
-| Quiet hours | おやすみ時間 | |
-| Live Activity | ライブアクティビティ | |
-| Lock Screen | ロック画面 | |
 | Local network | ローカルネットワーク | |
+| Internet path | インターネット経由 | In a sentence: インターネット経由で |
+| Gateway | ゲートウェイ | |
+| Relay (the gateway's) | 中継 | |
 | Personal Hotspot | インターネット共有 | Apple's name for it |
 | Settings | 設定 | |
 | Acknowledgements | 謝辞 | The licenses of the code the apps are built from |

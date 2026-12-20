@@ -1,8 +1,3 @@
-// Release builds: APNs production and the production gateway.
-
-DENREI_PUSH_ENVIRONMENT = production
-DENREI_APS_ENVIRONMENT = production
-
+// Release builds: the production gateway.
 #include "Base.xcconfig"
-
 DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_PRODUCTION)

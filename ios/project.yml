@@ -30,12 +30,8 @@ targets:
     sources:
       - Denrei/Sources
       - Denrei/Resources
-      # The Live Activity's type and the intents its buttons run (the app runs them).
-      - Shared
     dependencies:
       - package: DenreiKit
-      - target: DenreiNotificationService
-      - target: DenreiNotificationContent
       - target: DenreiWidgets
       - target: DenreiShare
     settings:
@@ -68,87 +64,25 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: denrei
             CFBundleURLSchemes: [denrei]
-        # Quiet pushes: gateway challenges and sealed messages from the Mac. Background app
-        # refresh: renewing this device's push addresses when the app isn't opened.
-        UIBackgroundModes: [remote-notification, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).push-refresh, $(PRODUCT_BUNDLE_IDENTIFIER).connection.*]
-        NSSupportsLiveActivities: true
+        # Keeping the Macs the user opened connected in the background (StayConnected).
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).connection.*]
         # It has encryption of its own, beyond what iOS provides: sealed messages and the
         # channel's, and the internet path's DTLS in denrei-rtc (docs/spec/09-setup-and-operations.md#export-compliance).
         ITSAppUsesNonExemptEncryption: true
         # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
-        DenreiPushEnvironment: $(DENREI_PUSH_ENVIRONMENT)
         DenreiGatewayURL: $(DENREI_GATEWAY_URL)
-        # Shared with the extensions (Config/Base.xcconfig).
+        # The app's groups (Config/Base.xcconfig).
         DenreiAppGroup: $(DENREI_APP_GROUP)
         DenreiKeychainGroup: $(DENREI_KEYCHAIN_GROUP)
         DenreiWidgetGroup: $(DENREI_WIDGET_GROUP)
         DenreiShareGroup: $(DENREI_SHARE_GROUP)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-  # Opens and checks each alert, and builds the notification (docs/spec/08-notifications.md).
-  DenreiNotificationService:
-    type: app-extension
-    platform: iOS
-    sources: [DenreiNotificationService]
-    dependencies:
-      - package: DenreiKit
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).NotificationService
-        PRODUCT_NAME: DenreiNotificationService
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: DenreiNotificationService/DenreiNotificationService.entitlements
-        # Extensions run outside the app: the default isolation stays nonisolated.
-        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
-    info:
-      path: DenreiNotificationService/Info.plist
-      properties:
-        CFBundleDisplayName: denrei
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        DenreiAppGroup: $(DENREI_APP_GROUP)
-        DenreiKeychainGroup: $(DENREI_KEYCHAIN_GROUP)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.usernotifications.service
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-  # The expanded approval: the full command or diff, and the actions it offers.
-  DenreiNotificationContent:
-    type: app-extension
-    platform: iOS
-    sources: [DenreiNotificationContent]
-    dependencies:
-      - package: DenreiKit
-      # The code only adopts its protocol, so the linker wouldn't load it by itself, and
-      # without it the extension's process stops as it starts.
-      - sdk: UserNotificationsUI.framework
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).NotificationContent
-        PRODUCT_NAME: DenreiNotificationContent
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: DenreiNotificationContent/DenreiNotificationContent.entitlements
-    info:
-      path: DenreiNotificationContent/Info.plist
-      properties:
-        CFBundleDisplayName: denrei
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        DenreiAppGroup: $(DENREI_APP_GROUP)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
-          NSExtensionAttributes:
-            UNNotificationExtensionCategory: [DENREI_APPROVAL, DENREI_APPROVAL_OPEN]
-            UNNotificationExtensionInitialContentSizeRatio: 0.8
-            UNNotificationExtensionDefaultContentHidden: true
-            # The view scrolls: a long command or diff can be read in full before Allow.
-            UNNotificationExtensionUserInteractionEnabled: true
-  # Live Activities and the attention widget (docs/spec/08-notifications.md#live-activities).
+  # The attention widget (docs/spec/07-ios-app.md#targets).
   DenreiWidgets:
     type: app-extension
     platform: iOS
-    sources: [DenreiWidgets, Shared]
+    sources: [DenreiWidgets]
     dependencies:
       - package: DenreiKit
     settings:
@@ -163,7 +97,7 @@ targets:
         CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # Its own group only: no keys, hosts or notification data.
+        # Its own group only: no keys or hosts.
         DenreiWidgetGroup: $(DENREI_WIDGET_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -186,7 +120,7 @@ targets:
         CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # Its own group only: no keys, hosts or notification data.
+        # Its own group only: no keys or hosts.
         DenreiShareGroup: $(DENREI_SHARE_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services

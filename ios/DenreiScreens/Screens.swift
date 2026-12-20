@@ -10,9 +10,7 @@ import XCTest
 /// `DENREI_LOOK` is the language and the look: `ja` or `en`, then `light`, `dark` or `large` (the
 /// largest accessibility text size). Light or dark is the simulator's own, set beforehand with
 /// `xcrun simctl ui <device> appearance dark`; here it only names the files. Without `DENREI_SHOTS`
-/// the screenshots are attachments only. The Live Activity and the notification come from the
-/// extensions and the system, in the simulator's language: set it to the same one, with
-/// `xcrun simctl spawn <device> defaults write -g AppleLanguages -array ja` and a restart.
+/// the screenshots are attachments only.
 final class Screens: XCTestCase {
     private var environment: [String: String] { ProcessInfo.processInfo.environment }
     private var look: [String] { (environment["DENREI_LOOK"] ?? "en-light").components(separatedBy: "-") }
@@ -195,75 +193,6 @@ final class Screens: XCTestCase {
         app.navigationBars.buttons[japanese ? "設定" : "Settings"].firstMatch.tap()
         sleep(1)
         try check(app, "11-settings")
-        let notifications = app.buttons[japanese ? "通知" : "Notifications"].firstMatch
-        XCTAssert(notifications.waitForExistence(timeout: 5))
-        notifications.tap()
-        sleep(1)
-        try check(app, "12-notification-settings")
-        app.swipeUp()
-        sleep(1)
-        try check(app, "13-notification-settings-live-activity")
-    }
-
-    /// The Live Activity, on the Lock Screen and in the Dynamic Island.
-    @MainActor func test14LiveActivity() throws {
-        let app = launch("activity")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        sleep(4)
-        XCUIDevice.shared.press(.home)
-        sleep(4)
-        save("14-live-activity-island")
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.037)).press(forDuration: 1)
-        sleep(2)
-        save("14b-live-activity-island-expanded")
-        XCUIDevice.shared.press(.home)
-        sleep(1)
-        lock()
-        allowOnLockScreen()
-        save("15-live-activity-lock-screen")
-    }
-
-    /// An approval's notification, on the Lock Screen.
-    @MainActor func test16Notification() throws {
-        notify()
-        // It arrives on the Lock Screen, a while after it was allowed.
-        XCUIDevice.shared.press(.home)
-        lock()
-        sleep(10)
-        // Only a count may show: the notifications come up from the bottom.
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-            .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
-        sleep(2)
-        save("16-notification-lock-screen")
-        XCTAssert(notification.exists)
-    }
-
-    /// The same one, pulled down from its banner: the content extension's view, and the actions.
-    @MainActor func test17NotificationExpanded() throws {
-        // On iPad, pressing the banner doesn't bring up the content extension in the simulator.
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the expanded notification is taken on iPhone")
-        notify()
-        XCUIDevice.shared.press(.home)
-        XCTAssert(notification.waitForExistence(timeout: 30))
-        notification.press(forDuration: 1.5)
-        // The extension's view comes up after the banner has grown.
-        sleep(10)
-        save("17-notification-expanded")
-        // The content extension is up: it offers the record's actions.
-        XCTAssert(springboard.buttons[japanese ? "許可" : "Allow"].firstMatch.exists)
-    }
-
-    /// The app's own: the system may have one there too.
-    @MainActor private var notification: XCUIElement {
-        springboard.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'NotificationShortLookView' AND label CONTAINS 'my-app'")).firstMatch
-    }
-
-    /// Has the app send itself the notification, a while later.
-    @MainActor private func notify() {
-        _ = launch("notification")
-        let allow = springboard.alerts.buttons.element(boundBy: 1)
-        if allow.waitForExistence(timeout: 5) { allow.tap() }
     }
 
     // MARK: Steps
@@ -293,22 +222,6 @@ final class Screens: XCTestCase {
         _ = row.waitForExistence(timeout: 3)
         for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
         row.tap()
-    }
-
-    /// Off, then on again, at the Lock Screen.
-    @MainActor private func lock() {
-        let press = NSSelectorFromString("pressLockButton")
-        XCUIDevice.shared.perform(press)
-        sleep(2)
-        XCUIDevice.shared.perform(press)
-        sleep(4)
-    }
-
-    /// The first Live Activity of an app asks on the Lock Screen whether it may go on.
-    @MainActor private func allowOnLockScreen() {
-        let allow = springboard.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Always Allow', '許可', '常に許可'}")).firstMatch
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
-        sleep(1)
     }
 
     /// A screenshot, then the audit, whose findings are printed, to look at.

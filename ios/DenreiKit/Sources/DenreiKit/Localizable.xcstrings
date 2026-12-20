@@ -1,66 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@ asks" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：質問があります"
-          }
-        }
-      }
-    },
-    "%@ connected" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：接続しました"
-          }
-        }
-      }
-    },
-    "%@ disconnected" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：接続が解除されました"
-          }
-        }
-      }
-    },
-    "%@ finished" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：完了しました"
-          }
-        }
-      }
-    },
-    "%@ is waiting for you" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：入力を待っています"
-          }
-        }
-      }
-    },
-    "%@ needs approval" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：承認が必要です"
-          }
-        }
-      }
-    },
     "%@: (diff not available)" : {
       "localizations" : {
         "ja" : {
@@ -83,16 +23,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@：+%2$lld -%3$lld（差分が大きすぎて表示できません）"
-          }
-        }
-      }
-    },
-    "%@: a message may not have arrived" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@：メッセージが届いていない可能性があります"
           }
         }
       }
@@ -167,16 +97,6 @@
         }
       }
     },
-    "Allow" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "許可"
-          }
-        }
-      }
-    },
     "Allow %@" : {
       "localizations" : {
         "ja" : {
@@ -197,62 +117,12 @@
         }
       }
     },
-    "Allow for This Session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションで許可"
-          }
-        }
-      }
-    },
-    "Allowed" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "許可しました"
-          }
-        }
-      }
-    },
-    "Allowed from %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@から許可しました"
-          }
-        }
-      }
-    },
     "An event was withheld because masking changed its structure." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "マスキングで構造が変わったため、イベントを1件表示しませんでした。"
-          }
-        }
-      }
-    },
-    "Answer it at the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで応答してください"
-          }
-        }
-      }
-    },
-    "Answered at the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで応答しました"
           }
         }
       }
@@ -289,16 +159,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macでキャンセルされました。"
-          }
-        }
-      }
-    },
-    "Check the session at the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでセッションを確認してください"
           }
         }
       }
@@ -409,36 +269,6 @@
         }
       }
     },
-    "Denied" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "拒否しました"
-          }
-        }
-      }
-    },
-    "Denied from %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@から拒否しました"
-          }
-        }
-      }
-    },
-    "Deny" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "拒否"
-          }
-        }
-      }
-    },
     "Deny %@" : {
       "localizations" : {
         "ja" : {
@@ -455,16 +285,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拒否：%@"
-          }
-        }
-      }
-    },
-    "Instruction" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指示"
           }
         }
       }
@@ -489,26 +309,6 @@
         }
       }
     },
-    "New activity" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいアクティビティがあります"
-          }
-        }
-      }
-    },
-    "No longer waiting" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "応答の受付は終了しました"
-          }
-        }
-      }
-    },
     "Not connected to the Mac." : {
       "localizations" : {
         "ja" : {
@@ -525,26 +325,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングできませんでした：%@"
-          }
-        }
-      }
-    },
-    "Open" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開く"
-          }
-        }
-      }
-    },
-    "Remote control is on" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リモートコントロールがオンになりました"
           }
         }
       }
@@ -607,16 +387,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返信"
-          }
-        }
-      }
-    },
-    "Send" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信"
           }
         }
       }
@@ -691,6 +461,16 @@
         }
       }
     },
+    "The Mac didn't reply in time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから時間内に応答がありませんでした。"
+          }
+        }
+      }
+    },
     "The Mac didn't take the connection up again." : {
       "localizations" : {
         "ja" : {
@@ -707,6 +487,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macとの接続を再開できませんでした：%@"
+          }
+        }
+      }
+    },
+    "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由でMacに接続できません。denrei for Macが起動していて、Macがスリープしていないことを確認してください。"
           }
         }
       }
@@ -771,6 +561,66 @@
         }
       }
     },
+    "The gateway asks to wait %@ before trying again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイの制限により、再試行まで%@待つ必要があります。"
+          }
+        }
+      }
+    },
+    "The gateway can't be reached." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに接続できません。"
+          }
+        }
+      }
+    },
+    "The gateway refused (%lld)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに拒否されました（%lld）。"
+          }
+        }
+      }
+    },
+    "The gateway refused a repeated request." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに重複したリクエストとして拒否されました。"
+          }
+        }
+      }
+    },
+    "The gateway's URL isn't valid." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイのURLが正しくありません。"
+          }
+        }
+      }
+    },
+    "The gateway's answer couldn't be read." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイからの応答を読み取れませんでした。"
+          }
+        }
+      }
+    },
     "The image didn't arrive intact." : {
       "localizations" : {
         "ja" : {
@@ -797,82 +647,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新しい設定は、Codexの次のターンから適用されます。"
-          }
-        }
-      }
-    },
-    "The push address is no longer valid." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュ通知のアドレスが無効になっています。"
-          }
-        }
-      }
-    },
-    "The push gateway asks to wait %@ before trying again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイの制限により、再試行まで%@待つ必要があります。"
-          }
-        }
-      }
-    },
-    "The push gateway can't be reached." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイに接続できません。"
-          }
-        }
-      }
-    },
-    "The push gateway refused (%lld)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイに拒否されました（%lld）。"
-          }
-        }
-      }
-    },
-    "The push gateway refused (%lld: %@)." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The push gateway refused (%1$lld: %2$@)."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイに拒否されました（%1$lld：%2$@）。"
-          }
-        }
-      }
-    },
-    "The push gateway's URL isn't valid." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイのURLが正しくありません。"
-          }
-        }
-      }
-    },
-    "The push gateway's answer couldn't be read." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュゲートウェイからの応答を読み取れませんでした。"
           }
         }
       }
@@ -957,12 +731,12 @@
         }
       }
     },
-    "Too large for a push." : {
+    "Too large to send over the internet." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "大きすぎてプッシュ通知では送信できません。"
+            "value" : "大きすぎてインターネット経由では送信できません。"
           }
         }
       }
@@ -1063,16 +837,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答したメッセージの後に、Macで新しいターンが始まりました"
-          }
-        }
-      }
-    },
-    "a session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッション"
           }
         }
       }

@@ -42,7 +42,7 @@ final class HostConnection: Identifiable {
         switch progress {
         case .offered?: String(localized: "Asking the Mac over the internet…")
         case .noAnswerYet?:
-            String(localized: "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…")
+            String(localized: "The Mac didn't answer yet. It may be busy finding a way to connect. Still trying…")
         case .answered?: String(localized: "The Mac answered. Connecting directly…")
         case nil: nil
         }
@@ -84,10 +84,6 @@ final class HostConnection: Identifiable {
     /// The launches this device started (the latest 100), across restarts of the app.
     private var startedHere: [String] = [] {
         didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
-    }
-    /// Those of them whose session was given a Live Activity (the latest 100): once each.
-    private var trackedLaunches: [String] = [] {
-        didSet { UserDefaults.standard.set(trackedLaunches, forKey: "launchesTracked." + id) }
     }
     /// Failures of those whose reason was seen or dismissed (the latest 100).
     private var seenFailures: [String] = [] {
@@ -133,22 +129,13 @@ final class HostConnection: Identifiable {
         didSet { if settledLaunch != oldValue { SettledLaunch.store(settledLaunch, SettledLaunch.key(host: id)) } }
     }
     private(set) var hostName: String
-    /// Called when `host` changed in a way worth storing (a new discovery key or push
-    /// address). False if it couldn't be stored.
+    /// Called when `host` changed in a way worth storing (a new discovery key or grant).
+    /// False if it couldn't be stored.
     var hostChanged: (() -> Bool)?
-    /// This device's push address for the host, while the host hasn't acknowledged it.
-    var pendingAddress: (() -> Signed?)?
-    /// This device's push-to-start address while the host hasn't acknowledged it.
-    var pendingStartAddress: (() -> Signed?)?
     /// Sending what the share extension left (`sendShared`).
     var sharing = false
     /// One that won't go: the user is told (host session, text).
     var sharedNotSent: ((String, String) -> Void)?
-    /// An instruction from this device was taken (for its Live Activity).
-    var promptSentHere: ((SessionModel) -> Void)?
-    /// A result no command here waits for (a sealed command's, after `caught_up`): true if
-    /// it was taken.
-    var lateResult: ((CommandResult) -> Bool)?
     /// A session's "needs you" changed (for the widget).
     var needsYouChanged: (() -> Void)?
     /// The channel caught up: what waits for a channel can go.
@@ -156,21 +143,10 @@ final class HostConnection: Identifiable {
     /// Whether the app still wants this Mac (`AppModel.wanted`): a try that failed is made
     /// again only then.
     var stillWanted: (() -> Bool)?
-    /// A session launched from this device is bound (for its Live Activity).
-    var sessionLaunchedHere: ((SessionModel) -> Void)?
-    /// Sessions launched from here that aren't listed yet.
-    private var launchedSessions: [String: String] = [:]
-    /// The host acknowledged this device's addresses (the result of `push.addresses`).
-    var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
-    /// The Mac holds another enrollment for this device than the one stored (a pairing
-    /// again that couldn't be stored here): it is kept, and what the Mac held for the old
-    /// one is given again.
-    var reenrolled: (() -> Void)?
-    /// The Mac removed this device, and said so (its `unpaired` on the channel, or an
-    /// `rtc.reject` `revoked` sealed with its key): the host goes from the list. Not called
-    /// for a cleartext refusal, which anyone on the network could send. True when it came on
-    /// the channel, which acknowledged it already.
-    var removedByHost: ((Bool) -> Void)?
+    /// The Mac removed this device, and said so (its `unpaired` on the channel, or a reply
+    /// through the relay sealed with its key): the host goes from the list. Not called for a
+    /// cleartext refusal, which anyone on the network could send.
+    var removedByHost: (() -> Void)?
     /// The last try was refused in cleartext ("this device is not paired", say): shown, never
     /// acted on, with a way to forget the Mac here.
     private(set) var refused = false
@@ -189,18 +165,9 @@ final class HostConnection: Identifiable {
     /// The device outbox: its commands for this host go out after `caught_up`, and leave it
     /// once their result is seen.
     var outbox: Outbox?
-    /// The notification preferences this device wants, and those this host last stored:
-    /// sent after `caught_up` when they differ.
-    var preferences: (() -> (wanted: NotificationPrefs, stored: NotificationPrefs?))?
-    /// The host stored these preferences (`nil`: unknown, while some are out).
-    var preferencesStored: ((NotificationPrefs?) -> Void)?
     /// A command from the outbox has its result: refused, or done with a message (a stop
     /// with nothing to stop).
     var outboxSettled: ((OutboxEntry, CommandResult) -> Void)?
-    /// Whether the app is in the foreground: the host is told after `caught_up`.
-    var foreground: (() -> Bool)?
-    /// An approval of a session was resolved: a notification of it can't answer it again.
-    var approvalResolved: ((String, Int64) -> Void)?
     typealias Connect = (PairedHost, DeviceKeys, Hello, @escaping @Sendable (InternetProgress) -> Void) async throws(
         ConnectionError
     ) -> ChannelSession.Connected
@@ -224,8 +191,6 @@ final class HostConnection: Identifiable {
     /// While online over the internet: looks for the Mac on the local network, to move the
     /// channel there.
     private var lookingLocal: Task<Void, Never>?
-    /// The last `app.state` sent by `tellForeground`, which the next one waits for.
-    private var foregroundSend: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     /// Commands waiting for their result, by id; `attempt` tells a retry of the same command
     /// from an earlier try.
@@ -250,23 +215,13 @@ final class HostConnection: Identifiable {
     private static let resultTimeout: Duration = .seconds(30)
     /// Over the internet path, the local network is searched for the Mac this often.
     private static let lookLocalAgain: Duration = .seconds(30)
-    /// How long a closing channel may take to tell the host the app left the foreground,
-    /// and to send the outbox and read its results.
+    /// How long a closing channel may take to send the outbox and read its results.
     private static let drainTime: Duration = .seconds(5)
-    /// An address the host hasn't acknowledged is offered again this often over a channel.
-    private static let offerAgain: Duration = .seconds(300)
-    private var offering = false
     private var flushing = false
     /// The outbox changed during a flush: another one follows.
     private var flushAgain = false
-    private var sendingPrefs = false
-    /// Preferences the host didn't confirm (no result, or none it stored) go again after
-    /// this, doubling, while the channel is up.
-    private var prefsRetry: Duration = .seconds(2)
-    private var prefsRetryTask: Task<Void, Never>?
-    /// The generation whose channel is telling the host the app left the foreground: its
-    /// reader stays (ignoring what comes) until that is written, as stopping it closes the
-    /// channel.
+    /// The generation whose channel is draining before it closes or is kept: its reader
+    /// stays (taking only results) until that is done, as stopping it closes the channel.
     private var draining: Int?
     /// Host details from the channel couldn't be stored, and were rolled back.
     private var unstored = false
@@ -285,7 +240,6 @@ final class HostConnection: Identifiable {
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
         sentLaunches = UserDefaults.standard.stringArray(forKey: "launchCommandsSent." + id) ?? []
         seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
-        trackedLaunches = UserDefaults.standard.stringArray(forKey: "launchesTracked." + id) ?? []
         dismissedNotices = (UserDefaults.standard.array(forKey: "hostNoticesDismissed." + id) as? [Int64]) ?? []
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
             unseenFailureRecords[failure.id] = failure
@@ -338,27 +292,23 @@ final class HostConnection: Identifiable {
         if !keep { discards += 1 }
         let discards = discards
         lastSend = nil
-        prefsRetryTask?.cancel()
-        prefsRetry = .seconds(2)
         let reader = loop
         loop = nil
         var closing: Task<Void, Never>?
         if let session {
-            // Alerts reach the device again once the host has this (or the channel closed).
             let drained = generation
             draining = drained
             let outbox = sendOutbox ? outbox : nil
             let host = id
             closing = Task {
                 await withDeadline(Self.drainTime, fallback: ()) {
-                    try? await session.send(Command(.appState(foreground: false)))
                     guard let outbox else {
                         try? await session.flush()
                         return
                     }
-                    // Commands from notifications still waiting (a decision behind another
-                    // send, say) go too, each as the outbox has it when its turn comes, and
-                    // any added meanwhile; their results are read until the channel closes.
+                    // Commands still waiting in the outbox (a share behind another send, say)
+                    // go too, each as the outbox has it when its turn comes, and any added
+                    // meanwhile; their results are read until the channel closes.
                     var sent: Set<String> = []
                     while !Task.isCancelled {
                         let due = outbox.entries(host: host).filter {
@@ -460,14 +410,14 @@ final class HostConnection: Identifiable {
     }
 
     /// Whether the host can be looked for at all: on the local network, or over the internet
-    /// path once it has given this device a push address.
+    /// path with its grant for this device.
     private var reachable: Bool {
         host.discoveryKey != nil || host.lastAddress != nil
-            || (internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil)
+            || (internet != nil && host.usableGrant(device: keys.signer.publicKey) != nil)
     }
 
     /// The retry backoff (docs/spec/04-transport.md#connection-lifecycle-device): 0.5 s to
-    /// 30 s, or 5 s to 60 s after an internet attempt, which costs two pushes.
+    /// 30 s, or 5 s to 60 s after an internet attempt, which costs the Mac a gathering.
     struct Backoff {
         static let local: ClosedRange<Duration> = .milliseconds(500) ... .seconds(30)
         static let internet: ClosedRange<Duration> = .seconds(5) ... .seconds(60)
@@ -517,7 +467,7 @@ final class HostConnection: Identifiable {
                     failPending(error)
                     state = .failed(error.userText)
                     wanted = false
-                    removedByHost?(enrollment != nil)
+                    removedByHost?()
                     break
                 }
                 // Not for an abort that says which side to update: forgetting the Mac
@@ -609,13 +559,13 @@ final class HostConnection: Identifiable {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?")
         case .noAnswer:
-            String(localized: "The Mac didn't answer. Its app may not be running, the Mac may be asleep or offline, or the push was delayed.")
+            String(localized: "The Mac didn't answer over the internet in time.")
+        case .relay(.offline):
+            String(localized: "The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
-        case .gateway(.rateLimited):
+        case .relay(.rateLimited):
             String(localized: "Too many requests to the Mac over the internet for now. Trying again later.")
-        case .gateway(.unregistered):
-            String(localized: "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once.")
         case _ where error.refusal != nil:
             // Cleartext: only a reason the Mac gives is shown.
             if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
@@ -646,7 +596,7 @@ final class HostConnection: Identifiable {
         } else {
             do {
                 reconnection = try await ChannelSession.reconnect(
-                    to: host, keys: keys, hello: hello, internet: internet, reply: pendingAddress?(), kept: kept,
+                    to: host, keys: keys, hello: hello, internet: internet, kept: kept,
                     progress: progress)
             } catch {
                 // Refused by the host, or ended otherwise: the next try runs the handshake.
@@ -721,13 +671,6 @@ final class HostConnection: Identifiable {
                 lookingLocal = nil
             }
         }
-        let reoffer = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: Self.offerAgain)
-                self?.offerAddress()
-            }
-        }
-        defer { reoffer.cancel() }
         while true {
             do {
                 try await read(session, generation, online: &online)
@@ -797,16 +740,13 @@ final class HostConnection: Identifiable {
         Log.shared.add("host \(id.prefix(6)): moved to the local network")
     }
 
-    /// What `caught_up` starts that a resumed channel goes on with: the host is told whether
-    /// the app shows events, and uploads, the outbox and preferences go out again.
+    /// What `caught_up` starts that a resumed channel goes on with: uploads and the outbox
+    /// go out again.
     private func resumed() {
-        tellForeground()
         for model in sessions.values { model.images.resume(to: self) }
         launchDraft?.images.resume(to: self)
-        offerAddress()
         flushOutbox()
-        sendPreferences()
-        // Shares and Live Activity ends, as after `caught_up`.
+        // Shares, as after `caught_up`.
         caughtUpHook?()
     }
 
@@ -818,21 +758,15 @@ final class HostConnection: Identifiable {
             do throws(ConnectionError) { next = try await messages.next() } catch { throw Lost(error: error) }
             guard let data = next else { return }
             if draining == generation, !Task.isCancelled {
-                // Only results of outbox commands (one sent as a push is confirmed once, here),
-                // and approvals resolved, which notifications must no longer answer. The rest
-                // waits for the channel's resumption: it won't come again.
-                switch try? ServerMessage(json: data) {
-                case .result(let r)?:
+                // Only results of outbox commands. The rest waits for the channel's resumption:
+                // it won't come again.
+                if case .result(let r)? = try? ServerMessage(json: data) {
                     if let command = lateLaunchCommand(r) {
                         lateLaunchResult(r, command: command)
                     } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                        if lateResult?(r) != true { settled(id, r) }
+                        settled(id, r)
                     }
                     continue
-                case .event(let e)?:
-                    if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
-                default:
-                    break
                 }
                 if held?.session !== session { held = (session, []) }
                 held?.messages.append(data)
@@ -846,9 +780,9 @@ final class HostConnection: Identifiable {
     }
 
     /// Ends the channel once host details from it couldn't be stored (they were rolled
-    /// back): the next channel's welcome brings them again, a rotated discovery key included,
-    /// also from a Mac that can't push. It doesn't count as having been online, so the
-    /// backoff grows while storing keeps failing.
+    /// back): the next channel's welcome brings them again, a rotated discovery key included.
+    /// It doesn't count as having been online, so the backoff grows while storing keeps
+    /// failing.
     private func endIfUnstored(_ online: inout Bool) throws(ConnectionError) {
         guard unstored else { return }
         unstored = false
@@ -872,21 +806,25 @@ final class HostConnection: Identifiable {
             outdatedByMac = false
             replaying = true
             hostName = w.host.name
-            var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
+            var changed = host.update(discoveryKey: w.host.discoveryKey)
+            // Every welcome brings a grant for the relay that lasts longer than the last.
+            if host.update(grant: w.host.grant, device: keys.signer.publicKey) { changed = true }
             // The enrollment sealed messages carry: the daemon's current one. One that replaces
             // another was made by a pairing this device didn't keep.
             let enrolled = host.enrollment
             if host.update(enrollment: w.host.enrollment) {
                 changed = true
-                if enrolled != nil { reenrolled?() }
+                if enrolled != nil {
+                    Log.shared.add("host \(id.prefix(6)): paired again at the Mac")
+                }
             }
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
             }
-            // A Mac that uses the local network only: its address isn't used from now on.
+            // A Mac that uses the local network only: its grant isn't used from now on.
             if host.update(localOnly: !w.host.internet) { changed = true }
-            acknowledge(stored(push, changed: changed))
+            if changed { storeDetails() }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? SessionModel(summary: s)
@@ -955,10 +893,6 @@ final class HostConnection: Identifiable {
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
             }
-            if !replaying, let model = sessions[e.s], let launch = launchedSessions.removeValue(forKey: e.s) {
-                if case .sessionUpdated = e.body { model.apply(e, live: true) }
-                tracked(launch, model)
-            }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             sessions[e.s]?.apply(e, live: !replaying)
@@ -966,12 +900,8 @@ final class HostConnection: Identifiable {
                 needsYouChanged?()
             }
             if open, let model = sessions[e.s], model.summary.status == .closed { closed(model) }
-            if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
         case .caughtUp:
             replaying = false
-            // The host counts the app as showing events from here: said at once (a channel
-            // starts in the foreground; this also corrects one that didn't).
-            tellForeground()
             for model in sessions.values { model.caughtUp() }
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
@@ -1006,27 +936,19 @@ final class HostConnection: Identifiable {
                 }
             }
             trimLaunches()
-            // Bound while this device was away: their sessions get a Live Activity too.
-            for launch in launches.values { boundHere(launch) }
-            offerAddress()
             flushOutbox()
-            // Every channel: one the host took earlier may have been overtaken by another.
-            sendPreferences(always: true)
         case .host(let update):
-            // A device was revoked at the Mac (its tags change), or the Mac app has a new
-            // address for this device.
-            let (push, changed) = applyHostDetails(discoveryKey: update.discoveryKey, push: update.push)
-            acknowledge(stored(push, changed: changed))
+            // A device was revoked at the Mac: its tags change.
+            if host.update(discoveryKey: update.discoveryKey) { storeDetails() }
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter {
                 waiter.resume(returning: r)
             } else if let command = lateLaunchCommand(r) {
                 lateLaunchResult(r, command: command)
             } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                // The result of a command sent from a notification as a sealed push, given
-                // once after `caught_up`: it names the command by `command_id` only. One of
-                // a Live Activity's goes to it.
-                if lateResult?(r) != true { settled(id, r) }
+                // The result of an outbox command whose wait ended: it names the command by
+                // `command_id`.
+                settled(id, r)
             }
         case .unpairedAck(let enrollment):
             // The Mac took this device's `unpaired`, for the enrollment held (or the one it
@@ -1081,23 +1003,12 @@ final class HostConnection: Identifiable {
     /// How long the Mac has to answer `unpaired` on the channel.
     static let unpairWait: Duration = .seconds(5)
 
-    // MARK: Push addresses
+    // MARK: Host details
 
-    /// Applies a discovery key and push address from the channel, each by its own rule: the
-    /// address by its generation, the key by its epoch. A message written before a newer key
-    /// or address arrived another way can't roll either back. True in `changed` if the host
-    /// changed.
-    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?) -> (AddressUpdate, changed: Bool) {
-        host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
-    }
-
-    /// The address update to acknowledge once the host is stored (if it `changed`): none if
-    /// it couldn't be, so the Mac offers the address again rather than take it as kept, and
-    /// the channel ends.
-    func stored(_ update: AddressUpdate, changed: Bool) -> AddressUpdate {
-        guard changed, !store() else { return update }
-        unstored = true
-        return .ignored
+    /// Stores the host after a change from the channel. If it can't be, the change is
+    /// rolled back and the channel ends (`endIfUnstored`), so the next welcome brings it again.
+    private func storeDetails() {
+        if !store() { unstored = true }
     }
 
     /// Stores the host. If it can't be, the host goes back to how it was last stored, so the
@@ -1123,65 +1034,7 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// Changes the stored host (from a push), and stores it if `change` says it changed.
-    /// False if it changed but couldn't be stored.
-    func updateHost(_ change: (inout PairedHost) -> Bool) -> Bool {
-        change(&host) ? store() : true
-    }
-
-    /// Acknowledges the Mac app's address over the channel: a new one, and again one already
-    /// held, so a lost acknowledgement doesn't stall renewal.
-    private func acknowledge(_ update: AddressUpdate) {
-        let gen: UInt64
-        switch update {
-        case .new(let g), .same(let g): gen = g
-        case .ignored: return
-        }
-        Task { [weak self] in
-            do {
-                try await self?.send(.addressAck(slot: PairedHost.hostSlot, gen: gen))
-            } catch {
-                Log.shared.add("cannot acknowledge the Mac's push address: \(error)")
-            }
-        }
-    }
-
-    /// Offers this device's address to the host over the channel, if the host hasn't
-    /// acknowledged it: after the replay, and again now and then.
-    func offerAddress() {
-        guard state == .online, !replaying, !offering else { return }
-        var addresses: [String: Signed] = [:]
-        if let address = pendingAddress?() { addresses[PushRegistration.app] = address }
-        if let start = pendingStartAddress?() { addresses[PushRegistration.startSlot] = start }
-        guard !addresses.isEmpty else { return }
-        offering = true
-        Task { [weak self] in
-            defer { self?.offering = false }
-            do {
-                guard let result = try await self?.send(.pushAddresses(addresses)) else { return }
-                self?.addressesAcked?(result.addressAcks)
-            } catch {
-                Log.shared.add("cannot give the Mac this device's push address: \(error)")
-            }
-        }
-    }
-
-    /// Tells the host whether the app is in the foreground (after `caught_up`, and when the
-    /// app comes back to it with the channel open).
-    func tellForeground() {
-        guard let session, state == .online, !replaying else { return }
-        // One after the other, each saying what holds when its turn comes: a kept channel
-        // stays open in the background, so an older `true` must not arrive last.
-        let previous = foregroundSend
-        foregroundSend = Task { [weak self] in
-            await previous?.value
-            guard let self, self.session === session else { return }
-            let shown = foreground?() ?? true
-            try? await session.send(Command(.appState(foreground: shown)))
-        }
-    }
-
-    // MARK: Outbox and preferences
+    // MARK: Outbox
 
     /// Sends the outbox's commands for this host, in order, each with its own command id:
     /// the host runs a command once, however it arrives. Those older than the host takes
@@ -1252,70 +1105,10 @@ final class HostConnection: Identifiable {
         }
         if result.ok {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) done")
-            // Shared from another app: the session shows on the Lock Screen.
-            if entry.summary == OutboxEntry.sharedSummary, let model = sessions[entry.session] { promptSentHere?(model) }
             if result.message != nil { outboxSettled?(entry, result) }
         } else {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) refused (\(result.code ?? "error"))")
             outboxSettled?(entry, result)
-        }
-    }
-
-    /// Gives the host this device's notification preferences if it stored others, or
-    /// `always`.
-    func sendPreferences(always: Bool = false) {
-        guard let (wanted, stored) = preferences?(), always || wanted != stored, !sendingPrefs, state == .online else {
-            return
-        }
-        sendingPrefs = true
-        // Until the result comes, the host may have these or the ones before: a channel that
-        // ends meanwhile leaves them to be sent again.
-        preferencesStored?(nil)
-        Task { [weak self] in
-            defer {
-                self?.sendingPrefs = false
-                // Changed again while these were out: the latest go too.
-                if let self, let now = preferences?().wanted, now != wanted { sendPreferences() }
-            }
-            do {
-                guard let result = try await self?.send(.pushPrefs(wanted)) else { return }
-                let stored = result.data.flatMap { data -> NotificationPrefs? in
-                    guard case .object(let fields) = data, let prefs = fields["prefs"],
-                          let json = try? JSONEncoder().encode(prefs)
-                    else { return nil }
-                    return try? JSONDecoder().decode(NotificationPrefs.self, from: json)
-                }
-                guard let stored else {
-                    Log.shared.add("the Mac didn't say which notification preferences it stored")
-                    self?.retryPreferences()
-                    return
-                }
-                self?.preferencesStored?(stored)
-                guard stored == wanted else {
-                    // Others than sent (the defer sends the latest if they changed meanwhile).
-                    Log.shared.add("the Mac stored other notification preferences than sent")
-                    if self?.preferences?().wanted == wanted { self?.retryPreferences() }
-                    return
-                }
-                self?.prefsRetry = .seconds(2)
-                self?.prefsRetryTask?.cancel()
-            } catch {
-                Log.shared.add("cannot give the Mac the notification preferences: \(error)")
-                self?.retryPreferences()
-            }
-        }
-    }
-
-    /// Sends the preferences again after a while, on the same channel, with backoff.
-    private func retryPreferences() {
-        let generation = generation
-        let delay = prefsRetry
-        prefsRetry = min(prefsRetry * 2, .seconds(60))
-        prefsRetryTask?.cancel()
-        prefsRetryTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled, self.generation == generation, state == .online else { return }
-            sendPreferences(always: true)
         }
     }
 
@@ -1367,7 +1160,6 @@ final class HostConnection: Identifiable {
     func forgetLaunches() {
         dismissedNotices = []
         startedHere = []
-        trackedLaunches = []
         sentLaunches = []
         seenFailures = []
         unseenFailureRecords = [:]
@@ -1493,21 +1285,6 @@ final class HostConnection: Identifiable {
             endedSeen(launch.id)
             if !replaying { trimLaunches() }
         }
-        if !replaying { boundHere(launch) }
-    }
-
-    /// Launched from here and bound: its session gets a Live Activity once it is listed,
-    /// once (counted then, so one not listed before the app ends is taken up next time).
-    private func boundHere(_ launch: Launch) {
-        guard launch.state == .bound, startedHere.contains(launch.id), !trackedLaunches.contains(launch.id),
-              let s = launch.session
-        else { return }
-        if let model = sessions[s] { tracked(launch.id, model) } else { launchedSessions[s] = launch.id }
-    }
-
-    private func tracked(_ launch: String, _ model: SessionModel) {
-        trackedLaunches = Array((trackedLaunches + [launch]).suffix(100))
-        sessionLaunchedHere?(model)
     }
 
     // MARK: Commands

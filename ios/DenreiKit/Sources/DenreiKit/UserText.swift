@@ -41,7 +41,7 @@ extension ConnectionError: LocalizedError {
         case .closed: String(localized: "The connection was closed.", bundle: .module)
         case .noAnswer: String(localized: "The Mac didn't answer over the internet.", bundle: .module)
         case .noDirectPath: String(localized: "This network can't connect directly to the Mac.", bundle: .module)
-        case .gateway(let error): error.errorDescription
+        case .relay(let error): error.errorDescription
         case .outdated(.app): String(localized: "Update denrei on this iPhone.", bundle: .module)
         case .outdated(.mac(let name?)): String(localized: "Update denrei for Mac on \(name).", bundle: .module)
         case .outdated(.mac(nil)): String(localized: "Update denrei for Mac.", bundle: .module)
@@ -75,7 +75,7 @@ extension ConnectionError: LocalizedError {
         case Reason.tooManyAttempts: String(localized: "too many internet attempts at once", bundle: .module)
         case Reason.rtcConfig: String(localized: "the internet path can't start", bundle: .module)
         case Reason.noKeys: String(localized: "this device's keys can't be read", bundle: .module)
-        case Reason.noPushAddress, SealedPush.Failure.noEnrollment.description:
+        case Reason.noGrant, SealedMessage.Failure.noEnrollment.description:
             String(localized: "connect to the Mac on the local network once first", bundle: .module)
         case Reason.unstored: String(localized: "this device couldn't store the Mac's details", bundle: .module)
         // The Mac's own, as denrei on the Mac words them; any other is shown as it came.
@@ -125,25 +125,26 @@ extension ConnectionError: LocalizedError {
         static let tooManyAttempts = "too many internet attempts at once"
         static let rtcConfig = "the internet path can't start (denrei-rtc refused its configuration)"
         public static let noKeys = "no device keys"
-        static let noPushAddress = "the Mac hasn't given this device a push address yet"
+        static let noGrant = "the Mac hasn't given this device a grant for the relay yet"
         public static let unstored = "this device couldn't store the Mac's details"
     }
 }
 
-extension GatewayError: LocalizedError {
+extension RelayError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .badURL: String(localized: "The push gateway's URL isn't valid.", bundle: .module)
-        case .unregistered: String(localized: "The push address is no longer valid.", bundle: .module)
+        case .badURL: String(localized: "The gateway's URL isn't valid.", bundle: .module)
+        case .offline:
+            String(localized: "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake.", bundle: .module)
+        case .noReply: String(localized: "The Mac didn't reply in time.", bundle: .module)
+        case .replayed: String(localized: "The gateway refused a repeated request.", bundle: .module)
         case .rateLimited(let after):
-            String(localized: "The push gateway asks to wait \(Self.wait(after)) before trying again.", bundle: .module)
-        case .tooLarge: String(localized: "Too large for a push.", bundle: .module)
-        case .refused(let status, let message):
-            message.isEmpty
-                ? String(localized: "The push gateway refused (\(status)).", bundle: .module)
-                : String(localized: "The push gateway refused (\(status): \(message)).", bundle: .module)
-        case .network: String(localized: "The push gateway can't be reached.", bundle: .module)
-        case .malformed: String(localized: "The push gateway's answer couldn't be read.", bundle: .module)
+            String(localized: "The gateway asks to wait \(Self.wait(after)) before trying again.", bundle: .module)
+        case .tooLarge: String(localized: "Too large to send over the internet.", bundle: .module)
+        // The gateway's reason is English: it goes to the log (`description`) only.
+        case .refused(let status, _): String(localized: "The gateway refused (\(status)).", bundle: .module)
+        case .network: String(localized: "The gateway can't be reached.", bundle: .module)
+        case .malformed: String(localized: "The gateway's answer couldn't be read.", bundle: .module)
         }
     }
 
@@ -220,88 +221,6 @@ extension OutboxEntry {
         case ("prompt.send", _): return String(localized: "Reply", bundle: .module)
         case ("turn.stop", _): return String(localized: "Stop", bundle: .module)
         default: return summary
-        }
-    }
-}
-
-/// The text of an alert. The Mac composes it in English; what this version knows is shown in
-/// the app's language, from the alert's verified fields. Anything else is shown as it came,
-/// like what the agent wrote.
-enum AlertText {
-    static func shown(_ alert: AlertContent) -> (title: String, body: String) {
-        (title(alert) ?? alert.title, body(alert) ?? alert.body)
-    }
-
-    /// `localized`, if the Mac's `text` is the English it stands for. Text as long as `max`
-    /// may have been cut, and says less than it meant: it is shown as it came, like any whose
-    /// translation wouldn't fit.
-    private static func matching(_ text: String, _ english: String, _ max: Int, _ localized: @autoclosure () -> String) -> String? {
-        guard text.count < max, text == english else { return nil }
-        let localized = localized()
-        return localized.count <= max ? localized : nil
-    }
-
-    private static func title(_ alert: AlertContent) -> String? {
-        let agent: String
-        switch alert.agent {
-        case .claude: agent = "Claude"
-        case .codex: agent = "Codex"
-        default: return nil
-        }
-        // Its directory, or its label.
-        let name = [alert.dir, alert.label].compactMap { $0 }.first { !$0.isEmpty }
-        let english = "\(agent) · \(name ?? "a session")"
-        let who = "\(agent) · \(name ?? String(localized: "a session", bundle: .module))"
-        func pick(_ suffix: String, _ localized: @autoclosure () -> String) -> String? {
-            matching(alert.title, english + suffix, AlertContent.maxTitle, localized())
-        }
-        switch alert.kind {
-        case .approval: return pick(" needs approval", String(localized: "\(who) needs approval", bundle: .module))
-        case .turn: return pick(" finished", String(localized: "\(who) finished", bundle: .module))
-        case .question:
-            return pick(" asks", String(localized: "\(who) asks", bundle: .module))
-                ?? pick(" is waiting for you", String(localized: "\(who) is waiting for you", bundle: .module))
-        case .connection:
-            return pick(" connected", String(localized: "\(who) connected", bundle: .module))
-                ?? pick(" disconnected", String(localized: "\(who) disconnected", bundle: .module))
-        case .problem:
-            return pick(
-                ": a message may not have arrived",
-                String(localized: "\(who): a message may not have arrived", bundle: .module)) ?? pick("", who)
-        case .approvalResolved: return pick("", who)
-        }
-    }
-
-    private static func body(_ alert: AlertContent) -> String? {
-        // The Mac makes a body one line: each run of whitespace (in a device's name, say) a space.
-        func pick(_ english: String, _ localized: @autoclosure () -> String) -> String? {
-            matching(alert.body, english.split(whereSeparator: \.isWhitespace).joined(separator: " "), AlertContent.maxBody, localized())
-        }
-        switch (alert.kind, alert.event?.body) {
-        case let (.approvalResolved, .approvalResolved(_, decision, by)?):
-            switch decision {
-            case .allow, .allowSession:
-                return by.flatMap { pick("Allowed from \($0)", String(localized: "Allowed from \($0)", bundle: .module)) }
-                    ?? pick("Allowed", String(localized: "Allowed", bundle: .module))
-            case .deny:
-                return by.flatMap { pick("Denied from \($0)", String(localized: "Denied from \($0)", bundle: .module)) }
-                    ?? pick("Denied", String(localized: "Denied", bundle: .module))
-            case .pc: return pick("Answered at the Mac", String(localized: "Answered at the Mac", bundle: .module))
-            case .handedBack: return pick("Answer it at the Mac", String(localized: "Answer it at the Mac", bundle: .module))
-            case .expired: return pick("No longer waiting", String(localized: "No longer waiting", bundle: .module))
-            default: return nil
-            }
-        case (.connection, .sessionConnected?) where (alert.label ?? "").isEmpty:
-            return pick("Remote control is on", String(localized: "Remote control is on", bundle: .module))
-        case (.connection, .sessionDisconnected(_, let reason)?):
-            return reason.localized.flatMap { pick(reason.english, $0) }
-        case let (.problem, .promptState(_, _, reason?, _)?):
-            return reason.localized.flatMap { pick(reason.english, $0) }
-        case (.problem, .promptState?):
-            return pick("Check the session at the Mac", String(localized: "Check the session at the Mac", bundle: .module))
-        case let (.problem, .notice(_, _, text, _)?):
-            return text.localized.flatMap { pick(text.english, $0) }
-        default: return nil
         }
     }
 }

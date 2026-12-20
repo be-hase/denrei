@@ -93,7 +93,7 @@ struct RtcVectors {
         let now = unixNow()
         let attempt = Data(repeating: 9, count: 16)
         func message(_ fields: String) -> Data {
-            Data(#"{"t":"rtc.answer","id":"\#(PushBody.randomID())","expires":\#(now + 60),"attempt":"\#(Base64URL.encode(attempt))"\#(fields)}"#.utf8)
+            Data(#"{"t":"rtc.answer","id":"\#(randomMessageID())","expires":\#(now + 60),"attempt":"\#(Base64URL.encode(attempt))"\#(fields)}"#.utf8)
         }
         let answer = Signal.parse(message(#","ice":\#(v.iceJSON)"#), now: now, replay: &replay)
         #expect(answer == .rtcAnswer(attempt: attempt, ice: try Ice(json: Data(v.iceJSON.utf8))))
@@ -101,10 +101,10 @@ struct RtcVectors {
         let bad = String(data: try JSONSerialization.data(withJSONObject: v.invalidIce[0]), encoding: .utf8)!
         #expect(Signal.parse(message(#","ice":\#(bad)"#), now: now, replay: &replay) == nil)
         #expect(Signal.parse(message(""), now: now, replay: &replay) == nil)
-        let reject = Data(#"{"t":"rtc.reject","id":"\#(PushBody.randomID())","expires":\#(now + 60),"attempt":"\#(Base64URL.encode(attempt))","code":"busy"}"#.utf8)
+        let reject = Data(#"{"t":"rtc.reject","id":"\#(randomMessageID())","expires":\#(now + 60),"attempt":"\#(Base64URL.encode(attempt))","code":"busy"}"#.utf8)
         #expect(Signal.parse(reject, now: now, replay: &replay) == .rtcReject(attempt: attempt, code: "busy"))
         // An attempt id of another length is no attempt id.
-        let short = Data(#"{"t":"rtc.reject","id":"\#(PushBody.randomID())","expires":\#(now + 60),"attempt":"AAAA","code":"busy"}"#.utf8)
+        let short = Data(#"{"t":"rtc.reject","id":"\#(randomMessageID())","expires":\#(now + 60),"attempt":"AAAA","code":"busy"}"#.utf8)
         #expect(Signal.parse(short, now: now, replay: &replay) == nil)
     }
 }

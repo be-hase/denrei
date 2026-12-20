@@ -4,8 +4,8 @@ import Network
 /// Telling a Mac this device has already forgotten that it unpaired itself, on a channel
 /// opened only for that, over the local path (docs/spec/06-security.md#unpairing): the device
 /// handshake with the device key, `hello`, the `welcome`, then `{"t": "unpaired"}`, and the
-/// Mac's `unpaired.ack`. The internet path isn't used: its offer goes to the Mac by push, and
-/// where a push can reach the Mac, `unpaired` itself goes by push.
+/// Mac's `unpaired.ack`. The internet path isn't used for it: where the relay can reach the
+/// Mac, `unpaired` goes through it (`UnpairRelay`).
 public enum UnpairChannel {
     public enum Outcome: Sendable, Equatable {
         /// The Mac took the `unpaired` and revoked the enrollment.
@@ -74,6 +74,43 @@ public enum UnpairChannel {
                 return .acknowledged
             }
             throw await session.closeReason ?? .closed
+        }
+    }
+}
+
+/// Telling a Mac this device unpaired itself, through the relay (docs/spec/06-security.md#unpairing):
+/// `unpaired`, sealed for the enrollment held, and the Mac's sealed `unpaired.ack` in the reply.
+public enum UnpairRelay {
+    /// Sends `unpaired` to `host` with `send` (`InternetPath.Send`). Returns `.acknowledged`
+    /// once the Mac took it, and `.gone` when the Mac said it removed this enrollment already.
+    /// Throws when the host has no usable grant or enrollment, the relay doesn't take the
+    /// request, or the reply isn't one of those: none of that settles anything.
+    public static func send(
+        to host: PairedHost, keys: DeviceKeys, send: InternetPath.Send, now: UInt64 = unixNow()
+    ) async throws(ConnectionError) -> UnpairChannel.Outcome {
+        guard let enrollment = host.enrollment else { throw .unexpected("no enrollment held for the Mac") }
+        guard let grant = host.usableGrant(device: keys.signer.publicKey, now: now) else {
+            throw .unexpected(ConnectionError.Reason.noGrant)
+        }
+        let message: String
+        do throws(SealedMessage.Failure) {
+            message = try SealedMessage.toHost(SignalMessage.unpaired(now: now), host: host, keys: keys)
+        } catch {
+            throw .unexpected(error.description)
+        }
+        let reply: String?
+        do throws(RelayError) {
+            reply = try await send(message, grant, keys.signer)
+        } catch {
+            throw .relay(error)
+        }
+        guard let reply, let json = try? SealedMessage.fromHost(reply, hostKey: host.key, deviceID: keys.id, box: keys.box)
+        else { throw .noAnswer }
+        var replay = ReplayGuard()
+        switch Signal.parse(json, now: unixNow(), replay: &replay) {
+        case .unpairedAck(let e)? where e == enrollment: return .acknowledged
+        case .unpaired(let e)? where e == enrollment: return .gone
+        default: throw .unexpected("the Mac's reply to unpaired is not its acknowledgement")
         }
     }
 }

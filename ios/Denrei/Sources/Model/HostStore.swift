@@ -17,20 +17,18 @@ struct KeychainStore: SecretStore {
 
 /// The paired hosts. The file in Application Support holds what isn't sensitive (ids,
 /// public keys, names). What finds and reaches a host, its discovery key, last address and
-/// the Mac app's push address for this device, stays in a Keychain item per host that never
+/// its grant for this device on the relay, stays in a Keychain item per host that never
 /// leaves this device: not synced, and not restored onto another device from a backup. Both
-/// are readable after the first unlock, so a background push can use them. The file is in
-/// the App Group container, shared with the extensions.
+/// are readable after the first unlock, so the app can use them in the background. The file
+/// is in the App Group container.
 ///
 /// The file holds a host's locator only when it couldn't be written to the Keychain (or
 /// from before locators moved there). Each copy carries a revision, raised whenever the
 /// locator changes, and the higher one wins: which copy is newer never depends on where it
 /// is, since a save can fail halfway (the Keychain written, the file not).
 struct HostStore {
-    /// In the App Group container, where the Notification Service Extension reads the hosts'
-    /// keys. A file from before the extensions moves there; if it can't, it stays in use
-    /// where it is (the extension then can't verify alerts) and the move is tried again at
-    /// the next launch.
+    /// In the App Group container. A file in Application Support moves there; if it can't, it
+    /// stays in use where it is, and the move is tried again at the next launch.
     static let standard: HostStore = {
         let url = SharedPaths.hosts
         let old = URL.applicationSupportDirectory.appending(path: "hosts.json")
@@ -55,14 +53,13 @@ struct HostStore {
     private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
 
     /// What finds and reaches a host: its discovery key (with its epoch) and last address,
-    /// and the Mac app's push address for this device. With its revision.
+    /// and its grant for this device on the relay. With its revision.
     private struct Locator: Codable {
         var discoveryKey: Data?
         /// 0 for a copy from before epochs were kept.
         var discoveryEpoch: UInt64
         var lastAddress: String?
-        var hostPush: Signed?
-        var hostPushGone: Bool
+        var grant: Signed?
         /// Raised with every change. Copies from before revisions count as 0.
         var revision: UInt64
 
@@ -70,8 +67,7 @@ struct HostStore {
             case discoveryKey = "discovery_key"
             case discoveryEpoch = "discovery_epoch"
             case lastAddress = "last_address"
-            case hostPush = "host_push"
-            case hostPushGone = "host_push_gone"
+            case grant
             case revision
         }
 
@@ -79,8 +75,7 @@ struct HostStore {
             discoveryKey = host.discoveryKey
             discoveryEpoch = host.discoveryEpoch
             lastAddress = host.lastAddress
-            hostPush = host.hostPush
-            hostPushGone = host.hostPushGone
+            grant = host.grant
             self.revision = revision
         }
 
@@ -89,8 +84,7 @@ struct HostStore {
             discoveryKey = try c.decodeIfPresent(Data.self, forKey: .discoveryKey)
             discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
             lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
-            hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
-            hostPushGone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
+            grant = try? c.decodeIfPresent(Signed.self, forKey: .grant)
             revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
         }
 
@@ -99,39 +93,35 @@ struct HostStore {
             try c.encodeIfPresent(discoveryKey, forKey: .discoveryKey)
             if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
             try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
-            try c.encodeIfPresent(hostPush, forKey: .hostPush)
-            if hostPushGone { try c.encode(true, forKey: .hostPushGone) }
+            try c.encodeIfPresent(grant, forKey: .grant)
             try c.encode(revision, forKey: .revision)
         }
 
-        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && hostPush == nil }
+        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && grant == nil }
 
         func sameAs(_ other: Locator) -> Bool {
             discoveryKey == other.discoveryKey && discoveryEpoch == other.discoveryEpoch
-                && lastAddress == other.lastAddress && hostPush == other.hostPush
-                && hostPushGone == other.hostPushGone
+                && lastAddress == other.lastAddress && grant == other.grant
         }
 
         func apply(to host: inout PairedHost) {
             host.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
             host.lastAddress = lastAddress
-            host.restore(hostPush: hostPush, gone: hostPushGone)
+            host.restore(grant: grant)
         }
 
         static func strip(_ host: inout PairedHost) {
-            Locator(discoveryKey: nil, discoveryEpoch: 0, lastAddress: nil, hostPush: nil, hostPushGone: false, revision: 0)
+            Locator(discoveryKey: nil, discoveryEpoch: 0, lastAddress: nil, grant: nil, revision: 0)
                 .apply(to: &host)
         }
 
         init(
-            discoveryKey: Data?, discoveryEpoch: UInt64, lastAddress: String?, hostPush: Signed?, hostPushGone: Bool,
-            revision: UInt64
+            discoveryKey: Data?, discoveryEpoch: UInt64, lastAddress: String?, grant: Signed?, revision: UInt64
         ) {
             self.discoveryKey = discoveryKey
             self.discoveryEpoch = discoveryEpoch
             self.lastAddress = lastAddress
-            self.hostPush = hostPush
-            self.hostPushGone = hostPushGone
+            self.grant = grant
             self.revision = revision
         }
 
@@ -272,7 +262,7 @@ struct HostStore {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            // What it may hold (a discovery key, push addresses) belongs to this device only.
+            // What it may hold (a discovery key, a grant) belongs to this device only.
             url.excludeFromBackup()
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
@@ -308,5 +298,16 @@ final class Log {
         let stamp = Date.now.formatted(date: .omitted, time: .standard)
         lines.append("\(stamp) \(line)")
         if lines.count > 500 { lines.removeFirst(lines.count - 500) }
+    }
+}
+
+extension URL {
+    /// Keeps the file out of backups: it holds host locators, which belong to this device
+    /// only.
+    func excludeFromBackup() {
+        var url = self
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 }

@@ -1,6 +1,5 @@
 import BackgroundTasks
 import Foundation
-import UserNotifications
 
 /// Keeps the app running in the background while Macs are kept connected, as a continued
 /// processing task (docs/spec/07-ios-app.md#lifecycle). Opening a Mac, or connecting to one,
@@ -9,33 +8,22 @@ import UserNotifications
 /// then the app lets the connections go as it does on going to the background.
 @MainActor
 final class StayConnected {
-    /// A kept Mac's name and connection, for the notification when it connects.
-    struct Status: Equatable {
-        var mac: String
-        var online: Bool
-    }
-
     /// Submitted, not started yet: its identifier.
     private var pending: String?
     private var running: (id: String, task: BGContinuedProcessingTask)?
     /// Stopped by the user or iOS: not begun again until the user opens or connects to a Mac.
     private var declined = false
     private var ticker: Task<Void, Never>?
-    private var last: [String: Status] = [:]
     /// Keeps the app running from the submission until the task starts, or the wait for it
     /// ends: the connections it covers stay up meanwhile.
     private var hold: BackgroundTask?
 
     /// Whether a task was submitted or runs.
     var keeping: Bool { running != nil || pending != nil }
-    /// The kept Macs, by id.
-    var statuses: (() -> [String: Status])?
     /// The task ended without the app ending it (iOS or the user, or it never started): the
     /// Macs are let go if the app is in the background. Called before the task completes, so
     /// the app still runs to start closing.
     var ended: (() -> Void)?
-    /// Whether the app is in the background, for the notification when a Mac connects.
-    var inBackground: (() -> Bool)?
 
     private static let tick: Duration = .seconds(5)
     /// How long a submitted task may take to start before the Macs are let go.
@@ -99,7 +87,6 @@ final class StayConnected {
         hold?.end()
         hold = nil
         running = (id, task)
-        last = statuses?() ?? [:]
         Log.shared.add("stay connected: running")
         // The work has no end of its own: progress counts the ticks it has kept the Macs, so
         // iOS sees it moving.
@@ -121,11 +108,6 @@ final class StayConnected {
         let p = running.task.progress
         p.completedUnitCount += 1
         p.totalUnitCount = p.completedUnitCount + 12
-        let now = statuses?() ?? [:]
-        if inBackground?() == true {
-            for (id, s) in now where s.online && last[id]?.online != true { notifyConnected(id: id, mac: s.mac) }
-        }
-        last = now
     }
 
     private func expired(_ id: String) {
@@ -141,14 +123,5 @@ final class StayConnected {
         ticker = nil
         running?.task.setTaskCompleted(success: success)
         running = nil
-        last = [:]
-    }
-
-    private func notifyConnected(id: String, mac: String) {
-        let content = UNMutableNotificationContent()
-        content.title = "denrei"
-        content.body = String(localized: "Connected to \(mac)")
-        let request = UNNotificationRequest(identifier: "denrei.connected.\(id)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
     }
 }

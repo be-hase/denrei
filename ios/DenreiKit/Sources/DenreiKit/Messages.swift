@@ -439,21 +439,6 @@ public struct Command: Encodable, Sendable {
         case turnStop(session: String, gen: Int64? = nil)
         case sessionRcOff(session: String)
         case sessionRename(session: String, label: String)
-        /// The device's current push addresses, by slot. The result's `data.acks`
-        /// acknowledges them (`CommandResult.addressAcks`).
-        case pushAddresses([String: Signed])
-        /// Acknowledges the host's push address of generation `gen` in `slot` (`mac`).
-        case addressAck(slot: String, gen: UInt64)
-        /// The push address of one Live Activity's update token; `ref` is the id of the
-        /// reference of an activity the daemon started. The result's `data` has `activity`
-        /// and `gen`.
-        case liveActivityToken(activity: String, session: String, address: Signed, ref: String? = nil)
-        /// The activity has ended on the device.
-        case liveActivityEnd(activity: String)
-        /// This device's notification preferences (docs/spec/08-notifications.md#quiet-hours-and-preferences).
-        case pushPrefs(NotificationPrefs)
-        /// Whether the app is in the foreground: alerts reach the device only when it isn't.
-        case appState(foreground: Bool)
         /// Recent directories of `agent` (docs/spec/05-protocol.md#launching): the result's
         /// `data` reads as `LaunchCandidates`.
         case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
@@ -496,8 +481,8 @@ public struct Command: Encodable, Sendable {
             case launch(String)
         }
 
-        /// Commands that go only over a channel, never in a sealed push: launches, uploads
-        /// and downloads, and an instruction with images.
+        /// Commands that go only over a channel, never in a sealed message: launches,
+        /// uploads and downloads, and an instruction with images.
         public var channelOnly: Bool {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
@@ -563,28 +548,6 @@ public struct Command: Encodable, Sendable {
             try c.put("session.rename", "op")
             try c.put(s, "s")
             try c.put(label, "label")
-        case .pushAddresses(let addresses):
-            try c.put("push.addresses", "op")
-            try c.put(addresses, "addresses")
-        case .addressAck(let slot, let gen):
-            try c.put("address.ack", "op")
-            try c.put(slot, "slot")
-            try c.put(gen, "gen")
-        case .liveActivityToken(let activity, let s, let address, let ref):
-            try c.put("liveactivity.token", "op")
-            try c.put(activity, "activity")
-            try c.put(s, "s")
-            try c.put(address, "address")
-            if let ref { try c.put(ref, "ref") }
-        case .liveActivityEnd(let activity):
-            try c.put("liveactivity.end", "op")
-            try c.put(activity, "activity")
-        case .pushPrefs(let prefs):
-            try c.put("push.prefs", "op")
-            try c.put(prefs, "prefs")
-        case .appState(let foreground):
-            try c.put("app.state", "op")
-            try c.put(foreground, "foreground")
         case .launchCandidates(let agent, let query, let cursor):
             try c.put("launch.candidates", "op")
             try c.put(agent, "agent")
@@ -727,14 +690,9 @@ public struct HostUpdate: Decodable, Sendable {
     /// The host's current discovery key with its epoch. `nil` when either is absent or
     /// invalid.
     public var discoveryKey: DiscoveryKey?
-    /// The Mac app's new push address for this device (`PairedHost.update(hostPush:)`
-    /// checks it). `nil` when absent or malformed.
-    public var push: Signed?
-
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
         discoveryKey = DiscoveryKey(c)
-        push = c.opt("push")
     }
 }
 
@@ -775,14 +733,14 @@ public struct Welcome: Decodable, Sendable {
         /// The host's current discovery key with its epoch, which the device keeps
         /// (`PairedHost.update(discoveryKey:)`). `nil` when either is absent or invalid.
         public var discoveryKey: DiscoveryKey?
-        /// The Mac app's current push address for this device, sent until the device
-        /// acknowledges it. `nil` when absent or malformed.
-        public var push: Signed?
+        /// The device's grant for the relay, issued anew on every `welcome`
+        /// (`PairedHost.update(grant:)` checks it). `nil` when absent or malformed.
+        public var grant: Signed?
         /// The device's current enrollment (its `added_at`, ms), which its sealed messages
         /// carry (`PairedHost.update(enrollment:)`). `nil` when absent or invalid.
         public var enrollment: Int64?
         /// False when the Mac uses the local network only: the device then doesn't try the
-        /// internet path or send it pushes (`PairedHost.update(localOnly:)`). Absent: true.
+        /// internet path (`PairedHost.update(localOnly:)`). Absent: true.
         public var internet: Bool
 
         public init(from decoder: any Decoder) throws {
@@ -791,7 +749,7 @@ public struct Welcome: Decodable, Sendable {
             version = c.get("version", "")
             agents = c.get("agents", [:])
             discoveryKey = DiscoveryKey(c)
-            push = c.opt("push")
+            grant = c.opt("grant")
             enrollment = c.opt("enrollment")
             internet = c.get("internet", true)
         }
@@ -1169,8 +1127,8 @@ struct PairResponse: Decodable, Sendable {
         var boxKey: String
         var discoveryKey: String?
         var discoveryEpoch: UInt64?
-        /// The Mac app's push address for the device; one that can't be read is left out.
-        var push: Signed?
+        /// The device's grant for the relay; one that can't be read is left out.
+        var grant: Signed?
         /// The new enrollment's `added_at` (ms), which the device's sealed messages carry.
         var enrollment: Int64?
 
@@ -1182,7 +1140,7 @@ struct PairResponse: Decodable, Sendable {
             // A value of the wrong type fails the answer rather than reading as absent.
             discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
             discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: JSONKey("discovery_epoch"))
-            push = c.opt("push")
+            grant = c.opt("grant")
             enrollment = try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment"))
         }
     }

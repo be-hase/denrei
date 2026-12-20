@@ -27,14 +27,13 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     case unpaired(enrollment: Int64?)
     /// Closed by this side.
     case closed
-    /// The Mac didn't answer the internet path's offer in time: the Mac app isn't running,
-    /// the Mac is asleep or offline, or a push was delayed.
+    /// The Mac didn't answer the internet path's offer in time.
     case noAnswer
     /// The Mac answered, but the two networks couldn't connect directly; says what
     /// `denrei-rtc` saw.
     case noDirectPath(String)
-    /// The push gateway refused the internet path's offer.
-    case gateway(GatewayError)
+    /// The relay didn't take a request, or the Mac isn't connected to it.
+    case relay(RelayError)
     /// This app and denrei for Mac speak no protocol revision in common: `outdated` says which
     /// is too old (docs/spec/05-protocol.md#versions-and-compatibility).
     case outdated(Outdated)
@@ -87,9 +86,9 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         if case .channel(.aborted(let why)) = self { why } else { nil }
     }
 
-    /// Seconds to wait before trying again, when the push gateway said so.
+    /// Seconds to wait before trying again, when the gateway said so.
     public var retryAfter: UInt64? {
-        if case .gateway(let error) = self { error.retryAfter } else { nil }
+        if case .relay(let error) = self { error.retryAfter } else { nil }
     }
 
     public var description: String {
@@ -112,9 +111,9 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .closed: "closed"
         case .noAnswer: "the Mac didn't answer over the internet"
         case .noDirectPath(let detail): "this network can't connect directly to the Mac (\(detail))"
-        case .gateway(.rateLimited(let after)): "the push gateway asks to wait \(after) s before reaching the Mac again"
-        case .gateway(.unregistered): "the Mac's push address is no longer valid; it gives a new one when it is reached on the local network"
-        case .gateway(let error): "the push to the Mac didn't go out: \(error)"
+        case .relay(.rateLimited(let after)): "the gateway asks to wait \(after) s before reaching the Mac again"
+        case .relay(.offline): "the Mac isn't connected to the relay"
+        case .relay(let error): "the relay didn't take the request: \(error)"
         case .outdated(.app): "denrei on this device is too old for the Mac"
         case .outdated(.mac): "denrei for Mac is too old for this device"
         case .macRefused(let why): "the Mac refused: \(why.english)"

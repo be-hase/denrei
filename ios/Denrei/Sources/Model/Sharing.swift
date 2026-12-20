@@ -99,7 +99,7 @@ extension AppModel {
                 let kept = try OutboxEntry(
                     command: command, host: entry.host, session: entry.session, summary: OutboxEntry.sharedSummary)
                 // Already there (taken before, and not removed here then): the same.
-                _ = try notifier.outbox.add(kept)
+                _ = try outbox.add(kept)
                 queue.remove(entry.id)
                 want(entry.host)
                 connection.flushOutbox()
@@ -165,8 +165,6 @@ extension HostConnection {
                         .promptSend(session: entry.session, text: entry.text, attachments: ids),
                         commandID: entry.id, sentAt: Date(timeIntervalSince1970: TimeInterval(entry.created) / 1000))
                     queue.remove(entry.id)
-                    // Sent from here: the session shows on the Lock Screen.
-                    if let model = sessions[entry.session] { promptSentHere?(model) }
                 } catch let failed as CommandFailed {
                     // Answered: it won't go as it is.
                     sharedRefused(entry, failed.userText)
@@ -187,7 +185,7 @@ extension HostConnection {
     }
 
     /// A shared instruction that won't go: it stays as a failure (without its images) until
-    /// it is discarded, and the session and a notification say so.
+    /// it is discarded, and the Mac's list of sessions shows it.
     func sharedRefused(_ entry: SharedInstruction, _ why: String) {
         SharedPaths.shares.fail(entry.id, why: why)
         let text = String(localized: "A shared instruction wasn't sent: \(why)")

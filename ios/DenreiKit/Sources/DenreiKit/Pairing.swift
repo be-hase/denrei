@@ -7,8 +7,8 @@ import Synchronization
 ///
 ///     denrei://pair?v=2&host=<host_id>&hk=<host signing key>&bk=<host box key>&t=<ticket>
 ///
-/// Parameters this version doesn't know are ignored. The pairing push address `pa` (for
-/// pairing over the internet path) is read and kept.
+/// Parameters this version doesn't know are ignored. The pairing grant `g` (for pairing over
+/// the internet path) is read and kept.
 public struct PairingLink: Sendable {
     public enum ParseError: Error, Equatable, Sendable, CustomStringConvertible {
         case notAPairingLink
@@ -36,9 +36,10 @@ public struct PairingLink: Sendable {
     public let boxKey: P256.KeyAgreement.PublicKey
     /// The 32-byte ticket secret `T`.
     public let ticket: Data
-    /// The pairing push address (`pa`): its sender is the pairing push key derived from `T`
-    /// (`PushBytes.pairPushKey`). Absent when the Mac app has no binding. Not used yet.
-    public let pairingAddress: Signed?
+    /// The pairing grant (`g`): it lets the pairing relay key derived from `T`
+    /// (`RelayMessage.pairRelayKey`) reach the host through the relay while the ticket is
+    /// open. Absent when the Mac has no relay.
+    public let grant: Signed?
 
     public init(_ text: String) throws(ParseError) {
         guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -78,11 +79,11 @@ public struct PairingLink: Sendable {
             throw error as? ParseError ?? .invalid("t")
         }
         guard ticket.count == 32 else { throw .invalid("t") }
-        if let pa = query["pa"] {
-            guard let signed = try? Signed(dotted: pa) else { throw .invalid("pa") }
-            pairingAddress = signed
+        if let g = query["g"] {
+            guard let signed = try? Signed(dotted: g) else { throw .invalid("g") }
+            grant = signed
         } else {
-            pairingAddress = nil
+            grant = nil
         }
     }
 
@@ -91,16 +92,19 @@ public struct PairingLink: Sendable {
 }
 
 /// The device's keys, as the client uses them. The signing key may live in the Secure
-/// Enclave and the box key in the Keychain; only the box public key is needed here.
+/// Enclave and the box key in the Keychain.
 public struct DeviceKeys: Sendable {
     public let signer: any MessageSigner
-    /// The public key the host seals pushes to.
-    public let boxKey: P256.KeyAgreement.PublicKey
+    /// The key that opens what the host seals to this device: the relay's replies.
+    public let box: P256.KeyAgreement.PrivateKey
 
-    public init(signer: any MessageSigner, boxKey: P256.KeyAgreement.PublicKey) {
+    public init(signer: any MessageSigner, box: P256.KeyAgreement.PrivateKey) {
         self.signer = signer
-        self.boxKey = boxKey
+        self.box = box
     }
+
+    /// The public key the host seals its replies to.
+    public var boxKey: P256.KeyAgreement.PublicKey { box.publicKey }
 
     public var id: KeyID { KeyID(publicKey: signer.publicKey) }
 }
@@ -116,7 +120,7 @@ public struct SoftwareDeviceKeys: Codable, Sendable {
         self.box = box
     }
 
-    public var deviceKeys: DeviceKeys { DeviceKeys(signer: signing, boxKey: box.publicKey) }
+    public var deviceKeys: DeviceKeys { DeviceKeys(signer: signing, box: box) }
 
     private enum CodingKeys: String, CodingKey {
         case signing = "sign_secret"
@@ -155,25 +159,21 @@ public struct PairedHost: Codable, Sendable {
     public internal(set) var discoveryEpoch: UInt64
     /// Where the host was last reached (`ip:port`), tried when no tag answers.
     public var lastAddress: String?
-    /// The Mac app's push address for this device (sender: the device key), the one with the
-    /// highest `gen` received (`update(hostPush:device:)`).
-    public internal(set) var hostPush: Signed?
-    /// The gateway answered `410` for `hostPush`: it isn't used, and only a newer generation
-    /// replaces it.
-    public internal(set) var hostPushGone = false
+    /// The host's grant for this device on the relay (sender: the device key), the one that
+    /// lasts longest of those received (`update(grant:device:)`).
+    public internal(set) var grant: Signed?
     /// This device's enrollment with the host (its `added_at`, ms), from `paired` and every
     /// `welcome`: each sealed message to the host carries it. `nil` for a host stored
     /// without one, to which no sealed message goes until a `welcome` gives it
     /// (docs/spec/05-protocol.md#sealed-one-shot-messages).
     public internal(set) var enrollment: Int64?
     /// The host uses the local network only, as its last `welcome` said: the device doesn't
-    /// use the Mac app's address (`usableHostPush`), so it neither tries the internet path
-    /// nor sends the Mac pushes.
+    /// use its grant (`usableGrant`), so it doesn't try the internet path.
     public internal(set) var localOnly = false
 
     public init(
         key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
-        lastAddress: String? = nil, hostPush: Signed? = nil, enrollment: Int64? = nil
+        lastAddress: String? = nil, grant: Signed? = nil, enrollment: Int64? = nil
     ) {
         id = KeyID(publicKey: key)
         self.key = key
@@ -182,7 +182,7 @@ public struct PairedHost: Codable, Sendable {
         self.discoveryKey = discoveryKey?.key
         discoveryEpoch = discoveryKey?.epoch ?? 0
         self.lastAddress = lastAddress
-        self.hostPush = hostPush
+        self.grant = grant
         self.enrollment = enrollment
     }
 
@@ -201,11 +201,32 @@ public struct PairedHost: Codable, Sendable {
         return true
     }
 
-    /// Sets the Mac app's address as stored, without the checks of `update(hostPush:)`: for
+    /// The grant, if it is the host's own for `device`.
+    func opened(grant signed: Signed?, device: P256.Signing.PublicKey) -> Grant? {
+        signed.flatMap { try? Grant($0, host: key, sender: device, purpose: .peer) }
+    }
+
+    /// Keeps a grant from the pairing answer or a `welcome`, if it is the host's own for
+    /// `device`, valid, and lasts longer than the one held. True if it changed.
+    @discardableResult
+    public mutating func update(grant signed: Signed?, device: P256.Signing.PublicKey, now: UInt64 = unixNow()) -> Bool {
+        guard let new = opened(grant: signed, device: device), new.valid(at: now) else { return false }
+        if let held = opened(grant: grant, device: device), held.expires >= new.expires { return false }
+        grant = new.signed
+        return true
+    }
+
+    /// The grant for this device, if it can be used now: never while the host uses the local
+    /// network only.
+    public func usableGrant(device: P256.Signing.PublicKey, now: UInt64 = unixNow()) -> Signed? {
+        guard !localOnly, let held = opened(grant: grant, device: device), held.valid(at: now) else { return nil }
+        return held.signed
+    }
+
+    /// Sets the grant as stored, without the checks of `update(grant:device:now:)`: for
     /// restoring a stored host.
-    public mutating func restore(hostPush: Signed?, gone: Bool) {
-        self.hostPush = hostPush
-        hostPushGone = hostPush != nil && gone
+    public mutating func restore(grant signed: Signed?) {
+        grant = signed
     }
 
     /// The tags to look for on the local network now, if the discovery key is known.
@@ -220,10 +241,9 @@ public struct PairedHost: Codable, Sendable {
         discoveryEpoch = key == nil ? 0 : epoch
     }
 
-    /// Keeps a discovery key from `welcome`, `host` or a `host.address` push, if its epoch is
-    /// higher than the one held: an equal epoch is the same key, and a lower one a
-    /// key the host has replaced. Never decided by the address that came with it. True if it
-    /// changed, so the caller knows to store the host again.
+    /// Keeps a discovery key from `welcome` or `host`, if its epoch is higher than the one
+    /// held: an equal epoch is the same key, and a lower one a key the host has replaced. True
+    /// if it changed, so the caller knows to store the host again.
     public mutating func update(discoveryKey new: DiscoveryKey?) -> Bool {
         guard let new, new.key.count == 32, new.epoch > discoveryEpoch else { return false }
         discoveryKey = new.key
@@ -233,20 +253,16 @@ public struct PairedHost: Codable, Sendable {
 
     /// This host paired again as `new`, keeping what the stored copy knows unless the
     /// answer (which may have been delayed) has something newer, by the usual rules: the
-    /// discovery key unless the answer's epoch is higher, the Mac app's address unless the
-    /// answer's `gen` is higher (so one known to be gone stays so), and the last address
-    /// when the answer has none.
+    /// discovery key unless the answer's epoch is higher, and the last address when the
+    /// answer has none. The answer's grant is the new enrollment's.
     public func pairedAgain(as new: PairedHost) -> PairedHost {
         var merged = new
         if discoveryKey != nil, discoveryEpoch >= new.discoveryEpoch {
             merged.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
         }
-        if let held = hostPushGen, held >= new.hostPushGen ?? 0 {
-            merged.restore(hostPush: hostPush, gone: hostPushGone)
-        }
         if new.lastAddress == nil { merged.lastAddress = lastAddress }
-        // The pairing answer doesn't say; the next `welcome` does.
-        merged.localOnly = localOnly
+        // Whether the Mac is local only, the pairing answer doesn't say: the new pairing may
+        // be one over the internet, so it isn't carried over, and the next `welcome` says.
         return merged
     }
 
@@ -263,8 +279,7 @@ public struct PairedHost: Codable, Sendable {
         case discoveryKey = "discovery_key"
         case discoveryEpoch = "discovery_epoch"
         case lastAddress = "last_address"
-        case hostPush = "host_push"
-        case hostPushGone = "host_push_gone"
+        case grant
         case enrollment
         case localOnly = "local_only"
     }
@@ -279,9 +294,7 @@ public struct PairedHost: Codable, Sendable {
         // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
         discoveryEpoch = discoveryKey == nil ? 0 : try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
         lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
-        hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
-        let gone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
-        hostPushGone = hostPush != nil && gone
+        grant = try? c.decodeIfPresent(Signed.self, forKey: .grant)
         enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
         localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
         guard KeyID(publicKey: key) == id else {
@@ -302,8 +315,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
         if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
         try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
-        try c.encodeIfPresent(hostPush, forKey: .hostPush)
-        if hostPush != nil, hostPushGone { try c.encode(true, forKey: .hostPushGone) }
+        try c.encodeIfPresent(grant, forKey: .grant)
         try c.encodeIfPresent(enrollment, forKey: .enrollment)
         if localOnly { try c.encode(true, forKey: .localOnly) }
     }
@@ -373,26 +385,23 @@ public struct Pairing: Sendable {
     public static let internetAfter: Duration = .seconds(2)
 
     /// Pairs with the daemon announcing the link's pairing tag on the local network, and,
-    /// when the link has a pairing address and `internet` is given with `reply` (this
-    /// device's short-lived `ios` address for the host, where the Mac's answer goes:
-    /// `PushRegistration.replyAddress`), over the internet path if the tag doesn't show up
-    /// within `internetAfter` or a local candidate fails. A candidate that fails (another
+    /// when the link has a pairing grant (`g`) and `internet` is given, over the internet
+    /// path if the tag doesn't show up within `internetAfter` or a local candidate fails. A candidate that fails (another
     /// service under the same name, a stale announcement) is skipped: only the handshake with
     /// the pinned host key counts. The ticket goes to the first path whose handshake the
     /// daemon takes: so a path wins only with the daemon's `pair.host` on its channel, and
     /// only then is the other path closed.
     /// `progress` tells whether the ticket may have gone out, which would make the link useless
-    /// whatever happens next. The device's push addresses go to the host only once it is
-    /// paired, as for any host.
+    /// whatever happens next.
     public static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
-        reply: Signed? = nil, progress: Progress? = nil, internet: InternetPath? = nil,
+        progress: Progress? = nil, internet: InternetPath? = nil,
         internetAfter: Duration = internetAfter
     ) async throws(ConnectionError) -> Pairing {
         let internetPath: (@Sendable () async throws(ConnectionError) -> Pairing)? =
-            if let internet, link.pairingAddress != nil, let reply {
+            if let internet, link.grant != nil {
                 { () throws(ConnectionError) -> Pairing in
-                    try await internet.pair(link, keys: keys, name: name, model: model, reply: reply, progress: progress)
+                    try await internet.pair(link, keys: keys, name: name, model: model, progress: progress)
                 }
             } else {
                 nil
@@ -622,9 +631,8 @@ public struct Pairing: Sendable {
         var paired = PairedHost(
             key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,
             lastAddress: remoteAddress, enrollment: host.enrollment)
-        // Kept if it is the Mac app's own address for this device; acknowledged on the first
-        // channel, whose welcome carries it again until then.
-        _ = paired.update(hostPush: host.push, device: device)
+        // Kept if it is the host's own grant for this device; every welcome brings a new one.
+        paired.update(grant: host.grant, device: device)
         return paired
     }
 

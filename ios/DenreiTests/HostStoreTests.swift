@@ -47,7 +47,7 @@ struct HostStoreTests {
         get throws {
             let text = try String(contentsOf: url, encoding: .utf8)
             return text.contains("discovery_key") || text.contains("discovery_epoch") || text.contains("last_address")
-                || text.contains("host_push")
+                || text.contains("grant")
         }
     }
 
@@ -69,6 +69,15 @@ struct HostStoreTests {
         let loaded = try #require(store.load().first)
         #expect(loaded.id == mac.id && loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
         #expect(loaded.discoveryEpoch == 1)
+    }
+
+    @Test func theGrantIsKeptOutOfTheFile() throws {
+        var mac = host(key: 1)
+        let grant = Signed(body: "e30", sig: Base64URL.encode(Data(repeating: 9, count: 64)))
+        mac.restore(grant: grant)
+        store.save([mac])
+        #expect(try !fileHoldsALocator)
+        #expect(try #require(store.load().first).grant == grant)
     }
 
     @Test func aLocatorWithoutAnEpochReadsAsEpoch0() throws {
@@ -205,10 +214,10 @@ struct PairingStorageTests {
     let device = SoftwareDeviceKeys()
 
     func model(store url: URL) -> AppModel {
-        let push = PushService(
-            config: PushConfig(env: "sandbox", topic: "com.example.denrei", gateway: nil), directory: directory)
         let keys = device.deviceKeys
-        return AppModel(push: push, store: HostStore(url: url, secrets: MemorySecrets()), identity: { keys })
+        return AppModel(
+            store: HostStore(url: url, secrets: MemorySecrets()), outbox: Outbox(url: directory.appending(path: "outbox.json")),
+            unpairings: Unpairings(secrets: MemorySecrets()), relay: nil, identity: { keys })
     }
 
     func paired() -> PairedHost {
@@ -269,12 +278,12 @@ struct PairingStorageTests {
         defer {
             queue.remove(text.id)
             queue.remove(orphan.id)
-            _ = try? model.notifier.outbox.remove(text.id)
+            _ = try? model.outbox.remove(text.id)
         }
         model.takeShares()
         // Without images: into the outbox, as it was shared.
         #expect(!queue.entries.contains { $0.id == text.id })
-        let kept = try #require(model.notifier.outbox.entries.first { $0.commandID == text.id })
+        let kept = try #require(model.outbox.entries.first { $0.commandID == text.id })
         #expect(kept.summary == OutboxEntry.sharedSummary && kept.created == text.created)
         // For a Mac no longer paired: kept as a failure, until discarded.
         #expect(model.failedShares.contains { $0.id == orphan.id && $0.failure != nil })

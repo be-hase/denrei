@@ -1,8 +1,8 @@
 # DenreiKit
 
-The Swift package shared by the iOS app and its extensions ([07-ios-app](../../docs/spec/07-ios-app.md#targets)): the denrei/1 protocol, the device's side of both paths and of push, and what the app shares with its extensions. It is checked against the shared test vectors in `protocol/vectors/denrei-1.json`.
+The Swift package shared by the iOS app and its extensions ([07-ios-app](../../docs/spec/07-ios-app.md#targets)): the denrei/1 protocol, the device's side of both paths and of the gateway's relay, and what the app shares with its extensions. It is checked against the shared test vectors in `protocol/vectors/denrei-1.json`.
 
-It builds for iOS 26 and macOS 26 (for `swift test` and `denrei-swift-dev`). Besides the system frameworks (Foundation, CryptoKit, Network, Security, and for images, notifications and colors ImageIO, UserNotifications and UIKit where they exist), it links `denrei-rtc`, the internet path, as the binary target `DenreiRtc`: an xcframework that [scripts/build-rtc-xcframework.sh](../../scripts/build-rtc-xcframework.sh) builds into `ios/build/DenreiRtc.xcframework` ([ADR-0012](../../docs/adr/0012-webrtc-with-str0m.md)). Build it before `swift build` or `swift test`, and again after `denrei-rtc` changes. `DENREI_RTC_XCFRAMEWORK` (relative to this directory) points to another build, such as a test build with features of its own.
+It builds for iOS 26 and macOS 26 (for `swift test` and `denrei-swift-dev`). Besides the system frameworks (Foundation, CryptoKit, Network, Security, and for images and colors ImageIO and UIKit where they exist), it links `denrei-rtc`, the internet path, as the binary target `DenreiRtc`: an xcframework that [scripts/build-rtc-xcframework.sh](../../scripts/build-rtc-xcframework.sh) builds into `ios/build/DenreiRtc.xcframework` ([ADR-0012](../../docs/adr/0012-webrtc-with-str0m.md)). Build it before `swift build` or `swift test`, and again after `denrei-rtc` changes. `DENREI_RTC_XCFRAMEWORK` (relative to this directory) points to another build, such as a test build with features of its own.
 
 | Area | Types |
 | --- | --- |
@@ -11,10 +11,8 @@ It builds for iOS 26 and macOS 26 (for `swift test` and `denrei-swift-dev`). Bes
 | Local path | Finding the Mac with Bonjour (`LocalBrowser`) and the TCP connection on Network.framework (`TCPTransport`) |
 | Internet path | The signaling and `denrei-rtc` attempts (`InternetPath`, `Ice`, `RtcAttempt`), and choosing between the paths (`PathChoice.swift`) |
 | Channels and pairing | Pairing links (`PairingLink`), pairing over either path (`Pairing`), and encrypted channels with the acknowledgement, keepalive, silence and resumption rules (`ChannelSession`). `DeviceKeys` takes any `MessageSigner`, so the signing key can live in the Secure Enclave |
-| Push | The gateway's signed objects (`Signed`, `BindingBody`, `ChildBinding`, push addresses with `Address`, push requests with `RequestBody` and `PushBody`) and the payload budgets (`PushBudget`); a gateway client on URLSession (`GatewayClient`: `/v1/bind`, `/v1/bind/confirm`, `/v1/bind/child`, `/v1/push`); the device's binding and the addresses it issues to its hosts (`PushRegistration`); and the sealed pushes exchanged with a host, with their signaling messages (`SealedPush`, `Signal`, `SignalMessage`, `PushPayload`, `ReplayGuard`). The app keeps the Mac app's address for the device in `PairedHost.hostPush`, highest `gen` first |
-| Notifications | Opening and checking alerts as the Notification Service Extension does (`AlertReceiver`, `AlertContent`), the verified records that actions act on (`AlertRecords`), the categories and actions (`AlertCategory`, `AlertAction`), and the preferences (`NotificationPrefs`) ([08-notifications](../../docs/spec/08-notifications.md#actions)) |
-| Live Activities | The content, the reference of an activity the Mac started, and the commands about them (`LiveActivityContent`, `LiveActivityReference`) |
-| Shared with the extensions | The App Groups and files (`AppGroup`, `SharedPaths`, `SharedFile`, `FileLock`), the keychain group (`Keychain`, `DeviceBox`), the device outbox (`Outbox`, `ActionSender`) and what the share extension leaves (`ShareQueue`, `SharedSessions`) |
+| Relay | The signed objects (`Signed`), the host's grants for the device (`Grant`, `GrantBody`, `GrantPurpose`), relay requests (`RelayMessage`), and a client of `POST /v1/relay` on URLSession (`RelayClient`, `RelayError`); the sealed messages exchanged with a host through it, with their signaling messages (`SealedMessage`, `Signal`, `SignalMessage`, `ReplayGuard`); and unpairing through it or on a channel opened for it (`UnpairRelay`, `UnpairChannel`). The app keeps the host's grant in `PairedHost.grant`, renewed by every `welcome` |
+| Shared with the extensions | The App Groups and files (`AppGroup`, `SharedPaths`, `SharedFile`, `FileLock`), the keychain group (`Keychain`, `DeviceBox`), the device outbox (`Outbox`), what the share extension leaves (`ShareQueue`, `SharedSessions`), and the links that open a session (`SessionLinks`) |
 | Images | Preparing an image for upload (`ImagePreparation`) |
 | Text | `UserText` and its catalog (`Localizable.xcstrings`): an error's `description` is English, for the log, and its `userText` is for the screen |
 
@@ -44,7 +42,7 @@ This is the local path alone.
 - **Finding the Mac.** Both calls look for the Mac on the local network (the pairing tag, or the host's discovery tags) and try each candidate in turn: discovery is only a hint, and the pinned host key decides. When no tag answers, the host's last address is tried (the daemon keeps its port).
 - **Connecting.** A device connection counts once an authenticated welcome arrives.
 - **An explicit address.** Both also take an explicit address (`at: NWEndpoint(hostPort: "127.0.0.1:7400")`).
-- **The internet path.** `Pairing.start` takes an `InternetPath` as well. It turns to it only when the link has a pairing address and `push` holds the device's `ios` address (where the Mac's answer goes), once a local candidate fails or the pairing tag hasn't shown up within `internetAfter` (2 seconds by default).
+- **The internet path.** `Pairing.start` takes an `InternetPath` as well. It turns to it only when the link has a pairing grant (`g`), once a local candidate fails or the pairing tag hasn't shown up within `internetAfter` (2 seconds by default). The Mac's answer comes back as the relay's reply.
 
 ## denrei-swift-dev
 
@@ -52,13 +50,10 @@ A macOS terminal client built on the package, for checking it against the daemon
 
 | Command | Does |
 | --- | --- |
-| `bind` | Binds an APNs token at a gateway as the device, reading the challenge push from stdin |
-| `pair` | Pairs with a Mac, over the local path or (`--internet`) through the gateway |
-| `connect` | Connects as the paired device and prints every message; stdin lines send instructions, launches, images, Live Activity tokens and preferences, and drop or resume the channel. With `--internet`, over the internet path: stdin carries the APNs payloads the device receives, and it prints the welcome and exits, unless `--switch --addr` keeps the channel open; stdin then also takes `/drop`, `/resume local`, `/resume internet` and `/quit`, and nothing else |
-| `push` | Seals a message to the paired host and prints the push request, or sends it to a gateway given with `--gateway` |
-| `receive` | Opens a push the device received, as the app does |
-| `notify` | Handles an alert as the Notification Service Extension does, and prints how it shows |
-| `act` | Takes an action on an alert that `notify` kept, as the app does |
+| `pair` | Pairs with a Mac, over the local path or (`--internet`) through the relay |
+| `connect` | Connects as the paired device and prints every message; stdin lines send instructions, launches and images, and drop or resume the channel. With `--internet`, over the internet path, with its offer through the relay: it prints the welcome and exits, unless `--switch --addr` keeps the channel open; stdin then takes `/drop`, `/resume local`, `/resume internet` and `/quit`, and nothing else |
+| `forget` | Forgets the paired host and keeps its unpairing to deliver, as the app's Forget does when it can't tell the Mac at once |
+| `unpair` | Delivers that unpairing, on a channel opened for it or (`--internet`) through the relay |
 
 Without `--addr`, it finds the daemon with Bonjour, as the app does.
 
@@ -68,7 +63,6 @@ cd ios/DenreiKit
 swift test
 swift build && .build/debug/denrei-swift-dev
 python3 ../../scripts/local-e2e.py ../../daemon/target/debug/denrei --swift .build/debug/denrei-swift-dev
-.build/debug/denrei-swift-dev push '{"t": "address.ack", "slot": "mac", "gen": 1}' --dir <dir>
 ```
 
-The scripts that take it with `--swift` or use it on their own are `scripts/local-e2e.py`, `push-e2e.py`, `internet-e2e.py`, `attach-e2e-swift.py`, `launch-e2e-swift.py` and `liveactivity-e2e-swift.py`.
+The scripts that take it with `--swift` or use it on their own are `scripts/local-e2e.py`, `internet-e2e.py`, `attach-e2e-swift.py` and `launch-e2e-swift.py`.

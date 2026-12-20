@@ -1,8 +1,3 @@
-// Debug builds: the APNs sandbox and the sandbox gateway.
-
-DENREI_PUSH_ENVIRONMENT = sandbox
-DENREI_APS_ENVIRONMENT = development
-
+// Debug builds: the development gateway.
 #include "Base.xcconfig"
-
-DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_SANDBOX)
+DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_DEVELOPMENT)

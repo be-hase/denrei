@@ -34,10 +34,10 @@ enum DeviceIdentity {
             box = P256.KeyAgreement.PrivateKey()
             try Keychain.write(boxTag, box.rawRepresentation)
         }
-        return DeviceKeys(signer: signer, boxKey: box.publicKey)
+        return DeviceKeys(signer: signer, box: box)
     }
 
-    /// The box private key, which opens the pushes hosts seal to this device. `nil` before
+    /// The box private key, which opens the replies hosts seal to this device. `nil` before
     /// `load()` has created it.
     static func boxKey() throws -> P256.KeyAgreement.PrivateKey? {
         try DeviceBox.load()

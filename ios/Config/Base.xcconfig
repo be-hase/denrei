@@ -5,19 +5,19 @@ DENREI_BUNDLE_PREFIX = com.example.denrei
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 
-// The push gateway of each APNs environment (docs/spec/04-transport.md#push-gateway). A
-// host under .invalid means none: the app then works on the local network only.
-DENREI_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
-DENREI_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+// The relay gateways, one for Debug builds and one for Release builds
+// (docs/spec/04-transport.md#relay). Empty, as here, means no internet path: the app then
+// works on the local network only. Write "//" as "/$()/" so it doesn't start a comment.
+DENREI_GATEWAY_URL_DEVELOPMENT =
+DENREI_GATEWAY_URL_PRODUCTION =
 
-// Shared by the app and its notification extensions (docs/spec/07-ios-app.md#targets): the
-// App Group (the hosts, the device outbox, the replay guard and the verified alerts) and the
-// keychain access group (the device keys).
+// The app's own (docs/spec/07-ios-app.md#targets): the App Group (the hosts and the device
+// outbox) and the keychain access group (the device keys).
 DENREI_APP_GROUP = group.$(DENREI_BUNDLE_PREFIX)
 DENREI_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(DENREI_BUNDLE_PREFIX).shared
 // The app and its widgets only (what the attention widget shows), and the app and its share
 // extension only (where to share to, and what was shared): neither extension can read the
-// other's files, the device keys or the notification data.
+// other's files or the device keys.
 DENREI_WIDGET_GROUP = group.$(DENREI_BUNDLE_PREFIX).widget
 DENREI_SHARE_GROUP = group.$(DENREI_BUNDLE_PREFIX).share
 

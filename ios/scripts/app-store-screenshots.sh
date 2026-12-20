@@ -10,7 +10,7 @@
 # numbered in their order (ios/AppStore/README.md). It exits 1 when a screen failed, after taking the rest. Needs ios/build/DenreiRtc.xcframework (scripts/build-rtc-xcframework.sh) and the
 # simulators below (Xcode > Settings > Components); DENREI_SCREENSHOT_IPHONE and
 # DENREI_SCREENSHOT_IPAD name others, or skip that device when empty. It changes the
-# simulators' language and appearance. Look at the screenshots before uploading them: a
+# simulators' appearance. Look at the screenshots before uploading them: a
 # banner of the system's own can still come up over a screen.
 set -euo pipefail
 
@@ -44,15 +44,9 @@ for device in "$iphone" "$ipad"; do
   [[ -n $device ]] || continue
   id=$(udid "$device")
   for lang in en ja; do
-    locale=$([[ $lang == ja ]] && echo ja_JP || echo en_US)
     dir=$out/${device// /-}/$lang
     rm -rf "$dir" "$dir.xcresult"; mkdir -p "$dir"
     xcrun simctl shutdown "$id" 2>/dev/null || true
-    xcrun simctl boot "$id"
-    # The Live Activity and the notification are drawn by the system, in its own language.
-    xcrun simctl spawn "$id" defaults write -g AppleLanguages -array "$lang"
-    xcrun simctl spawn "$id" defaults write -g AppleLocale -string "$locale"
-    xcrun simctl shutdown "$id"
     xcrun simctl boot "$id"
     xcrun simctl bootstatus "$id" >/dev/null
     xcrun simctl ui "$id" appearance light
@@ -70,8 +64,7 @@ for device in "$iphone" "$ipad"; do
   done
   xcrun simctl shutdown "$id"
 done
-# The ones to upload, in order (ios/AppStore/README.md). On iPad only the app's own screens:
-# the system keeps its own notifications there between runs.
+# The ones to upload, in order (ios/AppStore/README.md).
 pick() {
   local device=$1; shift
   [[ -n $device ]] || return 0
@@ -85,8 +78,8 @@ pick() {
   done
 }
 rm -rf "$out/upload"
-pick "$iphone" 04-session-markdown 06-approval-command 17-notification-expanded 05-session-tools-diff \
-  15-live-activity-lock-screen 10-launch 02-pairing-words
-pick "$ipad" 04-session-markdown 06-approval-command 05-session-tools-diff 10-launch 02-pairing-words
+for device in "$iphone" "$ipad"; do
+  pick "$device" 04-session-markdown 06-approval-command 05-session-tools-diff 18-turn-tool 10-launch 02-pairing-words
+done
 echo "screenshots in $out, the ones to upload in $out/upload"
 exit $failed

@@ -3,12 +3,10 @@ import CryptoKit
 import DenreiKit
 import Foundation
 import SwiftUI
-import UserNotifications
 
 /// Debug builds only: the app with made-up Macs and sessions, for screenshots and
 /// accessibility checks in the simulator (DenreiScreens, ios/DenreiScreens/Screens.swift). Turned
-/// on by `DENREI_DEMO_SCREENS` in the launch environment; nothing connects, and nothing is stored but
-/// the notification's record and the Live Activity.
+/// on by `DENREI_DEMO_SCREENS` in the launch environment; nothing connects, and nothing is stored.
 enum Demo: String {
     /// The Macs and their sessions.
     case sessions
@@ -18,10 +16,6 @@ enum Demo: String {
     case composer
     /// Dictation under way in every composer.
     case voice
-    /// A Live Activity of the running session.
-    case activity
-    /// An approval's notification, as the extension shows it.
-    case notification
     /// The running session thinking, with an instruction from here queued.
     case thinking
 
@@ -45,7 +39,7 @@ enum Demo: String {
     @MainActor
     static func fill(_ model: AppModel) {
         guard let demo = current else { return }
-        let keys = DeviceKeys(signer: P256.Signing.PrivateKey(), boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let keys = DeviceKeys(signer: P256.Signing.PrivateKey(), box: P256.KeyAgreement.PrivateKey())
         let studio = host("Studio Mac", keys)
         studio.demo(studioMessages(), path: .local)
         studio.demoAnswer = answer
@@ -60,14 +54,6 @@ enum Demo: String {
             session.draft = say("The button is cut off on small screens, as in this image. Can you fix it?",
                                 "小さい画面だと、この画像のようにボタンが切れます。直してください。")
             session.images.add(picture())
-        case .activity:
-            guard let session = studio.sessions["claude:api"] else { return }
-            Task {
-                try? await Task.sleep(for: .seconds(1))
-                model.liveActivities.start(session, on: studio, byHand: true)
-            }
-        case .notification:
-            Task { await notify(host: studio) }
         case .thinking:
             guard let session = studio.sessions["claude:api"] else { return }
             let text = say("Also add a test for an empty request body.", "空のリクエストボディのテストも追加して。")
@@ -288,39 +274,6 @@ enum Demo: String {
         }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
-    }
-
-    /// The approval's alert as the Mac seals it, shown as the notification extension does.
-    @MainActor
-    private static func notify(host: HostConnection) async {
-        let center = UNUserNotificationCenter.current()
-        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-        let command = "swift test --filter LoginTests --parallel"
-        let alert = json([
-            "t": "alert", "id": Base64URL.encode(Data(repeating: 7, count: 16)), "kind": "approval", "s": "claude:login",
-            "agent": "claude", "dir": "my-app", "level": "active", "title": "Claude · my-app needs approval",
-            "body": "Bash: \(command)", "complete": true,
-            "event": [
-                "t": "event", "s": "claude:login", "seq": 900, "at": now, "kind": "approval.requested", "n": 9, "tool": "Bash",
-                "summary": "Bash: \(command)", "input": ["command": command], "command": command, "cwd": "/Users/me/src/my-app",
-                "options": ["allow", "allow_session", "deny"], "wait_until": now + 540_000, "displayable": true, "digest": "d1",
-                "session_rules": [["type": "addRules", "behavior": "allow", "destination": "session",
-                                   "rules": [["toolName": "Bash", "ruleContent": "swift test:*"]]]],
-            ] as [String: Any],
-        ])
-        guard let content = AlertContent(json: alert) else { return }
-        let shown = AlertPlan.present(content, host: host.host.id, now: unixNow(), approvalsOpenApp: false)
-        let sealed = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
-        if let record = shown.record {
-            try? AlertRecords(directory: SharedPaths.alerts).put(record, key: AlertRecords.key(sealed: sealed))
-        }
-        let note = UNMutableNotificationContent()
-        note.title = shown.title
-        note.body = shown.body
-        note.categoryIdentifier = shown.category ?? ""
-        note.userInfo = ["denrei": ["v": 1, "f": host.id, "s": Base64URL.encode(sealed)]]
-        try? await center.add(UNNotificationRequest(
-            identifier: "denrei.demo", content: note, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 12, repeats: false)))
     }
 
     /// A picture drawn here: a phone's screen with a button cut off.

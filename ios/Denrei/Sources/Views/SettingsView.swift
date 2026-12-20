@@ -15,8 +15,6 @@ struct SettingsView: View {
     @State private var sendAfterDictation = Settings.shared.sendAfterDictation
     @State private var readRepliesAloud = Settings.shared.readRepliesAloud
     @State private var handsFree = Settings.shared.handsFree
-    @State private var backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -34,9 +32,6 @@ struct SettingsView: View {
                     Toggle("Face ID for approvals",
                            isOn: guarded($faceIDForApprovals, \.faceIDForApprovals, weakens: { $0 && !$1 },
                                          needsPasscode: { $0 }))
-                }
-                Section {
-                    NavigationLink("Notifications") { NotificationSettingsView() }
                 }
                 Section {
                     Picker("Language", selection: $voiceLanguage) {
@@ -70,16 +65,10 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    LabeledContent("Push", value: model.push.summary)
+                    LabeledContent("Internet", value: model.internet == nil
+                        ? String(localized: "Off in this build") : String(localized: "Through the gateway"))
                 } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Lets your Mac reach this device when it isn't on the same network.")
-                        // Without it, this device renews its push addresses only when the app
-                        // runs (docs/spec/04-transport.md#push-addresses).
-                        if backgroundRefresh != .available, model.push.status != .unconfigured {
-                            Text("Background App Refresh is off for denrei. Notifications from your Mac may stop if you don't open the app for about 20 days.")
-                        }
-                    }
+                    Text("Away from the Mac's network, the app reaches it through the gateway's relay, which forwards only encrypted messages.")
                 }
                 Section {
                     NavigationLink("Debug log") { DebugLogView() }
@@ -98,11 +87,6 @@ struct SettingsView: View {
             .onChange(of: sendAfterDictation) { _, v in Settings.shared.sendAfterDictation = v }
             .onChange(of: readRepliesAloud) { _, v in Settings.shared.readRepliesAloud = v }
             .onChange(of: handsFree) { _, v in Settings.shared.handsFree = v }
-            // It may have changed in the Settings app meanwhile.
-            .onChange(of: scenePhase) { _, _ in backgroundRefresh = UIApplication.shared.backgroundRefreshStatus }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
-                backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
-            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -150,31 +134,15 @@ struct SettingsView: View {
 }
 
 private struct DebugLogView: View {
-    /// The notification extensions' lines (why an alert kept the generic text, for example).
-    @State private var extensions: [String] = []
-
     var body: some View {
         List {
-            Section {
-                ForEach(Array(Log.shared.lines.reversed().enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.caption.monospaced())
-                }
-            }
-            if !extensions.isEmpty {
-                Section("Notifications") {
-                    ForEach(Array(extensions.reversed().enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.caption.monospaced())
-                    }
-                }
+            ForEach(Array(Log.shared.lines.reversed().enumerated()), id: \.offset) { _, line in
+                Text(line).font(.caption.monospaced())
             }
         }
         .navigationTitle("Debug log")
-        .task {
-            let text = (try? String(contentsOf: SharedPaths.extensionLog, encoding: .utf8)) ?? ""
-            extensions = text.split(separator: "\n").map(String.init)
-        }
         .toolbar {
-            ShareLink(item: (Log.shared.lines + ["", "Notifications:"] + extensions).joined(separator: "\n"))
+            ShareLink(item: Log.shared.lines.joined(separator: "\n"))
         }
     }
 }
