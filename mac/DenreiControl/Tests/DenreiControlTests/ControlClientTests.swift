@@ -229,6 +229,9 @@ import Testing
         #expect(DaemonStatus(appStatus: [:]).localPath == .unknown)
         #expect(DaemonStatus(appStatus: ["devices": [["id": "a"], ["id": "b", "revoked": true]]]).devices == 1)
         #expect(DaemonStatus(appStatus: ["relay": "connecting"]).relay == .connecting(reason: nil))
+        #expect(DaemonStatus(appStatus: ["internet": ["enabled": true, "no_address": true]]).internetNoAddress)
+        #expect(!DaemonStatus(appStatus: ["internet": ["enabled": true]]).internetNoAddress)
+        #expect(!DaemonStatus(appStatus: [:]).internetNoAddress)
         #expect(
             DaemonStatus(appStatus: ["relay": ["state": "off", "reason": "local network only"]]).relay == .localOnly)
         #expect(

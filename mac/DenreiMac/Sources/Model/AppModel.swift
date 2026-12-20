@@ -208,6 +208,10 @@ import os
             }
         }
         lines.append(relayLine(status.relay))
+        if needsLocalNetwork {
+            lines.append(String(localized: "Internet path: this Mac found no address for devices"))
+            lines.append(String(localized: "In Privacy & Security > Local Network, turn on denrei for Mac"))
+        }
         return lines
     }
 
@@ -240,6 +244,23 @@ import os
     }
 
     // MARK: Actions
+
+    /// The daemon's latest internet answer had no address. On a Mac, Local Network access is
+    /// the usual cause: until denrei for Mac may use the local network, the daemon's UDP sends
+    /// fail. Devices then connect over the internet only if their own checks come through.
+    var needsLocalNetwork: Bool {
+        guard supervisor.isReachable, statusError == nil, let status, status.internetNoAddress else { return false }
+        if case .connected = status.relay { return true }
+        return false
+    }
+
+    /// System Settings has no link to the Local Network pane itself: this opens Privacy &
+    /// Security, and the menu names the pane.
+    func openLocalNetworkSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     func openLogs() {
         try? FileManager.default.createDirectory(at: paths.logs, withIntermediateDirectories: true)

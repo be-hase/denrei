@@ -213,7 +213,15 @@ pub struct InternetStatus {
     /// Whether devices may pair over the internet path.
     pub pairing: bool,
     pub last: Option<LastAttempt>,
+    /// The latest answer this side gathered had no candidate: no STUN reply, no router
+    /// mapping and no global address of its own, so a device reaches this Mac only if its own
+    /// checks come through. On a Mac, Local Network access is the usual cause.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_address: bool,
 }
+
+/// What the status says after an answer without candidates.
+pub const NO_ADDRESS: &str = "the last answer had no address a device could reach (no STUN reply or router mapping); on a Mac, check that denrei for Mac may use the local network (System Settings > Privacy & Security > Local Network)";
 
 impl std::fmt::Display for InternetStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -234,7 +242,11 @@ impl std::fmt::Display for InternetStatus {
                 }
                 Ok(())
             }
+        }?;
+        if self.no_address {
+            write!(f, "; {NO_ADDRESS}")?;
         }
+        Ok(())
     }
 }
 
@@ -247,6 +259,8 @@ struct State {
     /// Per peer, when its recent offers were taken.
     offers: HashMap<String, VecDeque<u64>>,
     last: Option<LastAttempt>,
+    /// The latest gathered answer had no candidate.
+    no_address: bool,
 }
 
 impl State {
@@ -392,6 +406,7 @@ impl Internet {
             attempts: st.attempts.len(),
             pairing: self.pairs_over_internet(),
             last: st.last.clone(),
+            no_address: st.no_address,
         }
     }
 
@@ -870,7 +885,15 @@ impl Internet {
                 return;
             }
         }
-        if let Some(a) = self.state().attempts.get_mut(&id) {
+        let mut st = self.state();
+        if !st.attempts.contains_key(&id) {
+            return;
+        }
+        st.no_address = ice.candidates.is_empty();
+        if st.no_address {
+            tracing::warn!(attempt = id, "gathered an answer without any address");
+        }
+        if let Some(a) = st.attempts.get_mut(&id) {
             a.answer = Some(ice.to_value());
             a.settled.send_replace(true);
             tracing::info!(attempt = id, "gathered an answer");

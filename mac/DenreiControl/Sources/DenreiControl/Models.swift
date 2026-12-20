@@ -28,6 +28,10 @@ public struct DaemonStatus: Sendable, Equatable {
     public var devices: Int?
     public var pairingOpen: Bool?
     public var relay: Relay
+    /// The latest answer the daemon gathered for the internet path had no address a device
+    /// could reach (`internet.no_address`): on a Mac, usually because denrei for Mac may not
+    /// use the local network.
+    public var internetNoAddress: Bool
     /// Paired devices the daemon refused for their revisions since they last connected.
     public var outdated: [Outdated]
     /// The agents whose plugin's latest hook came from a plugin older than the daemon needs.
@@ -58,14 +62,15 @@ public struct DaemonStatus: Sendable, Equatable {
 
     public init(
         version: String? = nil, localPath: LocalPath = .unknown, devices: Int? = nil,
-        pairingOpen: Bool? = nil, relay: Relay = .unknown, outdated: [Outdated] = [],
-        outdatedPlugins: [Plugin] = []
+        pairingOpen: Bool? = nil, relay: Relay = .unknown, internetNoAddress: Bool = false,
+        outdated: [Outdated] = [], outdatedPlugins: [Plugin] = []
     ) {
         self.version = version
         self.localPath = localPath
         self.devices = devices
         self.pairingOpen = pairingOpen
         self.relay = relay
+        self.internetNoAddress = internetNoAddress
         self.outdated = outdated
         self.outdatedPlugins = outdatedPlugins
     }
@@ -79,6 +84,7 @@ public struct DaemonStatus: Sendable, Equatable {
         devices = Self.count(o["devices"] ?? o["paired_devices"])
         pairingOpen = Self.flag(o["pairing"] ?? o["pairing_open"])
         relay = Self.relay(o["relay"])
+        internetNoAddress = o["internet"]?["no_address"]?.boolValue == true
         outdated = Self.outdated(o["outdated"])
         outdatedPlugins = Self.outdatedPlugins(o["plugins"])
     }

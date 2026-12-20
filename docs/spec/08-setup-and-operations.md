@@ -74,7 +74,7 @@ At the PC:
 
 The session appears on the phone. When you are back, press Esc to leave the wait, and type as usual. To disconnect, leave the wait first, then `/denrei:off` or `$denrei:off`. `/denrei:status` and `$denrei:status` say whether the session is connected.
 
-The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the internet path's state (its relay connection), and the sessions that are rc on.
+The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the internet path's state (its relay connection, and whether the latest answer had no address), and the sessions that are rc on.
 
 CLI:
 
@@ -183,14 +183,14 @@ Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't
 | `host keys` | In a signed build, WARN when key files are still in the data directory: the daemon moves them into the keychain at its next start |
 | `control socket` | Shown when the daemon answers. Who may pair and make the Mac app's requests, as the running daemon reports it. `ok` when only its app may; FAIL when the daemon is signed but can't tell which app it belongs to, so it refuses them all; WARN when the daemon isn't signed with a team identifier and checks no peer ([06-security](06-security.md#control-socket)) |
 | `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
-| `internet path` | ok when the running daemon uses the local network only (`transport.internet`). Otherwise WARN when it is off, with the reason (no relay gateway, or the daemon has no host keys: only the local path works), or when its last attempt failed or was rejected, with the reason |
+| `internet path` | ok when the running daemon uses the local network only (`transport.internet`). Otherwise WARN when it is off, with the reason (no relay gateway, or the daemon has no host keys: only the local path works), when its last attempt failed or was rejected, with the reason, or, while the relay is connected, when the latest answer it gathered had no address a device could reach (no STUN reply or router mapping; on a Mac, Local Network access is the usual cause) |
 | `device revisions` | A WARN for each paired device the daemon last refused for its protocol revisions (a channel, or a sealed command of a revision the daemon doesn't speak), naming the side to update: denrei on the device, or denrei for Mac ([05-protocol](05-protocol.md#when-the-two-dont-fit)). The daemon keeps these notes across restarts, until the device connects with revisions in common, is revoked or is paired again |
 | `Claude Code plugin version`, `Codex plugin version` | The plugin version the agent's latest hook reported since the daemon started; WARN when it is older than the daemon needs, `-` when no hook of the agent has run since then ([02-agent-adapters](02-agent-adapters.md#plugin-versions)) |
 | `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |
 | `Codex plugin` | Only when `codex` is found: WARN when the plugin isn't installed or any of its hooks isn't trusted, for the current directory (a project can add hooks of its own) |
 | `denrei binary` | Which binary the plugins' launchers run ([2](#2-install-the-plugins)); WARN when they find none |
 
-The design also has `denrei doctor` check the Mac app, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and a refused local network permission. This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
+The design also has `denrei doctor` check the Mac app, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and the Mac app's Local Network permission itself (the `internet path` check sees only its effect, an answer without an address). This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
 
 ## Logs
 
@@ -219,6 +219,7 @@ Start with `denrei doctor` and the menu bar.
 | The menu says "Internet path: off (no gateway in this build)" | The app was built without a gateway (`DENREI_GATEWAY_URL_DEVELOPMENT` or `_PRODUCTION`, [Local settings](#local-settings)), and `relay.gateway` isn't set. Only the local path works |
 | The menu stays at "Internet path: connecting…" or "reconnecting…" | The daemon can't keep its relay connection. Check that `curl <gateway>/v1/healthz` answers `ok`, and see `denrei status`, which gives the last try's reason, and the daemon log ([Logs](#logs)) |
 | `curl` to a new gateway fails with a TLS error | A new workers.dev subdomain can take a few minutes before its TLS certificate works. Wait and try again |
+| The menu says "Internet path: this Mac found no address for devices" | The daemon's latest answer had no address: its STUN lookups got no reply. On a Mac this is usually Local Network access: macOS asks once whether denrei for Mac may use the local network, and until it is allowed the daemon's UDP sends fail. Choose **Open Privacy & Security Settings…** in the menu, open **Local Network**, and turn denrei for Mac on. A build signed differently (a Debug build, say) counts as another app and is asked again. Otherwise a firewall blocks UDP |
 | The app can't reach the Mac over the internet | Both networks block direct connections, or the Mac didn't answer (asleep, offline, or its app not running: the relay then says the Mac is offline). The app tells a failed direct connection apart from a missing answer. Join the Mac to the iPhone's Personal Hotspot |
 | `xcodebuild` fails at signing: no account, no profile, or a device that isn't registered | Sign in to Xcode with an account of the team (Xcode > Settings > Accounts), and pass `-allowProvisioningUpdates`, plus `-allowProvisioningDeviceRegistration` the first time you build for a new Mac or iPhone ([Signing](#signing)) |
 

@@ -129,6 +129,7 @@ The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection
 - `relay` is the relay connection's state: `connected` with `since` (Unix seconds), `connecting` with the `reason` the last try ended, if any, or `off` with a `reason`: `local network only`, `no relay gateway` (none given) or `this Mac has no host keys`.
 - `internet.enabled` is false, with one of the same reasons, when there is no relay.
 - `internet.attempts` counts the attempts open, and `internet.pairing` says whether devices may pair over the internet path.
+- `internet.no_address` is `true` when the latest answer the daemon gathered had no candidate (no STUN reply and no router mapping), absent otherwise. On a Mac, Local Network access for denrei for Mac is the usual cause. While the relay is connected, the menu then says so and offers to open Privacy & Security.
 - `internet.last` is the last attempt (`null` before the first). Its `result` is `connected` (its data channel opened), `failed` or `rejected`. The last two carry a `reason`: a `closed` reason of `denrei-rtc` ([04-transport](04-transport.md#denrei-rtc)), a rejection code, or a local one.
 - `denrei status` shows the relay and the internet path; `denrei doctor` checks the internet path and its last attempt.
 

@@ -687,6 +687,36 @@ async fn the_status_says_whether_the_relay_is_connected() {
     assert!(st.enabled && st.reason.is_none());
 }
 
+#[tokio::test]
+async fn the_status_says_when_an_answer_had_no_address() {
+    let h = Harness::new().await;
+    h.fx.relay
+        .set_status(crate::relay::RelayStatus::Connected { since: 1 });
+    let d = h.device("phone");
+    h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
+    let [id] = h.begun()[..] else { panic!() };
+    let mut empty = ice(200);
+    empty.candidates.clear();
+    h.event(id, EventKind::Gathered(empty.to_json()));
+    // The answer still goes: the device's own checks may come through.
+    assert_eq!(h.replies(&d, 1).await[0]["t"], "rtc.answer");
+    let st = h.i.status();
+    assert!(st.no_address);
+    assert!(st.to_string().contains("Local Network"), "{st}");
+    assert_eq!(serde_json::to_value(&st).unwrap()["no_address"], true);
+
+    // The next answer with an address clears it.
+    h.answered(&d, random16()).await;
+    let st = h.i.status();
+    assert!(!st.no_address);
+    assert!(
+        serde_json::to_value(&st)
+            .unwrap()
+            .get("no_address")
+            .is_none()
+    );
+}
+
 #[test]
 fn pruning_keeps_one_candidate_per_family() {
     let mut i = ice(1);

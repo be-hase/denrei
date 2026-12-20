@@ -18,6 +18,9 @@ struct MenuContent: View {
                 }
             }
         }
+        if model.needsLocalNetwork {
+            Button("Open Privacy & Security Settings…") { model.openLocalNetworkSettings() }
+        }
         if model.canRetry {
             Button("Try Again") { model.supervisor.retry() }
         }

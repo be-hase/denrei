@@ -595,7 +595,10 @@ fn doctor(paths: &Paths) -> ExitCode {
             println!(
                 "ok    internet path: off; this Mac uses the local network only (transport.internet)"
             );
-        } else if enabled && last == "connected" {
+        } else if enabled
+            && last == "connected"
+            && out.get("no_address").and_then(Value::as_bool) != Some(true)
+        {
             println!("ok    internet path: {message}");
         } else if enabled {
             println!("WARN  internet path: {message}");

@@ -317,6 +317,16 @@
         }
       }
     },
+    "In Privacy & Security > Local Network, turn on denrei for Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenrei for Macをオンにしてください"
+          }
+        }
+      }
+    },
     "In the app on your iPhone or iPad, choose Pair a Mac and scan the code." : {
       "localizations" : {
         "ja" : {
@@ -403,6 +413,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "インターネット経由の接続：再接続中…"
+          }
+        }
+      }
+    },
+    "Internet path: this Mac found no address for devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続：デバイスに伝えるこのMacのアドレスが見つかりません"
           }
         }
       }
@@ -573,6 +593,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ログを開く"
+          }
+        }
+      }
+    },
+    "Open Privacy & Security Settings…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「プライバシーとセキュリティ」設定を開く…"
           }
         }
       }

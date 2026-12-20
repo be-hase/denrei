@@ -1527,6 +1527,7 @@ fn internet_status(engine: &SharedEngine, services: &Services) -> crate::interne
             attempts: 0,
             pairing: false,
             last: None,
+            no_address: false,
         },
     }
 }
