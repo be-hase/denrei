@@ -6,7 +6,7 @@ Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](htt
 
 > **Status: early release.**
 >
-> - **Released:** denrei for Mac 0.1.0, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. The production push gateway is deployed.
+> - **Released:** denrei for Mac 0.1.1, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. The production push gateway is deployed.
 > - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/09-setup-and-operations.md#building-it-yourself)).
 > - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through a deployed gateway with real APNs. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/10-roadmap.md)).
 

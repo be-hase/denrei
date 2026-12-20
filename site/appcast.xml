@@ -7,6 +7,27 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.1.1</title>
+      <pubDate>Sun, 20 Dec 2026 09:26:07 GMT</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.1.1</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Background subagents.** When a Claude Code turn leaves a background subagent running, the session goes on by itself once the subagent finishes, as it does without denrei. An instruction sent from the iPhone meanwhile is delivered when that work ends.
+- **What runs besides the turn.** The daemon tells the iPhone which subagents and background tasks a session runs, and when a background task finishes. An iPhone app with this support lists them.
+- **Connecting over the internet when pushes are held.** APNs can hold pushes to the Mac for minutes and deliver them in a batch. The daemon now answers a batch of repeated connection requests once, and repeats no longer use up the limit of new requests per minute. Together with an iPhone app whose requests last 5 minutes, a connection whose push is held still goes through.
+- **Codex subagents.** A Codex subagent's tool calls and approvals belong to the turn that started it. They no longer look like a new turn started at the Mac, and an approval of a subagent's request is checked against that subagent's own sandbox.
+
+## Update the Claude Code plugin
+
+The Claude Code plugin 0.2.0 reports subagents as they start and stop. Update it with `claude plugin update denrei@denrei`, then restart your sessions.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.1/denrei-mac-0.1.1.zip" length="16772694" type="application/octet-stream" sparkle:edSignature="BXKUSyFoUog26tleyCzXxbWR6/DkhRys9IaoNvgeM2WZBi7WM/yqwxi7UaHNCWu1DzyJXsx6z2d7txLrtha+DA=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.1.0</title>
       <pubDate>Sat, 19 Dec 2026 15:38:10 GMT</pubDate>
       <sparkle:version>1</sparkle:version>

@@ -22,9 +22,9 @@ The order puts the riskiest parts first: hook behavior (M1), then the crypto (M2
 
 ## Where things stand
 
-As of 2026-12-20, M0 to M11 are built and M12 is in progress. denrei for Mac 0.1.0 is released, signed with Developer ID and notarized, and the production gateway is deployed. The iOS app isn't on the App Store.
+As of 2026-12-20, M0 to M11 are built and M12 is in progress. denrei for Mac 0.1.1 is released, signed with Developer ID and notarized, and the production gateway is deployed. The iOS app isn't on the App Store.
 
-Most end-to-end checks run on one machine: the scripts in `scripts/` play the devices, the Mac app, the gateway and APNs, or the agents where needed ([End-to-end checks](09-setup-and-operations.md#end-to-end-checks)). On real hardware so far, development builds of the iOS app and denrei for Mac, signed with a real Apple Developer team, run on a real iPhone and Mac, and the two paired and connected over the internet path through a deployed sandbox gateway with real APNs. denrei for Mac 0.1.0 is the Developer ID build. The iOS simulator gets no APNs token, so push delivery can only be tried on a device.
+Most end-to-end checks run on one machine: the scripts in `scripts/` play the devices, the Mac app, the gateway and APNs, or the agents where needed ([End-to-end checks](09-setup-and-operations.md#end-to-end-checks)). On real hardware so far, development builds of the iOS app and denrei for Mac, signed with a real Apple Developer team, run on a real iPhone and Mac, and the two paired and connected over the internet path through a deployed sandbox gateway with real APNs. denrei for Mac 0.1.1 is the Developer ID build. The iOS simulator gets no APNs token, so push delivery can only be tried on a device.
 
 | # | Status | Checked | Still to check |
 | --- | --- | --- | --- |
@@ -40,4 +40,4 @@ Most end-to-end checks run on one machine: the scripts in `scripts/` play the de
 | M9 | Built | Launches with fake agents (`scripts/launch-e2e.py`), and the launch behavior of real `claude --bg` and `codex exec` | |
 | M10 | Built | Uploads, reads and the agent's images with hooks played by a script (`scripts/attach-e2e.py`) | Reads without a prompt in real agent builds ([Q4](../open-questions.md#q4-reading-attachments-without-a-prompt)); speech quality ([Q10](../open-questions.md#q10-speech-recognition-of-code-terms)) |
 | M11 | Built | Live Activity pushes through a fake gateway (`scripts/liveactivity-e2e.py`) | Update budget and push-to-start on a device ([Q12](../open-questions.md#q12-live-activity-update-budget)) |
-| M12 | In progress | Done: the formal models and the Kani proofs, the crypto review, channel resumption, port mapping, fuzzing, the release scripts and their checks that need no account, and development builds signed with a real team, the production gateway, and the notarized Mac app (0.1.0, with updates through Sparkle and a Homebrew cask) | The App Store build, and testing on more devices and networks |
+| M12 | In progress | Done: the formal models and the Kani proofs, the crypto review, channel resumption, port mapping, fuzzing, the release scripts and their checks that need no account, and development builds signed with a real team, the production gateway, and the notarized Mac app (0.1.1, with updates through Sparkle and a Homebrew cask) | The App Store build, and testing on more devices and networks |
