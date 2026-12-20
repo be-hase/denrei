@@ -145,6 +145,14 @@ struct ConnectionCard: View {
             if let detail {
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
             }
+            if host.host.localOnly {
+                Label(
+                    "This Mac uses the local network only. Join its Wi-Fi, or share this iPhone's connection with it.",
+                    systemImage: "wifi"
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
             buttons
         }
         .padding(.vertical, 4)

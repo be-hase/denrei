@@ -255,6 +255,11 @@ impl Engine {
     /// The binding in use: one for the current token, this host and the current gateway,
     /// not yet expired.
     pub fn current_binding(&self, now: u64) -> Option<(Signed, BindingBody)> {
+        // Local network only: a binding kept from before isn't used, so no device is given
+        // an address that leads through the gateway.
+        if !self.cfg.transport.internet {
+            return None;
+        }
         let token = self.push_token()?;
         let stored = self.stored_binding()?;
         if Some(&stored.gateway) != self.gateway_url().as_ref() {
@@ -655,6 +660,10 @@ impl Engine {
     /// marked unusable, with no newer one. A device without one (a build without
     /// push) isn't listed.
     pub fn address_warnings(&self, now: u64) -> Vec<AddressWarning> {
+        // Local network only, no push goes to a device: its addresses don't matter.
+        if !self.cfg.transport.internet {
+            return Vec::new();
+        }
         let devices = self.devices().unwrap_or_default();
         devices
             .into_iter()

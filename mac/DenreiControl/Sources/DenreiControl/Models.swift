@@ -13,6 +13,9 @@ public struct DaemonStatus: Sendable, Equatable {
         case binding
         case bound(expires: Date?)
         case failed(reason: String)
+        /// The Mac uses the local network only (`transport.internet = false`): no push
+        /// gateway, and no internet path.
+        case off
         /// The daemon doesn't report it (it predates the app's requests).
         case unknown
     }
@@ -156,6 +159,7 @@ public struct DaemonStatus: Sendable, Equatable {
         }
         switch state {
         case "none": return .none
+        case "off": return .off
         case "binding": return .binding
         case "bound":
             return .bound(expires: date(detail["expires_at"] ?? detail["expires"]))

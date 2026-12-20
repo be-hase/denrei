@@ -4435,6 +4435,16 @@
         }
       }
     },
+    "This Mac uses the local network only. Join its Wi-Fi, or share this iPhone's connection with it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacはローカルネットワークだけを使います。Macと同じWi-Fiにつなぐか、このiPhoneのインターネット共有にMacをつないでください。"
+          }
+        }
+      }
+    },
     "This device" : {
       "localizations" : {
         "ja" : {

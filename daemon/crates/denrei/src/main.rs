@@ -576,7 +576,12 @@ fn doctor(paths: &Paths) -> ExitCode {
             .pointer("/last/result")
             .and_then(Value::as_str)
             .unwrap_or("connected");
-        if enabled && last == "connected" {
+        // The running daemon's word, not the file's: a change waits for a restart.
+        if out.get("reason").and_then(Value::as_str) == Some("local network only") {
+            println!(
+                "ok    internet path: off; this Mac uses the local network only (transport.internet)"
+            );
+        } else if enabled && last == "connected" {
             println!("ok    internet path: {message}");
         } else if enabled {
             println!("WARN  internet path: {message}");

@@ -166,6 +166,10 @@ public struct PairedHost: Codable, Sendable {
     /// without one, to which no sealed message goes until a `welcome` gives it
     /// (docs/spec/05-protocol.md#sealed-one-shot-messages).
     public internal(set) var enrollment: Int64?
+    /// The host uses the local network only, as its last `welcome` said: the device doesn't
+    /// use the Mac app's address (`usableHostPush`), so it neither tries the internet path
+    /// nor sends the Mac pushes.
+    public internal(set) var localOnly = false
 
     public init(
         key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
@@ -187,6 +191,13 @@ public struct PairedHost: Codable, Sendable {
     public mutating func update(enrollment new: Int64?) -> Bool {
         guard let new, new != enrollment else { return false }
         enrollment = new
+        return true
+    }
+
+    /// Keeps what a `welcome` says of the host's internet use. True if it changed.
+    public mutating func update(localOnly new: Bool) -> Bool {
+        guard new != localOnly else { return false }
+        localOnly = new
         return true
     }
 
@@ -234,6 +245,8 @@ public struct PairedHost: Codable, Sendable {
             merged.restore(hostPush: hostPush, gone: hostPushGone)
         }
         if new.lastAddress == nil { merged.lastAddress = lastAddress }
+        // The pairing answer doesn't say; the next `welcome` does.
+        merged.localOnly = localOnly
         return merged
     }
 
@@ -253,6 +266,7 @@ public struct PairedHost: Codable, Sendable {
         case hostPush = "host_push"
         case hostPushGone = "host_push_gone"
         case enrollment
+        case localOnly = "local_only"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -269,6 +283,7 @@ public struct PairedHost: Codable, Sendable {
         let gone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
         hostPushGone = hostPush != nil && gone
         enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
+        localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -290,6 +305,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encodeIfPresent(hostPush, forKey: .hostPush)
         if hostPush != nil, hostPushGone { try c.encode(true, forKey: .hostPushGone) }
         try c.encodeIfPresent(enrollment, forKey: .enrollment)
+        if localOnly { try c.encode(true, forKey: .localOnly) }
     }
 }
 

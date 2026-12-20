@@ -563,6 +563,20 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 6)
     }
 
+    @Test func aLocalOnlyHostsAddressIsntUsed() throws {
+        var host = pairedHost()
+        _ = host.update(hostPush: try hostAddress(gen: 5), device: device.publicKey, now: t0)
+        let off = host.update(localOnly: true)
+        #expect(off && host.usableHostPush(device: device.publicKey, now: t0) == nil)
+        // Kept when stored, and when the host is paired again: the pairing answer doesn't say.
+        let stored = try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host))
+        #expect(stored.localOnly && host.pairedAgain(as: pairedHost()).localOnly)
+        let on = host.update(localOnly: false)
+        #expect(on && host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 5)
+        let same = host.update(localOnly: false)
+        #expect(!same)
+    }
+
     @Test func theDiscoveryKeyGoesByItsEpochNotTheAddress() throws {
         var host = pairedHost()
         let key = { (byte: UInt8, epoch: UInt64) in DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch) }

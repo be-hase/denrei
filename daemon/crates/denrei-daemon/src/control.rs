@@ -1449,6 +1449,7 @@ pub(crate) fn app(
         output: Some(json!({"ok": true})),
         message: None,
     };
+    let local_only = !lock(engine).config().transport.internet;
     match (cmd, &services.push) {
         ("status", push) => {
             let (devices, outdated, plugins) = {
@@ -1473,11 +1474,12 @@ pub(crate) fn app(
                     "outdated": outdated,
                     "plugins": plugins,
                     "pairing": services.pairing.is_open(),
-                    "push": push.as_ref().map_or(
-                        json!({"state": "failed", "reason": "the push service is not running"}),
-                        |p| serde_json::to_value(p.status()).unwrap_or_default(),
-                    ),
-                    "internet": serde_json::to_value(internet_status(services)).unwrap_or_default(),
+                    "push": match push {
+                        _ if local_only => json!({"state": "off", "reason": LOCAL_ONLY}),
+                        Some(p) => serde_json::to_value(p.status()).unwrap_or_default(),
+                        None => json!({"state": "failed", "reason": "the push service is not running"}),
+                    },
+                    "internet": serde_json::to_value(internet_status(engine, services)).unwrap_or_default(),
                 })),
                 message: None,
             }
@@ -1507,13 +1509,18 @@ pub(crate) fn app(
             }
             _ => failed("payload: the push's userInfo as a JSON object"),
         },
+        // Local network only: the Mac app's token and the pushes it receives aren't used.
+        ("push_token" | "push", None) if local_only => ok(),
         ("push_token" | "push", None) => failed("the push service is not running"),
         (other, _) => failed(format!("unknown command: {other}")),
     }
 }
 
 /// The internet path's state, or why it doesn't run.
-fn internet_status(services: &Services) -> crate::internet::InternetStatus {
+/// Why the internet path and the push gateway are off when the configuration says so.
+const LOCAL_ONLY: &str = "local network only";
+
+fn internet_status(engine: &SharedEngine, services: &Services) -> crate::internet::InternetStatus {
     match &services.internet {
         Some(i) => i.status(),
         None => crate::internet::InternetStatus {
@@ -1521,6 +1528,8 @@ fn internet_status(services: &Services) -> crate::internet::InternetStatus {
             reason: Some(
                 if services.keys.is_none() {
                     "this Mac has no host keys"
+                } else if !lock(engine).config().transport.internet {
+                    LOCAL_ONLY
                 } else {
                     "the push service is not running"
                 }
@@ -1535,7 +1544,7 @@ fn internet_status(services: &Services) -> crate::internet::InternetStatus {
 
 fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
     if cmd == "internet" {
-        let status = internet_status(services);
+        let status = internet_status(engine, services);
         return LocalReply::Result {
             message: Some(status.to_string()),
             output: Some(serde_json::to_value(status).unwrap_or_default()),
@@ -1583,7 +1592,7 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             for p in &plugins {
                 text.push_str(&format!("{}\n", p.describe()));
             }
-            let internet = internet_status(services);
+            let internet = internet_status(engine, services);
             text.push_str(&format!("internet path: {internet}\n"));
             if sessions.is_empty() {
                 text.push_str("no sessions\n");

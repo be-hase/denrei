@@ -376,6 +376,8 @@ final class LiveActivities {
             return
         }
         guard r.pending || rebinds(r, keys: keys), let token = r.token else { return }
+        // A Mac that uses the local network only sends no pushes: no binding to ask for.
+        guard !connection.host.localOnly else { return }
         /// Still the same activity, token and not ending, after a wait.
         func current() -> Bool { records[id].map { $0.token == token && !$0.ending } ?? false }
         do {

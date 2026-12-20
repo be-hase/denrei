@@ -330,6 +330,7 @@ import Testing
         #expect(DaemonStatus(appStatus: ["devices": [["id": "a"], ["id": "b", "revoked": true]]]).devices == 1)
         #expect(DaemonStatus(appStatus: ["push": "none"]).push == .none)
         #expect(DaemonStatus(appStatus: ["push": "binding"]).push == .binding)
+        #expect(DaemonStatus(appStatus: ["push": ["state": "off", "reason": "local network only"]]).push == .off)
         #expect(DaemonStatus(appStatus: ["push": ["state": "failed", "reason": "gateway down"]]).push
             == .failed(reason: "gateway down"))
         #expect(DaemonStatus(appStatus: ["push": ["state": "bound"]]).push == .bound(expires: nil))

@@ -15,6 +15,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 
 # [transport]
 # local = true                    # the local path (Bonjour and TCP)
+# internet = true                 # false: local network only; no internet path, STUN, port mapping or push gateway
 # listen_port = 0                 # 0: a port the system chooses
 # stun = ["stun:stun.cloudflare.com:3478"]   # an empty list turns STUN lookups off; host candidates and any router mapping remain
 # port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
@@ -124,6 +125,10 @@ impl Default for Config {
 #[derive(Debug, Clone)]
 pub struct Transport {
     pub local: bool,
+    /// False: local network only. The daemon then never reaches the internet: no internet
+    /// path (no STUN lookups, no port mapping) and no push gateway (no binding, alerts or
+    /// Live Activity updates), and devices are told not to try it.
+    pub internet: bool,
     pub listen_port: u16,
     /// The internet path's STUN servers (`stun:host[:port]`); empty turns STUN lookups off
     /// (host candidates and any router mapping remain).
@@ -168,6 +173,7 @@ impl Default for Transport {
     fn default() -> Self {
         Self {
             local: true,
+            internet: true,
             listen_port: 0,
             stun: vec![denrei_rtc::DEFAULT_STUN.to_owned()],
             port_mapping: true,
@@ -267,6 +273,7 @@ fn claude_models(raw: Vec<RawModel>) -> anyhow::Result<Vec<denrei_proto::AgentMo
 #[serde(deny_unknown_fields)]
 struct RawTransport {
     local: Option<bool>,
+    internet: Option<bool>,
     listen_port: Option<u16>,
     stun: Option<Vec<String>>,
     port_mapping: Option<bool>,
@@ -459,6 +466,7 @@ impl Config {
         Ok(Self {
             transport: Transport {
                 local: raw.transport.local.unwrap_or(d.transport.local),
+                internet: raw.transport.internet.unwrap_or(d.transport.internet),
                 listen_port: raw.transport.listen_port.unwrap_or(d.transport.listen_port),
                 stun,
                 port_mapping: raw
@@ -578,6 +586,11 @@ mod tests {
             .transport;
         assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
         assert!(t.port_mapping && t.rtc_config().port_mapping);
+        assert!(t.internet);
+        let t = Config::parse("[transport]\ninternet = false\n")
+            .unwrap()
+            .transport;
+        assert!(!t.internet && t.local);
         let t = Config::parse("[transport]\nport_mapping = false\n")
             .unwrap()
             .transport;

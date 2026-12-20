@@ -340,6 +340,7 @@ import os
     }
 
     private func pushLine(_ push: DaemonStatus.Push) -> String {
+        if push == .off { return String(localized: "Local network only: no push notifications or internet path") }
         if case .failed = registration {
             return String(localized: "Push: unavailable in this build (local network only)")
         }
@@ -353,6 +354,7 @@ import os
         }
         switch push {
         case .none: return String(localized: "Push: not set up")
+        case .off: return String(localized: "Local network only: no push notifications or internet path")
         case .binding: return String(localized: "Push: setting up…")
         case .bound(let expires?):
             return String(localized: "Push: ready (until \(expires.formatted(date: .abbreviated, time: .omitted)))")

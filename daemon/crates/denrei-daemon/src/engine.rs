@@ -5135,6 +5135,7 @@ impl Engine {
                 discovery_key: None,
                 discovery_epoch: None,
                 enrollment: None,
+                internet: (!self.cfg.transport.internet).then_some(false),
             },
             clock: now_ms(),
             sessions,

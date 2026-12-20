@@ -670,6 +670,18 @@
       "t": "event",
       "turn": "idle"
     },
+    "welcome_local_only": {
+      "clock": 1765700000456,
+      "host": {
+        "internet": false,
+        "name": "my-mac",
+        "version": "0.1.0"
+      },
+      "min_rev": 1,
+      "rev": 1,
+      "sessions": [],
+      "t": "welcome"
+    },
     "welcome_revisions": {
       "clock": 1765700000456,
       "host": {

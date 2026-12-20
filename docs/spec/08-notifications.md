@@ -11,6 +11,7 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 
 - The daemon sends each push with the device's push address and a request signed by the host key ([04-transport](04-transport.md#push-gateway)).
 - The gateway signs its APNs requests with the APNs key (ES256 JWT, cached for 50 minutes), and uses the endpoint of its deployment's APNs environment ([04-transport](04-transport.md#push-gateway)). It never sees plaintext content, except in Live Activity updates (below).
+- A Mac configured for the local network only (`transport.internet = false`, [09-setup-and-operations](09-setup-and-operations.md#connecting)) sends no pushes at all: no alerts, no Live Activity updates. Its devices learn of its events only on an open channel.
 
 ## Push kinds
 

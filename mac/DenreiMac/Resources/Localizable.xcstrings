@@ -397,6 +397,16 @@
         }
       }
     },
+    "Local network only: no push notifications or internet path" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワークのみ：プッシュ通知とインターネット経由の接続はなし"
+          }
+        }
+      }
+    },
     "Local network: off" : {
       "localizations" : {
         "ja" : {

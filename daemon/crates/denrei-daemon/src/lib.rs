@@ -102,11 +102,17 @@ pub async fn run(
     }
     let pairing = pairing::Pairing::default();
     // Without pushes the local path still works: a failure here doesn't stop the daemon.
-    let push = match push::PushService::new(engine.clone(), keys.clone(), pairing.clone()) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            tracing::error!(error = %format!("{e:#}"), "the push service failed to start");
-            None
+    // Local network only, there is no push service, and so no internet path either.
+    let push = if !transport.internet {
+        tracing::info!("local network only: no internet path and no push gateway");
+        None
+    } else {
+        match push::PushService::new(engine.clone(), keys.clone(), pairing.clone()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "the push service failed to start");
+                None
+            }
         }
     };
     let push_worker = push.clone().map(|p| tokio::spawn(p.run()));

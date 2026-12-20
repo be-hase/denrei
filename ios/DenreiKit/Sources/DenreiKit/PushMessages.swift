@@ -350,9 +350,10 @@ extension PairedHost {
         return .new(gen: gen)
     }
 
-    /// The Mac app's address for this device, if it can be used now.
+    /// The Mac app's address for this device, if it can be used now: never while the host
+    /// uses the local network only.
     public func usableHostPush(device: P256.Signing.PublicKey, now: UInt64 = unixNow()) -> Address? {
-        guard !hostPushGone, let signed = hostPush, let address = try? Address(signed),
+        guard !localOnly, !hostPushGone, let signed = hostPush, let address = try? Address(signed),
               address.fits(owner: key, sender: device, app: Self.hostSlot, now: now)
         else { return nil }
         return address

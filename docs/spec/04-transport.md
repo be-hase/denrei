@@ -544,7 +544,7 @@ The device picks a path each time it connects. It prefers the local path but nev
 When the app comes to the foreground or needs to reconnect:
 
 1. It browses for the host's tags. If a service with one of them is found within 1 s, it connects locally.
-2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. The internet path is used only when the device holds a usable push address for the host and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
+2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. The internet path is used only when the device holds a usable push address for the host and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)), and never for a host whose latest `welcome` said it uses the local network only (`host.internet`, [05-protocol](05-protocol.md#handshake)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
 3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first message on that channel (`pair.host`) before it closes the other path ([Signaling](#signaling)).
 
 A network change or a broken connection starts over at step 1, resuming the channel on whichever path connects first ([Connection lifecycle](#connection-lifecycle-device)).
@@ -582,6 +582,8 @@ app background ─▶ app.state, send the outbox (≤ 5 s, beginBackgroundTask) 
   - In the foreground, and in the background while hosts are kept connected, a network change (`NWPathMonitor`) triggers an immediate retry.
 
 ## Push gateway
+
+A daemon configured for the local network only (`transport.internet = false`, [09-setup-and-operations](09-setup-and-operations.md#connecting)) has no internet path and never calls the gateway: what this section and the internet path's describe doesn't happen for it.
 
 The push gateway lets a sender push to an app's APNs token without holding the APNs key, and only with the recipient's consent. It is a Cloudflare Worker ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)).
 - It keeps no state except counters for rate limits, and signs what it needs to remember.

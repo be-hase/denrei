@@ -18,3 +18,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate | Accepted |
 | [0013](0013-mac-distribution.md) | Distributing denrei for Mac outside the App Store, with in-app updates | Accepted |
 | [0014](0014-staying-connected-in-the-background.md) | Staying connected in the background with a continued processing task | Accepted |
+| [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted |

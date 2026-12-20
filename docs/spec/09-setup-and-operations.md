@@ -60,6 +60,7 @@ The Mac app's **Devices…** window (or `denrei devices`) lists the paired devic
 - **Same network.** When the Mac is on the iPhone's Personal Hotspot, or both are on the same Wi-Fi, the app usually connects directly within a second. This works on networks that don't isolate their clients, and needs no internet access.
 - **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This usually takes a few seconds. It depends on push delivery, so it is best effort. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
 - The Mac must be awake, with the Mac app running.
+- **Local network only.** With `transport.internet = false` in the configuration, the daemon never reaches the internet: no internet path, no STUN lookups or port mapping, and no push gateway. Devices then connect to it on the same network only (its Wi-Fi, or the iPhone's Personal Hotspot), and get no notifications or Live Activity updates from it. This suits a Mac whose network or policy keeps it off outside services: the daemon talks only to devices on the local network. The Mac app's menu says "Local network only", and the app, from the Mac's next `welcome`, doesn't try the internet path for it and says on its connection card how to reach it. The change takes effect when the daemon restarts; devices follow it at their next connection on the local network. The Mac app still registers with APNs and checks for updates, which don't involve the gateway.
 
 ## Daily use
 
@@ -99,6 +100,7 @@ The daemon's logs are files ([Logs](#logs)); there is no log command.
 ```toml
 [transport]
 local = true                    # the local path (Bonjour and TCP)
+internet = true                 # false: local network only; no internet path, STUN, port mapping or push gateway
 listen_port = 0                 # 0: a port the system chooses
 stun = ["stun:stun.cloudflare.com:3478"]   # an empty list: no STUN lookups
 port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
@@ -142,6 +144,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | Item | Range | What it sets | In the spec |
 | --- | --- | --- | --- |
 | `transport.local` | | Whether the daemon listens on TCP and announces itself with Bonjour | [04 Local path](04-transport.md#local-path) |
+| `transport.internet` | | False: local network only. The daemon starts no internet path and no push service, so it makes no STUN lookups, asks for no port mapping and never calls the gateway (no binding, alerts, Live Activity updates or `rtc.answer`). It gives devices no push address, answers the Mac app's `push_token` and pushes without using them, and its `welcome` says `"internet": false` | [Connecting](#connecting), [05 Handshake](05-protocol.md#handshake) |
 | `transport.listen_port` | 0 to 65535 | The TCP port of the local path; 0 lets the system choose | [04 Local path](04-transport.md#local-path) |
 | `transport.stun` | `stun:host[:port]`, without credentials | The STUN servers of the internet path. An empty list turns STUN lookups off; host candidates, and the router's mapping when `port_mapping` gets one, remain | [04 ICE](04-transport.md#ice) |
 | `transport.port_mapping` | | Whether the daemon asks the router for a mapping, with PCP or NAT-PMP | [04 Port mapping](04-transport.md#port-mapping) |
@@ -179,7 +182,7 @@ Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't
 | `host keys` | In a signed build, WARN when key files are still in the data directory: the daemon moves them into the keychain at its next start |
 | `control socket` | Shown when the daemon answers. Who may pair and make the Mac app's requests, as the running daemon reports it. `ok` when only its app may; FAIL when the daemon is signed but can't tell which app it belongs to, so it refuses them all; WARN when the daemon isn't signed with a team identifier and checks no peer ([06-security](06-security.md#control-socket)) |
 | `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
-| `internet path` | WARN when it is off, with the reason (the Mac app has no push binding, or the daemon has no host keys: only the local path works), or when its last attempt failed or was rejected, with the reason |
+| `internet path` | ok when the running daemon uses the local network only (`transport.internet`). Otherwise WARN when it is off, with the reason (the Mac app has no push binding, or the daemon has no host keys: only the local path works), or when its last attempt failed or was rejected, with the reason |
 | `device revisions` | A WARN for each paired device the daemon last refused for its protocol revisions (a channel, or a sealed command of a revision the daemon doesn't speak), naming the side to update: denrei on the device, or denrei for Mac ([05-protocol](05-protocol.md#when-the-two-dont-fit)). The daemon keeps these notes across restarts, until the device connects with revisions in common, is revoked or is paired again |
 | `Claude Code plugin version`, `Codex plugin version` | The plugin version the agent's latest hook reported since the daemon started; WARN when it is older than the daemon needs, `-` when no hook of the agent has run since then ([02-agent-adapters](02-agent-adapters.md#plugin-versions)) |
 | `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |

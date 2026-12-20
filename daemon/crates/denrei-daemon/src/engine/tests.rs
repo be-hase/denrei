@@ -2199,3 +2199,24 @@ fn the_transcript_is_read_outside_the_engine() {
     );
     assert_eq!(texts(&drain(&mut events)), vec!["after"]);
 }
+
+#[test]
+fn welcome_says_when_the_mac_uses_the_local_network_only() {
+    let hello = Hello {
+        app: Default::default(),
+        clock: 0,
+        resume: Default::default(),
+        want: Default::default(),
+        rev: None,
+        min_rev: None,
+    };
+    let (w, _, _) = engine().welcome(&hello);
+    assert_eq!(w.host.internet, None);
+    let mut config = Config::default();
+    config.transport.internet = false;
+    let e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
+    let (w, _, _) = e.welcome(&hello);
+    assert_eq!(w.host.internet, Some(false));
+    // No binding is used, so no device is given an address through the gateway.
+    assert!(e.current_binding(crate::util::now_secs()).is_none());
+}

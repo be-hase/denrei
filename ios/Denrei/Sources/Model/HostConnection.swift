@@ -884,6 +884,8 @@ final class HostConnection: Identifiable {
                 host.name = w.host.name
                 changed = true
             }
+            // A Mac that uses the local network only: its address isn't used from now on.
+            if host.update(localOnly: !w.host.internet) { changed = true }
             acknowledge(stored(push, changed: changed))
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {

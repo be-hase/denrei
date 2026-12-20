@@ -781,6 +781,9 @@ public struct Welcome: Decodable, Sendable {
         /// The device's current enrollment (its `added_at`, ms), which its sealed messages
         /// carry (`PairedHost.update(enrollment:)`). `nil` when absent or invalid.
         public var enrollment: Int64?
+        /// False when the Mac uses the local network only: the device then doesn't try the
+        /// internet path or send it pushes (`PairedHost.update(localOnly:)`). Absent: true.
+        public var internet: Bool
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -790,6 +793,7 @@ public struct Welcome: Decodable, Sendable {
             discoveryKey = DiscoveryKey(c)
             push = c.opt("push")
             enrollment = c.opt("enrollment")
+            internet = c.get("internet", true)
         }
     }
 

@@ -422,6 +422,15 @@ import Testing
         #expect(new.error == .outdated(.mac(name: nil)))
     }
 
+    /// A Mac that uses the local network only says so in `welcome`; one that doesn't say
+    /// uses the internet too.
+    @Test func aLocalOnlyMacIsRead() throws {
+        guard case .welcome(let only) = try ServerMessage(json: message("welcome_local_only")),
+              case .welcome(let both) = try ServerMessage(json: message("welcome_revisions"))
+        else { Issue.record("not welcomes"); return }
+        #expect(!only.host.internet && both.host.internet)
+    }
+
     /// What the Mac writes for the user comes with its code, read into a `MacText`.
     @Test func textsCarryTheirCodes() throws {
         guard case .result(let queued) = try ServerMessage(json: message("result_queued"))

@@ -240,6 +240,10 @@ pub struct HostInfo {
     /// message the device sends names it (`enrollment`); for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<i64>,
+    /// False: the Mac uses the local network only, so the device doesn't try the internet
+    /// path or send it pushes. Absent: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internet: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
