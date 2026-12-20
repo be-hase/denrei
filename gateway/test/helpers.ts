@@ -170,6 +170,7 @@ export function testDeps(
     pushLimits: memoryPushLimits(),
     clientLimits: openClientLimits,
     log: (e) => logs.push(e),
+    rooms: workerExports.HostRoom,
     ...over,
     logs,
   };

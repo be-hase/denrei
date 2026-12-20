@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       exports: {
         /** Bind challenge and renewal counters, reached through `ctx.exports`. */
         BindLimiter: exports.durableObject({ storage: "sqlite" }),
+        /** One per host: the relay connection of its daemon (src/room.ts). Stores nothing. */
+        HostRoom: exports.durableObject({ storage: "sqlite" }),
       },
     },
   };

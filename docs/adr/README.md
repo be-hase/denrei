@@ -20,3 +20,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0014](0014-staying-connected-in-the-background.md) | Staying connected in the background with a continued processing task | Accepted |
 | [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted |
 | [0016](0016-approvals-wait-until-the-user-is-at-the-mac.md) | Approvals of PC-started turns wait until the user is at the Mac | Accepted |
+| [0017](0017-signaling-through-a-relay.md) | Signaling through a relay the Mac stays connected to, and no push notifications | Accepted |

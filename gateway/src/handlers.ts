@@ -46,6 +46,8 @@ import {
   readToken,
 } from "./objects";
 import { type ApnsPlan, MAX_PAYLOAD, bindingTopic, challengePlan, checkCombination, planPush } from "./payloads";
+import { checkRelay, roomName } from "./relay";
+import type { HostRoom } from "./room";
 
 /** The largest request body, in bytes. */
 export const MAX_BODY = 8 * 1024;
@@ -69,10 +71,17 @@ export interface Deps {
   /** Every POST per client IP, before its body is read. */
   clientLimits: ClientLimits;
   log(entry: Record<string, unknown>): void;
+  /** The hosts' relay objects. */
+  rooms: DurableObjectNamespace<HostRoom>;
 }
 
-export function defaultDeps(env: Env, counters: DurableObjectNamespace<BindLimiter>): Deps {
+export function defaultDeps(
+  env: Env,
+  counters: DurableObjectNamespace<BindLimiter>,
+  rooms: DurableObjectNamespace<HostRoom>,
+): Deps {
   return {
+    rooms,
     now: () => Math.floor(Date.now() / 1000),
     fetch: (input, init) => fetch(input, init),
     bindLimits: bindLimits(counters, env.BIND_IP_LIMITER),
@@ -131,12 +140,14 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     "/v1/bind/confirm": async (cfg) => confirm(await readBody(req), cfg, deps),
     "/v1/bind/child": async (cfg) => child(await readBody(req), cfg, deps),
     "/v1/push": async (cfg) => push(await readBody(req), cfg, deps, facts),
+    "/v1/relay": async () => relay(await readBody(req), deps),
   };
 
   if (path === "/v1/healthz") {
     if (req.method !== "GET" && req.method !== "HEAD") return json(405, { error: "method" });
     return new Response("ok", { headers: { "content-type": "text/plain" } });
   }
+  if (path === "/v1/host") return hostSocket(req, deps, facts);
   const route = routes[path];
   if (route === undefined) return json(404, { error: "not found" });
   if (req.method !== "POST") return json(405, { error: "method" }, { allow: "POST" });
@@ -483,4 +494,29 @@ async function push(text: string, cfg: Config, deps: Deps, facts: Facts): Promis
   const expiration = Math.min(r.expires, now + MAX_EXPIRY, a.expires, b.expires);
   const result = await deliver(cfg, deps, b.token, plan, expiration, options);
   return answer(result, json(200, { ok: true }), facts);
+}
+
+/**
+ * `GET /v1/host?key=…`: the host's daemon opens its relay connection. The host object
+ * challenges it for the key; only the key's form is checked here.
+ */
+async function hostSocket(req: Request, deps: Deps, facts: Facts): Promise<Response> {
+  let res: Response;
+  const key = new URL(req.url).searchParams.get("key");
+  const raw = key === null ? null : unb64url(key);
+  if (req.method !== "GET") res = json(405, { error: "method" }, { allow: "GET" });
+  else if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") res = json(426, { error: "expected a WebSocket" });
+  else if (key === null || raw === null || (await p256PublicKey(raw)) === null) res = json(400, { error: "key" });
+  else res = await deps.rooms.get(deps.rooms.idFromName(roomName(key))).fetch(req);
+  facts.status = res.status;
+  deps.log(facts);
+  return res;
+}
+
+/** `POST /v1/relay`: a granted sender's sealed message, forwarded to its host. */
+async function relay(text: string, deps: Deps): Promise<Response> {
+  const r = await checkRelay(text, deps.now());
+  const answer = await deps.rooms.get(deps.rooms.idFromName(roomName(r.host))).relay(r);
+  const retry = answer.body.retry_after;
+  return json(answer.status, answer.body, typeof retry === "number" ? { "retry-after": String(retry) } : {});
 }

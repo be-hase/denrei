@@ -5,9 +5,10 @@ import type { Env } from "./config";
 import { defaultDeps, handle } from "./handlers";
 
 export { BindLimiter } from "./limits";
+export { HostRoom } from "./room";
 
 export default {
   fetch(req, env, ctx) {
-    return handle(req, env, defaultDeps(env, ctx.exports.BindLimiter));
+    return handle(req, env, defaultDeps(env, ctx.exports.BindLimiter, ctx.exports.HostRoom));
   },
 } satisfies ExportedHandler<Env>;

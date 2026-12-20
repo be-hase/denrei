@@ -581,6 +581,53 @@ app background ─▶ app.state, send the outbox (≤ 5 s, beginBackgroundTask) 
   - A connection that worked resets the backoff, and a gateway's `Retry-After` lengthens it.
   - In the foreground, and in the background while hosts are kept connected, a network change (`NWPathMonitor`) triggers an immediate retry.
 
+## Relay
+
+The relay carries sealed messages between a host and the senders it granted, through the gateway ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). It forwards each message at once and keeps none: the gateway has one Durable Object per host (`HostRoom`, named by the host signing key), which holds the host daemon's WebSocket and, in memory, the request ids it has seen and its rate-limit counts.
+
+```
+device                    gateway (HostRoom of the host)              daemon
+  │                              │ ◀── GET /v1/host?key=… (WebSocket) ──│
+  │                              │ ── challenge {nonce} ──────────────▶ │
+  │                              │ ◀── auth {sig} ───────────────────── │  proved: ready
+  │ POST /v1/relay {grant, request} ─▶ checks; forwards ──── message ──▶ │
+  │ ◀── 200 {reply} ──────────── │ ◀──────────────────────── reply ──── │
+```
+
+**The host's connection.** The daemon opens `GET /v1/host?key=<host signing key>` as a WebSocket.
+- The object sends `{"t": "challenge", "nonce": "<32 bytes>"}`. The daemon answers `{"t": "auth", "sig": Sign(host, "denrei-relay-host/1" || lp(origin) || nonce)}`, with `origin` the gateway's host name (`gateway.example`, with a port if the URL has one) and `lp` as in [Canonical forms](#canonical-forms). A proof that doesn't check out, or comes after 10 s, closes the connection (code 4003). At most 4 connections wait for their proof at once; a newer one closes the oldest (4008).
+- A proved connection gets `{"t": "ready"}`. It replaces any other proved connection of the host, which closes with code 4001: a daemon that sees 4001 doesn't connect again for 5 minutes, so two daemons with one host key don't take turns.
+- The daemon sends the text `ping` every 30 s, and the gateway answers `pong` without waking the object. A host whose last ping (or proof) is more than 75 s old counts as offline. The daemon reconnects when a `pong` doesn't come within 10 s, after a network change and after the Mac wakes, with backoff from 1 s to 60 s and jitter.
+
+**Grants.** A grant is the host's permission for one sender key to send to it:
+
+```json
+{"v": 1, "host": "<host signing key>", "sender": "<sender's signing key>", "purpose": "peer | pair", "expires": 1797908400}
+```
+
+It travels as `{"body": "<base64url of the JSON text>", "sig": Sign(host, "denrei-relay-grant/1" || body)}`. Keys are base64url of the 65-byte SEC1 point.
+
+**Requests.** A sender sends `POST /v1/relay` with `{"grant": …, "request": …}`, at most 8 KiB. The request is `{"v": 1, "id": "<16 random bytes>", "t": <Unix time>, "grant": "<the grant's sig>", "message": "<sealed message, base64url, at most 6 KiB>"}`, signed like the grant by the grant's sender, with `"denrei-relay-request/1"`.
+
+The Worker checks, before the host's object learns of the request:
+
+1. the grant's signature, by the key it names as `host`, and that it hasn't expired;
+2. the request's signature, by the grant's `sender`;
+3. that the request names this grant, and that its `t` is within 60 s of the gateway's clock.
+
+The host's object then checks that it hasn't seen the request's `id` (it keeps ids for 130 s, at most 2048), that the sender has made no more than 30 requests in the last minute, and that fewer than 16 requests wait for a reply. It forwards `{"t": "message", "id", "purpose", "message"}` to the host's connection, and waits up to 10 s for `{"t": "reply", "id", "message": "<sealed>" | null}`.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{"reply": "<sealed>"}` or `{"reply": null}` | The host took the message, and replied with a sealed message or with none |
+| 503 | `{"error": "offline"}` | No proved connection of the host, or its last ping is too old; also when the connection ends while the request waits |
+| 504 | `{"error": "no reply"}` | The host didn't reply within 10 s |
+| 409 | `{"error": "replayed"}` | The request's `id` was seen |
+| 429 | `{"error": "rate limited", "retry_after": s}` | A budget is spent; `retry-after` says when to try again |
+| 400, 403 | `{"error": …}` | Malformed, or a signature or time that doesn't check out |
+
+The counters live in memory: when the object is evicted (after it hibernates, say), they start again. The per-IP limit of the Worker (`CLIENT_IP_LIMITER`, 600 requests a minute) applies to relay requests too.
+
 ## Push gateway
 
 A daemon configured for the local network only (`transport.internet = false`, [09-setup-and-operations](09-setup-and-operations.md#connecting)) has no internet path and never calls the gateway: what this section and the internet path's describe doesn't happen for it.

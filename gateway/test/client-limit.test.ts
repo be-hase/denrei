@@ -3,6 +3,7 @@
 
 import { env as workerEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { exports as workerExports } from "cloudflare:workers";
 import { type Deps, defaultDeps, handle } from "../src/handlers";
 import { CLIENT_IP_LIMIT, clientLimits } from "../src/limits";
 import {
@@ -183,7 +184,7 @@ describe("CLIENT_IP_LIMITER", () => {
 
   it("is what the deployed Worker counts, ahead of the signature checks", async () => {
     const env = await testEnv();
-    const deps: Deps = { ...defaultDeps(env, counters()), now: () => NOW, log: () => {} };
+    const deps: Deps = { ...defaultDeps(env, counters(), workerExports.HostRoom), now: () => NOW, log: () => {} };
     const bad = await badPush();
     const statuses = await withinOneWindow(async () => {
       const ip = freshIp();
