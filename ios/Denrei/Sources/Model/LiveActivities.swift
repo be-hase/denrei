@@ -311,11 +311,6 @@ final class LiveActivities {
         Task { await send(id) }
     }
 
-    /// Whether an end waits to be settled by a channel to `host`.
-    func ending(host: String) -> Bool {
-        records.values.contains { $0.host == host && $0.ending }
-    }
-
     /// Gives the hosts what they lack: addresses not acknowledged, ends not told. From the
     /// app's periodic run and when a channel comes up.
     func retry() {
@@ -536,8 +531,6 @@ final class LiveActivities {
         r.tries = 0
         records[id] = r
         save()
-        // A channel settles the end; a sealed one only tells it.
-        model?.want(r.host)
         Task { await send(id) }
     }
 

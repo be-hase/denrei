@@ -119,7 +119,7 @@ A chat timeline, newest at the bottom:
 
 ### Settings
 
-Settings are stored in the App Group's `UserDefaults` suite (`ios/Denrei/Sources/App/Settings.swift`). The notification preferences apply to every paired Mac: the app sends them to each ([08-notifications](08-notifications.md#quiet-hours-and-preferences)).
+Settings are stored in the App Group's `UserDefaults` suite (`ios/Denrei/Sources/App/Settings.swift`). The notification preferences apply to every paired Mac: the app sends them to each over its next channel ([08-notifications](08-notifications.md#quiet-hours-and-preferences)).
 
 | Group | Setting | Default | Options |
 | --- | --- | --- | --- |
@@ -261,13 +261,13 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 - **Which Macs.** In the foreground the app connects only to the Macs it needs. Each internet attempt costs pushes and wakes the Mac. The app connects to:
   - the only paired Mac, and a Mac just paired;
   - the Mac whose screens are open (its sessions, a session, a launch), until the host list shows again;
-  - a Mac with work that only a channel finishes. This is an outbox command that may still be sent, a share with images, the end of a Live Activity, or notification preferences the Mac may not have.
+  - a Mac the user sent something that waits for a channel: an outbox command that may still be sent (a notification action, a shared instruction, a Live Activity's Stop), or a share with images.
 
-  The app keeps a connection, or keeps trying to make one, until it goes to the background. The other Macs show **Not connected**. The host list shows how many of their sessions needed the user at their last connection since the app started, and nothing after a launch. The widget shows what they had at their last connection.
+  What else waits for a Mac goes on its next channel: notification preferences, and a Live Activity's end (which is also sealed from time to time). The app keeps a connection until it goes to the background. A try that failed is made again only while the Mac is still needed. A kept channel stays to be resumed when the Mac is next needed. The other Macs show **Not connected**. The host list shows how many of their sessions needed the user at their last connection since the app started, and nothing after a launch. The widget shows what they had at their last connection.
 - **Connection states.** Each host shows one of these, in the host list and above its sessions:
   - **Connecting…** While an internet attempt waits, a note says how far it got: "Asking the Mac over the internet…", then after 15 s without an answer "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…", and once the Mac answered "The Mac answered. Connecting directly…". A late answer is still used.
   - **Online · local network** or **Online · internet**: the path of the channel. It changes when the channel moves to another path (below).
-  - **Not connected**, with the reason of the last try, while it waits to try again: the Mac wasn't found on this network (no internet path for it yet); the Mac didn't answer (the attempt expired without an answer); or "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac." (it answered, but the channel didn't open within 10 s).
+  - **Not connected**, with the reason of the last try, while it waits to try again or after the app stopped trying: the Mac wasn't found on this network (no internet path for it yet); the Mac didn't answer (the attempt expired without an answer); or "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac." (it answered, but the channel didn't open within 10 s).
   - **Not connected**, with no reason: the app is in the background, or it isn't connecting to this Mac (above).
   - A host the app can't look for (no discovery key, no last address, and no push address of the Mac's) asks to be paired again.
 - **Refusals.** A handshake or resumption `abort` is cleartext, so anyone on the network can send one. The app shows its reason only when it is one the Mac gives: the device was removed at the Mac, it isn't paired, no pairing is waiting, another device is pairing, or the handshake version is too new or too old for the Mac (shown as the update text below). Any other reason gets a generic text instead ("The connection was refused.", or for a resumption "The Mac didn't take the connection up again."), with the advice that fits the screen. The text that came goes only to the debug log, quoted and marked as unauthenticated. None of them removes the Mac: only an authenticated `unpaired` does ([Hosts](#hosts)).

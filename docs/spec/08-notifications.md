@@ -334,7 +334,7 @@ When the device is revoked, the daemon sends `end` to each of its activities onc
 ## Quiet hours and preferences
 
 - Per device and per kind: on or off. Quiet hours turn alerts into passive notifications (no sound) instead of dropping them. They don't change Live Activity updates, which make no sound, but the daemon starts no Live Activity (push-to-start) during them.
-- Preferences are stored on the daemon (`push.prefs`, [05-protocol](05-protocol.md#commands-device--daemon)), so they apply even when the app hasn't run for a while. The app sends them over a channel when the user changes them, and when its UTC offset has changed since it last sent them. The daemon answers with the preferences it stored.
+- Preferences are stored on the daemon (`push.prefs`, [05-protocol](05-protocol.md#commands-device--daemon)), so they apply even when the app hasn't run for a while. The app sends them over a channel when the user changes them, and when its UTC offset has changed since it last sent them. A Mac the app isn't connected to gets them on its next channel. The daemon answers with the preferences it stored.
 
 ```json
 {"approval": true, "question": true, "turn": "device", "connection": false, "problem": true,

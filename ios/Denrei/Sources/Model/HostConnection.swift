@@ -136,6 +136,9 @@ final class HostConnection: Identifiable {
     var needsYouChanged: (() -> Void)?
     /// The channel caught up: what waits for a channel can go.
     var caughtUpHook: (() -> Void)?
+    /// Whether the app still wants this Mac (`AppModel.wanted`): a try that failed is made
+    /// again only then.
+    var stillWanted: (() -> Bool)?
     /// A session launched from this device is bound (for its Live Activity).
     var sessionLaunchedHere: ((SessionModel) -> Void)?
     /// Sessions launched from here that aren't listed yet.
@@ -396,13 +399,24 @@ final class HostConnection: Identifiable {
         generation == self.generation && !Task.isCancelled
     }
 
+    /// The app no longer wants this Mac (`stillWanted`): the loop ends, and a network change
+    /// doesn't start it again; the next `start()` does.
+    private func unwanted() -> Bool {
+        guard stillWanted?() == false else { return false }
+        Log.shared.add("host \(id.prefix(6)): no longer wanted; not tried again")
+        wanted = false
+        return true
+    }
+
     /// The network changed (`NWPathMonitor`): a connection that is waiting to try again
     /// tries at once, and one under way or online starts over when the interfaces changed
     /// (its sockets may be on one that is gone) (docs/spec/04-transport.md#choosing-a-path).
     func networkChanged(interfaces: Bool) {
         guard wanted else { return }
         switch state {
-        case .failed, .offline: break
+        case .failed, .offline:
+            // Waiting to try a Mac the app no longer wants: it isn't tried now.
+            if unwanted() { return }
         case .connecting, .online: guard interfaces else { return }
         }
         Log.shared.add("host \(id.prefix(6)): the network changed; connecting again")
@@ -510,6 +524,9 @@ final class HostConnection: Identifiable {
             }
             note = nil
             guard wanted, current(generation) else { break }
+            // No longer wanted (the user left its screens): no more offers. A kept channel
+            // stays, to be resumed by the next start, and so do commands waiting for results.
+            if unwanted() { break }
             // A connection that worked starts the backoff over.
             if wasOnline { backoff.reset() }
             var delay = backoff.next(offered: offered.value)
@@ -520,6 +537,8 @@ final class HostConnection: Identifiable {
             if outdatedByMac { delay = max(delay, Self.outdatedRetry) }
             retryAfter = nil
             try? await Task.sleep(for: delay)
+            // Left while it waited.
+            if current(generation), unwanted() { break }
         }
         guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }

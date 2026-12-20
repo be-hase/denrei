@@ -206,35 +206,25 @@ final class AppModel: PushHosts {
     /// The user changed the notification preferences: each connected Mac gets them now,
     /// the others on their next channel.
     func preferencesChanged() {
-        for h in hosts {
-            // They go only over a channel: a Mac without one is connected to for them.
-            if prefsUnsent(h) { want(h.id) }
-            h.sendPreferences()
-        }
+        // They go only over a channel: a Mac not connected to gets them when it is opened.
+        for h in hosts { h.sendPreferences() }
         liveActivities.preferencesChanged()
     }
 
     // MARK: Which Macs to connect to
 
     /// Whether the app connects to `host` in the foreground: it is the only Mac, its screens
-    /// are open, or something waits for a channel to it (commands in the outbox that may
-    /// still go, a share, the end of a Live Activity, the notification preferences). Each
-    /// try over the internet costs pushes, so the other Macs wait until they are opened.
-    private func wanted(_ host: HostConnection) -> Bool {
+    /// are open, or the user sent it something that waits for a channel (commands in the
+    /// outbox that may still go, a share). Each try over the internet costs pushes, so the
+    /// other Macs wait until they are opened, and what else waits for them (notification
+    /// preferences, a Live Activity's end) goes on their next channel.
+    func wanted(_ host: HostConnection) -> Bool {
         let now = Date.now.unixMilliseconds
-        return hosts.count == 1 || shownHost == host.id || prefsUnsent(host)
+        return hosts.count == 1 || shownHost == host.id
             || notifier.outbox.entries(host: host.id).contains { !$0.stale(nowMS: now) }
             || SharedPaths.shares.entries.contains {
-                $0.host == host.id && $0.failure == nil
-                    && ($0.sent != nil || now - $0.created <= OutboxEntry.staleAfter)
+                $0.host == host.id && $0.failure == nil && now - $0.created <= OutboxEntry.staleAfter
             }
-            || liveActivities.ending(host: host.id)
-    }
-
-    /// Whether `host` may not have the notification preferences the user chose.
-    private func prefsUnsent(_ host: HostConnection) -> Bool {
-        guard let (wanted, stored) = host.preferences?() else { return false }
-        return wanted != stored
     }
 
     /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
@@ -425,6 +415,10 @@ final class AppModel: PushHosts {
             return liveActivities.late(result, host: connection.id)
         }
         connection.needsYouChanged = { [weak self] in self?.shareSessions() }
+        connection.stillWanted = { [weak self, weak connection] in
+            guard let self, let connection else { return false }
+            return wanted(connection)
+        }
         connection.promptSentHere = { [weak self, weak connection] session in
             guard let self, let connection else { return }
             liveActivities.start(session, on: connection)
