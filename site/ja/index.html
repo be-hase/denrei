@@ -36,17 +36,17 @@
   </section>
 
   <div class="note">
-    <p><strong>denreiは公開を始めたばかりです。</strong>denrei for MacはGitHub ReleasesとHomebrewで公開しています。iOSアプリはApp Storeで近日公開予定で、それまでは<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">自分でビルド</a>して使えます。</p>
+    <p><strong>denreiは公開を始めたばかりです。</strong>denrei for MacはGitHub ReleasesとHomebrewで公開しています。iOSアプリはApp Storeで近日公開予定で、それまでは<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">自分でビルド</a>して使えます。</p>
   </div>
 
   <h2 id="what">できること</h2>
   <p>いつもどおりMacのターミナルやデスクトップアプリでClaude CodeやCodexのセッションを始め、席を離れるときにそのセッションのリモートコントロールをオンにします。あとはdenreiアプリから次のことができます。</p>
   <ul class="cards">
     <li><strong>進み具合を見る</strong><span>エージェントの返答、実行しているツール、加えた差分をその場で確認できます。</span></li>
-    <li><strong>承認・拒否する</strong><span>ツールの実行許可に、アプリから、または通知から直接答えられます。ロック画面でも、Face IDかパスコードで確認すれば答えられます。リクエストの全体が載っている通知では、許可もできます。</span></li>
+    <li><strong>承認・拒否する</strong><span>ツールの実行許可に、アプリから答えられます。答える前にFace IDで確認することもできます。離れている間に求められた承認リクエストは、あなたが答えるか、Macの前に戻るまで待ちます。</span></li>
     <li><strong>指示を送る</strong><span>次の指示を入力したり、音声入力（iPhone上で認識）で話したり、画像やスクリーンショットを添えたり、ほかのアプリから共有したりできます。</span></li>
-    <li><strong>ロック画面で確認する</strong><span>ライブアクティビティが、セッションの状態をロック画面と、Dynamic IslandのあるiPhoneではDynamic Islandに表示します。実行中のターンを停止するボタンもあります。</span></li>
-    <li><strong>ターンを停止する</strong><span>エージェントの今のターンを、アプリやライブアクティビティから停止できます。</span></li>
+    <li><strong>つながったままにする</strong><span>アプリがバックグラウンドにあっても、Macとの接続を保てます。あなたを待っているセッションはウィジェットに表示されます。</span></li>
+    <li><strong>ターンを停止する</strong><span>エージェントの今のターンを、アプリから停止できます。</span></li>
     <li><strong>新しいセッションを起動する</strong><span>最近使ったプロジェクトのディレクトリで、Claude CodeやCodexを起動できます。モデル、エフォート、権限モード（Claude Codeのみ）も選べます。</span></li>
   </ul>
   <p>席に戻ったら、ターミナルでEscを押していつもどおり入力するだけです。セッションはそのままMacで続きます。</p>
@@ -61,17 +61,17 @@
   <h3>直接、エンドツーエンドで暗号化</h3>
   <ul>
     <li><strong>同じネットワーク</strong>（iPhoneのインターネット共有や同じWi-Fi）では、アプリがBonjourでMacを見つけて直接つながります。インターネット接続は必要ありません。</li>
-    <li><strong>インターネット越し</strong>では、プッシュ通知で準備をしたうえで、WebRTCのデータチャネルで直接の接続を試みます。中継サーバーはありません。両方のネットワークが直接の接続を通さない場合は、MacをiPhoneのインターネット共有につないでください。</li>
-    <li>会話は、両方の端末だけが持つ鍵でエンドツーエンドに暗号化された通信路を通って、iPhoneとMacの間を直接行き来します。プッシュゲートウェイやほかのサーバーを通ることはありません。</li>
-    <li>通知と接続の準備は、プッシュゲートウェイとAppleのプッシュサービスを通りますが、受け取る端末に向けてエンドツーエンドで暗号化され、その端末の中でだけ復号されます。これらのサービスにわかるのは、プッシュトークン、日時、IPアドレスなどの配送に関する情報です。例外はライブアクティビティです。iOSが更新を復号できないため、載せるのは最小限の状態（初期設定ではエージェント、セッションのラベル、状態と経過時間。「標準」ではディレクトリ名とツール名も）だけにしています。<a href="privacy/">プライバシーポリシー</a></li>
+    <li><strong>インターネット越し</strong>では、WebRTCのデータチャネルで直接の接続を試みます。Macはdenreiのゲートウェイにつながったままになり、ゲートウェイは接続の準備に使う暗号化されたメッセージだけを中継します。会話そのものが中継されることはありません。両方のネットワークが直接の接続を通さない場合は、MacをiPhoneのインターネット共有につないでください。Macをローカルネットワークだけで使う設定にすれば、ゲートウェイには一切つながりません。</li>
+    <li>会話は、両方の端末だけが持つ鍵でエンドツーエンドに暗号化された通信路を通って、iPhoneとMacの間を直接行き来します。ゲートウェイやほかのサーバーを通ることはありません。</li>
+    <li>ゲートウェイが中継するものは、受け取る側に向けてエンドツーエンドで暗号化され、受け取った側の中でだけ復号されます。ゲートウェイにわかるのは、Macがつながっている時間、両側の鍵とIPアドレス、メッセージの日時と大きさで、どれも保存しません。denreiは通知を送りません。<a href="privacy/">プライバシーポリシー</a></li>
   </ul>
 
   <h3>構成</h3>
   <ul>
-    <li><strong>denrei iOSアプリ</strong>：通知、ウィジェット、共有の各機能拡張を含みます。</li>
+    <li><strong>denrei iOSアプリ</strong>：ウィジェットと共有の機能拡張を含みます。</li>
     <li><strong>denrei for Mac</strong>：denreiデーモンを動かし、端末のペアリングと状態の表示を受け持つメニューバーアプリです。</li>
     <li><strong>Claude CodeとCodexのプラグイン</strong>：セッションをデーモンにつなぎます。</li>
-    <li><strong>プッシュゲートウェイ</strong>：プッシュ通知をAppleのプッシュサービスへ転送するだけの、小さなCloudflare Workerです。アカウントもメッセージも保存しません。</li>
+    <li><strong>ゲートウェイ</strong>：インターネット経由の接続を準備する暗号化されたメッセージを中継する、小さなCloudflare Workerです。アカウントもメッセージも保存しません。</li>
   </ul>
 
   <h2 id="requirements">必要なもの</h2>
@@ -97,7 +97,7 @@
     </div>
     <div>
       <h3>自分でビルドする</h3>
-      <p>すべてリポジトリからビルドできます。Apple Developer Programのメンバーシップと、Cloudflareのアカウントが必要です。手順は<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">こちら</a>（英語）。</p>
+      <p>すべてリポジトリからビルドできます。Apple Developer Programのメンバーシップと、Cloudflareのアカウントが必要です。手順は<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">こちら</a>（英語）。</p>
     </div>
   </div>
 

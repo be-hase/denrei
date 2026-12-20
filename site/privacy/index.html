@@ -30,20 +30,18 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-20</p>
+  <p class="updated">Last updated: 2026-12-21</p>
 
-  <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, the denrei plugins for Claude Code and Codex, and the push gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
+  <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, the denrei plugins for Claude Code and Codex, and the gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
   <div class="note">
-    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The push gateway we run handles push tokens, keys, IP addresses and encrypted pushes only to deliver notifications and set up connections, and keeps nothing but rate-limit counters that expire within about an hour. We don't sell data, and don't share it for advertising or tracking.</p>
+    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only the encrypted messages that set up a connection over the internet, and keeps nothing but rate-limit counters that last about a minute. denrei sends no notifications. We don't sell data, and don't share it for advertising or tracking.</p>
   </div>
 
   <ol class="toc">
     <li><a href="#collect">What we collect</a></li>
     <li><a href="#devices">Data on your devices</a></li>
-    <li><a href="#gateway">The push gateway</a></li>
-    <li><a href="#apple">Apple Push Notification service</a></li>
-    <li><a href="#live-activities">Live Activities</a></li>
+    <li><a href="#gateway">The gateway</a></li>
     <li><a href="#network">Connections</a></li>
     <li><a href="#updates">Update checks on the Mac</a></li>
     <li><a href="#agents">Claude Code and Codex</a></li>
@@ -57,19 +55,19 @@
   </ol>
 
   <h2 id="collect">What we collect</h2>
-  <p>denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form; the only exception is the minimal Live Activity status, which passes through the gateway without being kept (<a href="#live-activities">below</a>).</p>
-  <p>The one service we run is the push gateway. It processes the data described <a href="#gateway">below</a> only to deliver pushes and to prevent abuse. It doesn't link that data to a person, keeps no record of the pushes, and keeps only short-lived rate-limit counters.</p>
-  <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the denrei app lists two data types: <strong>Device ID</strong> (the push token) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The counters are keyed by an HMAC (a keyed hash) of these, never by the values themselves; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
+  <p>denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form.</p>
+  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and keeps only short-lived rate-limit counters.</p>
+  <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the denrei app lists two data types: <strong>Device ID</strong> (the device's public key) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The address is counted under an HMAC (a keyed hash) of it, never under the address itself; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
-  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your iPhone or iPad and your Mac, over an end-to-end encrypted channel. Notifications carry short excerpts, such as the command an approval asks for, encrypted for your device (<a href="#apple">below</a>).</p>
-  <p>Before text leaves the Mac, in the session's events, notifications and Live Activities, denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories or dictation vocabulary.</p>
+  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your iPhone or iPad and your Mac, over an end-to-end encrypted channel.</p>
+  <p>Before text leaves the Mac, in the session's events, denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories or dictation vocabulary.</p>
 
   <h3>On your Mac</h3>
   <ul>
     <li><strong>Sessions.</strong> For each session you turn remote control on for, and each session you launch from a device, denrei for Mac keeps a record of what happened (prompts, replies, tool calls, approvals) in a local database in your user account, and the images sent with it as files beside the database.</li>
-    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in denrei's configuration file. An hourly cleanup deletes a closed session, with its events and images, once it has been closed for 7 days (configurable); a session whose notification still has to be withdrawn on a device is kept until that is done, for a week at most. The cleanup also deletes images 30 days after they were stored, and images uploaded but never sent once they have been unused for about an hour.</li>
-    <li><strong>Keys and devices.</strong> The Mac's own keys are kept in your login keychain. The database holds the paired devices, their push addresses, and a record of devices you removed, so they can't connect again.</li>
+    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in denrei's configuration file. An hourly cleanup deletes a closed session, with its events and images, once it has been closed for 7 days (configurable). The cleanup also deletes images 30 days after they were stored, and images uploaded but never sent once they have been unused for about an hour.</li>
+    <li><strong>Keys and devices.</strong> The Mac's own keys are kept in your login keychain. The database holds the paired devices and a record of devices you removed, so they can't connect again.</li>
     <li><strong>Configuration and logs.</strong> A configuration file, and operational logs without session content.</li>
     <li><strong>Backups.</strong> The daemon asks Time Machine to leave its data folder out of backups. The configuration file, the logs and the login keychain may be backed up, following your backup settings.</li>
   </ul>
@@ -85,46 +83,32 @@
   <h3>On your iPhone or iPad</h3>
   <ul>
     <li><strong>Keys.</strong> The device's signing key is protected by the Secure Enclave where the device has one; its decryption key is kept in the Keychain. Both are kept only on this device, and a backup doesn't move them to another device.</li>
-    <li><strong>Paired Macs.</strong> The Macs you paired, with what the app needs to find and reach them: their keys and addresses, and the app's push token and gateway registrations.</li>
+    <li><strong>Paired Macs.</strong> The Macs you paired, with what the app needs to find and reach them: their keys and addresses, and the grants that let the app reach them through the gateway.</li>
     <li><strong>The conversation</strong> is shown from memory and loaded again from the Mac when the app connects. A short list of sessions is kept for the widget and the share sheet.</li>
-    <li><strong>Files in the app's storage:</strong> instructions and answers waiting to be sent or confirmed; text, links and images shared from other apps until they are sent or discarded; notifications the app has decrypted, which can include an approval's command or diff (kept for two days); and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
+    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
     <li><strong>Settings</strong>, and a debug log that holds no content, only events and ids. The debug log stays on the device unless you share it.</li>
   </ul>
   <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
 
-  <h2 id="gateway">The push gateway</h2>
-  <p>The official builds use a push gateway that we run on Cloudflare Workers. It exists because sending a push notification needs the app's Apple push key, which can't be put inside the apps. It delivers notifications, the pushes that set up connections over the internet, and Live Activity updates.</p>
+  <h2 id="gateway">The gateway</h2>
+  <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your iPhone and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays those messages. denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
   <h3>What it receives</h3>
   <ul>
-    <li>The push tokens Apple issues to the iOS app, to denrei for Mac and to Live Activities (including the token for starting one), and the public keys of the apps. Push addresses link a Mac to the devices it may push to.</li>
-    <li>For each push: the kind of push, the sender's id, its expiry, priority and grouping ids (which are hashed and don't reveal the session), and its content. The content is encrypted for the receiving device, so the gateway can't read it, except for Live Activity updates (<a href="#live-activities">below</a>).</li>
-    <li>The time and size of each request, and the IP address it comes from.</li>
+    <li>From denrei for Mac, while it is connected: the Mac's public key, which it proves it holds, and pings every 30 seconds.</li>
+    <li>From a device, for each message: the Mac's permission for that device's key to send to it (the two public keys and an expiry), a random id, the time, and the message itself. Messages are encrypted for the receiving side, so the gateway can't read them. So is the Mac's reply, which goes back the same way.</li>
+    <li>The time and size of each request and connection, and the IP address it comes from.</li>
   </ul>
-  <p>The fields that route a push, the generic text a notification arrives with, and the one-time codes the gateway pushes to confirm a push token are not encrypted.</p>
   <h3>What it keeps</h3>
   <ul>
-    <li>It forwards each accepted push to Apple right away. It has no queue and stores no messages.</li>
-    <li>To prevent abuse, it keeps rate-limit counters: request counts over the last minute; the times of recent requests to register, renew or add a push token; and markers of renewals already counted. They are stored under an HMAC (a keyed one-way hash) of the push token or of the requesting IP address (the IPv4 address, or the /64 range of an IPv6 address), made with a key only the gateway holds, and are deleted after at most about an hour. Cloudflare may still be able to restore deleted data of this kind for up to 30 days.</li>
-    <li>The gateway of the official builds keeps no request logs: its logs and log exports are turned off, and its log lines contain no tokens, keys or addresses.</li>
+    <li>It hands each message to the Mac at once and returns the reply. It has no queue and stores no messages.</li>
+    <li>To prevent abuse, it counts requests for about a minute: under the sending device's public key, and under an HMAC (a keyed one-way hash) of the requesting IP address (the IPv4 address, or the /64 range of an IPv6 address), made with a key only the gateway holds. It remembers recent message ids for about two minutes, to refuse a message sent twice. All of this is held in memory, not stored.</li>
+    <li>The gateway of the official builds keeps no request logs: its logs and log exports are turned off, and its log lines contain no keys or addresses.</li>
   </ul>
   <p>Cloudflare operates the infrastructure the gateway runs on.</p>
 
-  <h2 id="apple">Apple Push Notification service</h2>
-  <p>Pushes are delivered by Apple Push Notification service (APNs). Apple handles the push token, the time, size, priority and grouping ids of each push, and its content, which is encrypted for your device except for Live Activity updates. APNs may hold a push for a device that is offline until the push expires, at most 10 minutes. Apple's handling of this data is described in Apple's privacy policy.</p>
-  <p>The app registers with APNs for pushes when it starts. It asks for permission to <em>show</em> notifications only after your first pairing. A notification arrives with a generic text; your iPhone decrypts it and only then shows the real title and text. If it can't be decrypted and verified, the generic text stays.</p>
-
-  <h2 id="live-activities">Live Activities</h2>
-  <p>A Live Activity shows a session's state on the lock screen, and in the Dynamic Island on iPhones that have one. iOS updates it straight from the push, and no extension can decrypt it first, so its updates pass through the push gateway and APNs as plain text. We keep that content to a minimum, and the gateway doesn't keep it. What you see:</p>
-  <ul>
-    <li><strong>Minimal</strong> (the default): the agent (Claude Code or Codex), the session's label, which you choose (without one, the app shows a neutral name such as “Session 1”), the state, and how long it has been in it and how long the turn has run.</li>
-    <li><strong>Standard</strong> adds the name of the session's directory and of the tool running (such as “Bash”).</li>
-    <li><strong>Off</strong>: no Live Activities.</li>
-  </ul>
-  <p>The updates also carry the times behind these timers, and while a turn runs, its number. A Live Activity that the Mac starts for a session that needs you (only if you turn that on) also carries the Mac's id and an encrypted reference to the session. A label you choose is masked like other text and cut to 40 characters, but otherwise sent as you wrote it; a readable label can identify a person or a project, so choose one you don't mind being readable. Commands, file paths, prompts and replies are never put in a Live Activity. You choose the level in the app's settings.</p>
-
   <h2 id="network">Connections</h2>
   <p>On the same network, the app finds your Mac with Bonjour. The Mac announces itself under a name that changes daily and that only your paired devices recognize.</p>
-  <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted pushes, through the push gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
+  <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted messages, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
 
   <h2 id="updates">Update checks on the Mac</h2>
   <p>While it runs, denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
@@ -144,7 +128,6 @@
     <li><strong>Microphone and speech recognition:</strong> to write instructions by voice. Speech is recognized on the device; audio never leaves it.</li>
     <li><strong>Face ID:</strong> to lock the app and to confirm approvals, when you turn these on. Face ID itself is handled by iOS; the app only learns whether it succeeded.</li>
     <li><strong>Local network:</strong> to find and connect to your Mac on your Wi-Fi or Personal Hotspot.</li>
-    <li><strong>Notifications:</strong> to tell you when a session needs you, such as an approval or a question.</li>
   </ul>
   <p>Photos are picked with the system's photo picker, which needs no permission, and the app never saves to your photo library. You can decline any of these permissions; the features that need it then don't work. Without the camera you can pair by pasting the pairing link instead, and without local network access the app can reach your Mac only over the internet.</p>
   <h3>Mac</h3>
@@ -158,23 +141,23 @@
   <h3>Choices</h3>
   <ul>
     <li>Remote control is off for a session at the Mac until you turn it on, and you can turn it off at any time. A session you launch from a device is under remote control from the start.</li>
-    <li>Notifications, quiet hours and the detail of Live Activities are set per device in the app's settings.</li>
+    <li>A Mac can be set to the local network only, in denrei for Mac. It then never connects to the gateway, and devices reach it only on the same network.</li>
   </ul>
   <h3>Removing a device's access</h3>
   <ul>
-    <li><strong>Forget</strong> in the app removes a Mac from the iPhone and asks the Mac to remove the device too: at once when they are connected, or else by push, or when the app finds the Mac on the local network. If the Mac never hears of it, remove the device on the Mac.</li>
+    <li><strong>Forget</strong> in the app removes a Mac from the iPhone and asks the Mac to remove the device too: at once when they are connected, or else through the gateway, or when the app finds the Mac on the local network. If the Mac never hears of it, remove the device on the Mac.</li>
     <li>On the Mac, the Devices window (or <code>denrei devices revoke &lt;device&gt;</code>) removes a device. It is disconnected at once, and the Mac keeps a record of it so it can't connect again without pairing again.</li>
   </ul>
   <h3>Deleting data</h3>
   <ul>
     <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database and images), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. If you installed it with Homebrew, <code>brew uninstall --cask --zap denrei</code> deletes the folders, and the app's preferences and caches, but not the keychain items. Copies in your own backups follow your backup settings.</li>
     <li><strong>On the iPhone</strong>, forget each Mac first, and wait until the app no longer says it is removing it (or remove the device on the Mac). Then delete the app, which deletes its files and settings. Whether its Keychain items are removed with it is up to iOS.</li>
-    <li><strong>At the gateway</strong>, the rate-limit counters, derived from push tokens and IP addresses, expire on their own within about an hour (Cloudflare may restore deleted data of this kind for up to 30 days). There is no account or other record to delete.</li>
+    <li><strong>At the gateway</strong>, the rate-limit counters, derived from device keys and IP addresses, expire on their own within about a minute. There is no account or other record to delete.</li>
   </ul>
   <p>We hold no copy of your data. The agents' own history on your Mac belongs to Claude Code and Codex, and isn't affected by any of this.</p>
 
   <h2 id="self-built">Builds you make yourself</h2>
-  <p>If you build the apps yourself, they use the push gateway you deploy, not ours. What that gateway processes and keeps is then up to you and your deployment. A denrei for Mac you build checks for no updates, unless you give it a list of releases of your own.</p>
+  <p>If you build the apps yourself, they use the gateway you deploy, not ours. What that gateway processes and keeps is then up to you and your deployment. A denrei for Mac you build checks for no updates, unless you give it a list of releases of your own.</p>
 
   <h2 id="website">This website</h2>
   <p>This website uses no cookies, analytics, scripts, external fonts or trackers. It is hosted on GitHub Pages; like any web host, GitHub receives your IP address when you visit, as described in GitHub's privacy statement. GitHub's privacy statement also applies when you download denrei from GitHub or open an issue there.</p>

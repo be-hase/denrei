@@ -36,17 +36,17 @@
   </section>
 
   <div class="note">
-    <p><strong>denrei is in early release.</strong> denrei for Mac is out, on GitHub Releases and Homebrew. The iOS app is coming soon on the App Store; until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
+    <p><strong>denrei is in early release.</strong> denrei for Mac is out, on GitHub Releases and Homebrew. The iOS app is coming soon on the App Store; until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
   </div>
 
   <h2 id="what">What it does</h2>
   <p>Start a Claude Code or Codex session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From the denrei app you can then:</p>
   <ul class="cards">
     <li><strong>Follow along</strong><span>See the agent's replies, the tools it runs and the diffs it makes, as they happen.</span></li>
-    <li><strong>Approve or deny</strong><span>Answer tool calls in the app, or straight from a notification, also on the lock screen after Face ID or your passcode. A notification offers Allow when it carries the whole request.</span></li>
+    <li><strong>Approve or deny</strong><span>Answer tool calls in the app, with Face ID first if you like. A request asked while you are away waits until you answer it or are back at the Mac.</span></li>
     <li><strong>Send instructions</strong><span>Type the next instruction, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
-    <li><strong>Stay in the loop</strong><span>Live Activities show a session's state on the lock screen and, on iPhones that have it, in the Dynamic Island, with a button to stop a running turn.</span></li>
-    <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app or from its Live Activity.</span></li>
+    <li><strong>Stay in the loop</strong><span>The app can keep your Macs connected while it is in the background, and a widget shows the sessions that wait for you.</span></li>
+    <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app.</span></li>
     <li><strong>Start new sessions</strong><span>Launch Claude Code or Codex in one of your recent project directories, with the model, effort and (for Claude Code) permission mode you choose.</span></li>
   </ul>
   <p>Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.</p>
@@ -61,17 +61,17 @@
   <h3>Direct and end-to-end encrypted</h3>
   <ul>
     <li><strong>On the same network</strong> (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app finds the Mac with Bonjour and connects to it directly. No internet access is needed.</li>
-    <li><strong>Across the internet</strong>, the two sides try to connect directly with a WebRTC data channel, set up through push notifications. There is no relay: when both networks block direct connections, join the Mac to your iPhone's Personal Hotspot instead.</li>
-    <li>The conversation goes directly between your iPhone and your Mac, over a channel that is end-to-end encrypted with keys only your devices hold. It never goes through the push gateway or any other server.</li>
-    <li>Notifications and connection setup go through the push gateway and Apple's push service, encrypted end to end for the receiving device and decrypted only there. Those services see delivery details, such as push tokens, times and IP addresses. Live Activities are the exception: iOS can't decrypt them, so they carry only a minimal status (by default the agent, the session's label, its state and timers; at the Standard level, also the directory and tool names). <a href="privacy/">Privacy Policy</a></li>
+    <li><strong>Across the internet</strong>, the two sides try to connect directly with a WebRTC data channel. The Mac stays connected to the denrei gateway, which relays only the sealed messages that set the connection up. The conversation itself is never relayed: when both networks block direct connections, join the Mac to your iPhone's Personal Hotspot instead. A Mac can also be set to the local network only, with no connection to the gateway at all.</li>
+    <li>The conversation goes directly between your iPhone and your Mac, over a channel that is end-to-end encrypted with keys only your devices hold. It never goes through the gateway or any other server.</li>
+    <li>What the gateway relays is encrypted end to end for the receiving side and opened only there. The gateway sees when a Mac is connected, the keys and IP addresses of the two sides, and the times and sizes of the messages; it stores none of it. denrei sends no notifications. <a href="privacy/">Privacy Policy</a></li>
   </ul>
 
   <h3>The pieces</h3>
   <ul>
-    <li><strong>The denrei iOS app</strong>, with its notification, widget and share extensions.</li>
+    <li><strong>The denrei iOS app</strong>, with its widget and share extensions.</li>
     <li><strong>denrei for Mac</strong>, a menu bar app that runs the denrei daemon, pairs your devices and shows the status.</li>
     <li><strong>Plugins for Claude Code and Codex</strong>, which connect a session to the daemon.</li>
-    <li><strong>A push gateway</strong>, a small Cloudflare Worker that forwards push notifications to Apple's push service. It holds no accounts and stores no messages.</li>
+    <li><strong>A gateway</strong>, a small Cloudflare Worker that relays the sealed messages that set up a connection over the internet. It holds no accounts and stores no messages.</li>
   </ul>
 
   <h2 id="requirements">What you need</h2>
@@ -97,7 +97,7 @@
     </div>
     <div>
       <h3>Build it yourself</h3>
-      <p>Everything builds from the repository. You need an Apple Developer Program membership and a Cloudflare account: <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">the guide</a>.</p>
+      <p>Everything builds from the repository. You need an Apple Developer Program membership and a Cloudflare account: <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">the guide</a>.</p>
     </div>
   </div>
 
