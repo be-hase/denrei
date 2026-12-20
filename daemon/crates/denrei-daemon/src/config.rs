@@ -25,7 +25,8 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 # gateway = "https://..."         # set by the Mac app; only self-built apps change it (https, or http to localhost)
 
 # [attach]
-# approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
+# approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
+# return_on_input = true          # PC-started turns: input at the Mac hands an approval to the PC
 # stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
 # off_session_close_after = "7d"
 # closed_session_retention = "7d"
@@ -62,6 +63,9 @@ pub struct Config {
     pub off_session_close_after: Duration,
     pub closed_session_retention: Duration,
     pub allow_unsafe_modes: bool,
+    /// In turns started at the PC, input at the Mac hands an open approval to the agent's
+    /// own prompt (`attach.return_on_input`).
+    pub return_on_input: bool,
     pub queue_limit: usize,
     pub stale_threshold: Duration,
     /// Launches that may count at once (`maxLaunched`).
@@ -101,11 +105,12 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             transport: Transport::default(),
-            approval_wait: Duration::from_secs(10 * 60),
+            approval_wait: MAX_WAIT,
             stop_wait: MAX_WAIT,
             off_session_close_after: MAX_WAIT,
             closed_session_retention: MAX_WAIT,
             allow_unsafe_modes: false,
+            return_on_input: true,
             queue_limit: 5,
             stale_threshold: Duration::from_secs(10 * 60),
             max_launched: 5,
@@ -291,6 +296,7 @@ struct RawAttach {
     off_session_close_after: Option<String>,
     closed_session_retention: Option<String>,
     allow_unsafe_modes: Option<bool>,
+    return_on_input: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -508,6 +514,7 @@ impl Config {
                 Duration::from_secs(365 * 24 * 3600),
             )?,
             allow_unsafe_modes: raw.attach.allow_unsafe_modes.unwrap_or(false),
+            return_on_input: raw.attach.return_on_input.unwrap_or(d.return_on_input),
             queue_limit: raw.limits.queue_limit.unwrap_or(d.queue_limit).clamp(1, 50),
             stale_threshold: duration(
                 "limits.stale_threshold",
@@ -550,8 +557,11 @@ mod tests {
     #[test]
     fn empty_is_default() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.approval_wait, Duration::from_secs(600));
+        assert_eq!(c.approval_wait, MAX_WAIT);
+        assert!(c.return_on_input);
         assert_eq!(c.queue_limit, 5);
+        let c = Config::parse("[attach]\nreturn_on_input = false\n").unwrap();
+        assert!(!c.return_on_input);
     }
 
     #[test]

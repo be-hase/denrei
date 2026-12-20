@@ -110,7 +110,8 @@ alerts_per_hour = 60
 # gateway = "https://..."       # overrides the gateway the Mac app was built with
 
 [attach]
-approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
+approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
+return_on_input = true          # PC-started turns: input at the Mac hands an approval to the PC
 stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
 off_session_close_after = "7d"
 closed_session_retention = "7d"
@@ -151,6 +152,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `push.alerts_per_hour` | 1 to 3600 | Alerts per hour to each device; more are dropped | [08 Rate limits](08-notifications.md#rate-limits) |
 | `push.gateway` | `https` without credentials, query or fragment; `http` only to this Mac's loopback address | Unset, the daemon uses the gateway the Mac app hands it with its APNs token. Set, it overrides that one, for example with a local gateway during development | [04 Push gateway](04-transport.md#push-gateway) |
 | `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC | `approvalWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
+| `attach.return_on_input` | | Whether input at the Mac after an approval of a turn started at the PC opened hands it to the PC | `returnOnInput`, [02 Claude Code](02-agent-adapters.md#claude-code) |
 | `attach.stop_wait` | 10 s to 7 days | How long a `Stop` hook waits for an instruction; also how long devices can answer an approval in a turn started from a device | `stopWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
 | `attach.off_session_close_after` | 1 hour to 365 days | How long a session stays rc off and idle before the daemon closes it | `offSessionCloseAfter`, [03 Transitions](03-session-lifecycle.md#transitions) |
 | `attach.closed_session_retention` | 1 hour to 365 days | How long a closed session, its events and its attachments are kept | `closedSessionRetention`, [03 Transitions](03-session-lifecycle.md#transitions) |

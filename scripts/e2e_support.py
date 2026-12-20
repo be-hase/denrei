@@ -73,6 +73,11 @@ class Daemon:
             config = config.replace("[transport]", "[transport]\nport_mapping = false", 1)
         else:
             config = "[transport]\nport_mapping = false\n" + config
+        # Input at the machine running the checks would hand approvals to the PC.
+        if "[attach]" in config:
+            config = config.replace("[attach]", "[attach]\nreturn_on_input = false", 1)
+        else:
+            config = "[attach]\nreturn_on_input = false\n" + config
         with open(os.path.join(work, "host", "config.toml"), "a") as f:
             f.write("\n" + config)
         self.log_path = os.path.join(work, "daemon.log")

@@ -79,11 +79,14 @@ struct ApprovalCard: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 let until = Date(timeIntervalSince1970: TimeInterval(approval.waitUntil) / 1000)
-                if until > .now {
-                    Text(timerInterval: Date.now...until, countsDown: true)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Goes back to the Mac at \(until, style: .time)")
+                // Only the last hour counts down: a wait of days would only show a long number.
+                TimelineView(.explicit([until.addingTimeInterval(-3600), until])) { context in
+                    if until > context.date, until.timeIntervalSince(context.date) <= 3600 {
+                        Text(timerInterval: context.date...until, countsDown: true)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Goes back to the Mac at \(until, style: .time)")
+                    }
                 }
             }
             if approval.displayable {

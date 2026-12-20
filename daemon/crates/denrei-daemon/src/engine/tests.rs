@@ -2220,3 +2220,50 @@ fn welcome_says_when_the_mac_uses_the_local_network_only() {
     // No binding is used, so no device is given an address through the gateway.
     assert!(e.current_binding(crate::util::now_secs()).is_none());
 }
+
+#[test]
+fn only_an_approval_in_a_turn_started_at_the_pc_watches_for_input_there() {
+    // From a device: devices have it until a decision or the stop wait.
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    assert!(!permission(&mut e, "t1", "make").at_pc);
+    // Typed at the PC.
+    let mut e = engine();
+    let w = on_and_wait(&mut e);
+    drop(w);
+    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
+    assert_eq!(e.sessions[SID].rec.turn_origin, Some(Origin::Pc));
+    assert!(permission(&mut e, "t1", "make").at_pc);
+    // Unless the configuration says not to.
+    let config = Config {
+        return_on_input: false,
+        ..Default::default()
+    };
+    let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
+    let w = on_and_wait(&mut e);
+    drop(w);
+    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
+    assert!(!permission(&mut e, "t1", "make").at_pc);
+}
+
+#[test]
+fn input_at_the_mac_seen_by_a_held_approval_hands_back_all_of_them() {
+    let mut e = engine();
+    let w = on_and_wait(&mut e);
+    drop(w);
+    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
+    let mut open = permission(&mut e, "t1", "make");
+    let mut held = permission(&mut e, "t2", "make test");
+    // The held one's wait saw the input first.
+    e.approval_wait_ended(SID, held.key, CloseReason::AtTheMac);
+    assert!(matches!(
+        open.rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(matches!(
+        held.rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(e.sessions[SID].approvals.iter().all(|a| !a.device_open));
+}

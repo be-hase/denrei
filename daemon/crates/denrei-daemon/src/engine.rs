@@ -211,6 +211,10 @@ pub struct PermWait {
     pub rx: oneshot::Receiver<PermOutcome>,
     pub deadline: Instant,
     pub event: String,
+    /// The turn was started at the PC: input at the Mac hands the approval to the terminal.
+    pub at_pc: bool,
+    /// When the approval opened, for the input check.
+    pub opened: std::time::Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +242,8 @@ pub enum PermOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
     Timeout,
+    /// The user used the Mac while an approval of a turn started there waited.
+    AtTheMac,
     HookLost,
 }
 
@@ -3299,10 +3305,12 @@ impl Engine {
             );
             return HookReply::Done(None);
         }
-        let wait = if s.rec.turn_origin == Some(Origin::Device) {
-            self.cfg.stop_wait
-        } else {
+        let from_pc = s.rec.turn_origin != Some(Origin::Device);
+        let at_pc = from_pc && self.cfg.return_on_input;
+        let wait = if from_pc {
             self.cfg.approval_wait
+        } else {
+            self.cfg.stop_wait
         };
         let deadline = Instant::now() + wait;
         let wait_until = now_ms() + wait.as_millis() as i64;
@@ -3343,6 +3351,8 @@ impl Engine {
             rx,
             deadline,
             event: "PermissionRequest".into(),
+            at_pc,
+            opened: std::time::Instant::now(),
         })
     }
 
@@ -3446,8 +3456,9 @@ impl Engine {
         }
         let shown = s.approvals[pos].n.is_some();
         tracing::debug!(sid, key, ?reason, shown, "approval wait ended");
-        if shown {
-            // The open one goes to the terminal, and so does everything held behind it.
+        if shown || reason == CloseReason::AtTheMac {
+            // The open one goes to the terminal, and so does everything held behind it. So
+            // does all of it when the user is at the Mac, whichever wait saw it first.
             self.hand_back_approvals(sid);
         } else {
             s.approvals.remove(pos);

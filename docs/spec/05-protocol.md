@@ -352,7 +352,7 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 | `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once |
 | `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
 | `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
-| `wait_until` | When the daemon stops waiting for a device and hands the request back to the PC |
+| `wait_until` | When the daemon stops waiting for a device and hands the request back to the PC at the latest. In a turn started at the PC, input at the Mac hands it back earlier ([02-agent-adapters](02-agent-adapters.md#claude-code)) |
 | `displayable` | False if the input was too large or omitted; the request must then be answered at the PC |
 | `digest` | Binds a decision to what was shown (below) |
 
@@ -374,7 +374,7 @@ Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as
 | `allow`, `allow_session`, `deny` | Decided from a device; `by` names it |
 | `expired` | The request went away without a decision: the turn ended, the session closed, or the daemon restarted |
 | `pc` | Decided at the PC after it was handed back |
-| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, rc off, a lost hook, or a Codex allow withheld by the last sandbox check |
+| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, input at the Mac in a turn started there, rc off, a lost hook, or a Codex allow withheld by the last sandbox check |
 
 A Codex allow is resolved only after that sandbox check, so its `approval.decide` result can come before the `approval.resolved`.
 

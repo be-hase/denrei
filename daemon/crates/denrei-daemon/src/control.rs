@@ -1142,6 +1142,9 @@ async fn deliver(
     Ok(())
 }
 
+/// How often an approval of a turn started at the PC looks for input at the Mac.
+const PRESENCE_CHECK: Duration = Duration::from_secs(1);
+
 async fn perm_wait(
     p: PermWait,
     engine: &SharedEngine,
@@ -1153,11 +1156,23 @@ async fn perm_wait(
         key,
         mut rx,
         deadline,
+        at_pc,
+        opened,
         ..
     } = p;
+    // In a turn started at the PC, the user may still be there: input at the Mac after the
+    // approval opened hands it to the terminal (docs/spec/02-agent-adapters.md#claude-code).
+    let mut look = tokio::time::interval(PRESENCE_CHECK);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let output = loop {
         tokio::select! {
             outcome = &mut rx => break outcome.ok().map(|o| permission_output(&o)),
+            _ = look.tick(), if at_pc => {
+                if crate::presence::input_within(opened.elapsed(), crate::presence::since_last_input()) {
+                    lock(engine).approval_wait_ended(&sid, key, CloseReason::AtTheMac);
+                    break rx.try_recv().ok().map(|o| permission_output(&o));
+                }
+            }
             _ = sleep_until(deadline.into()) => {
                 lock(engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
                 // A decision may have landed just before the timeout was handled.

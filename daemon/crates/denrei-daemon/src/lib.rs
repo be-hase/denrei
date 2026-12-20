@@ -20,6 +20,7 @@ pub mod local;
 pub mod pairing;
 pub mod paths;
 pub mod plugins;
+pub mod presence;
 pub mod push;
 pub mod redact;
 pub mod store;
