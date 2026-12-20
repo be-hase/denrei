@@ -46,6 +46,11 @@ final class AppModel: PushHosts {
     /// Watches the network while the app is active.
     private var monitor: NWPathMonitor?
     private var network: (satisfied: Bool, interfaces: [String])?
+    /// The Mac whose screens are open: its sessions, or one of them, a launch. The app
+    /// connects to a Mac only while it is wanted (`wanted(_:)`), not to every paired one.
+    var shownHost: String? {
+        didSet { if let shownHost, shownHost != oldValue { want(shownHost) } }
+    }
 
     init(
         push: PushService = PushService(), store: HostStore = .standard, notifier: Notifier = Notifier(),
@@ -119,8 +124,10 @@ final class AppModel: PushHosts {
         active = true
         shown = true
         watchNetwork()
+        // What the share extension left counts in which Macs are wanted.
+        takeShares()
         for h in hosts {
-            h.start()
+            if wanted(h) { h.start() }
             // A channel still open (the app was only briefly away): it shows events again.
             h.tellForeground()
         }
@@ -199,8 +206,43 @@ final class AppModel: PushHosts {
     /// The user changed the notification preferences: each connected Mac gets them now,
     /// the others on their next channel.
     func preferencesChanged() {
-        for h in hosts { h.sendPreferences() }
+        for h in hosts {
+            // They go only over a channel: a Mac without one is connected to for them.
+            if prefsUnsent(h) { want(h.id) }
+            h.sendPreferences()
+        }
         liveActivities.preferencesChanged()
+    }
+
+    // MARK: Which Macs to connect to
+
+    /// Whether the app connects to `host` in the foreground: it is the only Mac, its screens
+    /// are open, or something waits for a channel to it (commands in the outbox that may
+    /// still go, a share, the end of a Live Activity, the notification preferences). Each
+    /// try over the internet costs pushes, so the other Macs wait until they are opened.
+    private func wanted(_ host: HostConnection) -> Bool {
+        let now = Date.now.unixMilliseconds
+        return hosts.count == 1 || shownHost == host.id || prefsUnsent(host)
+            || notifier.outbox.entries(host: host.id).contains { !$0.stale(nowMS: now) }
+            || SharedPaths.shares.entries.contains {
+                $0.host == host.id && $0.failure == nil
+                    && ($0.sent != nil || now - $0.created <= OutboxEntry.staleAfter)
+            }
+            || liveActivities.ending(host: host.id)
+    }
+
+    /// Whether `host` may not have the notification preferences the user chose.
+    private func prefsUnsent(_ host: HostConnection) -> Bool {
+        guard let (wanted, stored) = host.preferences?() else { return false }
+        return wanted != stored
+    }
+
+    /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
+    /// opened, or something for it waits. It stays connected until the app goes to the
+    /// background.
+    func want(_ id: String) {
+        guard active, let connection = host(id), wanted(connection) else { return }
+        connection.start()
     }
 
     // MARK: Pairing
@@ -351,6 +393,9 @@ final class AppModel: PushHosts {
         connection.forgetLaunches()
         // What was shared to it won't go.
         shareSessions()
+        if shownHost == connection.id { shownHost = nil }
+        // The one left is the only Mac.
+        for h in hosts { want(h.id) }
         return saved
     }
 

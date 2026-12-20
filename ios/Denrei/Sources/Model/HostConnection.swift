@@ -761,6 +761,8 @@ final class HostConnection: Identifiable {
         offerAddress()
         flushOutbox()
         sendPreferences()
+        // Shares and Live Activity ends, as after `caught_up`.
+        caughtUpHook?()
     }
 
     /// Reads the channel's messages until it ends or its transport goes.

@@ -98,9 +98,12 @@ final class Notifier {
         switch outcome {
         case .sent(let id):
             Log.shared.add("notification action: \(action.rawValue) sent (\(id.suffix(6)))")
+            // Connected to read its result, if the app is in the foreground.
+            model.want(record.host)
             model.host(record.host)?.flushOutbox()
         case .notSent(let id, let why):
             Log.shared.add("notification action: \(action.rawValue) not sent: \(why)")
+            model.want(record.host)
             guard waits(id), !sendsNow(id, record.host, model) else { return }
             await tell(String(localized: "Not sent — open denrei to retry"), id: id)
         case .notKept(let why):
@@ -109,6 +112,7 @@ final class Notifier {
                        id: UUIDv7.make(), opening: record)
         case .tooLarge(let id):
             Log.shared.add("notification action: \(action.rawValue) too large for a push")
+            model.want(record.host)
             guard waits(id), !sendsNow(id, record.host, model) else { return }
             await tell(String(localized: "Too long to send from a notification — open denrei to send it"), id: id)
         case .refused(let why):

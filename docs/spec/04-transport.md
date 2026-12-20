@@ -560,6 +560,7 @@ app foreground ─▶ choose a path ─▶ resume the channel ──────
 app background ─▶ app.state, send the outbox (≤ 5 s, beginBackgroundTask) ─▶ let the transport go, keep the channel
 ```
 
+- **Which hosts.** In the foreground the app connects only to the hosts it needs ([07-ios-app](07-ios-app.md#lifecycle)). These are the only paired host, one just paired, and the one whose screens are open. So is a host with work that only a channel finishes, such as an outbox command younger than 10 minutes. The app keeps a connection, or keeps trying to make one, until it goes to the background.
 - **Background.** When the app leaves the foreground, each channel tells the host (`app.state`), sends the outbox and reads its results, within 5 s, under a background task. Then it lets its transport go and keeps the channel to be resumed when the app comes back. The connection isn't held open in the background.
 - **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake. The app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The daemon enforces the 10 minutes.
 - **Moving to the local path.** While the app uses the internet path, it browses for the host every 30 s. When the host appears, the app connects locally and resumes the channel there, then lets the internet attempt close. The daemon lets the old transport go before it sends `r4`, and writes nothing more on it.
@@ -570,7 +571,7 @@ app background ─▶ app.state, send the outbox (≤ 5 s, beginBackgroundTask) 
   - Each command has a `command_id` and a creation time. Commands are sent in order after reconnecting.
   - A command sent as a push stays in the outbox as "Sent, not confirmed yet" until a channel shows its result.
   - A command older than 10 minutes is no longer sent on its own, since the daemon would refuse it as `stale`. The app shows it as "Not sent", and lets the user discard it or, within 6 days of the user's action, send it again with a new creation time. A command the daemon already ran returns its result instead of running again ([05-protocol](05-protocol.md#results)).
-- **Host unreachable.** The app shows the host's state and the reason of the last attempt ("Offline", "Connecting…", "Not connected: …"). Sending from the app is disabled; notification actions still go to the outbox.
+- **Host unreachable.** The app shows the host's state and the reason of the last attempt ("Not connected", "Connecting…", "Not connected: …"). Sending from the app is disabled; notification actions still go to the outbox.
 - **Backoff.** Retries use exponential backoff with jitter (75 % to 125 %).
   - 0.5 s to 30 s for tries on the local path.
   - 5 s to 60 s after a try that sent an internet offer, because each costs two pushes.

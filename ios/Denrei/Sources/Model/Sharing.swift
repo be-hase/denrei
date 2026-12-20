@@ -80,7 +80,18 @@ extension AppModel {
                 queue.fail(entry.id, why: String(localized: "Its Mac is no longer paired."))
                 continue
             }
-            guard entry.images.isEmpty, entry.sent == nil else { continue }
+            guard entry.images.isEmpty, entry.sent == nil else {
+                if entry.sent == nil, !connection.sharing,
+                   Date.now.unixMilliseconds - entry.created > OutboxEntry.staleAfter
+                {
+                    // Too old to go (and not being sent): not sent, without a channel for it.
+                    connection.sharedRefused(entry, SharedTooOld().localizedDescription)
+                } else {
+                    // Its images go over the channel only.
+                    want(entry.host)
+                }
+                continue
+            }
             do {
                 let command = Command(
                     .promptSend(session: entry.session, text: entry.text), id: entry.id, commandID: entry.id,
@@ -90,6 +101,7 @@ extension AppModel {
                 // Already there (taken before, and not removed here then): the same.
                 _ = try notifier.outbox.add(kept)
                 queue.remove(entry.id)
+                want(entry.host)
                 connection.flushOutbox()
             } catch {
                 // The outbox is full or can't be written: it waits here.
@@ -176,7 +188,7 @@ extension HostConnection {
 
     /// A shared instruction that won't go: it stays as a failure (without its images) until
     /// it is discarded, and the session and a notification say so.
-    private func sharedRefused(_ entry: SharedInstruction, _ why: String) {
+    func sharedRefused(_ entry: SharedInstruction, _ why: String) {
         SharedPaths.shares.fail(entry.id, why: why)
         let text = String(localized: "A shared instruction wasn't sent: \(why)")
         sessions[entry.session]?.localNotice(text, level: .warn)

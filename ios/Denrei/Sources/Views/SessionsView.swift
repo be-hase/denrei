@@ -115,6 +115,8 @@ struct SessionsView: View {
             }
         }
         .navigationTitle(host.hostName)
+        // The app connects to the Mac whose screens are open (until the host list shows).
+        .onAppear { model.shownHost = host.id }
         .task {
             // The commands waiting: read off the main thread, every few seconds while shown.
             while !Task.isCancelled {

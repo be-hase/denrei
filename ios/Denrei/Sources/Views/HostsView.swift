@@ -107,6 +107,10 @@ struct HostsView: View {
                 // passes it on when it has closed (`pairingDismissed`).
                 if link != nil, !lock.locked, !pairingVisible { pairing = true }
             }
+            .onChange(of: path) { _, path in
+                // Back at the host list: no Mac's screens are open.
+                if path.isEmpty { model.shownHost = nil }
+            }
             .onChange(of: model.openHost, initial: true) { _, id in
                 // A notification was opened: its Mac's sessions.
                 guard let id, !pairingVisible, !lock.locked else { return }
@@ -195,7 +199,7 @@ struct StateLabel: View {
 
     @ViewBuilder private var label: some View {
         switch host.state {
-        case .offline: Text("Offline")
+        case .offline: Text("Not connected")
         case .connecting:
             if let note = host.note {
                 Text("Connecting… \(note)")
