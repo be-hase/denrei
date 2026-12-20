@@ -252,12 +252,12 @@ device                         gateway               Mac app ─ daemon
   │ channel handshake (m1, m2, m3) on the data channel ──────────────▶
 ```
 
-The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry 60 s ahead.
+The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry: 5 minutes ahead for a device attempt, 60 s for a pairing attempt. APNs can hold a push to the Mac app for minutes ([Delivery](#delivery-and-what-the-app-shows)), so a device's offer lasts long enough to be answered when it arrives late. The offer's push lasts at most 480 s, less when the Mac's push address or its binding expires sooner.
 
 #### Offer limits
 
 - The daemon ignores offers that are expired, already seen, or from a device that isn't paired. One from a device revoked at the Mac has the daemon push its `unpaired` again ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
-- The daemon answers at most 4 offers per device per minute. A repeated offer counts against this limit; offers beyond it are dropped without an answer.
+- The daemon answers at most 4 offers per device per minute; offers beyond it are dropped without an answer. A repeated offer doesn't count: it gets the cached answer again at most once every 5 s, so repeats that APNs held and delivers in one batch get one answer. After the gateway refused the answer, a repeat (which may bring a newer address) gets it again at once, and counts against the limit.
 - The daemon keeps at most 8 attempts open at once, in both modes, open channels included. An offer beyond that gets `rtc.reject` with `busy`.
 - The device keeps at most 8 attempts waiting for an answer. An attempt leaves that count when its answer arrives or it closes.
 
@@ -269,7 +269,7 @@ Each side keys an attempt by the authenticated peer, the mode and the attempt id
 - The remote `ice` is applied exactly once.
 
 **Repeated offers.**
-- A later offer for the same attempt, with a new message `id` and the same `ice`, gets the cached answer again. The cached answer goes out as a new message with a fresh `id` and the original `expires`. The attempt keeps its sockets, credentials and deadline.
+- A later offer for the same attempt, with a new message `id` and the same `ice`, gets the cached answer again, within the [offer limits](#offer-limits); one that comes before the answer is ready gets none, since the answer is on its way. The cached answer goes out as a new message with a fresh `id` and the original `expires`. The attempt keeps its sockets, credentials and deadline.
 - A later offer with a different `ice` is dropped.
 - An answer the gateway refuses doesn't end the attempt. The attempt lives until its deadline, so a repeated offer (which may carry a newer `reply`) can still get the answer.
 
@@ -301,7 +301,7 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 
 | Side | `open_by` |
 | --- | --- |
-| Device | The attempt's expiry, 60 s after it begins. When the answer arrives, it becomes the earlier of that and 10 s after the answer |
+| Device | The attempt's expiry, 5 minutes after it begins (60 s for a pairing attempt). When the answer arrives, it becomes the earlier of that and 10 s after the answer |
 | Daemon | The offer's expiry, converted once when the offer arrives: `now + (expires - wall clock now)`, at least 1 s and at most 60 s |
 
 - **Late answers.** An answer that arrives with less than 3 s left before the expiry isn't applied, and the device closes that attempt. In device mode it starts a new one. In pairing mode the ticket is spent, and the pairing fails as unanswered.
@@ -311,6 +311,8 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 #### Delivery and what the app shows
 
 - **Push delivery is best effort.** APNs may delay or drop a push, so the internet path is best effort too. The timeouts here are starting values, to be tuned from measurements ([Q14](../open-questions.md#q14-push-delivery-for-signaling)).
+- **Pushes to the Mac can wait.** On the Macs measured, macOS lists the Mac app's push topic as nonwaking, as it does other third-party apps' topics, whether or not the app may show notifications. APNs holds such pushes and delivers them in batches: often at once, sometimes minutes later ([Q14](../open-questions.md#q14-push-delivery-for-signaling)).
+- **A lost answer.** The daemon's side of an attempt must open its data channel within a minute of the offer's arrival, or it closes, and later repeats of that attempt are dropped. So when the answer never reaches the device, the device waits until its attempt expires. In device mode it then starts a new one while it still wants the Mac; a new pairing attempt needs a new ticket.
 - **Waiting for the answer.** The app shows "Connecting…" with "Asking the Mac over the internet…". After 15 s without an answer, it adds that the Mac didn't answer yet (the Mac app isn't running, the Mac is asleep or offline, or a push was delayed) and keeps trying.
 - **No answer.** When `open_by` passes without an answer, the attempt fails: the app reports that the Mac didn't answer and retries with [backoff](#connection-lifecycle-device). A late answer to an earlier attempt that is still open is used, within the deadlines above.
 - **No direct path.** After an answer, if the channel doesn't open by `open_by`, the app reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.

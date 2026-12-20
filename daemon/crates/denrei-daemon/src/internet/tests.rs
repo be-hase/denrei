@@ -466,6 +466,32 @@ async fn malformed_expired_and_replayed_offers_are_dropped() {
 }
 
 #[tokio::test]
+async fn repeats_dont_count_and_a_batch_of_them_gets_one_answer() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let attempt = random16();
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    assert_eq!(h.pushes(&d, 1).await.remove(0).1["t"], "rtc.answer");
+    // Repeats that APNs held and delivers with the offer: no second answer, and they leave
+    // the limit to new attempts.
+    for _ in 0..OFFERS_PER_MINUTE {
+        h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    }
+    h.no_push().await;
+    for _ in 1..OFFERS_PER_MINUTE {
+        h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
+    }
+    assert_eq!(h.begun().len(), OFFERS_PER_MINUTE - 1);
+    // Once the gap has passed, a repeat gets the answer again.
+    h.fx.advance(REPEAT_GAP);
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    assert_eq!(h.pushes(&d, 1).await.remove(0).1["t"], "rtc.answer");
+    h.no_push().await;
+}
+
+#[tokio::test]
 async fn offers_per_device_and_open_attempts_are_limited() {
     let h = Harness::new().await;
     let devices: Vec<Device> = (0..3).map(|n| h.device(&format!("phone{n}"))).collect();
@@ -539,10 +565,11 @@ async fn the_reply_of_an_offer_that_is_dropped_is_not_kept() {
     let d = h.device("phone");
     let had = h.fx.e().device_address(&d.rec.id, "ios", h.fx.now());
     let attempt = random16();
-    for _ in 0..OFFERS_PER_MINUTE {
-        h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    for _ in 1..OFFERS_PER_MINUTE {
+        h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
     }
-    assert_eq!(h.begun().len(), 1);
+    assert_eq!(h.begun().len(), OFFERS_PER_MINUTE);
     // Over the limit, for a changed ice, or for a finished attempt: the reply stays out.
     let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
     let with_reply = json!({"reply": reply});

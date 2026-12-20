@@ -50,8 +50,12 @@ public enum InternetProgress: Sendable, Equatable {
 
 /// The internet path's timers (docs/spec/04-transport.md#signaling).
 public struct InternetTiming: Sendable {
-    /// An attempt's lifetime: the offer's `expires`, and the attempt's `open_by`.
-    public var expiry: Duration = .seconds(60)
+    /// A device attempt's lifetime: the offer's `expires`, and the attempt's `open_by`. APNs
+    /// can hold a push to the Mac app for minutes, so the offer lasts that long; it stays
+    /// below the push's own lifetime (`PushLifetime.request`).
+    public var expiry: Duration = .seconds(300)
+    /// A pairing attempt's lifetime: within the pairing code's own 5 minutes.
+    public var pairingExpiry: Duration = .seconds(60)
     /// After the answer, the channel must open within this, or the network can't connect
     /// directly.
     public var afterAnswer: Duration = .seconds(10)
@@ -64,6 +68,10 @@ public struct InternetTiming: Sendable {
     public var resend: Duration = .seconds(10)
 
     public init() {}
+
+    func lifetime(_ mode: InternetAnswers.Mode) -> Duration {
+        mode == .device ? expiry : pairingExpiry
+    }
 }
 
 /// The answer to an attempt, or its rejection, from a sealed push the pinned host signed.
@@ -205,12 +213,12 @@ public final class InternetPath: Sendable {
     }
 
     /// Begins an attempt; an instance that stopped (after a panic) is replaced once.
-    private func begin() throws(ConnectionError) -> any InternetAttempt {
+    private func begin(_ mode: InternetAnswers.Mode) throws(ConnectionError) -> any InternetAttempt {
         do throws(ConnectionError) {
-            return try rtc().beginAttempt(openWithin: timing.expiry)
+            return try rtc().beginAttempt(openWithin: timing.lifetime(mode))
         } catch {
             instance.withLock { i in if i is RtcInstance { i = nil } }
-            return try rtc().beginAttempt(openWithin: timing.expiry)
+            return try rtc().beginAttempt(openWithin: timing.lifetime(mode))
         }
     }
 
@@ -260,7 +268,7 @@ public final class InternetPath: Sendable {
             throw .unexpected(SealedPush.Failure.noEnrollment.description)
         }
         while true {
-            try checkQuiet(host.key)
+            try checkQuiet(host.key, .device)
             let pending = try await start(hostKey: host.key, mode: .device)
             let outcome = try await drive(pending, progress: progress) {
                 attempt, ice, expires throws(ConnectionError) -> PushBody in
@@ -388,7 +396,7 @@ public final class InternetPath: Sendable {
         case .kept(let kept):
             pending = kept
         case .none:
-            try checkQuiet(link.hostKey)
+            try checkQuiet(link.hostKey, .pairing)
             pending = try await start(hostKey: link.hostKey, mode: .pairing)
         }
         let outcome: Outcome<Pairing>
@@ -498,9 +506,13 @@ public final class InternetPath: Sendable {
         quiet.withLock { q in q[KeyID(publicKey: host)] = max(q[KeyID(publicKey: host)] ?? until, until) }
     }
 
-    /// Throws when no offer to `host` may go out within a new attempt's lifetime.
-    private func checkQuiet(_ host: P256.Signing.PublicKey) throws(ConnectionError) {
-        guard let until = quietUntil(host), until - .now >= timing.expiry - timing.minimumLeft - .seconds(1) else { return }
+    /// Throws when no offer to `host` may go out within a new attempt's lifetime. A device
+    /// attempt doesn't begin to wait out a pause longer than `noAnswer` either: the app tries
+    /// again after it, rather than say the Mac didn't answer an offer that never went.
+    private func checkQuiet(_ host: P256.Signing.PublicKey, _ mode: InternetAnswers.Mode) throws(ConnectionError) {
+        var room = timing.lifetime(mode) - timing.minimumLeft - .seconds(1)
+        if mode == .device { room = min(room, timing.noAnswer) }
+        guard let until = quietUntil(host), until - .now >= room else { return }
         let left = (until - .now).components.seconds + 1
         throw .gateway(.rateLimited(retryAfter: UInt64(max(1, left))))
     }
@@ -540,8 +552,9 @@ public final class InternetPath: Sendable {
             transport: any InternetAttempt, answers: InternetAnswers
         ) throws(ConnectionError) {
             self.hostKey = hostKey
-            openBy = ContinuousClock.now + timing.expiry
-            expires = unixNow() + UInt64(timing.expiry.components.seconds)
+            let lifetime = timing.lifetime(mode)
+            openBy = ContinuousClock.now + lifetime
+            expires = unixNow() + UInt64(lifetime.components.seconds)
             self.transport = transport
             self.answers = answers
             events = try answers.open(host: hostKey, mode: mode, attempt: id)
@@ -597,7 +610,7 @@ public final class InternetPath: Sendable {
     private func start(hostKey: P256.Signing.PublicKey, mode: InternetAnswers.Mode) async throws(ConnectionError)
         -> PendingAttempt
     {
-        let transport = try begin()
+        let transport = try begin(mode)
         let pending: PendingAttempt
         do throws(ConnectionError) {
             pending = try PendingAttempt(hostKey: hostKey, mode: mode, timing: timing, transport: transport, answers: answers)

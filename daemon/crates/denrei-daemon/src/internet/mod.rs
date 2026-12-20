@@ -37,8 +37,12 @@ use crate::store::DeviceRec;
 
 /// Attempts open at once (docs/spec/04-transport.md#signaling).
 pub const MAX_ATTEMPTS: usize = 8;
-/// Offers answered per peer in a minute.
+/// Offers answered per peer in a minute. Repeats of an attempt don't count.
 pub const OFFERS_PER_MINUTE: usize = 4;
+/// A repeated offer gets the cached answer again at most this often, in seconds: a batch
+/// of repeats that APNs held and delivers at once gets one answer. After the gateway refused
+/// the answer, a repeat gets it at once, and counts against `OFFERS_PER_MINUTE`.
+pub const REPEAT_GAP: u64 = 5;
 /// An attempt's data channel opens within this many seconds of its offer.
 const ATTEMPT_LIFETIME: u64 = 60;
 /// Whether the daemon answers `pair.offer`, and pairing links carry the pairing push
@@ -185,6 +189,8 @@ struct Attempt {
     undelivered: Option<String>,
     /// The gateway took an answer.
     delivered: bool,
+    /// Unix time an answer last went out (`REPEAT_GAP`).
+    answered_at: Option<u64>,
 }
 
 /// The last attempt's outcome, for `denrei doctor` and the status.
@@ -290,16 +296,16 @@ pub struct Inner {
 /// What the first checks of an offer found.
 enum Screened {
     Fresh,
-    /// The same attempt again, before it went on.
-    Repeat(AttemptId),
+    /// The same attempt again, before it went on; whether its cached answer goes again.
+    Repeat(AttemptId, bool),
     Dropped,
 }
 
 /// What an offer's checks decided.
 enum Verdict {
     Started(AttemptId),
-    /// The same attempt again: its answer goes out again, if there is one yet.
-    Repeat(AttemptId),
+    /// The same attempt again: whether its cached answer goes out again.
+    Repeat(AttemptId, bool),
     Reject(&'static str),
     Dropped,
 }
@@ -620,8 +626,8 @@ impl Internet {
         let acks = reply
             .map(|r| self.0.push.take_reply(&mut e, device, r))
             .unwrap_or_default();
-        if let Screened::Repeat(id) = screened {
-            return (Verdict::Repeat(id), None, acks);
+        if let Screened::Repeat(id, resend) = screened {
+            return (Verdict::Repeat(id, resend), None, acks);
         }
         let to = match self.0.push.recipient_in(&e, device) {
             Ok(to) => to,
@@ -666,7 +672,7 @@ impl Internet {
             st.prune(now);
             let repeat = match self.screen(&mut st, &key, &ice, now) {
                 Screened::Dropped => return Verdict::Dropped,
-                Screened::Repeat(id) => Some(id),
+                Screened::Repeat(id, resend) => Some((id, resend)),
                 Screened::Fresh => None,
             };
             if repeat.is_none() && self.busy(&mut st, key.mode) {
@@ -674,7 +680,7 @@ impl Internet {
             }
             repeat
         };
-        if let Some(id) = repeat {
+        if let Some((id, resend)) = repeat {
             // The ticket may have gone another way, with the attempt's close on its way.
             if !self
                 .0
@@ -689,7 +695,7 @@ impl Internet {
             if let Some(a) = self.state().attempts.get_mut(&id) {
                 a.to = to;
             }
-            return Verdict::Repeat(id);
+            return Verdict::Repeat(id, resend);
         }
         match self
             .0
@@ -740,6 +746,7 @@ impl Internet {
             let Some(a) = st.attempts.get(&id) else {
                 return Screened::Dropped;
             };
+            let refused = a.undelivered.is_some();
             if a.ice != *ice {
                 tracing::info!(mode, "ignored an offer that changes an attempt's ice");
                 return Screened::Dropped;
@@ -748,10 +755,28 @@ impl Internet {
                 tracing::info!(mode, "ignored an offer repeated after its attempt went on");
                 return Screened::Dropped;
             }
-            if !self.allow_offer(st, &key.peer, now) {
+            if refused {
+                // The gateway refused the answer: a repeat may bring a newer address, and
+                // gets the answer at once, within the offer limit.
+                if !self.allow_offer(st, &key.peer, now) {
+                    return Screened::Dropped;
+                }
+            } else if a.answered_at.is_some_and(|t| now < t + REPEAT_GAP) {
+                tracing::info!(mode, "ignored an offer repeated right after its answer");
                 return Screened::Dropped;
             }
-            return Screened::Repeat(id);
+            // Decided here, with the state locked, so concurrent repeats send one answer, and
+            // one that came before the answer was cached sends none (the answer is on its
+            // way). A resend after a refusal is in flight: the next repeats wait the gap.
+            let Some(a) = st.attempts.get_mut(&id) else {
+                return Screened::Dropped;
+            };
+            let resend = a.answer.is_some();
+            if resend {
+                a.answered_at = Some(now);
+                a.undelivered = None;
+            }
+            return Screened::Repeat(id, resend);
         }
         if !self.allow_offer(st, &key.peer, now) {
             return Screened::Dropped;
@@ -831,6 +856,7 @@ impl Internet {
                 revoked: false,
                 undelivered: None,
                 delivered: false,
+                answered_at: None,
             },
         );
         Some(id)
@@ -850,7 +876,7 @@ impl Internet {
     /// What follows an offer's verdict: a repeated answer, or a rejection to `to`.
     fn follow(&self, verdict: Verdict, to: Option<&Recipient>, attempt: [u8; 16], expires: u64) {
         match (verdict, to) {
-            (Verdict::Repeat(id), _) => self.answer_again(id),
+            (Verdict::Repeat(id, true), _) => self.answer_again(id),
             (Verdict::Reject(code), Some(to)) => self.reject(to.clone(), attempt, code, expires),
             _ => {}
         }
@@ -913,8 +939,12 @@ impl Internet {
             }
         };
         // Cached first, for repeats: this push may wait for a backoff, or fail.
+        let now = self.now();
         match self.state().attempts.get_mut(&id) {
-            Some(a) => a.answer = Some(ice.to_value()),
+            Some(a) => {
+                a.answer = Some(ice.to_value());
+                a.answered_at = Some(now);
+            }
             None => return,
         }
         let sent = self
@@ -943,12 +973,13 @@ impl Internet {
     fn answer_again(&self, id: AttemptId) {
         let Some((to, device, attempt, expires, ice)) =
             self.state().attempts.get(&id).and_then(|a| {
+                let ice = a.answer.clone()?;
                 Some((
                     a.to.clone(),
                     a.device.clone(),
                     a.key.attempt,
                     a.expires,
-                    a.answer.clone()?,
+                    ice,
                 ))
             })
         else {
@@ -961,7 +992,8 @@ impl Internet {
             let to = match &device {
                 Some(d) => match push.recipient_if(d, |_| true) {
                     Ok(to) => to,
-                    Err(_) => return,
+                    // Still refused: the next repeat may bring an address.
+                    Err(e) => return this.undelivered(id, send_failure(&e)),
                 },
                 None => to,
             };

@@ -144,7 +144,13 @@ How fast and how reliably do pushes arrive for signaling? There are three kinds:
 
 - **Impact:** the connection time and reliability of the internet path.
 - **How to check:** measure, M5 and M6.
-- **Status: Open.** With development builds, a real iPhone paired with a Mac over the internet path through a deployed sandbox gateway, so these pushes are delivered. Speed and reliability haven't been measured, and Developer ID builds haven't been tried. AppKit delivers remote notifications to the Mac app only while its main run loop is in the default mode, so the app asks its questions without a modal run loop (`mac/DenreiMac/Sources/Model/Alerts.swift`).
+- **Status: Open.** With development builds, a real iPhone paired with a Mac over the internet path through a deployed sandbox gateway, so these pushes are delivered.
+- **Measured 2026-12-20** on macOS 26 with the production gateway, the Developer ID build of denrei for Mac 0.1.0, and probe apps signed with Developer ID for production APNs, one allowed to show notifications and one never asked:
+  - On that Mac, apsd lists every third-party topic on the production connection as nonwaking, denrei's and both probes' alike, so notification permission makes no difference. Apple's own services are the enabled topics.
+  - APNs holds pushes to nonwaking topics and delivers them in batches. Over an hour, probes every 5 minutes arrived in 0.1 s; others waited 5 minutes, and offers from the iPhone arrived more than 60 s after they were sent, so the daemon dropped them as expired. Once apsd has a push, the app has it at once.
+  - PushKit VoIP pushes aren't available to macOS apps (only to Mac Catalyst apps, which must report each as a call).
+  - So a device attempt lasts 5 minutes ([04-transport](spec/04-transport.md#signaling)). A connection the Mac keeps open to the gateway would deliver offers at once; it would be a setting, since it adds a long-lived connection on the Mac's network.
+- AppKit delivers remote notifications to the Mac app only while its main run loop is in the default mode, so the app asks its questions without a modal run loop (`mac/DenreiMac/Sources/Model/Alerts.swift`).
 
 ### Q15. How often the internet path connects
 

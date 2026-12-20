@@ -105,6 +105,7 @@ final class Offers: Sendable {
     func timing(expiry: Duration = .seconds(30), noAnswer: Duration = .seconds(20), resend: Duration = .seconds(10)) -> InternetTiming {
         var t = InternetTiming()
         t.expiry = expiry
+        t.pairingExpiry = expiry
         t.noAnswer = noAnswer
         t.resend = resend
         return t
