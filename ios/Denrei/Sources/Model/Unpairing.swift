@@ -97,6 +97,8 @@ final class Unpairings {
     private var stored: [Unpairing]?
     /// Changes made while the item couldn't be read, by host id (`nil`: removed).
     private var waiting: [String: Unpairing?] = [:]
+    /// The item holds entries that didn't decode, to leave it when it is written next.
+    private var rewrite = false
 
     init(secrets: any SecretStore = KeychainStore()) {
         self.secrets = secrets
@@ -134,14 +136,16 @@ final class Unpairings {
     }
 
     /// Keeps telling the Mac `host` this device unpaired itself, unless a record for this
-    /// pairing or a later one is kept already.
-    func tell(_ host: PairedHost) {
+    /// pairing or a later one is kept already. False if the record couldn't be stored (it is
+    /// still kept for now).
+    @discardableResult
+    func tell(_ host: PairedHost) -> Bool {
         if let kept = record(for: host.id.text), let later = kept.host.enrollment, let this = host.enrollment,
            later >= this
         {
-            return
+            return true
         }
-        put(Unpairing(host: host))
+        return put(Unpairing(host: host))
     }
 
     private func change(_ id: String, to record: Unpairing?) -> Bool {
@@ -158,6 +162,7 @@ final class Unpairings {
             return false
         }
         stored = records
+        rewrite = false
         waiting[id] = nil
         return true
     }
@@ -171,13 +176,15 @@ final class Unpairings {
                 let entries = try data.map { try JSONDecoder().decode([Stored].self, from: $0) } ?? []
                 let records = entries.compactMap(\.record)
                 stored = records
-                // Those of no more use (another kind, from an earlier version) leave the item.
-                if records.count < entries.count { _ = write(records) }
+                // Those of no more use (another kind, from an earlier version) leave the item,
+                // at a later read if not now.
+                rewrite = records.count < entries.count
             } catch {
                 Log.shared.add("cannot read the Macs to unpair from: \(error)")
                 return
             }
         }
+        if rewrite, waiting.isEmpty, let records = stored, write(records) { rewrite = false }
         guard !waiting.isEmpty, var records = stored else { return }
         for (id, change) in waiting {
             records.removeAll { $0.id == id }
@@ -185,6 +192,7 @@ final class Unpairings {
         }
         if write(records) {
             stored = records
+            rewrite = false
             waiting = [:]
         }
     }
@@ -192,7 +200,10 @@ final class Unpairings {
     private func write(_ records: [Unpairing]) -> Bool {
         do {
             if records.isEmpty {
-                secrets.delete(Self.account)
+                guard secrets.delete(Self.account) else {
+                    Log.shared.add("cannot clear the Macs to unpair from")
+                    return false
+                }
             } else {
                 try secrets.write(Self.account, JSONEncoder().encode(records))
             }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use denrei_proto::Text;
-use denrei_proto::push::Signed;
+use denrei_proto::signed::Signed;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -420,7 +420,7 @@ pub struct PairRequest {
     pub model: String,
     /// Signing key, uncompressed SEC1, base64url.
     pub sign_key: String,
-    /// Box key for sealed pushes, uncompressed SEC1, base64url.
+    /// Box key for sealed replies, uncompressed SEC1, base64url.
     pub box_key: String,
     /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
     pub proof: String,

@@ -2329,26 +2329,6 @@
         }
       }
     },
-    "this Live Activity has ended" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このライブアクティビティは終了しています"
-          }
-        }
-      }
-    },
-    "this Live Activity's reference isn't known (any more)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このライブアクティビティの参照は不明です"
-          }
-        }
-      }
-    },
     "this Mac can't be found on the local network until it is paired again" : {
       "localizations" : {
         "ja" : {
@@ -2375,16 +2355,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macの情報をこのデバイスに保存できませんでした"
-          }
-        }
-      }
-    },
-    "this device has too many Live Activities on this Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスには、このMacのライブアクティビティが多すぎます"
           }
         }
       }

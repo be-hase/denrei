@@ -8,7 +8,7 @@ use sha2::Sha256;
 
 use crate::ProtoError;
 use crate::ids::{Id, b64, parse_pub, pub_bytes, unb64};
-use crate::push::{Signed, lp};
+use crate::signed::{Signed, lp};
 
 pub const CTX_GRANT: &[u8] = b"denrei-relay-grant/1";
 pub const CTX_RELAY_REQUEST: &[u8] = b"denrei-relay-request/1";

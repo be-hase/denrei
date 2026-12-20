@@ -199,7 +199,11 @@ async fn connection(service: &RelayService, url: &url::Url, origin: &str) -> (bo
                     tracing::debug!("a reply came after the gateway's wait; not sent");
                     continue;
                 }
-                if let Err(e) = write(&mut ws, reply).await {
+                // A write still going a second after nobody waits for the reply has
+                // stalled: the connection ends then, not a full WRITE_WITHIN later.
+                let left = due.saturating_duration_since(Instant::now()) + Duration::from_secs(1);
+                let within = WRITE_WITHIN.min(left);
+                if let Err(e) = write_within(&mut ws, reply, within).await {
                     break End::Failed(e);
                 }
             }
@@ -264,7 +268,15 @@ async fn write<S>(ws: &mut S, text: String) -> Result<(), String>
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    match timeout(WRITE_WITHIN, ws.send(Message::text(text))).await {
+    write_within(ws, text, WRITE_WITHIN).await
+}
+
+/// Sends a text message, within `within`; the error says why the connection ends.
+async fn write_within<S>(ws: &mut S, text: String, within: Duration) -> Result<(), String>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    match timeout(within, ws.send(Message::text(text))).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => Err("the connection ended".into()),
         Err(_) => Err("a write to the gateway stalled".into()),

@@ -22,7 +22,7 @@
    first part of each exchange in phase 0, against the record as it was, and the rest in
    phase 1. Each then makes the daemon's second check, as one step right before the effect:
    the device must still be paired with the enrollment the first part read
-   (daemon/crates/denrei-daemon/src/link.rs, push/mod.rs). *)
+   (daemon/crates/denrei-daemon/src/link.rs, relay/mod.rs). *)
 
 (* The enrollments (added_at values) are public and distinct; eB2 is later than eB1. *)
 free eA1, eB1, eB2, eC1: bitstring.

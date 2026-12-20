@@ -1,6 +1,6 @@
 # ADR-0008: Minimal plaintext in Live Activities
 
-- Status: Accepted
+- Status: Superseded by [ADR-0017](0017-signaling-through-a-relay.md)
 - Date: 2026-12-14
 
 ## Context
@@ -9,7 +9,7 @@ Alert notifications can be end-to-end encrypted, because a Notification Service 
 
 ## Decision
 
-Live Activities carry only a user-chosen session label, the agent, the state and timers by default (the "minimal" level). A "standard" level adds the directory name and the name of the running tool ([08-notifications](../spec/08-notifications.md#content)). Commands, paths, prompts and replies never go into a Live Activity. Details stay in encrypted notifications and in the app.
+Live Activities carry only a user-chosen session label, the agent, the state and timers by default (the "minimal" level). A "standard" level adds the directory name and the name of the running tool. Commands, paths, prompts and replies never go into a Live Activity. Details stay in encrypted notifications and in the app.
 
 ## Consequences
 

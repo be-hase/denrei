@@ -13,5 +13,5 @@ export class Refusal extends Error {
 export const malformed = (reason: string) => new Refusal(400, reason);
 /** 403: a signature or a combination doesn't check out. */
 export const forbidden = (reason: string) => new Refusal(403, reason);
-/** 413: the request body or the APNs payload is too large. */
+/** 413: the request body is too large. */
 export const tooLarge = (reason: string) => new Refusal(413, reason);

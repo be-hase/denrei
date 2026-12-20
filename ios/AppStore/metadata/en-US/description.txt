@@ -3,16 +3,16 @@ denrei is a remote control for the coding agents Claude Code and Codex, running 
 Start a session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From your iPhone you can then:
 
 • Follow along: the agent's replies, the tools it runs and the diffs it makes, as they happen.
-• Approve or deny tool calls in the app, or straight from a notification, also on the Lock Screen after Face ID or your passcode. A notification offers Allow when it carries the whole request.
+• Approve or deny tool calls, with Face ID first if you like. A request asked while you are away waits until you answer it or are back at the Mac.
 • Send the next instruction: type it, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.
-• Stay in the loop with Live Activities on the Lock Screen and in the Dynamic Island, with a button to stop a running turn.
+• Stay connected with the app in the background, and see the sessions that wait for you in a widget.
 • Stop the agent's current turn.
 • Start a new session in one of your recent project directories, with the model and effort you choose.
 
 Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.
 
 DIRECT AND END-TO-END ENCRYPTED
-On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two try to connect directly too, set up through push notifications. There is no relay: your conversations go only between your iPhone and your Mac, over a channel encrypted with keys only your devices hold. Notifications are end-to-end encrypted as well. Live Activities carry only a minimal status.
+On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted messages, such as the ones that set the connection up. Your conversations go only between your iPhone and your Mac, over a channel encrypted with keys only your devices hold. denrei sends no notifications.
 
 NO ACCOUNT
 denrei has no account to create and no subscription. Pair your iPhone with your Mac once, by scanning a QR code and checking that the same six words appear on both.

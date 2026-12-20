@@ -6,13 +6,15 @@ protocol SecretStore {
     func read(_ account: String) throws -> Data?
     /// Replaces the item in place (never deleting it first).
     func write(_ account: String, _ data: Data) throws
-    func delete(_ account: String)
+    /// False if the item couldn't be deleted.
+    @discardableResult
+    func delete(_ account: String) -> Bool
 }
 
 struct KeychainStore: SecretStore {
     func read(_ account: String) throws -> Data? { try Keychain.read(account) }
     func write(_ account: String, _ data: Data) throws { try Keychain.write(account, data) }
-    func delete(_ account: String) { Keychain.delete(account) }
+    func delete(_ account: String) -> Bool { Keychain.delete(account) }
 }
 
 /// The paired hosts. The file in Application Support holds what isn't sensitive (ids,

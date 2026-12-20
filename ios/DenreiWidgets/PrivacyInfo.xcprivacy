@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The privacy manifest (docs/spec/09-setup-and-operations.md#privacy). Every target has the same
+  The privacy manifest (docs/spec/08-setup-and-operations.md#privacy). Every target has the same
   one: they all link DenreiKit and denrei-rtc, whose file and settings APIs need a reason.
   - No tracking. Two collected data types, neither linked to the user, both for App
     Functionality: Device ID and Other Data Types. The gateway's relay counts requests for about

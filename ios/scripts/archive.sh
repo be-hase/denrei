@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Archives the iOS app for App Store Connect and exports it
-# (docs/spec/09-setup-and-operations.md#releasing).
+# (docs/spec/08-setup-and-operations.md#releasing).
 #
 #   DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<ExportOptions.plist> ios/scripts/archive.sh [output directory]
 #   ios/scripts/archive.sh --verify <Denrei.xcarchive or Denrei.ipa>
@@ -91,7 +91,7 @@ verify_app() {
     [[ "$(value "$b/PrivacyInfo.xcprivacy" NSPrivacyTracking)" == "<false/>" ]] || fail "$name: NSPrivacyTracking isn't false"
     # No tracking domains, and the collected data types of App Store Connect: Device ID, then
     # Other Data Types, each not linked, not tracking, for App Functionality alone
-    # (docs/spec/09-setup-and-operations.md#privacy).
+    # (docs/spec/08-setup-and-operations.md#privacy).
     local manifest="$b/PrivacyInfo.xcprivacy" i c kind
     [[ "$(typed "$manifest" NSPrivacyTrackingDomains array)" == 0 &&
       "$(typed "$manifest" NSPrivacyCollectedDataTypes array)" == 2 ]] ||

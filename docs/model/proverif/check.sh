@@ -74,15 +74,15 @@ EOF
 ;;
     sealed) cat <<'EOF'
 reach:command     F  notevent(HostAcceptSealed(pkH,did,e,cmd))
-reach:push        F  notevent(DevAcceptPush(pkH,did,m))
-reach:offer       F  notevent(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))
+reach:reply       F  notevent(DevAcceptReply(pkH,did,m))
+reach:offer       F  notevent(HostAcceptOffer(pkH,t,pkD,bpk,at))
 S1                T  event(HostAcceptSealed(pkH,did,e,cmd))==>event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
 S2                F  inj-event(HostAcceptSealed(pkH,did,e,cmd))==>inj-event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
 S3                T  event(DevSealed(pkH,did,e,cmd))&&attacker(cmd)==>event(LeakHostBox(pkH))
-S4                T  event(DevAcceptPush(pkH,did,m))==>event(HostPushed(pkH,did,m))||event(LeakHost(pkH))
-S5                T  event(HostPushed(pkH,did,m))&&attacker(m)==>event(LeakDevBox(did))
-S6                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))==>event(DevSentOffer(pkH,t,pkD,bpk,at,rp))||event(LeakT(t))
-S7                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))&&event(DevKey(pkD))==>event(DevSentOffer(pkH,t,pkD,bpk,at,rp))||event(LeakDev(id(pkD)))
+S4                T  event(DevAcceptReply(pkH,did,m))==>event(HostReplied(pkH,did,m))||event(LeakHost(pkH))
+S5                T  event(HostReplied(pkH,did,m))&&attacker(m)==>event(LeakDevBox(did))
+S6                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakT(t))
+S7                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))&&event(DevKey(pkD))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakDev(id(pkD)))
 EOF
 ;;
     revocation) cat <<'EOF'
@@ -122,7 +122,7 @@ done-as-host           resume     R2  macA is macH under another name
 keep-pairing-channel   resume     R4b a pairing channel of a device in the host's list is kept as resumable
 sig-no-host            sealed     S1  the signature in a sealed message doesn't cover the host id
 offer-unsigned         sealed     S7  the signature in a pair.offer isn't checked
-offer-no-reply         sealed     S6  the ticket proof of a pair.offer leaves out the reply address
+offer-no-box-key       sealed     S6  the ticket proof of a pair.offer leaves out the box key
 hs-stale-list          revocation V1  after a revocation the host still checks its old device list
 resume-any-enrollment  revocation V2  a resumption checks the device, not the channel's enrollment
 sealed-any-enrollment  revocation V3  a sealed command's enrollment isn't checked

@@ -58,7 +58,7 @@ Three things are bounds here, and the proofs say nothing beyond them.
 
 The sequence numbers and byte counts have no bound but `holds`.
 
-### Framing, sealed messages, ids and push fields (`local.rs`, `sealed.rs`, `ids.rs`, `push.rs`)
+### Framing, sealed messages, ids and signed fields (`local.rs`, `sealed.rs`, `ids.rs`, `signed.rs`)
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |

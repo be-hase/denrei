@@ -2,8 +2,7 @@
 // senders it granted reach it through that object (docs/spec/04-transport.md#relay).
 // This file has the Worker's side: the checks that need no state, and the routing.
 
-import { b64url, concat, unb64url, utf8 } from "./bytes";
-import { lp } from "./canonical";
+import { b64url, concat, lp, unb64url, utf8 } from "./bytes";
 import { p256PublicKey, p256Verify } from "./crypto";
 import { forbidden, malformed } from "./errors";
 import { decodeBody, parseJson, readSigned, type Signed } from "./objects";

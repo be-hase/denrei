@@ -1,4 +1,4 @@
-//! Kani proofs of the length-prefixed fields of what an owner signs (docs/model/kani.md).
+//! Kani proofs of the length-prefixed fields of what is signed (docs/model/kani.md).
 
 use super::*;
 

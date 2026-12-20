@@ -5,13 +5,13 @@
 DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 
 // The relay gateways, one for Debug builds and one for Release builds
-// (docs/spec/09-setup-and-operations.md). Empty, as here, means no internet path: the daemon
+// (docs/spec/08-setup-and-operations.md). Empty, as here, means no internet path: the daemon
 // then works on the local network only. Write "//" as "/$()/" so it doesn't start a comment.
 DENREI_GATEWAY_URL_DEVELOPMENT =
 DENREI_GATEWAY_URL_PRODUCTION =
 
 // In-app updates (Sparkle): the appcast's https URL and the base64 EdDSA public key its updates
-// are signed with (docs/spec/09-setup-and-operations.md#updating-denrei-for-mac). A build with
+// are signed with (docs/spec/08-setup-and-operations.md#updating-denrei-for-mac). A build with
 // both checks for updates; one without them, as here, starts no updater and shows no update items.
 DENREI_SPARKLE_FEED_URL =
 DENREI_SPARKLE_PUBLIC_KEY =

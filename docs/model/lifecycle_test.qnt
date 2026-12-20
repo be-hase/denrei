@@ -33,7 +33,7 @@ module lifecycle_test {
       .then(preToolUse("s1", false))
       .expect(ok and st.instrs.get(1).acked)
 
-  // A retry after a reconnect, and the same command again as a sealed push:
+  // A retry after a reconnect, and the same command again as a sealed message:
   // queued once.
   run retryTest =
     onAndWaitingTest
@@ -43,7 +43,7 @@ module lifecycle_test {
       .then(reconnect("d1"))
       .then(flush("d1"))
       .then(receiveChannel("d1"))
-      .then(receivePushId(1))
+      .then(receiveSealedId(1))
       .expect(ok and st.queuedCount.get(1) == 1 and st.effects.get(1) == 1)
 
   // Before this epoch began, stale, unsynced, or the queue full: rejected.
@@ -76,10 +76,10 @@ module lifecycle_test {
       .then(permissionRequest("s1", true))
       .expect(ok and sess(st, "s1").turn == AwaitingApproval)
       .then(send("d1", Decide, true, { ...V, n: 1, digest: 0 }))
-      .then(receivePushId(1))
+      .then(receiveSealedId(1))
       .expect(ok and st.approvals.get(1).state == Pending)
       .then(send("d1", Decide, true, { ...V, n: 1, digest: digestOf(1) }))
-      .then(receivePushId(2))
+      .then(receiveSealedId(2))
       .expect(ok and st.approvals.get(1).state == Allowed and st.approvals.get(1).answer == "allow"
               and sess(st, "s1").turn == Running)
       .then(postToolUse("s1"))
@@ -310,15 +310,15 @@ module lifecycle_test {
       .expect(ok and sess(st, "s1").synced and sess(st, "s1").turn == Idle and sess(st, "s1").gen == 1)
 
   // A sealed reply and a sealed stop from the same device arrive the other
-  // way round (APNs keeps no order): the reply, sent first, is refused as
+  // way round (sealed messages keep no order): the reply, sent first, is refused as
   // `stopped`.
   run sealedStopOvertakesReplyTest =
     init
       .then(rcOn("s1"))
       .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
       .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
-      .then(receivePushId(2))
-      .then(receivePushId(1))
+      .then(receiveSealedId(2))
+      .then(receiveSealedId(1))
       .expect(ok and not(st.instrs.keys().contains(1)) and reachStoppedRefusal)
 
   // A stop that changes nothing (the turn is already stopping) still records
@@ -330,13 +330,13 @@ module lifecycle_test {
       .then(receiveChannel("d2"))
       .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 2
       .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 3: already stopping
-      .then(receivePushId(3))
+      .then(receiveSealedId(3))
       .expect(ok and st.stopWindows.get("s1").contains(("d1", 2, 3)))
-      .then(receivePushId(2))
+      .then(receiveSealedId(2))
       .expect(ok and not(st.instrs.keys().contains(2)))
       .then(stopConfirmed("s1", false, false))
       .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 4: the turn has ended
-      .then(receivePushId(4))
+      .then(receiveSealedId(4))
       .expect(ok and st.stopWindows.get("s1").filter(w => w._1 == "d1") == Set(("d1", 2, 3)))
 
   // Once a stop's window ended, its time isn't compared: a reply sent before
@@ -346,9 +346,9 @@ module lifecycle_test {
       .then(rcOn("s1"))
       .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
       .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
-      .then(receivePushId(2))
+      .then(receiveSealedId(2))
       .then(stopWindowEnds)
-      .then(receivePushId(1))
+      .then(receiveSealedId(1))
       .expect(ok and instrState(1) == Queued)
 
   // A restart compares the latest stop again, for a window from the restart,
@@ -358,11 +358,11 @@ module lifecycle_test {
       .then(rcOn("s1"))
       .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
       .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
-      .then(receivePushId(2))
+      .then(receiveSealedId(2))
       .then(stopWindowEnds)
       .then(restart)
       .then(stopConfirmed("s1", false, true))
-      .then(receivePushId(1))
+      .then(receiveSealedId(1))
       .expect(ok and not(st.instrs.keys().contains(1)) and reachStoppedRefusal)
 
   // The same across a restart with the device's clock set back below 0: the

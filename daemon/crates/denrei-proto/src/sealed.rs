@@ -25,7 +25,7 @@ type Kem = DhP256HkdfSha256;
 pub enum Kind {
     /// Device → host: a command.
     Command,
-    /// Host → device: a push payload.
+    /// Host → device: a reply through the relay.
     Push,
 }
 
@@ -115,7 +115,7 @@ pub fn seal(
 }
 
 /// Opens a signed payload and checks the sender's signature. The sender must be the party
-/// whose id is in `info`: the device for commands, the host for pushes.
+/// whose id is in `info`: the device for commands, the host for replies.
 pub fn open(
     kind: Kind,
     host_id: &Id,

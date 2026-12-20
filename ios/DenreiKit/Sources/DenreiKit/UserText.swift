@@ -504,8 +504,6 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the Mac keeps too many images; send more once older ones are gone", bundle: kit)
         case "session_images_full":
             LocalizedStringResource("this session keeps too many images; start a new one to send more", bundle: kit)
-        case "activities_full":
-            LocalizedStringResource("this device has too many Live Activities on this Mac", bundle: kit)
         case "too_many_images": LocalizedStringResource("at most 6 images go with an instruction", bundle: kit)
         case "image_twice": LocalizedStringResource("an image is named twice", bundle: kit)
         case "image_used": LocalizedStringResource("the image was sent already", bundle: kit)
@@ -532,9 +530,6 @@ public struct MacText: Hashable, Sendable {
         case "upload_unread":
             LocalizedStringResource("the denrei daemon couldn't read the upload", bundle: kit)
         case "result_too_large": LocalizedStringResource("the result is too large to send", bundle: kit)
-        case "activity_unknown":
-            LocalizedStringResource("this Live Activity's reference isn't known (any more)", bundle: kit)
-        case "activity_ended": LocalizedStringResource("this Live Activity has ended", bundle: kit)
         // Why an instruction wasn't delivered.
         case "reconnected": LocalizedStringResource("the session was reconnected", bundle: kit)
         case "turn_stopped": LocalizedStringResource("the turn was stopped", bundle: kit)

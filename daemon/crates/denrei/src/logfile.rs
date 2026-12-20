@@ -1,4 +1,4 @@
-//! The daemon's operational log, `daemon.jsonl` (docs/spec/09-setup-and-operations.md#logs):
+//! The daemon's operational log, `daemon.jsonl` (docs/spec/08-setup-and-operations.md#logs):
 //! one JSON object per line, written by the daemon next to its human-readable output on
 //! stderr. It holds what the log events hold (never session content). When the file reaches
 //! [`MAX_SIZE`] it moves to `daemon.jsonl.1`, replacing the one there.

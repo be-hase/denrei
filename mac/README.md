@@ -10,7 +10,7 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 - in an official build, updates itself with Sparkle ([Updates](#updates));
 - shows the licenses of denrei, of Sparkle and of the crates the bundled binary is built from (Acknowledgements…).
 
-Install it with `brew install --cask be-hase/tap/denrei`, or from the zip on [GitHub Releases](https://github.com/be-hase/denrei/releases) ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#1-install-the-mac-app)).
+Install it with `brew install --cask be-hase/tap/denrei`, or from the zip on [GitHub Releases](https://github.com/be-hase/denrei/releases) ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#1-install-the-mac-app)).
 
 It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
 
@@ -27,7 +27,7 @@ Official builds update themselves with [Sparkle](https://sparkle-project.org) 2 
 
 - **Which builds.** Only a build with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` (in `Config/Local.xcconfig`, empty by default) has `SUFeedURL` and `SUPublicEDKey` in its `Info.plist`, starts an updater, and shows **Check for Updates…** and **Check for Updates Automatically** in its menu. Other builds have neither.
 - **Checks.** Once a day by default, without asking first, and with no system profile. An update a scheduled check finds while the user is busy waits as **Update to denrei for Mac <version>…** in the menu, instead of opening a window over other work.
-- **Installing.** Sparkle quits the app to install, which stops the daemon as **Quit** does; the new app starts its own ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#updating-denrei-for-mac) says what happens to running sessions).
+- **Installing.** Sparkle quits the app to install, which stops the daemon as **Quit** does; the new app starts its own ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#updating-denrei-for-mac) says what happens to running sessions).
 - **Integrity.** An update must be signed with the project's EdDSA key, or come from the same Developer ID team, which is how a new key reaches the apps ([06-security](../docs/spec/06-security.md#updates-of-denrei-for-mac)).
 - **No XPC services.** Sparkle's XPC services are for sandboxed apps; the app isn't sandboxed, so a build phase removes them and signs Sparkle's helpers and Sparkle with the app's identity and the hardened runtime (`scripts/prepare-sparkle.sh`).
 - **The package** is pinned to one version (`exactVersion` in `project.yml`); `scripts/third-party-notices.py --check` fails until a new version has its notices.
@@ -41,14 +41,14 @@ Trying an update locally needs neither the project's key nor the website: build 
 | `project.yml` | The XcodeGen spec of `DenreiMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
 | `DenreiMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows (`App/`, `Views/`), an AppKit delegate, the daemon's supervisor and the questions (`Model/`), and the made-up data for screenshots (`Demo/`, left out of Release builds) |
-| `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, its icon, and `ThirdPartyNotices.txt`, the licenses its Acknowledgements… window shows (written by `scripts/third-party-notices.py`, [09-setup-and-operations](../docs/spec/09-setup-and-operations.md#third-party-notices)) |
+| `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, its icon, and `ThirdPartyNotices.txt`, the licenses its Acknowledgements… window shows (written by `scripts/third-party-notices.py`, [08-setup-and-operations](../docs/spec/08-setup-and-operations.md#third-party-notices)) |
 | `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `DenreiMac/Resources/Assets.xcassets/AppIcon.appiconset` |
 | `DenreiControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `denrei` into the app, checks its architectures and signs it |
 | `scripts/build-universal-daemon.sh` | Builds the universal `denrei` that Release builds bundle |
-| `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, checks one built before (`--verify`), or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
+| `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, checks one built before (`--verify`), or checks one locally without an account ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#releasing)) |
 | `scripts/prepare-sparkle.sh` | The build phase that removes Sparkle's XPC services and signs Sparkle's helpers and Sparkle |
-| `scripts/publish.sh` | Publishes a release: the GitHub release, its item in `site/appcast.xml`, and the Homebrew cask; `--dry-run` publishes nothing ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#publishing-the-mac-app)) |
+| `scripts/publish.sh` | Publishes a release: the GitHub release, its item in `site/appcast.xml`, and the Homebrew cask; `--dry-run` publishes nothing ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#publishing-the-mac-app)) |
 | `scripts/appcast.py` | Reads and writes the appcast for `publish.sh` and `release.sh`: the newest build, and a new item |
 | `scripts/check-ed-signature.swift` | Checks an EdDSA signature of a file against a public key |
 | `homebrew/denrei.rb.template` | The Homebrew cask, which `publish.sh` fills in for the tap `be-hase/homebrew-tap` |
@@ -121,7 +121,7 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
 
 ## Running unsigned, for development
 
-The Debug configuration needs no entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Without `DENREI_GATEWAY_URL_DEVELOPMENT` (below) it has no gateway, and only the local path works.
+The Debug configuration needs no entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Without `DENREI_GATEWAY_URL_DEVELOPMENT` (below) it gives its daemon no gateway, and only the local path works unless the daemon's `relay.gateway` names one.
 
 - **No team identifier.** Such a build's daemon works as a `cargo` build does: it keeps the host keys as files in the data directory, and checks no code signature on the control socket, so `denrei pair` and any other process of the user can pair.
 - **Signed by a team** (below). The build keeps the keys in the login keychain and takes pairing and its own requests only from the app ([06-security](../docs/spec/06-security.md#control-socket)).
@@ -171,7 +171,7 @@ Release builds use `DENREI_GATEWAY_URL_PRODUCTION`.
 
 - **Signing.** They are signed with Developer ID (`CODE_SIGN_IDENTITY[config=Release]` in `Local.xcconfig`; the example shows the settings).
 - **Without that setup** a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles.
-- **Notarization.** A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`); `scripts/release.sh` does all of it ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)).
+- **Notarization.** A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`); `scripts/release.sh` does all of it ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#releasing)).
 - **The bundled `denrei`.** The build phase signs it with the app's identity and the hardened runtime, before the app is signed.
 
 ## Files

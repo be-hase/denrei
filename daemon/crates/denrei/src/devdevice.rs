@@ -47,7 +47,7 @@ pub struct Identity {
     pub host_box: Option<String>,
     /// The device's grant for the relay, from the pairing answer or a `welcome`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_grant: Option<denrei_proto::push::Signed>,
+    pub host_grant: Option<denrei_proto::signed::Signed>,
     /// This enrollment of the device, from the pairing answer or a `welcome`: its sealed
     /// messages name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +97,7 @@ impl Identity {
         &mut self,
         dir: &Path,
         enrollment: Option<i64>,
-        grant: Option<&denrei_proto::push::Signed>,
+        grant: Option<&denrei_proto::signed::Signed>,
     ) -> anyhow::Result<()> {
         let mut changed = false;
         if enrollment.is_some() && enrollment != self.enrollment {

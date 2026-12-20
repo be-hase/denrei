@@ -11,13 +11,13 @@ Each record states a decision, its context and its consequences, with the date i
 | [0005](0005-p256-identities-and-e2e.md) | P-256 identities and an end-to-end channel | Accepted |
 | [0006](0006-attachments-as-files.md) | Images reach the agent as files referenced by path | Accepted, amended for Codex ([Q3](../open-questions.md#q3-codex-delivery-path)) |
 | [0007](0007-on-device-speech.md) | On-device speech recognition | Accepted |
-| [0008](0008-minimal-live-activity-content.md) | Minimal plaintext in Live Activities | Accepted |
-| [0009](0009-direct-connections-only.md) | Direct connections only, with signaling through push notifications | Accepted |
+| [0008](0008-minimal-live-activity-content.md) | Minimal plaintext in Live Activities | Superseded by [0017](0017-signaling-through-a-relay.md) |
+| [0009](0009-direct-connections-only.md) | Direct connections only, with signaling through push notifications | Accepted, amended by [0017](0017-signaling-through-a-relay.md) |
 | [0010](0010-mac-app-runs-the-daemon.md) | A Mac app that runs the daemon | Accepted |
-| [0011](0011-official-builds-and-push-gateway.md) | Official builds and a push gateway that carries no content | Accepted |
+| [0011](0011-official-builds-and-push-gateway.md) | Official builds and a push gateway that carries no content | Accepted, amended by [0017](0017-signaling-through-a-relay.md) |
 | [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate | Accepted |
 | [0013](0013-mac-distribution.md) | Distributing denrei for Mac outside the App Store, with in-app updates | Accepted |
 | [0014](0014-staying-connected-in-the-background.md) | Staying connected in the background with a continued processing task | Accepted |
-| [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted |
+| [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted, amended by [0017](0017-signaling-through-a-relay.md) |
 | [0016](0016-approvals-wait-until-the-user-is-at-the-mac.md) | Approvals of PC-started turns wait until the user is at the Mac | Accepted |
 | [0017](0017-signaling-through-a-relay.md) | Signaling through a relay the Mac stays connected to, and no push notifications | Accepted |

@@ -237,10 +237,13 @@ public enum Keychain {
         return data
     }
 
-    public static func delete(_ account: String) {
-        _ = shared { group in (SecItemDelete(query(account, group: group) as CFDictionary), ()) }
+    /// Deletes the item. False if the Keychain refused (an item that isn't there is deleted).
+    @discardableResult
+    public static func delete(_ account: String) -> Bool {
+        let (status, _) = shared { group in (SecItemDelete(query(account, group: group) as CFDictionary), ()) }
         // And a copy from before the group, if any.
         if group != nil { SecItemDelete(query(account, group: nil) as CFDictionary) }
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     /// Stores `data`, replacing the item in place, so there is no moment without one. An item

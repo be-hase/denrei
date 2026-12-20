@@ -361,7 +361,7 @@ pub struct Session {
     provisional: bool,
     /// The stops each sender sent, by its own clock, and when each was taken (the
     /// daemon's clock; a restart's time after one): an instruction it sent before one that
-    /// arrives after it (a sealed push can overtake another) is refused, for as long as
+    /// arrives after it (a sealed command can overtake another) is refused, for as long as
     /// such an instruction could still be accepted (`stop_window`). Only the stops that no
     /// later-taken stop with a later send time covers are kept.
     stops: HashMap<String, Vec<(i64, i64)>>,
@@ -2911,7 +2911,7 @@ impl Engine {
         let first = !self.sessions.contains_key(sid);
         if first {
             // Above every epoch, generation and approval number a purged session had, so
-            // nothing a device kept for one of them (a notification) matches this session.
+            // nothing a device kept for one of them matches this session.
             let floor = self.store.session_floor().unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "reading the session floor failed");
                 0
@@ -4238,7 +4238,7 @@ impl Engine {
         self.run_command(name, Some(device_id), cmd, None)
     }
 
-    /// A command from a sealed push (docs/spec/05-protocol.md#sealed-one-shot-messages):
+    /// A command from a sealed message (docs/spec/05-protocol.md#sealed-one-shot-messages):
     /// the same de-duplication and path as a channel command, for the commands a sealed
     /// message may carry, bound to what the user saw. `now_ms` is the receive time.
     pub fn sealed_command(
@@ -5122,13 +5122,13 @@ impl Engine {
     }
 
     /// A new grant for paired device `device_id`, while the relay runs.
-    pub fn device_grant(&self, device_id: &str) -> Option<denrei_proto::push::Signed> {
+    pub fn device_grant(&self, device_id: &str) -> Option<denrei_proto::signed::Signed> {
         let d = self.active_device(device_id)?;
         self.grant_for(&d)
     }
 
     /// A new grant for device `d`, while the relay runs.
-    pub fn grant_for(&self, d: &crate::store::DeviceRec) -> Option<denrei_proto::push::Signed> {
+    pub fn grant_for(&self, d: &crate::store::DeviceRec) -> Option<denrei_proto::signed::Signed> {
         let keys = self.relay_keys.as_ref()?;
         crate::relay::device_grant(keys, d, crate::util::now_secs())
     }

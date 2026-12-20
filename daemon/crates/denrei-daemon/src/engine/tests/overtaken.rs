@@ -48,7 +48,7 @@ fn a_reply_a_later_stop_overtook_is_refused() {
     let mut e = engine();
     let (d, _w) = running(&mut e);
     let t = now_ms();
-    // Sent as pushes, the reply first: the stop arrives first.
+    // Sent as sealed commands, the reply first: the stop arrives first.
     let late = reply(&e, "and then this", t);
     let r = e.sealed_command(&d.rec, &stop(&e, t + 1_000), now_ms());
     assert!(r.ok, "{r:?}");

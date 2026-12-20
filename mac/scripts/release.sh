@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Mac app for release: Release, with the universal daemon bundled, signed with
 # Developer ID and the hardened runtime, notarized and stapled, then zipped
-# (docs/spec/09-setup-and-operations.md#releasing).
+# (docs/spec/08-setup-and-operations.md#releasing).
 #
 #   DEVELOPMENT_TEAM=<team ID> mac/scripts/release.sh [output directory]
 #   DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \

@@ -63,9 +63,9 @@ const l_rhost: bitstring.       (* "denrei/1 resume host" *)
 const l_rdev: bitstring.        (* "denrei/1 resume device" *)
 const l_rdone: bitstring.       (* "denrei/1 resume done" *)
 const l_sealed: bitstring.      (* "denrei-sealed/1" *)
-const l_push: bitstring.        (* "denrei-push/1" *)
-const l_offer: bitstring.       (* "denrei-pair-offer/1" *)
-const l_other: bitstring.       (* every other signed context: push addresses, requests, bindings *)
+const l_push: bitstring.        (* "denrei-push/1", host to device: the relay's replies *)
+const l_offer: bitstring.       (* "denrei-pair-offer/2" *)
+const l_other: bitstring.       (* every other signed context: grants, relay requests, the relay proof *)
 const mode_dev: bitstring.      (* mode 0 *)
 const mode_pair: bitstring.     (* mode 1 *)
 const t_m1: bitstring.
@@ -121,8 +121,8 @@ table shown(bitstring).                          (* TH3 whose words the user's p
 table hchan(spkey, bitstring, bitstring, bitstring, bitstring).   (* host: key, device id, channel id, resume, enrollment *)
 table dchan(spkey, spkey, bitstring, bitstring).                  (* device: host key, own key, channel id, resume *)
 
-(* Signatures the same key makes in other contexts (push addresses, push requests,
-   bindings, bind confirmations over a gateway-chosen challenge): an oracle for any
+(* Signatures the same key makes in other contexts (grants, relay requests, the host's
+   proof on its relay connection over a gateway-chosen challenge): an oracle for any
    content under a label that no handshake or sealed signature uses. *)
 let SignOther(sk: sskey) = ! in(c, x: bitstring); out(c, sign(sk, (l_other, x))).
 
@@ -336,10 +336,10 @@ event LeakHostBox(spkey).
 event LeakDevBox(bitstring).
 event DevSealed(spkey, bitstring, bitstring, bitstring).
 event HostAcceptSealed(spkey, bitstring, bitstring, bitstring).
-event HostPushed(spkey, bitstring, bitstring).
-event DevAcceptPush(spkey, bitstring, bitstring).
-event DevSentOffer(spkey, bitstring, spkey, G, bitstring, bitstring).
-event HostAcceptOffer(spkey, bitstring, spkey, G, bitstring, bitstring).
+event HostReplied(spkey, bitstring, bitstring).
+event DevAcceptReply(spkey, bitstring, bitstring).
+event DevSentOffer(spkey, bitstring, spkey, G, bitstring).
+event HostAcceptOffer(spkey, bitstring, spkey, G, bitstring).
 
 table hboxes(spkey, G).                          (* a host key and its box key, as in a pairing link *)
 table qrb(spkey, G, bitstring).                  (* pairing link: host key, host box key, T *)
@@ -387,8 +387,8 @@ let HostOpen(skH: sskey, bskH: exponent) =
   if e = enr then
   event HostAcceptSealed(pkH, did, e, cmd).
 
-(* Host to device: a push payload. *)
-let HostPush(skH: sskey) =
+(* Host to device: a reply through the relay. *)
+let HostReply(skH: sskey) =
   let pkH = spk(skH) in
   let hid = id(pkH) in
   get henrolled(=pkH, pkD: spkey, bpkD: G, enr: bitstring) in
@@ -396,11 +396,11 @@ let HostPush(skH: sskey) =
   new msg: bitstring;
   new e: exponent;
   let info = sealed_info(l_push, hid, did) in
-  event HostPushed(pkH, did, msg);
+  event HostReplied(pkH, did, msg);
   let (enc: G, ct: bitstring) = hpke_seal(bpkD, info, e, (msg, sign(skH, sealed_tbs(info, hid, did, msg)))) in
   out(c, (hid, enc, ct)).
 
-let DeviceOpenPush(skD: sskey, bskD: exponent) =
+let DeviceOpenReply(skD: sskey, bskD: exponent) =
   let pkD = spk(skD) in
   let did = id(pkD) in
   in(c, (hid: bitstring, enc: G, ct: bitstring));
@@ -408,23 +408,23 @@ let DeviceOpenPush(skD: sskey, bskD: exponent) =
   let info = sealed_info(l_push, hid, did) in
   let (msg: bitstring, sg: bitstring) = hpke_open(bskD, info, enc, ct) in
   if checksign(sg, pkH, sealed_tbs(info, hid, did, msg)) = true then
-  event DevAcceptPush(pkH, did, msg).
+  event DevAcceptReply(pkH, did, msg).
 
 (* pair.offer: from a device the host doesn't know yet, to the box key of a pairing link,
-   signed by the key it carries, with proof = HMAC(T, "denrei-pair-offer/1" || attempt ||
-   sign_key || box_key || SHA-256(reply)) and ticket = SHA-256(T). *)
+   signed by the key it carries, with proof = HMAC(T, "denrei-pair-offer/2" || attempt ||
+   sign_key || box_key) and ticket = SHA-256(T). The answer comes back in the relay's reply,
+   sealed to the box key the offer carries. *)
 let DeviceOffer(skD: sskey, bpkD: G) =
   let pkD = spk(skD) in
   let did = id(pkD) in
   get qrb(pkH: spkey, bpkH: G, t: bitstring) in
   new attempt: bitstring;
-  new reply: bitstring;
   new e: exponent;
   let hid = id(pkH) in
   let info = sealed_info(l_sealed, hid, did) in
-  let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD, H(reply)))) in   (*-offer-no-reply*)
-  (*+offer-no-reply: let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD))) in *)
-  event DevSentOffer(pkH, t, pkD, bpkD, attempt, reply);
+  let payload = (t_offer, attempt, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD))) in   (*-offer-no-box-key*)
+  (*+offer-no-box-key: let payload = (t_offer, attempt, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD))) in *)
+  event DevSentOffer(pkH, t, pkD, bpkD, attempt);
   let (enc: G, ct: bitstring) = hpke_seal(bpkH, info, e, (payload, sign(skD, sealed_tbs(info, hid, did, payload)))) in
   out(c, (did, enc, ct)).
 
@@ -434,10 +434,10 @@ let HostOffer(skH: sskey, bskH: exponent, t: bitstring) =
   in(c, (did: bitstring, enc: G, ct: bitstring));
   let info = sealed_info(l_sealed, hid, did) in
   let (payload: bitstring, sg: bitstring) = hpke_open(bskH, info, enc, ct) in
-  let (=t_offer, attempt: bitstring, reply: bitstring, ht: bitstring, pkD: spkey, bpkD: G, pr: bitstring) = payload in
+  let (=t_offer, attempt: bitstring, ht: bitstring, pkD: spkey, bpkD: G, pr: bitstring) = payload in
   if id(pkD) = did then
   if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then   (*-offer-unsigned*)
   if ht = H(t) then
-  if pr = hmac(t, (l_offer, attempt, pkD, bpkD, H(reply))) then       (*-offer-no-reply*)
-  (*+offer-no-reply: if pr = hmac(t, (l_offer, attempt, pkD, bpkD)) then *)
-  event HostAcceptOffer(pkH, t, pkD, bpkD, attempt, reply).
+  if pr = hmac(t, (l_offer, attempt, pkD, bpkD)) then       (*-offer-no-box-key*)
+  (*+offer-no-box-key: if pr = hmac(t, (l_offer, attempt, pkD)) then *)
+  event HostAcceptOffer(pkH, t, pkD, bpkD, attempt).

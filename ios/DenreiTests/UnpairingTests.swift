@@ -88,6 +88,31 @@ struct UnpairingTests {
         #expect(relayed == 1)
     }
 
+    @Test func aForgetCutShortBeforeTheListWasSavedLeavesTheMacListedAndNotTold() throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let device = SoftwareDeviceKeys()
+        let hosts = MemorySecrets()
+        let store = HostStore(url: directory.appending(path: "hosts.json"), secrets: hosts)
+        let first = AppModel(
+            store: store, outbox: Outbox(url: directory.appending(path: "outbox.json")),
+            unpairings: Unpairings(secrets: secrets), relay: nil, identity: { device.deviceKeys })
+        let host = PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "mac",
+                              boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1),
+                              lastAddress: "127.0.0.1:9", enrollment: 1_765_600_000_000)
+        try first.add(host)
+        // The record was stored, and the app ended before the list without the Mac was saved.
+        #expect(Unpairings(secrets: secrets).tell(host))
+
+        let next = AppModel(
+            store: store, outbox: Outbox(url: directory.appending(path: "outbox.json")),
+            unpairings: Unpairings(secrets: secrets), relay: nil, identity: { device.deviceKeys })
+        #expect(next.host(host.id.text) != nil)
+        #expect(next.unpairing.isEmpty)
+        #expect(Unpairings(secrets: secrets).all.isEmpty)
+    }
+
     @Test func aMacThatSaysItRemovedThisDeviceAlreadySettlesIt() async throws {
         let directory = directory
         defer { try? FileManager.default.removeItem(at: directory) }

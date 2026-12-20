@@ -53,6 +53,8 @@ interface Waiter {
 }
 
 const offline: RelayAnswer = { status: 503, body: { error: "offline" } };
+/** A request sent to the host that got no reply: it may have reached the host. */
+const noReply: RelayAnswer = { status: 504, body: { error: "no reply" } };
 
 export class HostRoom extends DurableObject<Env> {
   private readonly waiting = new Map<string, Waiter>();
@@ -157,7 +159,7 @@ export class HostRoom extends DurableObject<Env> {
     const [ws, a] = host;
     this.seen.set(r.id, now + SEEN_FOR);
     const answer = new Promise<RelayAnswer>((resolve) => {
-      const timer = setTimeout(() => finish({ status: 504, body: { error: "no reply" } }), REPLY_WITHIN);
+      const timer = setTimeout(() => finish(noReply), REPLY_WITHIN);
       const finish = (x: RelayAnswer) => {
         clearTimeout(timer);
         if (this.waiting.get(r.id)?.conn === a.conn) this.waiting.delete(r.id);
@@ -192,9 +194,12 @@ export class HostRoom extends DurableObject<Env> {
     return out;
   }
 
-  /** Ends the waits on a connection that went away. */
+  /**
+   * Ends the waits on a connection that went away. Their requests were sent on it and may
+   * have reached the host, so they end as unanswered, not as offline.
+   */
   private fail(conn: string): void {
-    for (const w of [...this.waiting.values()]) if (w.conn === conn) w.done(offline);
+    for (const w of [...this.waiting.values()]) if (w.conn === conn) w.done(noReply);
   }
 
   /** Counts one request of `sender` in its minute; false when the minute's budget is spent. */

@@ -1,6 +1,6 @@
 //! Property tests of everything that reads bytes from the other side: frames, channel
-//! records, handshake and resumption messages, sealed messages, signed push bodies,
-//! signaling messages and application messages (docs/spec/06-security.md#fuzzing).
+//! records, handshake and resumption messages, sealed messages, relay grants and
+//! requests, signaling messages and application messages (docs/spec/06-security.md#fuzzing).
 //!
 //! Each runs a bounded number of cases under `cargo test`; `PROPTEST_CASES=100000` runs
 //! more. Whatever the input, nothing panics, and a record or sealed message changed in any
@@ -11,9 +11,10 @@ use denrei_proto::handshake::{
     HostResume, Mode,
 };
 use denrei_proto::ids::{b64, decode_id, encode_id, id_of, parse_pub, pub_bytes, unb64};
-use denrei_proto::push::{Address, BindingBody, Purpose, PushBody, RequestBody, Signed};
+use denrei_proto::relay::{self, Purpose, RelayBody, RequestBody};
 use denrei_proto::rtc::{self, Candidate, Ice, Reassembler};
 use denrei_proto::sealed::{self, Kind, box_public};
+use denrei_proto::signed::Signed;
 use denrei_proto::{ClientMessage, ServerMessage, local};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
@@ -104,38 +105,16 @@ fn channel_pair() -> (Channel, Channel, [u8; 16]) {
     (dc, hc, device_id)
 }
 
-/// A signed address, made and checked once.
-fn address_fixture() -> &'static Signed {
-    static ADDRESS: std::sync::OnceLock<Signed> = std::sync::OnceLock::new();
-    ADDRESS.get_or_init(|| {
-        let owner = SigningKey::random(&mut OsRng);
+/// A signed grant, made and checked once.
+fn grant_fixture() -> &'static Signed {
+    static GRANT: std::sync::OnceLock<Signed> = std::sync::OnceLock::new();
+    GRANT.get_or_init(|| {
+        let host = SigningKey::random(&mut OsRng);
         let sender = SigningKey::random(&mut OsRng);
-        let binding = Signed::seal(
-            &owner,
-            b"test",
-            &BindingBody {
-                v: 1,
-                token: "00".into(),
-                app: "ios".into(),
-                env: "sandbox".into(),
-                topic: "t".into(),
-                owner: b64(&pub_bytes(owner.verifying_key())),
-                issued: 1,
-                expires: u64::MAX / 2,
-            },
-        )
-        .unwrap();
-        let address = Address::issue(
-            &owner,
-            binding,
-            sender.verifying_key(),
-            Purpose::Peer,
-            1,
-            u64::MAX / 2,
-        )
-        .unwrap();
-        assert!(Address::open(&address).is_ok());
-        address
+        let grant =
+            relay::issue_grant(&host, sender.verifying_key(), Purpose::Peer, u64::MAX / 2).unwrap();
+        assert!(relay::open_grant(&grant).is_ok());
+        grant
     })
 }
 
@@ -276,21 +255,21 @@ proptest! {
         let _ = Ice::from_value(&ice);
     }
 
-    /// A signed address whose body has one field replaced by arbitrary JSON: the body is
-    /// read to find the owner's key, then refused, since the signature no longer covers it.
+    /// A signed grant whose body has one field replaced by arbitrary JSON: the body is read
+    /// to find the host's key, then refused, since the signature no longer covers it.
     #[test]
-    fn address_bodies(
-        field in prop::sample::select(vec!["v", "binding", "sender", "purpose", "gen", "expires", "x"]),
+    fn grant_bodies(
+        field in prop::sample::select(vec!["v", "host", "sender", "purpose", "expires", "x"]),
         v in json(),
     ) {
-        let address = address_fixture();
-        let mut body: Value = address.decode().unwrap();
+        let grant = grant_fixture();
+        let mut body: Value = grant.decode().unwrap();
         body[field] = v;
         let changed = Signed {
             body: b64(&serde_json::to_vec(&body).unwrap()),
-            sig: address.sig.clone(),
+            sig: grant.sig.clone(),
         };
-        prop_assert!(Address::open(&changed).is_err());
+        prop_assert!(relay::open_grant(&changed).is_err());
     }
 
     #[test]
@@ -299,10 +278,13 @@ proptest! {
         let text = v.to_string();
         let _ = serde_json::from_str::<ClientMessage>(&text);
         let _ = serde_json::from_str::<ServerMessage>(&text);
-        let _ = serde_json::from_str::<PushBody>(&text);
+        let _ = serde_json::from_str::<RelayBody>(&text);
         let _ = serde_json::from_str::<RequestBody>(&text);
+        if let Some(text) = v.as_str() {
+            let _ = relay::read_relay_message(text);
+        }
         if let Ok(signed) = serde_json::from_value::<Signed>(v.clone()) {
-            let _ = Address::open(&signed);
+            let _ = relay::open_grant(&signed);
             let _ = signed.decode::<Value>();
         }
     }

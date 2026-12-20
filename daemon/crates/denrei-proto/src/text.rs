@@ -189,9 +189,6 @@ fixed! {
     upload_unwritten = "the denrei daemon couldn't write the upload";
     upload_unread = "the denrei daemon couldn't read the upload";
     result_too_large = "the result is too large to send";
-    activities_full = "this device has too many Live Activities on this Mac";
-    activity_unknown = "this Live Activity's reference isn't known (any more)";
-    activity_ended = "this Live Activity has ended";
 
     // Why an instruction wasn't delivered.
     reconnected = "the session was reconnected";

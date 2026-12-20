@@ -87,7 +87,7 @@ async function post(body: string) {
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
 describe("relay", () => {
-  it("takes a message of the largest size, whose body is over the other routes' limit", async () => {
+  it("takes a message of the largest size, whose body fits the body limit", async () => {
     const host = await newPair();
     const device = await newPair();
     const { ws, box } = await connect(host);
@@ -95,7 +95,7 @@ describe("relay", () => {
     const g = await grant(host, device);
     const message = "A".repeat(MAX_MESSAGE);
     const body = await relayBody(device, g, { message });
-    expect(body.length).toBeGreaterThan(MAX_BODY);
+    expect(body.length).toBeLessThanOrEqual(MAX_BODY);
     const reply = post(body);
     const m = await box.next();
     expect(m.message).toBe(message);
@@ -177,7 +177,8 @@ describe("relay", () => {
     await old.box.next();
     const fresh = await connect(host);
     expect((await fresh.box.next()).t).toBe("ready");
-    expect(await waiting).toEqual({ status: 503, body: { error: "offline" } });
+    // It was sent on the old connection and may have reached the host.
+    expect(await waiting).toEqual({ status: 504, body: { error: "no reply" } });
     await settle();
     expect(old.box.closed()?.code).toBe(4001);
     // The new one gets what comes next.
@@ -211,7 +212,7 @@ describe("relay", () => {
     ws.send(JSON.stringify({ t: "reply", id: m.id, message: null }));
     expect((await theirs).status).toBe(200);
     ws.close();
-    for (const w of waits) expect((await w).status).toBe(503);
+    for (const w of waits) expect((await w).status).toBe(504);
   });
 
   it("gives up on a host that doesn't reply", async () => {

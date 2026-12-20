@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes a release of denrei for Mac that mac/scripts/release.sh built: the zip on GitHub
 # Releases, its item in the appcast (site/appcast.xml), and the Homebrew cask
-# (docs/spec/09-setup-and-operations.md#publishing-the-mac-app).
+# (docs/spec/08-setup-and-operations.md#publishing-the-mac-app).
 #
 #   mac/scripts/publish.sh [--dry-run] --notes <file> <denrei-mac-<version>.zip>
 #

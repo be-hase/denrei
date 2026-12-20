@@ -5,18 +5,14 @@ import { deployments, deploymentFor } from "../modes.ts";
 
 describe("modes", () => {
   it("pick one Worker each", () => {
-    expect(deploymentFor("sandbox")).toMatchObject({ name: "denrei-gateway-sandbox", apnsEnvironment: "sandbox" });
-    expect(deploymentFor("production")).toMatchObject({ name: "denrei-gateway", apnsEnvironment: "production" });
+    expect(deploymentFor("sandbox")).toMatchObject({ name: "denrei-gateway-sandbox", logs: true });
+    expect(deploymentFor("production")).toMatchObject({ name: "denrei-gateway", logs: false });
     expect(deploymentFor("test").name).toBe("denrei-gateway-dev");
     expect(deploymentFor("development").name).toBe("denrei-gateway-dev");
   });
 
-  it("give every rate limiter of every mode a namespace of its own", () => {
-    const all = [...Object.values(deployments), deploymentFor("test")].flatMap((d) => [
-      d.pushNamespace,
-      d.bindNamespace,
-      d.clientNamespace,
-    ]);
+  it("give the rate limiter of every mode a namespace of its own", () => {
+    const all = [...Object.values(deployments), deploymentFor("test")].map((d) => d.clientNamespace);
     expect(all.every((n) => /^[0-9]+$/.test(n))).toBe(true);
     expect(new Set(all).size).toBe(all.length);
   });

@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use denrei_proto::Text;
 use denrei_proto::ids::{Id, b64, encode_id, parse_pub, unb64};
-use denrei_proto::push::Signed;
 use denrei_proto::relay::{GRANT_LIFETIME, Purpose, issue_grant, read_relay_message};
 use denrei_proto::sealed::{self, Kind};
+use denrei_proto::signed::Signed;
 use denrei_proto::{ClientMessage, CommandResult, ServerMessage};
 use rand_core::{OsRng, RngCore};
 use serde::Serialize;

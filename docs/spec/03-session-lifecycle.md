@@ -8,7 +8,7 @@ A session is one agent conversation running on the host. It is either connected 
 
 ## Settings
 
-The lifecycle's deadlines and limits are configuration items ([09-setup-and-operations](09-setup-and-operations.md#configuration)). This document and the model call them by the names in the first column.
+The lifecycle's deadlines and limits are configuration items ([08-setup-and-operations](08-setup-and-operations.md#configuration)). This document and the model call them by the names in the first column.
 
 | Name | Configuration key | Default | Range | Meaning |
 | --- | --- | --- | --- | --- |
@@ -122,7 +122,7 @@ A bound Claude launch is also `restarting` while it restarts with new settings (
 
 | Transition | Model | From | Effect |
 | --- | --- | --- | --- |
-| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (a notification) matches it. The `on` itself comes from this session's hook, so the session is synced in the same transaction, and the one-line turn runs (`Running`) until its `Stop` |
+| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (an approval it showed) matches it. The `on` itself comes from this session's hook, so the session is synced in the same transaction, and the one-line turn runs (`Running`) until its `Stop` |
 | rc on (again) | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
 | rc off | `rcOffPc`, `handle(RcOff)` | PC / device | Discard queued instructions (tell devices), close approvals on devices, release a waiting `Stop` hook, emit `session.disconnected` |
 | Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch, wasn't sent before a stop the same device sent and the daemon took ([Ordering](#ordering-and-freshness)), and fits the queue (`queueLimit`). Otherwise rejected with a reason ([Instruction](#instruction-device--agent)) |
@@ -152,7 +152,7 @@ A bound Claude launch is also `restarting` while it restarts with new settings (
 | Device revoked | `revoke` | Mac | Its instructions still queued in any session are discarded (reason: the device was revoked); one being handed to a `Stop` hook isn't delivered. Its `starting` launches are cancelled, and what they started is stopped. A launch of its that is bound but whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses that prompt, which is reported discarded. Sessions it launched that are bound stay as they are, for the PC and other devices. Its sealed results still to be sent are dropped. All of this is stored in the revocation's transaction ([06-security](06-security.md#revocation)) |
 | Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
 | Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter`, with nothing queued: close it |
-| Purge | `purge` | daemon (hourly) | Closed for `closedSessionRetention`: delete the session, its events, its recorded stops and its attachments (attachments also go 30 days after they were stored, [02](02-agent-adapters.md#attachments)). A session that still owes a device an alert withdrawal is kept until it is sent, for a week at most ([08-notifications](08-notifications.md#push-kinds)). The session's counters are kept, so a session made again with the id starts above them |
+| Purge | `purge` | daemon (hourly) | Closed for `closedSessionRetention`: delete the session, its events, its recorded stops and its attachments (attachments also go 30 days after they were stored, [02](02-agent-adapters.md#attachments)). The session's counters are kept, so a session made again with the id starts above them |
 | Daemon restart | `restart` | daemon | [Daemon restart](#daemon-restart) |
 
 ### Turn state diagram

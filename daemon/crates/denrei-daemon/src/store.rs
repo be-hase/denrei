@@ -337,7 +337,7 @@ impl Store {
     fn init(conn: Connection) -> anyhow::Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // A database a newer denrei migrated is left as it is: this one can't read it
-        // (docs/spec/09-setup-and-operations.md#upgrades).
+        // (docs/spec/08-setup-and-operations.md#upgrades).
         let version = schema_version(&conn)?;
         check_schema(version)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -1015,7 +1015,7 @@ impl Store {
         Ok(body.and_then(|b| serde_json::from_str::<Event>(&b).ok()))
     }
 
-    /// Keeps the result of a command from a sealed push for the device's next channel.
+    /// Keeps the result of a sealed command for the device's next channel.
     pub fn put_sealed_result(
         &mut self,
         device_id: &str,
@@ -1053,10 +1053,6 @@ impl Store {
         Ok(())
     }
 
-    /// Revokes a device: its record, the meta value replaced with it (the discovery key) and
-    /// the end of its push state, in one transaction.
-    /// Writes a revoked device with the `meta` values that change with it, and forgets its
-    /// push state, in one transaction.
     /// Where a new session's rc epoch, turn generation and approval numbers start: the
     /// highest any purged session reached (0 before any was purged).
     pub fn session_floor(&self) -> rusqlite::Result<i64> {

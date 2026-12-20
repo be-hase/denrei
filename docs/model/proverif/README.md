@@ -35,7 +35,7 @@ proverif -lib denrei.pvl handshake.pv    # one model by hand, with ProVerif's fu
 
 ## The attacker
 
-The network, the push gateway and APNs are one Dolev-Yao attacker: it sees every message, and can drop, change, replay, reorder and invent them, over any path. Besides, at any time, it can be given any host's signing or box key, any device's signing or box key, and any pairing ticket (someone else sees the QR code). Each query names the secrets whose leak may break it; the others may leak. So the attacker can run its own Mac, which honest devices pair with and talk to, and devices whose keys it has. Every key also signs anything the attacker likes under another label, which stands for push addresses, push requests and the gateway's bind challenges.
+The network and the relay gateway are one Dolev-Yao attacker: it sees every message, and can drop, change, replay, reorder and invent them, over any path. Besides, at any time, it can be given any host's signing or box key, any device's signing or box key, and any pairing ticket (someone else sees the QR code). Each query names the secrets whose leak may break it; the others may leak. So the attacker can run its own Mac, which honest devices pair with and talk to, and devices whose keys it has. Every key also signs anything the attacker likes under another label, which stands for grants, relay requests and the host's proof over the gateway's challenge.
 
 **The out-of-band channels.** Pairing relies on two things the attacker can't do:
 
@@ -71,8 +71,8 @@ Expected and obtained results are the same. `reach:` queries ask whether the end
 | S1 | A command the host accepts was sealed by that device, for this host and this enrollment, unless the device's signing key leaked | true |
 | S2 | Each command the host accepts was sealed once (injective) | **false**, as specified: the seal doesn't stop replays, the receiver's records of `command_id`s and signaling ids do (06, "Limits") |
 | S3, S5 | Sealed content stays secret unless the recipient's box key leaked | true |
-| S4 | A push the device accepts was made by its host, for this device, unless the host's signing key leaked | true |
-| S6, S7 | Every `pair.offer` the host accepts was made by a holder of the ticket, with the attempt, both keys and the reply address that holder chose; one that names an honest device's key was made by that device, even when the ticket leaked, unless that device's signing key leaked. Neither is injective, so the message that arrives may be a copy of one sent earlier | true |
+| S4 | A reply the device accepts was made by its host, for this device, unless the host's signing key leaked | true |
+| S6, S7 | Every `pair.offer` the host accepts was made by a holder of the ticket, with the attempt and both keys that holder chose; one that names an honest device's key was made by that device, even when the ticket leaked, unless that device's signing key leaked. Neither is injective, so the message that arrives may be a copy of one sent earlier | true |
 | V1 to V3 | At the host's checks, after a revocation, nothing from the revoked enrollment is accepted: no handshake, no resumption (the resumption secrets of the revoked device's channels are the attacker's) and no sealed command, even when the device was paired again with the same key, and whether the exchange starts after the revocation or was in flight when it happened | true |
 | V4 | A sealed command the host accepts after the revocation was sealed for that enrollment by the device itself, as long as its signing key is its own (the stolen device's is the attacker's). That covers the device paired again (its new enrollment) and the device left alone (its unchanged one) | true |
 
@@ -97,7 +97,7 @@ Each variant removes one protection, and the query that depends on it must fail:
 | `keep-pairing-channel` | A pairing channel of a device already in the host's list is kept as a resumable channel | R4b |
 | `sig-no-host` | The signature in a sealed message leaves out the host: a malicious host forwards a command to another | S1 |
 | `offer-unsigned` | The signature of a `pair.offer` isn't checked | S7 |
-| `offer-no-reply` | The ticket proof leaves out the hash of the reply address: with the device's key and the host's box key leaked, the address is changed | S6 |
+| `offer-no-box-key` | The ticket proof leaves out the box key: with the device's key and the host's box key leaked, the box key the answer goes to is changed | S6 |
 | `hs-stale-list` | After a revocation the host still looks up its old list | V1 |
 | `resume-any-enrollment` | A resumption checks that the device is still paired, but not that the channel was made in the enrollment it holds now | V2 |
 | `sealed-any-enrollment` | A sealed command's `enrollment` isn't checked | V3 |
@@ -113,11 +113,11 @@ Each variant removes one protection, and the query that depends on it must fail:
 - **AES-GCM** is an ideal AEAD. The attacker chooses `seq`, `ack`, `next_h` and `next_d`, so in the model a side can be made to seal two plaintexts under one key and `seq`; the ideal AEAD hides both. Real AES-GCM needs each nonce once, which the implementations' counters and byte-for-byte retransmission give, and which the model of the record layer checks. H5, H6 and F1 to F4 rest on that.
 - **HPKE** base mode is the DH with the recipient's key, a key schedule over the DH result, `enc`, the recipient's key and `info`, and one AEAD encryption.
 - **One revocation, three effects.** revocation.pv covers the checks that decide whether a channel is kept, whether a channel moves to a new transport, and whether a sealed command acts.
-  - **The rest of a revocation.** What a revocation does besides (ending the channels it holds and its internet attempts, dropping its push addresses and queued work, ending its Live Activities) is the daemon's, and is in the model of the session lifecycle and the daemon's tests.
+  - **The rest of a revocation.** What a revocation does besides (ending the channels it holds and its internet attempts, dropping its queued work) is the daemon's, and is in the model of the session lifecycle and the daemon's tests.
   - **The host's switch** is one step here: the daemon commits the move with the engine locked and the channel's own task then adopts the new transport, checking the deadline and that no later resumption has moved the channel, before it writes `r4`. That second pair of checks is state, left out as below.
 - **State** the symbolic model can't express is left out: single use of a ticket, the reservation of a ticket by a `pair.offer`, refusing a `seq` twice, `command_id` and signaling id records, expiry and time windows, and which of two resumptions came later. Queries therefore hold without that state, except S2, which needs it. revocation.pv is the exception: it models the host's record of a device before and after a revocation as two tables, and the daemon's second check before each effect, so that work in flight across the revocation is covered.
-- **The `pair.offer`** is modelled up to the host's acceptance of the offer: the ticket proof over the attempt, both keys and the hash of the reply address, all four of which S6 and S7 name.
-  - **The reply address** itself is one opaque value (its signature, owner, sender, purpose and expiry are the gateway's and the daemon's checks).
+- **The `pair.offer`** is modelled up to the host's acceptance of the offer: the ticket proof over the attempt and both keys, all three of which S6 and S7 name.
+  - **The relay** around it is left out: the pairing grant, the request's signature with the pairing relay key and the gateway's checks add nothing S6 and S7 rely on, and the attacker may send any offer straight to the host.
   - **The handover** from an accepted offer to the data channel it belongs to is state, left out as above; what happens on that channel is the pairing handshake, which handshake.pv covers. So no query joins the two: that the channel's `m1`, its `m3` and the keys in its `pair` request are the ones the offer reserved is checked by the daemon and its tests, not here.
 - **A device's own bookkeeping** is left out: it is given its enrollment, its host's keys and the host's box key, rather than taking them from a `paired` or `welcome` message and storing them.
 - **The `paired` answer** is modelled as one fresh secret per pairing, not as the host's discovery key, which is host-wide and also goes to the host's other devices. Nor is the device's side of that answer modelled (checking the host id and box key against the pinned link, and storing the enrollment).
@@ -126,4 +126,4 @@ Each variant removes one protection, and the query that depends on it must fail:
 - **Enrollments** are public values. In sealed.pv the attacker picks them (two hosts may hold the same one); in revocation.pv the new one differs from the old, as a later `added_at` does.
 - **Equal signing and box keys** are refused by pairing on both sides; the model gives every party separate keys.
 - **The records** are modelled for keys, directions and channel binding only: acknowledgements, gaps and retransmission are in the model of the record layer.
-- **Not modelled**: privacy (the handshake's identifiers, discovery tags), WebRTC below the data channel, the push gateway's own checks, and denial of service.
+- **Not modelled**: privacy (the handshake's identifiers, discovery tags), WebRTC below the data channel, the relay gateway's own checks (grants, relay requests, the host's proof), and denial of service.

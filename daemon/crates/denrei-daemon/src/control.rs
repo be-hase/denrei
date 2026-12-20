@@ -6,8 +6,8 @@
 //!   the version of the plugin that ran it when its launcher gave one. The daemon answers
 //!   with optional `deliver` messages (each acknowledged by `ack`), then one `result`.
 //! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
-//! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its APNs token,
-//!   a received push, its menu's status), answered by one `result`.
+//! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its menu's
+//!   status), answered by one `result`.
 //! - `{"type":"client","device":..}`: a development client, in builds with the `dev-client`
 //!   feature only. After it, the connection carries application messages
 //!   (docs/spec/05-protocol.md) as JSON lines in both directions.
@@ -2744,7 +2744,7 @@ mod tests {
             req(json!({"type": "cli", "cmd": "devices.add"})),
             Access::App
         );
-        for cmd in ["status", "push_token", "push"] {
+        for cmd in ["status", "later"] {
             assert_eq!(req(json!({"type": "app", "cmd": cmd})), Access::App);
         }
         assert_eq!(req(json!({"type": "pair"})), Access::App);
@@ -2830,7 +2830,6 @@ mod tests {
         assert_eq!(r["detail"], json!({"code": "no_host_keys"}));
         for req in [
             json!({"type": "app", "cmd": "status"}),
-            json!({"type": "app", "cmd": "push_token", "args": {}}),
             json!({"type": "cli", "cmd": "devices.add"}),
         ] {
             let r = ask(&fx, app.clone(), req).await;

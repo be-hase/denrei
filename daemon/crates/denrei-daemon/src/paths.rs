@@ -256,7 +256,7 @@ const BACKUP_EXCLUDE_VALUE: &[u8] = b"bplist00_\x10\x11com.apple.backupd\x08\0\0
 /// Leaves `dir` out of Time Machine backups, as `tmutil addexclusion` does; setting it again
 /// changes nothing. The daemon's state (database, host keys) belongs to this Mac: restoring
 /// it would bring back discovery keys and address generations that devices have moved past,
-/// so a restored or moved Mac pairs its devices again (docs/spec/09-setup-and-operations.md).
+/// so a restored or moved Mac pairs its devices again (docs/spec/08-setup-and-operations.md).
 pub fn exclude_from_backup(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {

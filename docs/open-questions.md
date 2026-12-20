@@ -1,6 +1,6 @@
 # Open questions
 
-When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-20: milestones M1 to M11 are built, and M12 is in progress ([10-roadmap](spec/10-roadmap.md)).
+When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-21: milestones M1 to M11 are built, and M12 is in progress ([09-roadmap](spec/09-roadmap.md)).
 
 | # | Question | Status |
 | --- | --- | --- |
@@ -15,9 +15,9 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q9](#q9-markdown-rendering-on-ios) | Markdown rendering on iOS | Resolved 2026-12-14: in-house |
 | [Q10](#q10-speech-recognition-of-code-terms) | Speech recognition of code terms | Open |
 | [Q11](#q11-review-of-the-channel-protocol) | Review of the channel protocol | Resolved 2026-12-16: self review, `denrei-hs/1` kept for 1.0 |
-| [Q12](#q12-live-activity-update-budget) | Live Activity update budget | Open |
+| [Q12](#q12-live-activity-update-budget) | Live Activity update budget | Resolved 2026-12-21: no Live Activities |
 | [Q13](#q13-the-box-key-in-the-secure-enclave) | The device box key in the Secure Enclave | Open |
-| [Q14](#q14-push-delivery-for-signaling) | Push delivery for signaling | Open |
+| [Q14](#q14-push-delivery-for-signaling) | Push delivery for signaling | Resolved 2026-12-21: signaling through the relay |
 | [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
@@ -80,7 +80,7 @@ Which WebRTC library: `webrtc-rs` or `str0m` on the host; Google's WebRTC framew
 
 - **Impact:** M6 effort, binary size, reliability.
 - **How to check:** prototype both on the host; measure the app's size.
-- **Status: Resolved, 2026-12-15.** str0m 0.26 on both sides, through its direct API with no SDP, in one crate, `denrei-rtc`, that the iOS app links as a static library ([ADR-0012](adr/0012-webrtc-with-str0m.md)). It uses the `rust-crypto` backend, patched to generate certificates without aws-lc. It adds about 1.8 MB to the installed app ([09](spec/09-setup-and-operations.md#build-and-install-the-ios-app)); Google's WebRTC framework is about 12.5 MB.
+- **Status: Resolved, 2026-12-15.** str0m 0.26 on both sides, through its direct API with no SDP, in one crate, `denrei-rtc`, that the iOS app links as a static library ([ADR-0012](adr/0012-webrtc-with-str0m.md)). It uses the `rust-crypto` backend, patched to generate certificates without aws-lc. It adds about 1.8 MB to the installed app ([09](spec/08-setup-and-operations.md#build-and-install-the-ios-app)); Google's WebRTC framework is about 12.5 MB.
 
 ### Q8. Linux hosts
 
@@ -126,9 +126,9 @@ Review the handshake, the record layer, resumption and sealed messages. Could th
 
 How many priority-5 and priority-10 Live Activity updates per hour are delivered in practice, and does push-to-start work reliably for this use?
 
-- **Impact:** the Live Activity design ([08-notifications](spec/08-notifications.md#live-activities)).
+- **Impact:** the Live Activity design.
 - **How to check:** measure, M11.
-- **Status: Open.** Live Activities with push updates and push-to-start are built (M11), and `scripts/liveactivity-e2e.py` checks the requests through a fake gateway. Delivery on a real device hasn't been measured.
+- **Status: Resolved, 2026-12-21.** There are no Live Activities, and no pushes at all ([ADR-0017](adr/0017-signaling-through-a-relay.md)), so the budget doesn't matter. It was never measured on a device.
 
 ### Q13. The box key in the Secure Enclave
 
@@ -136,7 +136,8 @@ Can the Notification Service Extension use a key stored in the Secure Enclave fo
 
 - **Impact:** key protection.
 - **How to check:** test on a device, M8.
-- **Status: Open.** The box key is in the Keychain, shared with the extension; the signing key is in the Secure Enclave ([06-security](spec/06-security.md#keys)). Not tested on a device.
+- **Status: Open.** The box key is in the Keychain; the signing key is in the Secure Enclave ([06-security](spec/06-security.md#keys)). Not tested on a device.
+- **2026-12-21:** no extension opens sealed messages any more: the app alone opens the replies that come through the relay ([ADR-0017](adr/0017-signaling-through-a-relay.md)). What is left to check is whether the app can do HPKE with a Secure Enclave key.
 
 ### Q14. Push delivery for signaling
 
@@ -144,13 +145,14 @@ How fast and how reliably do pushes arrive for signaling? There are three kinds:
 
 - **Impact:** the connection time and reliability of the internet path.
 - **How to check:** measure, M5 and M6.
-- **Status: Open.** With development builds, a real iPhone paired with a Mac over the internet path through a deployed sandbox gateway, so these pushes are delivered.
+- **Status: Resolved, 2026-12-21.** Pushes to the Mac app are too slow for signaling, so signaling goes through the gateway's relay, which the Mac stays connected to, and there are no pushes ([ADR-0017](adr/0017-signaling-through-a-relay.md)). The measurements that led there follow.
+- With development builds, a real iPhone paired with a Mac over the internet path through a deployed sandbox gateway, so these pushes are delivered.
 - **Measured 2026-12-20** on macOS 26 with the production gateway, the Developer ID build of denrei for Mac 0.1.0, and probe apps signed with Developer ID for production APNs, one allowed to show notifications and one never asked:
   - On that Mac, apsd lists every third-party topic on the production connection as nonwaking, denrei's and both probes' alike, so notification permission makes no difference. Apple's own services are the enabled topics.
   - APNs holds pushes to nonwaking topics and delivers them in batches. Over an hour, probes every 5 minutes arrived in 0.1 s; others waited 5 minutes, and offers from the iPhone arrived more than 60 s after they were sent, so the daemon dropped them as expired. Once apsd has a push, the app has it at once.
   - PushKit VoIP pushes aren't available to macOS apps (only to Mac Catalyst apps, which must report each as a call).
-  - So a device attempt lasts 5 minutes ([04-transport](spec/04-transport.md#signaling)). A connection the Mac keeps open to the gateway would deliver offers at once; it would be a setting, since it adds a long-lived connection on the Mac's network.
-- AppKit delivers remote notifications to the Mac app only while its main run loop is in the default mode, so the app asks its questions without a modal run loop (`mac/DenreiMac/Sources/Model/Alerts.swift`).
+  - So an offer couldn't count on reaching the Mac within a device attempt's 60 s ([04-transport](spec/04-transport.md#signaling)). A connection the Mac keeps open to the gateway delivers offers at once.
+- AppKit delivered remote notifications to the Mac app only while its main run loop was in the default mode, which is why the app asks its questions without a modal run loop. Noted 2026-12-21: with no pushes, it still does, so that what runs in the default mode (timers among it) doesn't wait while a question is open (`mac/DenreiMac/Sources/Model/Alerts.swift`).
 
 ### Q15. How often the internet path connects
 

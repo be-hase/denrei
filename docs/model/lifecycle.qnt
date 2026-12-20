@@ -28,7 +28,7 @@ module lifecycle {
   // turned on at the PC after that), so that launches have an id to bind to.
   pure val PC_SESSIONS: Set[str] = Set("s1")
   // d1 and d2 are paired; dx never is (a stranger, who can only try sealed
-  // pushes, since a channel needs a paired key).
+  // messages through the relay, since a channel needs a paired key).
   pure val DEVICES: Set[str] = Set("d1", "d2", "dx")
   pure val PAIRED: Set[str] = Set("d1", "d2")
   pure val REVOCABLE: Set[str] = Set("d2")  // d1 stays paired, so runs keep a device
@@ -100,7 +100,7 @@ module lifecycle {
     devSeq: int,         // ghost: the device's own send order
     devAt: int,          // sent_at on the device's own clock
     reply: bool,         // carries after_seq: a reply to what the device saw
-    viaPush: bool,       // its command arrived as a sealed push
+    viaSealed: bool,     // its command arrived as a sealed message
     launch: int,         // the launch whose prompt this is, 0 for none
     gen: int,            // the turn it started, once delivered
     acked: bool,         // a hook of that turn arrived
@@ -174,7 +174,7 @@ module lifecycle {
     outbox: str -> List[Cmd],    // unconfirmed commands, in send order
     channel: str -> List[Cmd],   // in flight on the device's channel
     onChannel: str -> Set[int],  // sent on the current connection
-    pushes: Set[Cmd],            // sealed pushes in flight (unordered)
+    sealedInFlight: Set[Cmd],    // sealed commands in flight through the relay (unordered)
     seen: int -> int,            // commands_seen: command_id -> when it was handled, kept RESULT_TTL
     // For each session, the stops the daemon took whose window is still open:
     // (sender, sent_at on the sender's clock, command_id). Each stop has its
@@ -199,7 +199,7 @@ module lifecycle {
     deliverCount: int -> int,
     launchStartCounts: Set[int],
     // Stops the daemon took (that recorded their sent_at): (device, devSeq,
-    // came as a push, epoch, the instructions queued in the session when it
+    // came sealed, epoch, the instructions queued in the session when it
     // arrived, sent_at on the device's clock, whether it took effect: false
     // for one that changed nothing, the turn already stopping; command_id).
     stopsApplied: str -> Set[(str, int, bool, int, Set[int], int, bool, int)],
@@ -425,7 +425,7 @@ module lifecycle {
   // Commands created on a device before the current epoch began are rejected.
   pure def inEpoch(ss: Session, c: Cmd): bool = c.sentAt >= ss.epochStart
 
-  pure def handlePrompt(st: State, c: Cmd, viaPush: bool): State = {
+  pure def handlePrompt(st: State, c: Cmd, viaSealed: bool): State = {
     val ss = sess(st, c.session)
     val otherwiseOk = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
       // epoch and after_seq (required when sealed): old_epoch, newer_turn, and
@@ -440,7 +440,7 @@ module lifecycle {
     else {
       val i: Instr = {
         session: c.session, epoch: ss.epoch, state: Queued, device: c.device,
-        devSeq: c.devSeq, devAt: c.devAt, reply: c.afterAt != -1, viaPush: viaPush, launch: 0, gen: 0,
+        devSeq: c.devSeq, devAt: c.devAt, reply: c.afterAt != -1, viaSealed: viaSealed, launch: 0, gen: 0,
         acked: false, revokedBefore: false,
         openStops: st.windows.fold(Set(), (acc, w) => acc.union(Set(w._1))),
         restart: if (restarting(st, c.session)) st.launches.get(launchOf(st, c.session)).restartId else 0,
@@ -456,7 +456,7 @@ module lifecycle {
   // records nothing). Without it, a stop while idle still discards what is
   // queued. A stop while one is in flight changes nothing. Every stop that gets
   // this far records its sent_at for its sender (the latest of them is kept).
-  pure def handleStop(st: State, c: Cmd, viaPush: bool): State = {
+  pure def handleStop(st: State, c: Cmd, viaSealed: bool): State = {
     val ss = sess(st, c.session)
     val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
       and (c.gen == -1 or (c.gen == ss.gen and ss.turn != Idle))
@@ -472,7 +472,7 @@ module lifecycle {
       else if (stopApplies(noted, c.session)) applyStop(noted, c.session)
       else discardQueue(noted, c.session)
     val st2 = { ...st1, stopsApplied: st1.stopsApplied.set(c.session,
-      st1.stopsApplied.get(c.session).union(Set((c.device, c.devSeq, viaPush, ss.epoch, queued, c.devAt, effective, c.id)))) }
+      st1.stopsApplied.get(c.session).union(Set((c.device, c.devSeq, viaSealed, ss.epoch, queued, c.devAt, effective, c.id)))) }
     if (not(ok)) st else recordEffect(st2, c)
   }
 
@@ -545,7 +545,7 @@ module lifecycle {
       }
       val i: Instr = {
         session: "", epoch: 0, state: Held, device: c.device, devSeq: c.devSeq, devAt: c.devAt,
-        reply: false, viaPush: false, launch: l, gen: 0, acked: false, revokedBefore: false,
+        reply: false, viaSealed: false, launch: l, gen: 0, acked: false, revokedBefore: false,
         openStops: Set(), restart: 0, restartsAt: st.restarts, queuedAt: st.now,
       }
       recordEffect({ ...st,
@@ -590,9 +590,9 @@ module lifecycle {
     }
   }
 
-  // The daemon handles a command that came over a channel (`viaPush` false)
-  // or as a sealed push.
-  pure def process(st: State, c: Cmd, viaPush: bool, checkOk: bool): State =
+  // The daemon handles a command that came over a channel (`viaSealed` false)
+  // or as a sealed message through the relay.
+  pure def process(st: State, c: Cmd, viaSealed: bool, checkOk: bool): State =
     // A repeated command_id returns the stored result: no second effect.
     if (st.seen.keys().contains(c.id)) st
     // Only paired, non-revoked devices: other sealed messages are ignored.
@@ -600,8 +600,8 @@ module lifecycle {
     else {
       val st1 = { ...st, seen: st.seen.put(c.id, st.now) }
       if (st.now - c.sentAt > STALE) st1  // rejected: stale
-      else if (c.op == Prompt) handlePrompt(st1, c, viaPush)
-      else if (c.op == Stop) handleStop(st1, c, viaPush)
+      else if (c.op == Prompt) handlePrompt(st1, c, viaSealed)
+      else if (c.op == Stop) handleStop(st1, c, viaSealed)
       else if (c.op == Decide) handleDecide(st1, c, checkOk)
       else if (c.op == RcOff) handleRcOff(st1, c)
       else if (c.op == End) handleEnd(st1, c)
@@ -644,7 +644,7 @@ module lifecycle {
         op == Stop implies c.gen != -1,
         op == Decide implies c.digest != -1,
         st' = { ...base,
-          pushes: st.pushes.union(Set(c)),
+          sealedInFlight: st.sealedInFlight.union(Set(c)),
           outbox: if (PAIRED.contains(d)) st.outbox.set(d, st.outbox.get(d).append(c)) else st.outbox },
       } else all {
         // A channel needs a paired, non-revoked device key.
@@ -662,7 +662,7 @@ module lifecycle {
 
   // A device creates a command. Over a channel, unconfirmed commands of its
   // outbox that this connection hasn't carried go first, in order. A sealed
-  // push travels alone and may overtake or be overtaken by anything. What the
+  // message travels alone and may overtake or be overtaken by anything. What the
   // device saw may be out of date.
   // (To spend the runs on commands that can have an effect, a device names a
   // session with rc on when there is one, and a launch in progress.)
@@ -735,22 +735,22 @@ module lifecycle {
 
   action receiveChannel(d: str): bool = receiveChannelWith(d, true)
 
-  // A sealed push arrives, in any order.
-  action receivePushWith(id: int, checkOk: bool): bool = {
-    val cs = st.pushes.filter(c => c.id == id)
+  // A sealed message arrives, in any order.
+  action receiveSealedWith(id: int, checkOk: bool): bool = {
+    val cs = st.sealedInFlight.filter(c => c.id == id)
     all {
       cs.size() > 0,
-      st' = cs.fold(st, (acc, c) => process({ ...acc, pushes: acc.pushes.exclude(Set(c)) }, c, true, checkOk)),
+      st' = cs.fold(st, (acc, c) => process({ ...acc, sealedInFlight: acc.sealedInFlight.exclude(Set(c)) }, c, true, checkOk)),
     }
   }
 
-  action receivePushId(id: int): bool = receivePushWith(id, true)
+  action receiveSealedId(id: int): bool = receiveSealedWith(id, true)
 
-  action receivePush(checkOk: bool): bool = all {
-    st.pushes.size() > 0,
+  action receiveSealed(checkOk: bool): bool = all {
+    st.sealedInFlight.size() > 0,
     {
-      nondet c = st.pushes.oneOf()
-      receivePushWith(c.id, checkOk)
+      nondet c = st.sealedInFlight.oneOf()
+      receiveSealedWith(c.id, checkOk)
     },
   }
 
@@ -1318,7 +1318,7 @@ module lifecycle {
   // flight ends: its session is set rc off (and what it resumed stopped). A
   // Codex settings wake (its marker and `exec`) is forgotten; its settings
   // stay to apply.
-  // Channels drop; pushes in flight and the stored command results survive.
+  // Channels drop; sealed commands in flight and the stored command results survive.
   //
   // A session that had stop_requested becomes Stopping (03, restart step 2):
   // the approval its stop waited for expires here. `literal = true` keeps
@@ -1394,7 +1394,7 @@ module lifecycle {
     outbox: DEVICES.mapBy(d => List()),
     channel: DEVICES.mapBy(d => List()),
     onChannel: DEVICES.mapBy(d => Set()),
-    pushes: Set(),
+    sealedInFlight: Set(),
     seen: Map(),
     stopWindows: SESSIONS.mapBy(s => Set()),
     stopRecords: SESSIONS.mapBy(s => DEVICES.mapBy(d => (-1, 0))),
@@ -1427,7 +1427,7 @@ module lifecycle {
 
   pure def launchedPrompt(id: int, s: str): Instr = {
     session: s, epoch: 1, state: Delivered, device: "d1", devSeq: id, devAt: 0, reply: false,
-    viaPush: false, launch: id, gen: 2, acked: true, revokedBefore: false, openStops: Set(),
+    viaSealed: false, launch: id, gen: 2, acked: true, revokedBefore: false, openStops: Set(),
     restart: 0, restartsAt: 0, queuedAt: 1,
   }
 
@@ -1483,7 +1483,7 @@ module lifecycle {
       // devices
       deviceSend(d, op, sealed),
       // the network, the daemon's checks and the clock
-      any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receivePush(flag), forgetResult, stopWindowEnds, tick },
+      any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receiveSealed(flag), forgetResult, stopWindowEnds, tick },
       // the daemon restarts; a device is revoked (both bounded per run)
       any { restart, revoke(d) },
     }
@@ -1599,7 +1599,7 @@ module lifecycle {
         // A stop that changed nothing leaves what was queued when it came;
         // anything let in after it was not sent before it.
         not(p._5.contains(id)) implies and {
-          (p._1 == i.device and p._4 == i.epoch and not(p._3) and not(i.viaPush)) implies p._2 < i.devSeq,
+          (p._1 == i.device and p._4 == i.epoch and not(p._3) and not(i.viaSealed)) implies p._2 < i.devSeq,
           // within the stop's window
           (p._1 == i.device and i.openStops.contains(p._8)) implies i.devAt >= p._6,
         },

@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-20
 - Supersedes: [ADR-0008](0008-minimal-live-activity-content.md); [ADR-0009](0009-direct-connections-only.md) and [ADR-0011](0011-official-builds-and-push-gateway.md) where they put signaling and notifications in pushes
+- Amends: [ADR-0015](0015-local-network-only.md) (the mode keeps the Mac off the relay)
 
 ## Context
 

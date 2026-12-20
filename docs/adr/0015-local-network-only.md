@@ -1,6 +1,6 @@
 # ADR-0015: A local network only mode for a Mac
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (with no pushes, the mode keeps the Mac off the relay instead of off the push binding)
 - Date: 2026-12-20
 
 ## Context
@@ -14,8 +14,8 @@ Other ways were considered:
 
 ## Decision
 
-- **The Mac decides.** `transport.internet = false` in the daemon's configuration turns off everything of the daemon's that reaches the internet: the push service (so no binding, alerts or Live Activity updates), and with it the internet path (no STUN lookups, no port mapping, no answers). The daemon gives devices no push address, and quietly takes the Mac app's token and pushes without using them ([09-setup-and-operations](../spec/09-setup-and-operations.md#connecting)).
-- **The Mac tells its devices.** `welcome` says `"internet": false` (an additive field: absent means true). The app keeps what the latest `welcome` says, and while it is false doesn't use the Mac app's address: it neither tries the internet path to that Mac nor sends it pushes ([05-protocol](../spec/05-protocol.md#handshake)).
+- **The Mac decides.** `transport.internet = false` in the daemon's configuration turns off everything of the daemon's that reaches the internet: the push service (so no binding, alerts or Live Activity updates), and with it the internet path (no STUN lookups, no port mapping, no answers). The daemon gives devices no push address, and quietly takes the Mac app's token and pushes without using them ([08-setup-and-operations](../spec/08-setup-and-operations.md#connecting)).
+- **The Mac tells its devices.** `welcome` says `"internet": false` (an additive field: absent means true). The app keeps what the latest `welcome` says, and while it is false doesn't use the Mac app's address: it neither tries the internet path to that Mac nor sends it pushes ([05-protocol](../spec/05-protocol.md#hello)).
 - **One switch, not several.** A Mac that may not reach the gateway gains nothing from an internet path, which needs the gateway for signaling, and the reverse. So the mode doesn't keep pushes without the internet path, or the internet path without pushes.
 
 ## Consequences

@@ -1,4 +1,4 @@
-//! `config.toml` (docs/spec/09-setup-and-operations.md#configuration). Every item has a default,
+//! `config.toml` (docs/spec/08-setup-and-operations.md#configuration). Every item has a default,
 //! so a missing file is valid.
 
 use std::path::Path;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The file written on first start: every item, commented out at its default.
-pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-and-operations.md#configuration).
+pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-and-operations.md#configuration).
 # Every item has a default, shown here; remove the leading "# " of a line to change it.
 
 # [transport]
@@ -21,7 +21,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 # port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
 
 # [relay]
-# gateway = "https://..."         # set by the Mac app; only self-built apps change it (https, or http to localhost)
+# gateway = "https://..."         # the Mac app passes its own; set here, it takes precedence (https, or http to localhost)
 
 # [attach]
 # approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
@@ -318,7 +318,8 @@ struct RawRelay {
     gateway: Option<String>,
 }
 
-/// `[push]` of earlier configurations: its `gateway` is the relay's, and the rest is unused.
+/// `[push]`, another name of `[relay]` that configuration files may hold: its `gateway` is
+/// the relay's, and the rest is unused.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPush {

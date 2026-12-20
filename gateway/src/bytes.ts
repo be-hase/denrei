@@ -1,4 +1,4 @@
-// Byte helpers: base64url, hex, UTF-8 and concatenation.
+// Byte helpers: base64url, hex, UTF-8, concatenation and length-prefixed strings.
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -42,20 +42,6 @@ export function unb64url(s: string): Uint8Array | null {
   return b64url(out) === s ? out : null;
 }
 
-/** Decodes standard base64 (padding and whitespace allowed), as in PEM and secrets. */
-export function unb64(s: string): Uint8Array | null {
-  const clean = s.replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) return null;
-  try {
-    const bin = atob(clean);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
 export function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -67,9 +53,9 @@ export function unhex(s: string): Uint8Array {
   return out;
 }
 
-export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a[i]! ^ b[i]!;
-  return d === 0;
+/** `lp(x)`: the UTF-8 length of `x` as 2 bytes big-endian, then the bytes. */
+export function lp(x: string): Uint8Array {
+  const b = utf8(x);
+  if (b.length > 0xffff) throw new RangeError("lp: longer than 65535 bytes");
+  return concat(new Uint8Array([b.length >> 8, b.length & 0xff]), b);
 }

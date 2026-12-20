@@ -100,38 +100,6 @@ extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral,
 }
 
 extension JSONValue {
-    /// Converts a property-list-style value, such as a remote notification's `userInfo`.
-    /// Returns `nil` for values JSON can't carry.
-    public init?(foundation value: Any) {
-        switch value {
-        case is NSNull:
-            self = .null
-        case let n as NSNumber:
-            if CFGetTypeID(n) == CFBooleanGetTypeID() {
-                self = .bool(n.boolValue)
-            } else if CFNumberIsFloatType(n) {
-                self = .double(n.doubleValue)
-            } else {
-                self = .int(n.int64Value)
-            }
-        case let s as String:
-            self = .string(s)
-        case let a as [Any]:
-            self = .array(a.compactMap { JSONValue(foundation: $0) })
-        case let d as [AnyHashable: Any]:
-            var o: [String: JSONValue] = [:]
-            for (k, v) in d {
-                guard let key = k.base as? String, let value = JSONValue(foundation: v) else {
-                    continue
-                }
-                o[key] = value
-            }
-            self = .object(o)
-        default:
-            return nil
-        }
-    }
-
     /// One line of the socket's framing: compact JSON, newline-terminated.
     public func line() throws -> Data {
         let encoder = JSONEncoder()

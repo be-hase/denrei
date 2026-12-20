@@ -1,15 +1,15 @@
 # 04. Transport
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md)
 
-This document defines how frames get between a device and the Mac, and the push gateway that sets up the internet path.
+This document defines how frames get between a device and the Mac, and the relay gateway that sets up the internet path.
 
 Devices and the daemon exchange **frames**. A frame carries either a channel handshake message or an encrypted record ([05-protocol](05-protocol.md), [06-security](06-security.md)). Frames travel only over direct paths between the device and the Mac:
 
 1. **Local**: a TCP connection on the same network. The device finds the daemon with Bonjour. This covers Personal Hotspot and a shared Wi-Fi.
-2. **Internet**: a WebRTC data channel, set up with ICE and STUN. The two sides exchange their connection details as push notifications through the push gateway.
+2. **Internet**: a WebRTC data channel, set up with ICE and STUN. The two sides exchange their connection details as sealed messages through the gateway's relay ([Relay](#relay)).
 
-No server carries frames. There is no relay and no TURN. When neither path works, the device can't reach the Mac, and the app says so ([Choosing a path](#choosing-a-path)).
+No server carries frames. The relay carries only short sealed messages, never a channel, and there is no TURN. When neither path works, the device can't reach the Mac, and the app says so ([Choosing a path](#choosing-a-path)).
 
 The channel's encryption doesn't depend on the path. Every path carries the same handshake and records.
 
@@ -22,7 +22,7 @@ The local path is a TCP connection to the daemon on the same network. It needs n
 Discovery lets a device find the daemon on the local network without the network learning which denrei host it is.
 
 **Listener.**
-- The daemon listens on TCP on all interfaces (one dual-stack socket). `[transport] local = false` turns the local path off ([09-setup-and-operations](09-setup-and-operations.md#configuration)).
+- The daemon listens on TCP on all interfaces (one dual-stack socket). `[transport] local = false` turns the local path off ([08-setup-and-operations](08-setup-and-operations.md#configuration)).
 - **Local peers only.** At accept, before reading anything and before the connection counts toward the [limits](#limits), the daemon closes a connection whose peer isn't on the local network.
   - **Which peers are local.** The decision is by the connection's source address. A peer is local when it is loopback, link-local, or inside the prefix of one of the Mac's own addresses on an interface that is up and isn't point-to-point (as tunnels and many VPN interfaces are).
   - **Prefixes.** An IPv4-mapped IPv6 address counts as its IPv4 address. IPv4 prefixes keep their netmask. An IPv6 prefix other than a link-local one counts as a /64 at the longest, so an address given alone (a /128 from DHCPv6) still takes in its /64. The prefixes are read again at an accept once they are 250 ms old.
@@ -51,7 +51,7 @@ Discovery lets a device find the daemon on the local network without the network
 
 **Discovery key replacement.** When a device is revoked, the daemon replaces `discovery_key`, with a higher epoch.
 - Connected devices get the new key at once (`host`, [05-protocol](05-protocol.md#hello)).
-- Other devices get it as a quiet `host.address` push and in their next `welcome`.
+- Other devices get it in their next `welcome`.
 - A device keeps the key with the highest epoch it has received, whatever order the messages arrive in ([05-protocol](05-protocol.md#hello)).
 - Until a device has the new key, it finds the host at its last known address (below) or over the internet path.
 
@@ -95,7 +95,7 @@ These limits bound what a connection costs the daemon before and after it is aut
 
 ## Internet path
 
-The internet path connects a device and the Mac on different networks with a WebRTC data channel. The two sides exchange their connection details through the push gateway; frames never pass through a server.
+The internet path connects a device and the Mac on different networks with a WebRTC data channel. The two sides exchange their connection details through the gateway's relay; frames never pass through a server.
 
 ### ICE
 
@@ -127,7 +127,7 @@ Each attempt is one str0m session on each side, set up through str0m's direct AP
 #### Servers and signaled values
 
 - **ICE servers.** `stun:stun.cloudflare.com:3478` by default. The daemon's `[transport] stun` sets the list; an empty list turns STUN off, which leaves host candidates and, while `[transport] port_mapping` is on, the router's mapping ([Port mapping](#port-mapping)). The app uses the default. There is no TURN.
-- **No trickling.** Each side gathers for at most 2 s, then sends all its candidates in one push. An attempt therefore takes one offer and one answer, plus resends when a push goes unanswered.
+- **No trickling.** Each side gathers for at most 2 s, then sends all its candidates in one message. An attempt therefore takes one offer and one answer, plus resends when a relay request gets no answer ([Signaling](#signaling)).
 - **No SDP.** Both ends are denrei, so the signaling messages carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side applies the peer's values directly to its session.
 - **No mDNS names.** Candidates carry IP addresses; host candidates are never hidden behind mDNS names.
 - **Binding to identities.** The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
@@ -240,26 +240,26 @@ A refusal, a zero port or lifetime, an unspecified external address, or a PCP ad
 
 ### Signaling
 
-Signaling is the exchange of the two sides' ICE details as sealed pushes, and the rules that tie an attempt to the peer that asked for it.
+Signaling is the exchange of the two sides' ICE details as sealed messages through the relay, and the rules that tie an attempt to the peer that asked for it.
 
 ```
-device                         gateway               Mac app ─ daemon
+device                         gateway (relay)                 daemon
   │ gather candidates (≤ 2 s)
-  │ rtc.offer, sealed to the host ──▶ push "sealed" ──▶ hands it to the daemon
-  │                                                     the daemon checks it, gathers (≤ 2 s)
-  │ ◀── push "sealed" ◀── rtc.answer, sealed to the device
+  │ rtc.offer, sealed to the host ─▶ POST /v1/relay ─▶ message ─▶ checks it, gathers (≤ 2 s)
+  │ ◀── 200 {reply} ◀──────────────────────────── reply: rtc.answer, sealed to the device
   │ ICE checks, DTLS, data channel "denrei/1" opens
   │ channel handshake (m1, m2, m3) on the data channel ──────────────▶
 ```
 
-The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry: 5 minutes ahead for a device attempt, 60 s for a pairing attempt. APNs can hold a push to the Mac app for minutes ([Delivery](#delivery-and-what-the-app-shows)), so a device's offer lasts long enough to be answered when it arrives late. The offer's push lasts at most 480 s, less when the Mac's push address or its binding expires sooner.
+The offer is the message of a relay request, and the answer comes back as the reply to that same request ([Relay](#relay)). A paired device sends under its own grant (`peer`); a device pairing over the internet sends under the pairing link's grant (`pair`, [06-security](06-security.md#pairing)). The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry 60 s ahead, in both modes: the offer's `expires`, which the answer carries too.
 
 #### Offer limits
 
-- The daemon ignores offers that are expired, already seen, or from a device that isn't paired. One from a device revoked at the Mac has the daemon push its `unpaired` again ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
-- The daemon answers at most 4 offers per device per minute; offers beyond it are dropped without an answer. A repeated offer doesn't count: it gets the cached answer again at most once every 5 s, so repeats that APNs held and delivers in one batch get one answer. After the gateway refused the answer, a repeat (which may bring a newer address) gets it again at once, and counts against the limit.
+- The daemon ignores offers that are expired, already seen, or from a device that isn't paired, and replies nothing. An offer from a device whose latest enrollment was revoked gets the reply `unpaired` ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
+- The daemon takes at most 4 new attempts per device per minute; offers beyond it get no reply. A repeated offer doesn't count.
 - The daemon keeps at most 8 attempts open at once, in both modes, open channels included. An offer beyond that gets `rtc.reject` with `busy`.
-- The device keeps at most 8 attempts waiting for an answer. An attempt leaves that count when its answer arrives or it closes.
+- The device keeps at most 8 attempts open at once.
+- The relay bounds each sender as well ([Relay](#relay)).
 
 #### Attempt binding
 
@@ -268,26 +268,38 @@ Each side keys an attempt by the authenticated peer, the mode and the attempt id
 - The mode is `device` or `pairing`.
 - The remote `ice` is applied exactly once.
 
-**Repeated offers.**
-- A later offer for the same attempt, with a new message `id` and the same `ice`, gets the cached answer again, within the [offer limits](#offer-limits); one that comes before the answer is ready gets none, since the answer is on its way. The cached answer goes out as a new message with a fresh `id` and the original `expires`. The attempt keeps its sockets, credentials and deadline.
-- A later offer with a different `ice` is dropped.
-- An answer the gateway refuses doesn't end the attempt. The attempt lives until its deadline, so a repeated offer (which may carry a newer `reply`) can still get the answer.
+**Answers within the relay's wait.** The daemon holds an offer's reply for up to 6 s while it gathers ([Relay](#relay) gives it 8 s to reply).
+- When the answer is ready in time, the reply carries it.
+- Otherwise the reply is empty, and the attempt goes on gathering. The device sends the same offer again 500 ms later, and that repeat gets the answer once it is ready.
 
-**Answers.** The device applies an `rtc.answer` only if it is signed by the pinned host (during pairing, the host key from the QR code) and names an attempt the device has pending with that host. Other answers are dropped. A `rtc.reject` must also fit the attempt's mode: `busy` for either mode, `revoked` for a device attempt, `pairing_closed` for a pairing attempt.
+**Repeated offers.**
+- A later offer for the same attempt, with a new message `id` and the same `ice`, gets the attempt's answer, within the same 6 s. The answer goes out as a new message with a fresh `id` and the attempt's `expires`. The attempt keeps its sockets, credentials and deadline.
+- A later offer with a different `ice` is dropped. So is a repeat after the attempt opened, failed or was revoked, and a repeat from another enrollment of the device than the one that started the attempt.
+
+**Answers.** The device applies an `rtc.answer` only if it is signed by the pinned host (during pairing, the host key from the pairing link) and names the attempt it was sent for. Other replies are dropped. An `rtc.reject` must also fit the attempt's mode: `busy` for either mode, `pairing_closed` for a pairing attempt.
 
 **The first frame.** On the data channel, `m1` must match the attempt; otherwise the attempt closes.
 - In device mode, its `device_id` must be the offer's device, still paired in the enrollment the offer was taken in. A later pairing with the same key doesn't inherit the attempt.
 - In pairing mode, the pairing handshake must use the `pair.offer`'s keys.
 - A device-mode attempt may carry `r1` instead, to resume a channel of the offer's device in that same enrollment ([06-security](06-security.md#channel-resumption)). A pairing attempt can't.
 
-**Revocation.** Revoking a device closes its open and pending attempts. A pending one (its channel not open yet) gets `rtc.reject` with `revoked`. It goes to the address the attempt's answer reached, or, if no answer was delivered, to the device's address when the offer arrived. The revocation drops the device's addresses, so apart from the `unpaired` pushes that tell it it was removed ([06-security](06-security.md#unpairing)), this is the last push the device gets.
+**Revocation.** Revoking a device closes its open and pending attempts at once. Its next relay request gets the reply `unpaired`, which tells it that the Mac removed it ([06-security](06-security.md#unpairing)).
 
 **Finished attempts.** Attempt ids that are done (opened, failed or closed) are kept until their expiry, and messages for them are dropped.
 
-**Retries.** While no answer has come and the attempt's deadline holds, the device sends the same attempt again: the same attempt id, `ice` and `expires`, with a new message `id`.
-- The first resend goes out about 15 s after the offer, then after 10 s, doubling each time. The device stops resending when 4 s or less are left.
-- Once the attempt has failed or its deadline has passed, a retry is a new attempt.
-- For pairing over the internet, any new attempt also needs a new ticket, whether or not the old one is still open ([05-protocol](05-protocol.md#signaling-messages)).
+**Sending again.** While no answer has come and the attempt's deadline holds, the device sends the same attempt again: the same attempt id, `ice` and `expires`, in a new message with a new `id`, in a new relay request.
+- After an empty reply, or `504`: 500 ms later.
+- After a request that failed on the way (the network, an answer that can't be read, a `5xx` other than `503` and `504`): after 1 s, doubling up to 8 s, with jitter (75 % to 125 %).
+- After `409`: at once, with a new request id.
+- After `429`: once `retry_after` has passed. The pause holds for every offer to that host, across attempts and reconnections. When it would reach past the attempt's deadline, the attempt ends at once.
+- `503` (the Mac isn't connected to the relay) ends the attempt at once, and so does any other refusal (`400`, `403`, `413`).
+- The device stops sending when an answer could no longer be applied (less than 4 s left). Once the attempt has failed or its deadline has passed, a retry is a new attempt.
+- An offer too large for a relay request loses candidates from the end until it fits.
+
+**Pairing over the internet.** A pairing link allows one internet attempt.
+- An attempt that ended with `503` (nothing was forwarded) leaves the link usable.
+- Once an offer may have reached the Mac (a reply came, or a request got `504`, failed on the way, or was given up on its way), the link's ticket counts as spent on the internet path: a failed attempt, or a deadline passed, needs a new link ([05-protocol](05-protocol.md#signaling-messages)).
+- A pairing given up after its offer went out (the pairing screen closed, the app locked) keeps its attempt until its deadline, and the next pairing with the same link sends that same attempt again.
 
 **The winner** is the first channel to finish its handshake, on either path ([Choosing a path](#choosing-a-path)). Once one does, the device closes its other attempts to that host. Opening a data channel alone decides nothing. A resumption is decided by the host's `r4`.
 
@@ -301,7 +313,7 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 
 | Side | `open_by` |
 | --- | --- |
-| Device | The attempt's expiry, 5 minutes after it begins (60 s for a pairing attempt). When the answer arrives, it becomes the earlier of that and 10 s after the answer |
+| Device | The attempt's expiry, 60 s after it begins. When the answer arrives, it becomes the earlier of that and 10 s after the answer |
 | Daemon | The offer's expiry, converted once when the offer arrives: `now + (expires - wall clock now)`, at least 1 s and at most 60 s |
 
 - **Late answers.** An answer that arrives with less than 3 s left before the expiry isn't applied, and the device closes that attempt. In device mode it starts a new one. In pairing mode the ticket is spent, and the pairing fails as unanswered.
@@ -310,11 +322,10 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 
 #### Delivery and what the app shows
 
-- **Push delivery is best effort.** APNs may delay or drop a push, so the internet path is best effort too. The timeouts here are starting values, to be tuned from measurements ([Q14](../open-questions.md#q14-push-delivery-for-signaling)).
-- **Pushes to the Mac can wait.** On the Macs measured, macOS lists the Mac app's push topic as nonwaking, as it does other third-party apps' topics, whether or not the app may show notifications. APNs holds such pushes and delivers them in batches: often at once, sometimes minutes later ([Q14](../open-questions.md#q14-push-delivery-for-signaling)).
-- **A lost answer.** The daemon's side of an attempt must open its data channel within a minute of the offer's arrival, or it closes, and later repeats of that attempt are dropped. So when the answer never reaches the device, the device waits until its attempt expires. In device mode it then starts a new one while it still wants the Mac; a new pairing attempt needs a new ticket.
-- **Waiting for the answer.** The app shows "Connecting…" with "Asking the Mac over the internet…". After 15 s without an answer, it adds that the Mac didn't answer yet (the Mac app isn't running, the Mac is asleep or offline, or a push was delayed) and keeps trying.
-- **No answer.** When `open_by` passes without an answer, the attempt fails: the app reports that the Mac didn't answer and retries with [backoff](#connection-lifecycle-device). A late answer to an earlier attempt that is still open is used, within the deadlines above.
+- **The relay answers at once.** A request reaches the Mac within the gateway's round trip, or the gateway says why not, so the app knows within seconds whether the Mac is reachable over the internet.
+- **Mac not connected.** A `503` means that the Mac's daemon isn't connected to the relay (the Mac app isn't running, the Mac is asleep or offline, or the Mac uses the local network only). The attempt ends at once, and the app says that the Mac isn't reachable over the internet, and to check that denrei for Mac is running and the Mac is awake.
+- **Waiting for the answer.** The app shows "Connecting…" with "Asking the Mac over the internet…". Once 15 s have passed without an answer (checked as each request comes back, and a request can take up to 20 s), it adds that the Mac didn't answer yet and may be busy finding a way to connect, and keeps trying.
+- **No answer.** When the attempt can no longer use an answer, it fails: the app reports that the Mac didn't answer over the internet (or the last refusal, when no offer may have reached the Mac) and retries with [backoff](#connection-lifecycle-device).
 - **No direct path.** After an answer, if the channel doesn't open by `open_by`, the app reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
 
 ### denrei-rtc
@@ -323,7 +334,7 @@ The internet path is implemented once, in the Rust crate `denrei-rtc` in the dae
 - The daemon uses it as a crate.
 - The iOS app links it as a static library behind a C ABI, and DenreiKit wraps each open attempt as a `FrameTransport`.
 - `denrei-rtc` owns everything below frames: the UDP sockets, candidate gathering, port mapping, str0m, fragmentation and the attempt timers.
-- The callers own signaling (sealing, pushes, attempt binding and the limits in [Signaling](#signaling)) and the channel on top.
+- The callers own signaling (sealing, the relay, attempt binding and the limits in [Signaling](#signaling)) and the channel on top.
 
 #### API
 
@@ -432,7 +443,7 @@ Gathering finds each socket's server-reflexive candidate, and ends in the `gathe
 - **End.** Gathering ends when every socket is done and no port mapping or gateway lookup is pending, or 2 s after the attempt starts on the thread, whichever comes first.
   - A socket is done when it has an answer, when it is dropped, or when it has no server: its family has no literal server and every resolution for it has finished without an address.
   - Completion is judged only once every socket has its literal servers, so a socket without servers can't end gathering before another socket's first request.
-- **Order.** `ice.c` first lists one candidate per address family the side has: the server-reflexive one if there is one (the router's mapping before the STUN server's), otherwise the best global host one. Then come the others by priority, highest first. A sender that must shrink the push therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).
+- **Order.** `ice.c` first lists one candidate per address family the side has: the server-reflexive one if there is one (the router's mapping before the STUN server's), otherwise the best global host one. Then come the others by priority, highest first. A sender that must shrink the offer therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).
 
 #### Driving str0m
 
@@ -544,12 +555,12 @@ The device picks a path each time it connects. It prefers the local path but nev
 When the app comes to the foreground or needs to reconnect:
 
 1. It browses for the host's tags. If a service with one of them is found within 1 s, it connects locally.
-2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. The internet path is used only when the device holds a usable push address for the host and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)), and never for a host whose latest `welcome` said it uses the local network only (`host.internet`, [05-protocol](05-protocol.md#handshake)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
+2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. The internet path is used only when the device holds a usable grant from the host ([Relay](#relay)) and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)), and never for a host whose latest `welcome` said it uses the local network only (`host.internet`, [05-protocol](05-protocol.md#hello)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
 3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first message on that channel (`pair.host`) before it closes the other path ([Signaling](#signaling)).
 
 A network change or a broken connection starts over at step 1, resuming the channel on whichever path connects first ([Connection lifecycle](#connection-lifecycle-device)).
 
-The daemon accepts channels from both paths at any time. A device may have several channels at once (the app and an extension).
+The daemon accepts channels from both paths at any time. A device may have several channels at once, such as one on each path while they race.
 
 ## Connection lifecycle (device)
 
@@ -559,31 +570,33 @@ This section describes how the app keeps a channel across backgrounding, network
 app foreground ─▶ choose a path ─▶ resume the channel ─────────────────▶ live
                                   └▶ (or) handshake ─▶ hello ─▶ welcome ─▶ live
                                                                          │
-app background ─▶ app.state, send the outbox (≤ 5 s, beginBackgroundTask) ─▶ let the transport go, keep the channel
-               └▶ (a Mac kept connected, while the continued processing task runs) app.state, send the outbox ─▶ live
+app background ─▶ send the outbox (≤ 5 s, beginBackgroundTask) ─▶ let the transport go, keep the channel
+               └▶ (a Mac kept connected, while the continued processing task runs) ─▶ live
 ```
 
 - **Which hosts.** In the foreground the app connects only to the hosts it needs ([07-ios-app](07-ios-app.md#lifecycle)). These are the only paired host, one just paired, the one whose screens are open, and those the user opened or connected to, until they close the connection. So is a host the user sent something that waits for a channel, such as an outbox command younger than 10 minutes. The hosts the user opened or connected to stay connected in the background too (below); the others' connections go when the app goes to the background. It tries again after a failure only while it still needs the host; a kept channel stays to be resumed by the next connection.
-- **Background.** When the app leaves the foreground, each channel it closes tells the host (`app.state`), sends the outbox and reads its results, within 5 s, under a background task. Then it lets its transport go and keeps the channel to be resumed when the app comes back. The hosts the user opened or connected to are the exception: while an iOS continued processing task keeps the app running, their channels stay live, with `app.state` telling the host the app isn't in the foreground ([07-ios-app](07-ios-app.md#lifecycle)). When that task ends, they go as the others did.
+- **Background.** When the app leaves the foreground, each channel it closes sends the outbox and reads its results, within 5 s, under a background task. Then it lets its transport go and keeps the channel to be resumed when the app comes back. The hosts the user opened or connected to are the exception: while an iOS continued processing task keeps the app running, their channels stay live ([07-ios-app](07-ios-app.md#lifecycle)). When that task ends, they go as the others did.
 - **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake. The app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The daemon enforces the 10 minutes.
 - **Moving to the local path.** While the app uses the internet path, it browses for the host every 30 s. When the host appears, the app connects locally and resumes the channel there, then lets the internet attempt close. The daemon lets the old transport go before it sends `r4`, and writes nothing more on it.
 - **Losing the local network.** A network change lets the transport go, and the next connection resumes the channel on whichever path connects first.
 - **Fast resume.** When the channel can't be resumed (the host refused, or the app lost it), the app makes a new one. It keeps its last sequence numbers per session. After the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)).
-- **Device outbox.** The outbox holds commands made while the app can't send them: decisions and replies from notification actions, instructions shared from other apps, and a Live Activity's Stop. The app's own composer is disabled while the host isn't connected.
+- **Device outbox.** The outbox holds commands made while the app can't send them: instructions shared from other apps. The app's own composer is disabled while the host isn't connected.
   - It is a file in the App Group container, shared with the extensions, of at most 200 entries and 2 MiB.
   - Each command has a `command_id` and a creation time. Commands are sent in order after reconnecting.
-  - A command sent as a push stays in the outbox as "Sent, not confirmed yet" until a channel shows its result.
+  - A command sent on a channel that ended before its result came stays in the outbox as "Sent, not confirmed yet" until a channel shows its result.
   - A command older than 10 minutes is no longer sent on its own, since the daemon would refuse it as `stale`. The app shows it as "Not sent", and lets the user discard it or, within 6 days of the user's action, send it again with a new creation time. A command the daemon already ran returns its result instead of running again ([05-protocol](05-protocol.md#results)).
-- **Host unreachable.** The app shows the host's state and the reason of the last attempt ("Not connected", "Connecting…", "Not connected: …"). Sending from the app is disabled; notification actions still go to the outbox.
+- **Host unreachable.** The app shows the host's state and the reason of the last attempt ("Not connected", "Connecting…", "Not connected: …"). Sending from the app is disabled; instructions shared from other apps still go to the outbox.
 - **Backoff.** Retries use exponential backoff with jitter (75 % to 125 %).
   - 0.5 s to 30 s for tries on the local path.
-  - 5 s to 60 s after a try that sent an internet offer, because each costs two pushes.
+  - 5 s to 60 s after a try that sent an internet offer, because each costs the Mac a gathering.
   - A connection that worked resets the backoff, and a gateway's `Retry-After` lengthens it.
   - In the foreground, and in the background while hosts are kept connected, a network change (`NWPathMonitor`) triggers an immediate retry.
 
 ## Relay
 
-The relay carries sealed messages between a host and the senders it granted, through the gateway ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). It forwards each message at once and keeps none: the gateway has one Durable Object per host (`HostRoom`, named by the host signing key), which holds the host daemon's WebSocket and, in memory, the request ids it has seen and its rate-limit counts.
+The relay carries short sealed messages between a host and the senders it granted, through the gateway ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). Devices use it to send their offers for the internet path, their pairing offers and their unpairing, and get the Mac's reply in the answer to the same request. The daemon also takes a sealed command (`cmd`) this way, and replies with its `result`. It forwards each message at once and keeps none. It never carries a channel.
+
+The gateway is a Cloudflare Worker ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). It has one Durable Object per host (`HostRoom`, named by the host signing key), which holds the host daemon's WebSocket and, in memory, the request ids it has seen and its counters.
 
 ```
 device                    gateway (HostRoom of the host)              daemon
@@ -594,305 +607,156 @@ device                    gateway (HostRoom of the host)              daemon
   │ ◀── 200 {reply} ──────────── │ ◀──────────────────────── reply ──── │
 ```
 
-**The host's connection.** The daemon opens `GET /v1/host?key=<host signing key>` as a WebSocket.
-- The object sends `{"t": "challenge", "nonce": "<32 bytes>"}`. The daemon answers `{"t": "auth", "sig": Sign(host, "denrei-relay-host/1" || lp(origin) || nonce)}`, with `origin` the gateway's host name (`gateway.example`, with a port if the URL has one) and `lp` as in [Canonical forms](#canonical-forms). A proof that doesn't check out, or comes after 10 s, closes the connection (code 4003). At most 4 connections wait for their proof at once; a newer one closes the oldest (4008).
-- A proved connection gets `{"t": "ready"}`. It replaces any other proved connection of the host, which closes with code 4001: a daemon that sees 4001 doesn't connect again for 5 minutes, so two daemons with one host key don't take turns.
-- The daemon sends the text `ping` every 30 s, and the gateway answers `pong` without waking the object. A host whose last ping (or proof) is more than 75 s old counts as offline. The daemon reconnects when a `pong` doesn't come within 10 s, after a network change and after the Mac wakes, with backoff from 1 s to 60 s and jitter.
+- The official builds use the project's gateway, whose URL is built into the apps. The project runs one for release builds and one for development builds. Self-built apps use their own deployment of `gateway/` ([Configuration](#configuration)).
+- A daemon configured for the local network only (`transport.internet = false`, [08-setup-and-operations](08-setup-and-operations.md#connecting)) has no relay connection and never calls the gateway. Its `welcome` tells the devices (`host.internet`), and they don't use the relay for it ([05-protocol](05-protocol.md#hello)). A daemon without a gateway URL has no relay connection either, and gives no grants, so its devices don't use the relay for it.
 
-**Grants.** A grant is the host's permission for one sender key to send to it:
+### The host's connection
 
-```json
-{"v": 1, "host": "<host signing key>", "sender": "<sender's signing key>", "purpose": "peer | pair", "expires": 1797908400}
-```
+The daemon keeps one WebSocket open to its host's object, for as long as it runs, at `GET /v1/host?key=<host signing key>`. The Worker checks only that `key` is a P-256 public key (else `400`) and that the request is a WebSocket upgrade (else `426`).
 
-It travels as `{"body": "<base64url of the JSON text>", "sig": Sign(host, "denrei-relay-grant/1" || body)}`. Keys are base64url of the 65-byte SEC1 point.
+- **Proof.** The object sends `{"t": "challenge", "nonce": "<32 random bytes>"}`. The daemon answers `{"t": "auth", "sig": Sign(host, "denrei-relay-host/1" || lp(origin) || nonce)}`, with `origin` the gateway's host name, with its port when that isn't the default (`gateway.example`, `127.0.0.1:8787`), and `lp` as in [Canonical forms](#canonical-forms).
+  - A proof that doesn't check out, or comes more than 10 s after the connection opened, closes the connection (code 4003). A connection still unproved after 10 s is closed when it next sends or when a request reaches the object.
+  - At most 4 connections wait for their proof at once; a newer one closes the oldest (4008). Anyone can open a connection for any key, but only the key's holder can prove it.
+  - A message that isn't a JSON object of at most 16,384 characters closes the connection (4000).
+- **Replaced connections.** A proved connection gets `{"t": "ready"}`. It replaces any other proved connection of the host, which closes with code 4001. A daemon closed with 4001 doesn't connect again for 5 minutes, so two daemons with one host key don't replace each other back and forth at once.
+- **Liveness.** The daemon sends the text `ping` every 30 s, and the gateway answers `pong` without waking the object, which stays hibernated. A host whose last ping (or proof) is more than 75 s old counts as offline.
+- **Reconnecting.** The daemon connects again when the connection ends, when a `pong` doesn't come within 10 s, and when a write to the gateway doesn't finish within 10 s. It waits 1 s, doubling up to 60 s, plus up to a quarter more at random, so that hosts don't all come back at once; a connection that proved the key starts the wait over. Connecting, and each step of the proof, take at most 15 s.
+- **Status.** `denrei status` shows the relay's state: off (no gateway, or the local network only), connecting (with the reason the last try ended), or connected since a time. The Mac app's menu says whether the internet path is ready, connecting, reconnecting or off.
 
-**Requests.** A sender sends `POST /v1/relay` with `{"grant": …, "request": …}`, at most 8 KiB. The request is `{"v": 1, "id": "<16 random bytes>", "t": <Unix time>, "grant": "<the grant's sig>", "message": "<sealed message, base64url, at most 6 KiB>"}`, signed like the grant by the grant's sender, with `"denrei-relay-request/1"`.
+### Grants
 
-The Worker checks, before the host's object learns of the request:
-
-1. the grant's signature, by the key it names as `host`, and that it hasn't expired;
-2. the request's signature, by the grant's `sender`;
-3. that the request names this grant, and that its `t` is within 60 s of the gateway's clock.
-
-The host's object then checks that it hasn't seen the request's `id` (it keeps ids for 130 s, at most 2048), that the sender has made no more than 30 requests in the last minute, and that fewer than 16 requests wait for a reply. It forwards `{"t": "message", "id", "purpose", "message"}` to the host's connection, and waits up to 10 s for `{"t": "reply", "id", "message": "<sealed>" | null}`.
-
-| Status | Body | Meaning |
-| --- | --- | --- |
-| 200 | `{"reply": "<sealed>"}` or `{"reply": null}` | The host took the message, and replied with a sealed message or with none |
-| 503 | `{"error": "offline"}` | No proved connection of the host, or its last ping is too old; also when the connection ends while the request waits |
-| 504 | `{"error": "no reply"}` | The host didn't reply within 10 s |
-| 409 | `{"error": "replayed"}` | The request's `id` was seen |
-| 429 | `{"error": "rate limited", "retry_after": s}` | A budget is spent; `retry-after` says when to try again |
-| 400, 403 | `{"error": …}` | Malformed, or a signature or time that doesn't check out |
-
-The counters live in memory: when the object is evicted (after it hibernates, say), they start again. The per-IP limit of the Worker (`CLIENT_IP_LIMITER`, 600 requests a minute) applies to relay requests too.
-
-## Push gateway
-
-A daemon configured for the local network only (`transport.internet = false`, [09-setup-and-operations](09-setup-and-operations.md#connecting)) has no internet path and never calls the gateway: what this section and the internet path's describe doesn't happen for it.
-
-The push gateway lets a sender push to an app's APNs token without holding the APNs key, and only with the recipient's consent. It is a Cloudflare Worker ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)).
-- It keeps no state except counters for rate limits, and signs what it needs to remember.
-- The official builds use the project's gateway, whose URL is built into the apps. Self-built apps use their own deployment of `gateway/`.
-- One deployment serves one APNs environment. The project runs a production gateway for release builds and a sandbox gateway for development builds; each build knows which one it uses.
-
-**Configuration** ([gateway/README.md](../../gateway/README.md)):
-
-| Kind | Name | Meaning |
-| --- | --- | --- |
-| Secret | `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | The APNs authentication key, its id and the team id |
-| Secret | `GATEWAY_KEY` | An Ed25519 private key (PKCS#8). It signs bindings, and `K_bind` and the rate-limit key are derived from it |
-| Variable | `TOPIC_IOS`, `TOPIC_MAC` | The iOS app's and the Mac app's bundle IDs |
-| Variable | `APNS_ENVIRONMENT` | `sandbox` or `production` |
-| Rate limit | `PUSH_LIMITER` | 30 pushes a minute per token |
-| Rate limit | `BIND_IP_LIMITER` | 5 unauthenticated bind requests a minute per client address |
-| Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, on every `POST` endpoint |
-| Durable Object | `BindLimiter` | The bind challenge, renewal and child-binding counters |
-
-The variables are set per deployment mode in `gateway/modes.ts` (`sandbox`, `production`, and the local `test` and `development` modes); a self-built deployment changes them there.
-
-### Bindings
-
-A binding is the gateway's signed statement that an app receives pushes at an APNs token. Before anyone can push to a token, the app that owns the token proves this and gets a **binding**:
-
-1. **Bind request.** The app sends `POST /v1/bind` with its token, `app` (`ios` or `mac`; Live Activity tokens get [child bindings](#bindings) instead) and its owner key: the device signing key for the iOS app, the host signing key for the Mac app. For the Mac app, the daemon signs and sends the request.
-2. **Limits.** Before sending anything, the gateway applies its limits for binding:
-   - At most 3 unauthenticated challenges per token per hour, and 20 per client IP address (for IPv6, per /64). These are counted in Durable Objects: one per token, named by an HMAC of the environment, topic and token, and one per client address. Cloudflare's rate-limit bindings count per location and only over short windows, so they can't hold these.
-   - In front of the counters, the rate-limit binding `BIND_IP_LIMITER` refuses more than 5 unauthenticated requests a minute from one client address (per /64 for IPv6), so that traffic never reaches them.
-   - A renewal request signed by the owner of an unexpired binding for the same token, app and owner has its own budget, 6 per token per hour. Strangers who know the token therefore can't use up the owner's renewals. The gateway counts each renewal once and refuses it when it comes again while its `t` is fresh. The counter checks that freshness again by its own clock, and keeps its record of a renewal a little past it, so a renewal can't count twice at the end of its window.
-3. **Challenge.** The gateway then pushes a challenge to the token as a `background` push (priority 5, nothing visible): `c = HMAC-SHA-256(K_bind, "denrei-bind/1" || env || topic || token || app || owner || t)`.
-   - `t` is the current Unix time, and `K_bind` a secret derived from `GATEWAY_KEY`. The bytes, with the fields length-prefixed, are in [Canonical forms](#canonical-forms).
-   - The push carries `c` and `t`.
-   - It has `apns-expiration: 0`: APNs delivers it now or never and doesn't store it. A stranger's challenges therefore can't displace a notification that APNs is holding for an offline device (it keeps one per app).
-4. **Confirmation.** The app sends `POST /v1/bind/confirm` with the same fields, `t`, `c`, and `Sign(owner, "denrei-bind-confirm/1" || c)`.
-   - The gateway recomputes `c`, checks that `t` is less than 10 minutes old (and at most 60 s ahead, see [clock differences](#canonical-forms)), and checks the signature.
-   - It returns the binding `{"token", "app", "env", "topic", "owner", "issued", "expires"}`, signed with `GATEWAY_KEY`. Confirming the same challenge again returns an equal binding.
-   - Background pushes can be slow, so the app retries a binding that hasn't completed, with backoff.
-
-**Child bindings.** Live Activity tokens (`ios-liveactivity` for one activity, `ios-start` for push-to-start) can't receive a challenge. They are **bearer capabilities**: whoever knows such a token can address that app's Live Activities.
-- The app gets their bindings with `POST /v1/bind/child` ([Canonical forms](#canonical-forms)), naming its own `ios` binding in a request signed by the same owner.
-- The gateway checks the parent binding and issues a **child binding** for the same owner. It expires no later than the parent.
-- Only `liveactivity` pushes of the matching event can use it: `start` for `ios-start`, `update` and `end` for `ios-liveactivity`.
-- At most 60 child bindings are issued per parent token an hour, in the parent token's counter.
-- The app asks for a new child binding when the token changes and after it renews the parent.
-- Live Activity content is minimal by design ([ADR-0008](../adr/0008-minimal-live-activity-content.md)). Its **Stop** goes to the host and session the app recorded for the activity, but names the turn from the content shown, which isn't verified ([06-security](06-security.md#sealed-messages), [08-notifications](08-notifications.md#live-activities)).
-
-**Lifetime.** A binding is valid for 400 days. The Mac app and the iOS app renew it once fewer than 30 days remain: at start, and at least once a day while running. A new token needs a new binding.
-
-### Push addresses
-
-A push address is a recipient's signed consent for one peer to push to it. A recipient lets a peer push to it by giving that peer a **push address**:
+A grant is the host's permission for one sender key to send to it through the relay:
 
 ```json
-{
-  "v": 1,
-  "binding": {"body": "...", "sig": "<gateway signature>"},
-  "sender": "<the peer's signing public key, base64url>",
-  "purpose": "peer | pair",
-  "gen": 7,
-  "expires": 1768300000
-}
+{"v": 1, "host": "<host signing key>", "sender": "<sender's signing key>", "purpose": "peer", "expires": 1797908400}
 ```
 
-The address travels as `{"body": "<base64url of the JSON text>", "sig": "<base64url>"}`, with `sig = Sign(owner, "denrei-push-address/1" || body)`, where `owner` is the binding's owner.
+It travels as a signed object, `Sign(host, "denrei-relay-grant/1" || body)` ([Canonical forms](#canonical-forms)). Keys are base64url of the 65-byte SEC1 point.
 
-**Generations.** `gen` counts the addresses an owner has issued.
-- A receiver keeps, per **slot**, the address with the highest `gen`, and ignores older ones, so a replayed or reordered update can't roll it back. A slot is the owner, the binding's `app`, and for Live Activities the activity id.
-- Pairing again doesn't reset this. The host keeps each slot's highest `gen` and `410` marks, and a held address the pairing doesn't renew can't be used any more.
+| Grant | `sender` | `purpose` | Lifetime | Given in |
+| --- | --- | --- | --- | --- |
+| A paired device's | The device signing key | `peer` | 90 days from issue | `paired`, and again in every `welcome` (`host.grant`, [05-protocol](05-protocol.md#hello)) |
+| A pairing link's | The pairing relay key, derived from the ticket `T` ([06-security](06-security.md#pairing)) | `pair` | Until the ticket expires | The pairing link (`g`) |
 
-**Lifetimes.** An address expires no later than its binding.
-
-| Address | Lifetime |
-| --- | --- |
-| The Mac app's addresses for devices | 30 days. This bounds how long a revoked device can still make the Mac app receive pushes |
-| A device's addresses for a host (`ios`, `ios-start`, and a Live Activity's) | 30 days. This bounds how long a Mac the device has forgotten can still push to it |
-
-**Renewal.**
-- An owner issues a new address when its token or binding changes, and when the current one has less than a third of its lifetime left (unless a new one wouldn't last longer, as when the binding ends first).
-- An address that lasts longer than a new one would counts as due: one an earlier version issued for up to 400 days is replaced at the next chance. The 30-day bound holds only once the new one has reached the host, which then keeps only the newest. Until then the host holds the old one, and an address keeps its own expiry: the old one, and any copy of it taken before, stays valid at the gateway until it expires (up to 400 days) or the device's APNs token changes.
-- The Mac app also issues new ones when the discovery key is replaced, so `host.address` carries the new key and its epoch to each device until it is acknowledged.
-- The device also issues a new address for a host when its own expires before the Mac app's address for the device does, at most once a day (clocks may differ). The Mac app renews its address while it can still push it to the device, so the device's address has to outlast the Mac app's; with both at 30 days, a new `host.address` normally brings a new device address back (not within a day of the device's last one, which then still outlasts the Mac app's next renewal by about 10 days).
-- **When the device renews.**
-  - **Check times.** The app checks its addresses at these times, so a device whose app isn't opened still renews:
-    - when it becomes active, and every 5 minutes while it is;
-    - when it is launched (also in the background);
-    - after a verified sealed push from a paired host that wakes it (for that host: a `host.address`, say);
-    - in a background app refresh (`BGAppRefreshTask`). The app asks for one when it goes to the background and before and after each run: a day ahead, or an hour while an address waits for its acknowledgement or is due (its binding changed, say, after a challenge confirmed in the background).
-  - iOS decides when a background refresh runs, and runs it less for an app that is rarely used; Low Power Mode, or Background App Refresh turned off for the app, delays or stops it. Quiet pushes that wake the app are rationed the same way, and none reach an app the user has force-quit until it is opened again.
-  - A device whose app doesn't run for 30 days can't renew: its address at the host expires, and the host can't push to it until the app runs again and sends a new one (over a channel, or as a push while it holds a valid address of the Mac app's).
-  - The app's Settings warn when Background App Refresh is off ([07-ios-app](07-ios-app.md#settings)). `denrei status` on the Mac names each paired device whose address has expired, expires within 5 days or was marked unusable (a `410`, or a pairing that didn't renew it), with no newer one.
-  - The Notification Service Extension doesn't renew. It can't wake the app, and issuing addresses there would need the app's registration (with its generation counter, in the app's own container) and the device signing key in a second process at the same time as the app, which could hand out a generation twice. Alerts (`alert` pushes) therefore don't renew; quiet sealed pushes from the host (`host.address`) do.
-- **Forget.** Forgetting a host on the device stops renewal for it at once.
-  - The app drops its records of the addresses it issued to that host, and issues and sends nothing more to it but its `unpaired`, also from a run already under way (a request already handed to the gateway may still arrive). A Mac that takes the `unpaired` revokes the device, which drops the addresses ([06-security](06-security.md#unpairing)).
-  - A forgotten Mac that never takes the `unpaired` keeps the last address it received until that expires: at most 30 days later once a 30-day address has replaced any longer one an earlier version issued. A Mac forgotten before that replacement reached it keeps the older address until its own expiry (up to 400 days).
-  - Revoking the device on the Mac stops the Mac's pushes to it at once, whatever address it holds ([06-security](06-security.md#revocation)).
-- **Delivery.** The owner sends the address over a channel (`welcome` for the host, `push.addresses` for the device) or, without a channel, as a quiet sealed push (`host.address`, `push.addresses`).
-- **Acknowledgement.** The receiver acknowledges each new address with the slot and `gen`:
-  - the device acknowledges the host's with `address.ack` over a channel;
-  - the daemon acknowledges a channel `push.addresses` in its result (`data.acks`);
-  - an address received as a push is acknowledged with `address.ack` as a sealed push.
-
-  It acknowledges again when it receives a generation it already has, so a lost acknowledgement doesn't stall renewal.
-- **Resending.** The owner keeps the latest generation pending and resends it with backoff over any route that still works until it is acknowledged, also after the address it replaces has expired. Over a channel it is offered again every 5 minutes; a push needs a valid address for the receiver.
-
-**`410`.** A `410` from the gateway concerns only the address that request used. The sender stops using that address and waits for a newer one. It keeps the address's `gen`, so the same address arriving again doesn't revive it.
-
-**Recovery.** If both sides' addresses have become unusable, the internet path can't recover by itself. One connection over the local path (Personal Hotspot) exchanges new ones; otherwise the device pairs again ([09-setup-and-operations](09-setup-and-operations.md#failure-behavior)).
-
-**Pairing addresses.** A pairing address (`purpose: "pair"`) lets the device push before it is paired. Its `sender` is a key derived from the ticket secret ([06-security](06-security.md#pairing)), it expires with the ticket, and the gateway allows only `sealed` pushes with it.
+- The daemon issues grants only while it runs its relay connection, and pairing links carry one only while pairing over the internet is on.
+- A device keeps a grant only if it is signed by the host's pinned key, names the device's own key and `peer`, hasn't expired, and lasts longer than the one it holds. Every connection renews it, so a device that connects at least once in 90 days keeps it.
+- The device uses no grant while the host's latest `welcome` said it uses the local network only.
+- The gateway can't tell which grants are live: a grant stays valid until it expires. A revoked device's grant still gets its requests forwarded. The daemon acknowledges a new `unpaired` of that device with `unpaired.ack`, answers nothing to a repeated one, and answers anything else with `unpaired` ([06-security](06-security.md#unpairing)).
 
 ### Requests
 
-A push request asks the gateway to deliver one push, on the strength of an address and the sender's signature. It is `POST /v1/push` with a JSON body of at most 8 KiB:
+A sender sends `POST /v1/relay` with a JSON body of at most 12 KiB:
 
 ```json
 {
-  "address": {"body": "...", "sig": "..."},
-  "request": {"body": "<base64url of the JSON text>", "sig": "<Sign(sender, \"denrei-push-request/1\" || body)>"}
+  "grant": {"body": "...", "sig": "..."},
+  "request": {"body": "<base64url of the JSON text>", "sig": "<Sign(sender, \"denrei-relay-request/1\" || body)>"}
 }
 ```
 
-The request body:
+The request's body:
 
-| Field | Meaning |
+| Field | Value |
 | --- | --- |
-| `address_sig` | The `sig` of the address it is used with, so a request can't be moved to another address |
-| `id` | A random 16-byte id, for the gateway's logs and errors; the gateway also sends it as the `apns-id`. Recipients rely on the ids inside sealed messages instead, which the gateway can't change |
-| `kind` | `sealed`, `alert`, `background` or `liveactivity` (below) |
-| `urgent` | For `sealed`: true for signaling and commands, which someone is waiting for; false for address updates |
-| `from` | For `sealed` and `alert`: the sender's id (`host_id` or `device_id`), which the recipient needs to open the sealed message |
-| `expires` | Unix time, at most 600 s ahead (660 s by the gateway's clock, see [clock differences](#canonical-forms)). Also the APNs expiration, which the gateway caps at 600 s ahead. The apps set 480 s ahead, and up to 540 s for a Live Activity push whose timestamp runs a little ahead |
-| `collapse` | Optional APNs collapse id (`apns-collapse-id`), 1 to 64 printable ASCII bytes |
-| `alert` | For `alert`: `thread` (1 to 64 bytes), `level` (`passive`, `active` or `time-sensitive`), `priority` (5 or 10) |
-| `payload` | For `sealed` and `alert`: a sealed message, base64url. For `liveactivity`, an object (below) |
+| `v` | 1 |
+| `id` | 16 random bytes, base64url. A request is taken once |
+| `t` | Unix time, seconds |
+| `grant` | The `sig` of the grant it is sent under |
+| `message` | The message, base64url, at most 6 KiB of text. From a device, `b64url(device_id (16 bytes) || sealed message)`, the message sealed to the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)) |
 
-A `liveactivity` payload:
+**The Worker's checks.** Before the host's object learns of the request, the Worker checks, in order:
 
-| Field | Meaning |
-| --- | --- |
-| `event` | `start`, `update` or `end` |
-| `timestamp` | Unix time the content was made |
-| `content-state` | A JSON object, passed on as it is |
-| `priority` | 5 (the default) or 10 |
-| `stale` | Optional, not for `end`: Unix time the content goes stale |
-| `relevance` | Optional, not for `end`: an integer from 0 to 100, which iOS uses to order several activities |
-| `dismiss` | Optional, `end` only: Unix time the ended activity leaves the lock screen |
-| `alert` | `{"title", "body"}`: required for `start`, optional for `update`, not for `end`. Each is a text, or `{"loc-key", "loc-args"?}` (a key of the iOS app's catalog, 1 to 128 bytes, whose only formats are `%@`, or `%n$@` numbered from 1 without gaps, and one string for each, at most 8), which iOS words in the app's language |
-| `attributes-type`, `attributes` | `start` only, required: the activity type's name (an identifier of at most 64 characters) and its attributes (a JSON object) |
-| `input-push-token` | Optional, `start` only: `true` to have iOS hand the started activity's update token to the app |
+1. the client address limit (below), before the body is read;
+2. the body's size and form;
+3. the grant's signature, by the key the grant names as `host`, and that it hasn't expired;
+4. the request's signature, by the grant's `sender`, before the request's body is read;
+5. that the request names this grant, and that its `t` is within 60 s of the gateway's clock.
 
-**Checks.** After the client address limit (below), which comes first for every `POST`, the gateway checks, in order:
-1. the binding's signature (its own key), its validity, and that its environment and topic are this deployment's;
-2. the address signature against the binding's owner, and the address's expiry;
-3. the request signature against the address's `sender`;
-4. `address_sig`;
-5. the request's expiry;
-6. that the binding's `app`, the address's `purpose` and `kind` fit together.
+**The object's checks.** The host's object then, in order:
 
-Then it builds the APNs request itself, checks its size, and only then counts the push against the token's rate limit.
+1. refuses an `id` it has seen (`409`). It keeps ids for 130 s, past the end of the window in which `t` is fresh, and at most 2,048;
+2. refuses when 2,048 ids are kept or 16 requests wait for a reply (`429`, retry after 5 s);
+3. refuses when the sender has 4 requests waiting (`429`, retry after 1 s), so one sender can't take every place;
+4. refuses when the sender has made 30 requests in the current minute (`429`, retry after 60 s);
+5. answers `503` when the host has no current connection: none proved, or its last ping too old.
 
-| `kind` | To | APNs request |
+Only then does it remember the `id`, send `{"t": "message", "id", "purpose", "sender", "message"}` on the host's connection, and wait up to 10 s for `{"t": "reply", "id", "message": "<sealed>" | null}` on that same connection. A reply on another connection, or for an id nobody waits for, is ignored.
+
+**Answers.**
+
+| Status | Body | Meaning |
 | --- | --- | --- |
-| `sealed`, urgent | Mac app | `alert` push, priority 10, with `content-available: 1` and a fixed text ("A device is connecting"). The Mac app never asks for permission to show notifications, so macOS doesn't display it; the app receives it in `application(_:didReceiveRemoteNotification:)` while it runs. Whether this delivery is prompt and reliable for a menu bar app that isn't frontmost is still open ([Q14](../open-questions.md#q14-push-delivery-for-signaling)); if it isn't, these become `background` pushes |
-| `sealed`, urgent | iOS app | `alert` push, priority 10, `content-available: 1` and `mutable-content`, with a fixed text ("Your Mac answered"). `content-available` makes iOS hand it to the app in `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` whether or not the app may show notifications. The app in the foreground doesn't present it. If the app went to the background meanwhile, the Notification Service Extension replaces the text with "Open denrei to connect" |
-| `sealed`, not urgent | Mac app or iOS app | `background` push, priority 5, `content-available: 1` |
-| `alert` | iOS app | `alert` push with a fixed generic text ("New activity"), `mutable-content`, and the given thread, level and priority. No category: the Notification Service Extension sets it after it has verified the content ([08-notifications](08-notifications.md#actions)) |
-| `background` | iOS app | `background` push, priority 5, `content-available: 1` and no other payload (refresh). The app has the Remote notifications background mode |
-| `liveactivity` | iOS app's Live Activity tokens | `liveactivity` push to the topic `<TOPIC_IOS>.push-type.liveactivity`, with the payload's priority. The `aps` dictionary has `timestamp`, `event`, `content-state`, `stale-date`, `relevance-score`, `dismissal-date`, `alert`, `attributes-type`, `attributes` and `input-push-token: 1` from the payload's fields, each only when given |
+| 200 | `{"reply": "<base64url>"}` or `{"reply": null}` | The host took the message, and replied with a sealed message or with none |
+| 503 | `{"error": "offline"}` | The host isn't connected. Nothing was forwarded (also when the send to the host's socket failed at once) |
+| 504 | `{"error": "no reply"}` | The message was forwarded, and no reply came within 10 s, or the connection closed or was replaced while the request waited. The message may have reached the host |
+| 409 | `{"error": "replayed"}` | The request's `id` was seen |
+| 429 | `{"error": "rate limited", "retry_after": s}` | A limit is reached; the `Retry-After` header says the same. The client address limit answers `{"error": "rate limited"}` with `Retry-After: 60` |
+| 400 | `{"error": <reason>}` | Malformed: not JSON, a field missing or of the wrong form, a key that isn't a P-256 point, a `message` over 6 KiB |
+| 403 | `{"error": <reason>}` | A signature that doesn't check out, an expired grant, a request for another grant, or a `t` that isn't fresh |
+| 413 | `{"error": <reason>}` | The body is over 12 KiB |
+| 500 | `{"error": "misconfigured"}` | The deployment's `LIMIT_KEY` is missing or too short |
 
-Every alert the gateway builds has the title "denrei". To the iOS app, its fixed text goes as `loc-key` in place of `body` (the same English, a key of the app's catalog), so that iOS shows it in the app's language; a key the catalog lacks is shown as it is, in English. The APNs payload carries `"denrei": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The exact payloads of each kind, including the fields ActivityKit requires (`timestamp`, `event`, `attributes-type` and the `alert` for `start`, and `input-push-token` where the app wants a token for a remotely started activity), are fixed in the gateway's tests.
+Other paths answer `404`, and other methods `405`. `GET` and `HEAD /v1/healthz` answer `ok`.
 
-**Sizes.** The sender checks both budgets before sending: the final APNs payload must fit 4 KB, and the request body 8 KiB. The gateway builds the payload the same way for every request of a kind, so the sender can compute it. The gateway refuses larger ones with `413`. Messages that can't fit go over a channel instead ([05-protocol](05-protocol.md#signaling-messages)).
+**The host's side.** The daemon handles each message in a task of its own, at most 16 at once; one beyond that gets an empty reply at once. A message not handled within 8 s of its arrival gets an empty reply, and its work goes on: a command runs to its end, and an attempt keeps its answer for a repeat. A reply still queued 10 s after its message arrived goes unsent, since the gateway no longer waits for it, and the write of one is bounded by the time left, plus 1 s. A reply is at most 8 KiB of text. Under a `peer` grant, the daemon takes only messages from the paired device whose signing key is the grant's `sender`; what it takes and replies is in [05-protocol](05-protocol.md#sealed-one-shot-messages). Under a `pair` grant, it takes only a `pair.offer` for the open ticket, while pairing over the internet is on, from a sender that is that ticket's pairing relay key ([Signaling](#signaling)).
 
-**Responses.** Errors carry `{"error": "<reason>"}`.
+**Client address limit.** Every `POST /v1/relay` counts against its client address before the gateway reads the body or checks any signature.
+- **Limit.** The rate-limit binding `CLIENT_IP_LIMITER` allows 600 a minute, per address for IPv4 and per /64 for IPv6 (an IPv4 address written as IPv6 counts as the same 128 bits). Beyond it the gateway answers `429` with `Retry-After: 60`. Cloudflare's rate-limit binding counts per location, so the limit is approximate.
+- **Counter names.** The counters are named by `hex(HMAC-SHA-256(LIMIT_KEY, "denrei-limit-ip/1" || lp(address or /64)))`, so they hold no addresses.
+- **Why.** A request costs the gateway two P-256 verifications, so one address can't make it verify signatures at will. The limit leaves wide headroom for a household behind one address; the per-sender limits of the host's object stop a single sender long before it.
 
-| Status | Meaning |
-| --- | --- |
-| `200 {"ok": true}` | Pushed |
-| `400` | Malformed |
-| `403` | A signature, an expiry or a combination doesn't check out |
-| `410 {"error": "Unregistered"}` | APNs reports the token as no longer valid (`410`, or `400 BadDeviceToken`). The sender drops the address ([Push addresses](#push-addresses)) |
-| `413` | The body or the APNs payload is too large |
-| `429` with `Retry-After` | The client address's limit, the token's push limit, or a bind limit, is reached |
-| `502 {"error": "APNs", "reason"}` | APNs failed |
-| `500` | The deployment is misconfigured, or an internal error |
-
-Every `POST` endpoint takes a body of at most 8 KiB. Unknown paths get `404`, and wrong methods `405`.
-
-**Rate limit.** 30 pushes per minute per token. Cloudflare's rate-limit binding counts per location, so the limit is approximate; APNs throttles excessive pushes to one device on its own as well.
-
-**Client address limit.** Before it reads the body or checks any signature, the gateway counts every `POST` (`/v1/bind`, `/v1/bind/confirm`, `/v1/bind/child` and `/v1/push`) against its client address.
-
-- **Limit.** The rate-limit binding `CLIENT_IP_LIMITER` allows 600 a minute, per address for IPv4 and per /64 for IPv6, named by an HMAC as the bind counters are. Beyond it the gateway answers `429` with `Retry-After: 60`.
-- **What counts.** Every such request counts, also those a later check or limit refuses.
-- **Why.** A push can otherwise cost an Ed25519 and two P-256 verifications, and a child binding or a renewal an Ed25519 and a P-256 one, so one address can't make the gateway verify signatures at will.
-- **Headroom.** The limit leaves wide headroom for one household. Behind one address there is typically a Mac and a few phones, whose ordinary use (two pushes per internet connection plus resends, coalesced alerts, Live Activity updates at most every 15 s per activity besides state changes) stays far below 100 a minute. The Mac's pushes to each token also stop at 30 a minute; a Mac sending to 4 phones with 4 tokens each (the app, push-to-start and two Live Activities) stays under 600 even with every token at that limit.
-- **Precision.** Cloudflare's binding counts per location, so this limit is approximate too.
-
-`GET /v1/healthz` answers `ok`.
+**State.** The object stores nothing. The host's socket survives hibernation with its attachment (its claimed key, its challenge, its state); the seen ids, the waiting requests and the counters live in memory, and start again when the object is evicted.
 
 ### Canonical forms
 
-This section fixes what is signed or MACed, byte for byte. The vectors cover each ([05-protocol](05-protocol.md#test-vectors)).
+These are the exact bytes that are signed or MACed.
 
-**Encodings.**
-- **Signed objects.** Bindings, push addresses and push requests travel as `{"body": B, "sig": S}`. `B` is the base64url text (no padding) of a UTF-8 JSON object, and `S` the base64url signature.
-  - The signature covers the ASCII bytes of `B` as sent, after a context string. Receivers never re-encode `B`.
-  - A receiver verifies before it decodes `B`, except where the key that verifies it is inside: a push address names its owner in the binding it carries. There it decodes `B` first, bounded by the size of what carries it (at most 8 KiB for a push request), and checks its form, so a malformed address is refused as malformed. It acts on nothing: no field of `B` counts until `S` verifies with the owner's key.
-  - Fields a reader doesn't know are ignored.
-- **Keys and tokens in bodies.** Public keys are base64url of the 65-byte SEC1 uncompressed point. APNs tokens are lowercase hex. Times are Unix seconds.
-- **Length-prefixed strings.** `lp(x)` is the length of the UTF-8 bytes of `x` as a 2-byte big-endian number, then the bytes. `u64(t)` is `t` as 8 bytes big-endian.
-- `Sign` is P-256 ECDSA with SHA-256, 64 bytes `r || s` ([06-security](06-security.md#keys)).
+- **Signed objects.** Grants and relay requests travel as `{"body": B, "sig": S}`. `B` is the base64url text (no padding) of a UTF-8 JSON object, and `S` the base64url signature over a context string and the ASCII bytes of `B`: `S = Sign(key, ctx || B)`. Receivers read the fields from the decoded `B`, not from a re-encoding, so no canonical JSON is needed.
+  - A receiver verifies before it decodes `B`, except where the key that verifies it is inside: a grant names its `host`. There it decodes `B` first, bounded by the size of the request.
+  - Signatures are P-256 ECDSA with SHA-256, 64 bytes `r || s` ([06-security](06-security.md#keys)).
+- **Keys in bodies.** Public keys are base64url of the 65-byte SEC1 uncompressed point. Times are Unix seconds. Absent optional fields are left out, not `null`.
+- **`lp(x)`.** The UTF-8 bytes of `x` after their length, as 2 bytes big-endian.
 
-**Clock differences.** The gateway allows a sender's clock to be up to 60 s off its own.
-- A `t` (of a confirmation, a renewal or a child binding) counts as fresh while it is at most 60 s ahead of the gateway's clock and less than 10 minutes behind it.
-- A push request's `expires` may be up to 660 s ahead. The APNs expiration the gateway sets is still at most 600 s ahead by its own clock.
+| Object | Signer | Bytes signed |
+| --- | --- | --- |
+| Grant | The host | `"denrei-relay-grant/1" \|\| B` |
+| Relay request | The grant's `sender` | `"denrei-relay-request/1" \|\| B` |
+| Host proof | The host | `"denrei-relay-host/1" \|\| lp(origin) \|\| nonce` (32 bytes) |
+| Client address counter | `LIMIT_KEY` (HMAC-SHA-256) | `"denrei-limit-ip/1" \|\| lp(address or /64)` |
 
-**Bindings.** `S = Ed25519(GATEWAY_KEY, "denrei-binding/1" || B)`.
-- The body is `{"v": 1, "token", "app", "env", "topic", "owner", "issued", "expires"}`, with `issued` the challenge's `t` and `expires = issued + 400 days`. Confirming the same challenge again therefore returns the same bytes.
-- `topic` is `TOPIC_MAC` for `mac` and `TOPIC_IOS` for the other apps.
-- Only the gateway checks this signature. The apps read the body for `expires` and pass the binding on as received.
+**Clock differences.** The gateway allows a sender's clock to be up to 60 s off its own: a request's `t` is fresh while it is at most 60 s ahead of or behind the gateway's clock. A grant's `expires` is compared with the gateway's clock as it is.
 
-**Challenges.**
-- `K_bind = HKDF-SHA-256(salt = "denrei-bind-key/1", ikm = the 32-byte Ed25519 seed of GATEWAY_KEY, info = "", 32)`.
-- `c = HMAC-SHA-256(K_bind, "denrei-bind/1" || lp(env) || lp(topic) || lp(token) || lp(app) || lp(owner) || u64(t))`, with `owner` as the base64url text.
-- The challenge push is `{"aps": {"content-available": 1}, "denrei": {"v": 1, "bind": {"c": "<base64url>", "t": t}}}`.
+### Configuration
 
-**Bind requests.**
-- `POST /v1/bind` takes `{"token", "app", "owner"}` and answers `202 {"ok": true}` once the challenge is sent.
-- Without a renewal, it answers `202` whatever APNs says about the token, so it can't be used to learn whether a token is valid. Only an answer that isn't about the token (an APNs failure, or a refusal of the gateway's own credentials such as `TooManyProviderTokenUpdates`) gives `502`.
-- A renewal adds `"renew": {"binding": {...}, "t": t, "sig": Sign(owner, "denrei-bind-renew/1" || lp(binding.sig) || u64(t))}`. `binding` is an unexpired binding of this deployment for the same token, app and owner, and `t` is less than 10 minutes old. A renewal gets APNs's answer about the token (`410` or `502`).
-- `POST /v1/bind/confirm` takes `{"token", "app", "owner", "t", "c", "sig"}`, with `sig = Sign(owner, "denrei-bind-confirm/1" || c)` over the 32 raw bytes of `c`. It answers `200 {"binding": {...}}`.
+A deployment is configured in `gateway/cloudflare.config.ts` and `gateway/modes.ts` ([gateway/README.md](../../gateway/README.md)):
 
-**Child bindings.** `POST /v1/bind/child` takes `{"token", "app", "parent": {...}, "t", "sig"}`:
-- `app` is `ios-liveactivity` or `ios-start`;
-- `parent` is the app's `ios` binding as received;
-- `t` is less than 10 minutes old (and at most 60 s ahead);
-- `sig = Sign(owner, "denrei-bind-child/1" || lp(parent.sig) || lp(app) || lp(token) || u64(t))`, `owner` being the parent's.
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `LIMIT_KEY` | At least 32 random bytes, base64url: the key of the client address counters |
+| Rate limit | `CLIENT_IP_LIMITER` | 600 relay requests a minute per client address |
+| Durable Object | `HostRoom` | One per host: its relay connection. Stores nothing |
 
-The gateway checks the parent's signature, that it is an `ios` binding of this deployment that hasn't expired, `t` and `sig`. It answers `200 {"binding": {...}}` with the body `{"v": 1, "token", "app", "env", "topic", "owner", "issued", "expires"}`: `env`, `topic` and `owner` the parent's, `issued = t` and `expires = min(t + 400 days, parent's expires)`. The same request returns the same bytes. Nothing is sent to the token.
-
-**Push addresses.** `S = Sign(owner, "denrei-push-address/1" || B)`, with the body shown in [Push addresses](#push-addresses) (`binding` is the binding object as received).
-
-**Push requests.** `S = Sign(sender, "denrei-push-request/1" || B)`, with the fields in [Requests](#requests). Absent optional fields are left out, not `null`.
+- **Modes.** `sandbox` serves development builds and `production` release builds. `test` (the tests) and `development` (`cf dev`) get a local Worker. Any other mode is refused, so a typo can't pick a deployment.
+- **Logs.** The gateway logs one line per relay request and per host connection request: its path and status, and the reason when the Worker itself refuses it (the host object's answers, such as `409`, `429`, `503` and `504`, log only their status). Health checks and other paths aren't logged, nor are keys, grants or messages. Only `sandbox` keeps them, in Workers Logs; `production` keeps no request logs and no traces ([08-setup-and-operations](08-setup-and-operations.md#privacy)).
+- **Gateway URL.** The daemon takes the gateway from `relay.gateway` in its config ([08-setup-and-operations](08-setup-and-operations.md#configuration)) or from the Mac app, which gives only an `https` URL to a public host name.
 
 ### What the gateway checks, and what it can do
 
 This section states what the gateway's checks guarantee and what a compromised gateway could still do.
 
-- **What a push needs.** A push needs a binding, which only the token's app can get, and an address its owner signed for the sender. Knowing a token isn't enough to push to it, and a leaked address is useless without the sender's key.
-- **A compromised gateway.** The gateway holds the APNs key.
-  - **What it can do.** Whoever controls it can push anything to any token it has seen, without a binding, including visible alerts with its own text and Live Activity states. It can drop, delay or replay pushes.
-  - **What it can't.** It can't read sealed payloads or forge them: they are signed inside by the sender's identity key, and the apps act on verified content, except for the turn a Live Activity's **Stop** names, which comes from the plaintext content ([Bindings](#bindings)).
+- **What a request needs.** A request needs a grant the host signed for the sender's key, and the sender's signature. Knowing a host key isn't enough to reach the host, and a leaked grant is useless without the sender's key.
+- **What it sees.** The gateway sees when a host is connected and from which address, and when each sender sends to it, how much, and from which address. It can't read the messages or the replies: they are sealed end to end ([06-security](06-security.md#sealed-messages)).
+- **A compromised gateway.** Whoever controls the gateway can drop, delay or replay messages and replies, and forward messages without the checks above.
+  - **What it can't.** It can't read sealed messages or forge them: they are signed inside by the sender's identity key, and both ends act only on verified content. It can't prove a host key on the host's behalf, so it can't impersonate a Mac to a device: a reply is opened with the Mac's pinned key.
   - **Replays.** Receivers reject replays by the `id` inside sealed messages, the `attempt` id and `command_id`, and by time windows ([06-security](06-security.md#sealed-messages)).
-- **Replayed requests.** Whoever can read a request between a sender and the gateway (which takes access to its TLS connection) can send that push request again until it expires. The gateway keeps no state per push to stop this. Receivers drop the repeats as above, and the token's rate limit bounds them. The APNs expiration is the request's `expires`, but at most 600 s ahead and no later than the address and the binding.
+- **Replayed requests.** Whoever can read a request between a sender and the gateway (which takes access to its TLS connection) can't send it again: the object refuses an `id` it has seen, and a `t` older than 60 s. A gateway whose object was evicted forgets its ids, and the receivers' own checks remain.
 
 ## Limits and costs
 
 This section states what the design costs to run and where it stops working.
 
 - Conversations take only direct paths, so their volume costs nothing beyond the owner's own network.
-- The gateway handles two pushes per internet connection (more when an offer or answer is resent, or an address in an offer is acknowledged), and one per notification or Live Activity update, plus a binding now and then. With the daemon's coalescing and limits ([08-notifications](08-notifications.md#rate-limits)), one active user typically causes a few hundred requests a day; the count follows how often they connect and how many notifications they get.
-- If the gateway or APNs is down, internet connections and notifications don't work. Local connections do.
-- The client address limit and the bind limits stop one client address, not traffic spread over many. Such traffic still gets its signatures checked, up to about 600 requests a minute from each address (per Cloudflare location), and can make the gateway create a counter, write it and send a silent challenge for each fresh, well-formed token. That costs the deployment's Durable Object and Worker quota (and the challenged apps nothing visible). The answer then is a rate-limiting rule in front of the `POST` endpoints at Cloudflare's edge.
+- Each Mac keeps one WebSocket to the gateway. Its pings are answered without waking its object, so an idle Mac costs the gateway a connection and nothing per minute.
+- The gateway handles one relay request per internet attempt, more when an offer is sent again (while the Mac gathers, or after a request failed), and one per unpairing try. The count follows how often devices connect over the internet.
+- If the gateway is down, internet connections don't work. Local connections do.
+- The client address limit stops one client address, not traffic spread over many. Such traffic still gets its signatures checked, up to about 600 requests a minute from each address (per Cloudflare location), which costs the deployment's Worker quota. Without a grant such traffic never reaches a host's object. The answer then is a rate-limiting rule in front of `POST /v1/relay` at Cloudflare's edge.

@@ -7,11 +7,11 @@ pub mod fingerprint;
 pub mod handshake;
 pub mod ids;
 pub mod local;
-pub mod push;
 pub mod relay;
 pub mod revision;
 pub mod rtc;
 pub mod sealed;
+pub mod signed;
 pub mod text;
 
 pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
@@ -227,7 +227,7 @@ pub struct HostInfo {
     /// (docs/spec/04-transport.md#relay); for paired devices only, and absent while the Mac
     /// has no relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant: Option<push::Signed>,
+    pub grant: Option<signed::Signed>,
     /// The current discovery key, base64url; for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,

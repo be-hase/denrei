@@ -1,6 +1,6 @@
 # The App Store record
 
-What the iOS app's record in App Store Connect says, and how to fill it in. The build itself is made and checked by `ios/scripts/archive.sh` ([09-setup-and-operations](../../docs/spec/09-setup-and-operations.md#the-ios-app)).
+What the iOS app's record in App Store Connect says, and how to fill it in. The build itself is made and checked by `ios/scripts/archive.sh` ([08-setup-and-operations](../../docs/spec/08-setup-and-operations.md#the-ios-app)).
 
 ## Files
 
@@ -33,7 +33,7 @@ The locales are `en-US` (the primary language) and `ja`. The texts follow the we
 | Secondary category | Productivity |
 | Content rights | No third-party content: the app shows only what the user's own Mac sends, their own sessions, and fetches content from no service of its own |
 | Price | Free, no in-app purchases |
-| Availability | Every country or region except France and China mainland. France needs a French encryption declaration ([Export compliance](../../docs/spec/09-setup-and-operations.md#export-compliance)), China mainland an ICP filing number; add either once it exists |
+| Availability | Every country or region except France and China mainland. France needs a French encryption declaration ([Export compliance](../../docs/spec/08-setup-and-operations.md#export-compliance)), China mainland an ICP filing number; add either once it exists |
 | Version release | Manually, after approval |
 
 ### Age rating
@@ -42,11 +42,11 @@ Every answer is None or No, which gives 4+: no violence, sexual content, profani
 
 ### App Privacy
 
-Data used to track you: none. Data not linked to you: **Device ID** and **Other Data Types**, each for App Functionality. Why, and how it must match the privacy manifests and the gateway, is in [Privacy](../../docs/spec/09-setup-and-operations.md#privacy). The privacy policy is `site/privacy/`.
+Data used to track you: none. Data not linked to you: **Device ID** and **Other Data Types**, each for App Functionality. Why, and how it must match the privacy manifests and the gateway, is in [Privacy](../../docs/spec/08-setup-and-operations.md#privacy). The privacy policy is `site/privacy/`.
 
 ### Export compliance
 
-Asked for each build: [Export compliance](../../docs/spec/09-setup-and-operations.md#export-compliance).
+Asked for each build: [Export compliance](../../docs/spec/08-setup-and-operations.md#export-compliance).
 
 ### EU trader status
 
@@ -75,12 +75,12 @@ Look at every screenshot before uploading: a banner of the system's own can stil
 ## App Review
 
 - **Sign-in required:** no. The app has no accounts.
-- **Notes:** `metadata/review_information/notes.txt`, with the link to a video of the app in use. The reviewers can't use the app without a Mac running an agent, so the video shows every step on real devices: installing denrei for Mac, pairing, `/denrei:on`, following a session, sending an instruction, an approval in the app and from a notification, and a Live Activity. Upload it where a link plays without signing in (an unlisted video, or a file in the attachment field of App Review Information).
+- **Notes:** `metadata/review_information/notes.txt`, with the link to a video of the app in use. The reviewers can't use the app without a Mac running an agent, so the video shows every step on real devices: installing denrei for Mac, pairing, `/denrei:on`, following a session, sending an instruction, an approval in the app, and connecting over the internet. Upload it where a link plays without signing in (an unlisted video, or a file in the attachment field of App Review Information).
 - **Contact:** the publisher's name, phone and email, entered in App Store Connect only.
 
 ## Submitting
 
-1. Archive, export and check the build: `ios/scripts/archive.sh` ([The iOS app](../../docs/spec/09-setup-and-operations.md#the-ios-app)).
+1. Archive, export and check the build: `ios/scripts/archive.sh` ([The iOS app](../../docs/spec/08-setup-and-operations.md#the-ios-app)).
 2. Upload the `.ipa` it checked, with Transporter or `xcrun altool --upload-app`.
-3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released denrei for Mac and the production gateway: pairing on the same network and over the internet, a notification answered from the Lock Screen, a Live Activity.
+3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released denrei for Mac and the production gateway: pairing on the same network and over the internet, connecting over the internet, an approval, and staying connected with the app in the background.
 4. Fill in the version from `metadata/`, add the screenshots and the review notes, choose the build, and submit for review.

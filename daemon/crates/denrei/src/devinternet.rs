@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use denrei_proto::ids::{b64, decode_id, id_of, parse_pub, unb64};
-use denrei_proto::push::Signed;
 use denrei_proto::relay::{RelayBody, relay_message};
 use denrei_proto::rtc::Ice;
 use denrei_proto::sealed::{self, Kind};
+use denrei_proto::signed::Signed;
 use denrei_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
 use denrei_rtc::{AttemptId, Event, EventKind, Role, Rtc};
 use rand_core::{OsRng, RngCore};

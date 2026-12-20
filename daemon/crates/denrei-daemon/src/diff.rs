@@ -411,7 +411,7 @@ impl Edit {
     }
 }
 
-/// One line describing a tool call, for lists and notifications.
+/// One line describing a tool call, for lists and approvals.
 pub fn tool_summary(tool: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
     let line = match tool {

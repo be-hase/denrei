@@ -1,72 +1,40 @@
-// The deployment's configuration: secrets, variables and bindings, declared in
-// cloudflare.config.ts (docs/spec/04-transport.md#push-gateway).
+// The deployment's configuration: its secret and bindings, declared in cloudflare.config.ts
+// (docs/spec/04-transport.md#relay).
 
-import type { ApnsCredentials } from "./apns";
-import { type GatewayKey, loadGatewayKey } from "./crypto";
-import type { Environment } from "./objects";
-import type { Topics } from "./payloads";
+import { unb64url } from "./bytes";
+import { hmacKey } from "./crypto";
 
 export interface Env {
-  /** The APNs authentication key (.p8, PEM). Secret. */
-  APNS_KEY_P8: string;
-  /** The APNs key's Key ID. Secret. */
-  APNS_KEY_ID: string;
-  /** The Apple Developer Team ID. Secret. */
-  APNS_TEAM_ID: string;
-  /** An Ed25519 private key in PKCS#8 (base64 DER or PEM) that signs bindings. Secret. */
-  GATEWAY_KEY: string;
-  /** The iOS app's bundle ID. */
-  TOPIC_IOS: string;
-  /** The Mac app's bundle ID. */
-  TOPIC_MAC: string;
-  /** `sandbox` or `production`: one deployment serves one APNs environment. */
-  APNS_ENVIRONMENT: string;
-  /** 30 pushes per minute per token. */
-  PUSH_LIMITER: RateLimit;
-  /** Unauthenticated binds per client IP, in front of the bind counters. */
-  BIND_IP_LIMITER: RateLimit;
+  /**
+   * At least 32 random bytes, base64url: the key that names the client IPs' rate-limit
+   * counters, so they hold no addresses. Secret.
+   */
+  LIMIT_KEY: string;
   /** Every POST per client IP, before its body is read. */
   CLIENT_IP_LIMITER: RateLimit;
 }
 
 export interface Config {
-  environment: Environment;
-  topics: Topics;
-  gateway: GatewayKey;
-  apns: ApnsCredentials;
+  /** `LIMIT_KEY` as an HMAC-SHA-256 key. */
+  limitKey: CryptoKey;
 }
 
-let cached: { text: string; key: Promise<GatewayKey> } | undefined;
+let cached: { text: string; config: Promise<Config> } | undefined;
 
-function gatewayKey(text: string): Promise<GatewayKey> {
+/** Reads and checks the configuration. Throws with a message naming what is wrong. */
+export function loadConfig(env: Env): Promise<Config> {
+  const text = typeof env.LIMIT_KEY === "string" ? env.LIMIT_KEY.trim() : "";
+  if (text === "") return Promise.reject(new Error("missing configuration: LIMIT_KEY"));
   if (cached?.text !== text) {
-    const key = loadGatewayKey(text);
-    cached = { text, key };
-    key.catch(() => {
-      if (cached?.key === key) cached = undefined;
+    const raw = unb64url(text);
+    const config =
+      raw === null || raw.length < 32
+        ? Promise.reject(new Error("LIMIT_KEY is not at least 32 bytes in base64url"))
+        : hmacKey(raw).then((limitKey) => ({ limitKey }));
+    cached = { text, config };
+    config.catch(() => {
+      if (cached?.config === config) cached = undefined;
     });
   }
-  return cached.key;
-}
-
-/** Reads and checks the configuration. Throws with a message naming what is missing. */
-export async function loadConfig(env: Env): Promise<Config> {
-  const missing = (
-    ["APNS_KEY_P8", "APNS_KEY_ID", "APNS_TEAM_ID", "GATEWAY_KEY", "TOPIC_IOS", "TOPIC_MAC"] as const
-  ).filter((k) => typeof env[k] !== "string" || env[k].trim() === "");
-  if (missing.length > 0) throw new Error(`missing configuration: ${missing.join(", ")}`);
-  const environment = env.APNS_ENVIRONMENT;
-  if (environment !== "sandbox" && environment !== "production") {
-    throw new Error("APNS_ENVIRONMENT must be sandbox or production");
-  }
-  return {
-    environment,
-    topics: { ios: env.TOPIC_IOS, mac: env.TOPIC_MAC },
-    gateway: await gatewayKey(env.GATEWAY_KEY),
-    apns: {
-      keyP8: env.APNS_KEY_P8,
-      keyId: env.APNS_KEY_ID.trim(),
-      teamId: env.APNS_TEAM_ID.trim(),
-    },
-  };
+  return cached.config;
 }

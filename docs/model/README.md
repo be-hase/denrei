@@ -55,7 +55,7 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
   Re-syncing hooks may show the same turn (Codex's `turn_id`) or a new one; `preToolUse` stands for any hook that shows a turn running. A `Stop` that shows a delivered instruction's turn marks it as arrived; an `Interrupt` doesn't.
 - **Device commands**: `prompt.send` (`handle(Prompt)`), `turn.stop` (`handle(Stop)`), `approval.decide` (`handle(Decide)`), `session.rc_off`, `session.end` (`handle(End)`) and `launch.start`. `session.end` names a launch or a session.
   - **Fields.** Commands carry `command_id`, `sent_at` and the fields 05 binds them with (`epoch` and `after_seq` for replies, `gen` for stops, `digest` for decisions). `sent_at` is both the daemon's corrected time, for staleness and epochs, and the reading of the device's own clock, which moves forward, stays put or is set back between two commands.
-  - **Arrival.** Each device keeps an outbox of unconfirmed commands. Over its channel, commands arrive in order, and a reconnect resends the outbox in order; as sealed pushes they arrive in any order.
+  - **Arrival.** Each device keeps an outbox of unconfirmed commands. Over its channel, commands arrive in order, and a reconnect resends the outbox in order; as sealed messages through the relay they arrive in any order.
   - **Checks.** Commands are de-duplicated by `command_id` (results are forgotten after `RESULT_TTL`, longer than `staleThreshold`), refused from unpaired or revoked devices, and rejected when stale (`staleThreshold`) or from before the epoch. Instructions, stops and decisions are also rejected while the session is unsynced (rc off is not), and so are instructions over `queueLimit` or with an `after_seq` before the latest PC turn or naming an event the device couldn't have seen.
   - **Stops.** A stop with `gen` applies only to that turn while it runs; one without discards what is queued even while idle. Every stop that gets that far, one that changes nothing included, is recorded with its sender's `sent_at` for the session. While its window is open an instruction from that sender with an earlier `sent_at` is refused (`stopped`), however it arrived, after the other reasons to refuse it.
     - Each stop's window (the longer of `staleThreshold` and 11 minutes after it was received) is abstracted as a step, `stopWindowEnds`, that may come at any time and ends the windows that began first (windows are equally long).
@@ -71,7 +71,7 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
     - `codexWakeTurn` is an ordinary wake, once no settings are to apply and no `exec` runs: sending it and its check turn starting are one step, and its `Stop` waits and gets what is queued.
     - rc off withdraws the marker, and the `exec` exits in its own time. A daemon restart forgets both (nothing identifies the `exec`). Either way the settings stay to apply.
 - **Revocation** (`revoke`), one step: the device's channel closes and its commands are ignored from then on; its queued instructions are discarded in every session, its starting launches cancelled, and a bound launch of its whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses that prompt; bound sessions it launched stay.
-- **Daemon restart** (`restart`): sessions unsynced, approvals expired, queues discarded, unknown deliveries reported, stops kept, starting launches and unconfirmed binds failed, restarts with new settings ended with rc off, Codex settings wakes forgotten, channels dropped. Sealed pushes in flight and stored command results survive.
+- **Daemon restart** (`restart`): sessions unsynced, approvals expired, queues discarded, unknown deliveries reported, stops kept, starting launches and unconfirmed binds failed, restarts with new settings ended with rc off, Codex settings wakes forgotten, channels dropped. Sealed commands in flight and stored command results survive.
 
 Left out:
 
@@ -94,7 +94,7 @@ Time is a logical clock; timeouts are actions that may happen at any time.
 - 2 sessions (`s1` first turned on at the PC, `s2` first made by a launch);
 - 3 launches (`maxLaunched` = 2);
 - a queue limit of 2;
-- 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed pushes);
+- 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed messages);
 - settings 0 to 2.
 
 **Random runs.** So that random runs reach deeper states, a device sends commands up to date with what it saw half the time (otherwise with fields out of date, left out or wrong), and names a session with rc on and a launch in progress when there is one; the hooks that end or interrupt a turn are a group of their own. The agent of a `launch.start` and the settings of a `launch.settings` reuse choices the device makes anyway (`allow`, which only `approval.decide` reads, and how far its clock moves): choices of their own make the runs several times slower.
@@ -143,16 +143,16 @@ Results: `quint test lifecycle_test.qnt` passes its 53 scenarios.
 
 ## Findings
 
-- **Sealed pushes and stops (now settled in 03 and 05).** A reply and a stop sent from notifications or Live Activity buttons can arrive the other way round. 03 used to decide "sent before a stop" by channel order only, so the reply, sent first, was queued after the stop. The daemon now refuses it as `stopped` by the device's send time (`sealedStopOvertakesReplyTest`), while the stop's window is open (`stopWindowTest`, `stopWindowRestartTest`). Equal send times can't be told apart: a reply and a stop with the same `sent_at` are not "before" each other (`reachSameTimeOvertake`).
-- **Restart step 2 (now settled in 03).** It said to keep sessions that "had `stop_requested` in that state". Read literally, a session that keeps `stop_requested` (and `AwaitingApproval`) while its approval expires breaks `unsyncedInert` and `awaitingIffPending` (`restartKeepingStopRequestedTest`). 03 now says such a session becomes Stopping, as the model does.
-- **Revocation and work already accepted (now settled in 03 and 06).** Revoking a device now discards its queued instructions and cancels its starting launches (`revokeTest`).
-- **Revocation during a Claude bind not yet confirmed (now settled in 03 and 06).** The launch's prompt is held, not queued, so revocation as first written left it, and the confirmation then queued an instruction from the revoked device, breaking `revokedLeavesNothingQueued`. Revocation now drops that prompt too (`revokeDuringUnconfirmedBindTest`).
+- **Sealed messages and stops (settled in 03 and 05).** A sealed reply and a sealed stop can arrive the other way round, since the relay keeps no order. Deciding "sent before a stop" by channel order only would queue the reply, sent first, after the stop. The daemon refuses it as `stopped` by the device's send time (`sealedStopOvertakesReplyTest`), while the stop's window is open (`stopWindowTest`, `stopWindowRestartTest`). Equal send times can't be told apart: a reply and a stop with the same `sent_at` are not "before" each other (`reachSameTimeOvertake`).
+- **Restart step 2 (settled in 03).** A session that kept `stop_requested` (and `AwaitingApproval`) through a restart while its approval expires would break `unsyncedInert` and `awaitingIffPending` (`restartKeepingStopRequestedTest`). 03 says such a session becomes Stopping, as the model does.
+- **Revocation and work already accepted (settled in 03 and 06).** Revoking a device discards its queued instructions and cancels its starting launches (`revokeTest`).
+- **Revocation during a Claude bind not yet confirmed (settled in 03 and 06).** The launch's prompt is held, not queued. A revocation that left it would let the confirmation queue an instruction from the revoked device, breaking `revokedLeavesNothingQueued`. Revocation drops that prompt too (`revokeDuringUnconfirmedBindTest`).
 
 - **The restart's 2 minutes (open in 02).** The daemon counts them from `launch.settings`, so with `claude stop` slow (it is tried three times) the timeout can come before the stop has finished. 02 lists the timeout among the failures past the stop. The session is then set rc off while its process may still run with its previous settings, and a later failure of `claude stop` is ignored. No invariant breaks; the model lets `restartFails` come in either phase.
 
 ## Modeling decisions
 
-- `rcOn` comes from the session's own hook, so the session is synced at once, and its one-line turn runs (`Running`) until its `Stop`. (03 once also called a session unsynced after rc on from off; it now says the same as its transition table.)
+- `rcOn` comes from the session's own hook, so the session is synced at once, and its one-line turn runs (`Running`) until its `Stop`.
 - A stop that waited for the PC (`stop_requested`) takes effect at the next `PreToolUse` after the PC allows, not at the allow itself: the allowed tool runs first.
 - After a restart the daemon doesn't know the turn: the model keeps `Stopping` for a stop in flight and `Idle` otherwise, with `synced` false, until a hook re-syncs it. A stopping session stays unsynced until its stop is confirmed, or a Codex hook names a newer turn.
 - The device's own clock may move forward, stay put or be set back between two of its commands. Its readings are compared only with each other, for `stopped`. A clock set back after a stop makes the daemon refuse instructions sent after it, for the stop's window; one set back between a reply and a later stop lets the reply through, since by send time it isn't before the stop.

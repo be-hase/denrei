@@ -829,12 +829,6 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (no models)");
         }
     }
-    if let (Some(a), Some(g)) = (
-        data.get("activity").and_then(|a| a.as_str()),
-        data.get("gen").and_then(|g| g.as_u64()),
-    ) {
-        println!("  live activity {a} at generation {g}");
-    }
     if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
         println!("  launch {id} is starting");
     }

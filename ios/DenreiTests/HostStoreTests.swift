@@ -22,7 +22,11 @@ final class MemorySecrets: SecretStore {
         items[account] = data
     }
 
-    func delete(_ account: String) { items[account] = nil }
+    func delete(_ account: String) -> Bool {
+        if refusingWrites { return false }
+        items[account] = nil
+        return true
+    }
 }
 
 @MainActor

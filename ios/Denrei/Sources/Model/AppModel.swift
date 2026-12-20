@@ -79,6 +79,9 @@ final class AppModel: UnpairHosts {
         loadKeys()
         if let keys {
             hosts = store.load().map { connection(for: $0, keys: keys) }
+            // A Mac both listed and to be told of its removal: the app ended as it was
+            // forgotten, before the list was saved. It stays, as the list says.
+            for host in hosts where unpairings.record(for: host.id) != nil { unpairings.remove(host.id) }
         } else {
             store.excludeFromBackup()
         }
@@ -338,14 +341,22 @@ final class AppModel: UnpairHosts {
     /// on the local network until it acknowledges (`UnpairDelivery`).
     func remove(_ connection: HostConnection) {
         guard hosts.contains(where: { $0 === connection }) else { return }
+        let failed = String(localized: "\(connection.hostName) wasn't forgotten: the list of Macs couldn't be saved. Try again.")
+        // What the Mac is to be told is stored first: a host gone from the list with no record
+        // left would stay paired on the Mac.
+        guard unpairings.tell(connection.host) else {
+            unpairings.remove(connection.host.id.text)
+            notice = failed
+            return
+        }
         // Kept after all if the list without it can't be saved: it would be back at the next
         // start, after the Mac dropped this device.
         guard store.save(hosts.filter { $0 !== connection }.map(\.host)) else {
-            notice = String(localized: "\(connection.hostName) wasn't forgotten: the list of Macs couldn't be saved. Try again.")
+            unpairings.remove(connection.host.id.text)
+            notice = failed
             return
         }
         let online = connection.state == .online
-        unpairings.tell(connection.host)
         drop(connection, stopping: !online)
         guard online else {
             unpairDelivery.poke()

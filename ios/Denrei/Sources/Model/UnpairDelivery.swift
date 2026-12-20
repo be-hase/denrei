@@ -127,12 +127,14 @@ final class UnpairDelivery {
     }
 
     /// The records to try now, after dropping those of no more use (past their time, or
-    /// with no way to reach the Mac). Not one whose `unpaired` is still being tried on the
-    /// channel open at Forget, nor one of a Mac paired here again.
+    /// with no way to reach the Mac: a build without a gateway has only the local network).
+    /// Not one whose `unpaired` is still being tried on the channel open at Forget, nor one
+    /// of a Mac paired here again.
     private func due() -> [Unpairing] {
         let now = unixNow()
         guard let device = try? model?.deviceKeys().signer.publicKey else { return [] }
-        for record in unpairings.all where !record.kept(device: device, now: now) {
+        for record in unpairings.all
+        where !record.kept(device: device, now: now) || (relay == nil && !record.findable()) {
             unpairings.remove(record.id)
             Log.shared.add("unpairing: gave up on the Mac \(record.id.prefix(6)) (past its time, or no way to reach it)")
         }
