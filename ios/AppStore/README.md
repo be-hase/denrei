@@ -82,5 +82,5 @@ Look at every screenshot before uploading: a banner of the system's own can stil
 
 1. Archive, export and check the build: `ios/scripts/archive.sh` ([The iOS app](../../docs/spec/08-setup-and-operations.md#the-ios-app)).
 2. Upload the `.ipa` it checked, with Transporter or `xcrun altool --upload-app`.
-3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released denrei for Mac and the production gateway: pairing on the same network and over the internet, connecting over the internet, an approval, and staying connected with the app in the background.
+3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released denrei for Mac and the production gateway: pairing on the same network and over the internet, connecting over the internet, an approval, and connecting again when the app comes back from the background.
 4. Fill in the version from `metadata/`, add the screenshots and the review notes, choose the build, and submit for review.

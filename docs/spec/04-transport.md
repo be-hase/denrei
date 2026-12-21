@@ -599,11 +599,10 @@ app foreground ─▶ choose a path ─▶ resume the channel ──────
                                   └▶ (or) handshake ─▶ hello ─▶ welcome ─▶ live
                                                                          │
 app background ─▶ send the outbox (≤ 5 s, beginBackgroundTask) ─▶ let the transport go, keep the channel
-               └▶ (a Mac kept connected, while the continued processing task runs) ─▶ live
 ```
 
-- **Which hosts.** In the foreground the app connects only to the hosts it needs ([07-ios-app](07-ios-app.md#lifecycle)). These are the only paired host, one just paired, the one whose screens are open, and those the user opened or connected to, until they close the connection. So is a host the user sent something that waits for a channel, such as an outbox command younger than 10 minutes. The hosts the user opened or connected to stay connected in the background too (below); the others' connections go when the app goes to the background. It tries again after a failure only while it still needs the host; a kept channel stays to be resumed by the next connection.
-- **Background.** When the app leaves the foreground, each channel it closes sends the outbox and reads its results, within 5 s, under a background task. Then it lets its transport go and keeps the channel to be resumed when the app comes back. The hosts the user opened or connected to are the exception: while an iOS continued processing task keeps the app running, their channels stay live ([07-ios-app](07-ios-app.md#lifecycle)). When that task ends, they go as the others did.
+- **Which hosts.** In the foreground the app connects only to the hosts it needs ([07-ios-app](07-ios-app.md#lifecycle)). These are the only paired host, one just paired, the one whose screens are open, and those the user opened or connected to, until they close the connection. So is a host the user sent something that waits for a channel, such as an outbox command younger than 10 minutes. Every connection goes when the app goes to the background (below), and those still needed connect again when it comes back. It tries again after a failure only while it still needs the host; a kept channel stays to be resumed by the next connection.
+- **Background.** When the app leaves the foreground, each channel it closes sends the outbox and reads its results, within 5 s, under a background task. Then it lets its transport go and keeps the channel to be resumed when the app comes back ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)).
 - **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake. The app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The daemon enforces the 10 minutes.
 - **Moving to the local path.** While the app uses the internet path, it browses for the host every 30 s. When the host appears, the app connects locally and resumes the channel there, then lets the internet attempt close. The daemon lets the old transport go before it sends `r4`, and writes nothing more on it.
 - **Losing the local network.** A network change lets the transport go, and the next connection resumes the channel on whichever path connects first.
@@ -618,7 +617,7 @@ app background ─▶ send the outbox (≤ 5 s, beginBackgroundTask) ─▶ let 
   - 0.5 s to 30 s for tries on the local path.
   - 5 s to 60 s after a try that sent an internet offer, because each costs the Mac a gathering.
   - A connection that worked resets the backoff, and a gateway's `Retry-After` lengthens it.
-  - In the foreground, and in the background while hosts are kept connected, a network change (`NWPathMonitor`) triggers an immediate retry.
+  - In the foreground, a network change (`NWPathMonitor`) triggers an immediate retry.
 
 ## Relay
 

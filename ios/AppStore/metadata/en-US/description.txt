@@ -5,7 +5,7 @@ Start a session on your Mac as usual, in the terminal or the desktop app. When y
 • Follow along: the agent's replies, the tools it runs and the diffs it makes, as they happen.
 • Approve or deny tool calls, with Face ID first if you like. A request asked while you are away waits until you answer it or are back at the Mac.
 • Send the next instruction: type it, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.
-• Stay connected with the app in the background, and see the sessions that wait for you in a widget.
+• Back in the app, your Macs usually connect again in seconds, and a widget shows the sessions that wait for you.
 • Stop the agent's current turn.
 • Start a new session in one of your recent project directories, with the model and effort you choose.
 

@@ -4,7 +4,7 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native
 
 ## Purpose
 
-Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). There are no push notifications: the app shows what needs you when it is open, or while it is kept connected in the background ([ADR-0014](../adr/0014-staying-connected-in-the-background.md)).
+Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). There are no push notifications: the app shows what needs you when it is open, and connects again when it comes back, usually within a few seconds ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)).
 
 - Turn on remote control (rc on) for a session running in the terminal or desktop app. Keep it running as usual, and follow and steer it from the phone while away
 - Answer the agent's permission requests from the phone

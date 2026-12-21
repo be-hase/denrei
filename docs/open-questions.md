@@ -21,7 +21,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
-| [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Open |
+| [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
 
 ## Questions
 
@@ -185,7 +185,8 @@ Is the continued processing task that keeps the Macs connected in the background
 
 - **Impact:** iOS shows the task as a large banner the user has to swipe away, and it keeps the radio and the app running. Without it, the app lets the connections go in the background and connects again when it comes back.
 - **How to check:** the time to connect again when the app comes back, over the internet path, and over the hub that relays another Mac's connections, once that is built.
-- **Status: Open.** On 2026-12-21, with the task stopped, the app came back to a Mac over cellular and the channel was open again within 5 s (2 to 4.5 s from the offer reaching the Mac). With gathering ending 300 ms after the first server-reflexive candidate and the internet attempt starting at once on cellular, the same return took about 1.9 s from the app letting the old connection go to the channel open (1.3 s to the offer reaching the Mac, 0.6 s from there). If the hub keeps it as quick, the task can go.
+- **Measured:** on 2026-12-21, with the task stopped, the app came back to a Mac over cellular and the channel was open again within 5 s (2 to 4.5 s from the offer reaching the Mac). With gathering ending 300 ms after the first server-reflexive candidate and the internet attempt starting at once on cellular, the same return took about 1.9 s from the app letting the old connection go to the channel open (1.3 s to the offer reaching the Mac, 0.6 s from there). If the hub keeps it as quick, the task can go.
+- **Status: Resolved 2026-12-21: no.** Through a hub, with denrei for Mac 0.1.3 on the local-only Mac and a build of the same source on the hub, the channel opened about 1.5 s after the offer reached the hub. The task is gone ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)).
 
 ## Checked behavior
 

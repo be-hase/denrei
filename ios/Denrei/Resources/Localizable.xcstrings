@@ -2042,16 +2042,6 @@
         }
       }
     },
-    "Keeping your Macs connected" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続を保っています"
-          }
-        }
-      }
-    },
     "Label" : {
       "localizations" : {
         "ja" : {

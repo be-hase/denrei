@@ -1,6 +1,6 @@
 # ADR-0014: Staying connected in the background with a continued processing task
 
-- Status: Accepted
+- Status: Superseded by [ADR-0019](0019-letting-connections-go-in-the-background.md)
 - Date: 2026-12-20
 
 ## Context

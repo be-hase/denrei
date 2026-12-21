@@ -19,8 +19,6 @@ final class AppModel: UnpairHosts {
     let internet: InternetPath?
     /// What was shared to a session, waiting for a channel to its Mac.
     let outbox: Outbox
-    /// Keeps the app running in the background while Macs are kept connected.
-    let stay = StayConnected()
     /// Instructions shared from other apps that won't be sent, until discarded.
     var failedShares: [SharedInstruction] = []
     /// Something to tell the user in the list until dismissed: a Mac removed this device,
@@ -51,14 +49,14 @@ final class AppModel: UnpairHosts {
     var shownHost: String? {
         didSet {
             guard let shownHost, shownHost != oldValue else { return }
-            // Opening a Mac asks to connect to it: it stays connected, in the background too,
-            // until the user closes the connection.
+            // Opening a Mac asks to connect to it: the app connects to it while in the
+            // foreground, until the user closes the connection.
             keep(shownHost)
             want(shownHost)
         }
     }
-    /// The Macs the user opened or connected to: kept connected, in the background too
-    /// (`stay`), until they close the connection.
+    /// The Macs the user opened or connected to: connected while the app is in the
+    /// foreground, until they close the connection.
     private(set) var kept: Set<String> = []
     /// Macs whose connection the user closed, until they open or connect to one again: not
     /// connected for being shown or the only Mac either (`wanted(_:)`).
@@ -92,7 +90,6 @@ final class AppModel: UnpairHosts {
         }
         unpairDelivery.model = self
         unpairings.changed = { [weak self] in self?.unpairingsChanged() }
-        stay.ended = { [weak self] in self?.letGo() }
     }
 
     /// The relay of the build's gateway (`DenreiGatewayURL`); `nil` without one: then the app
@@ -157,8 +154,6 @@ final class AppModel: UnpairHosts {
         watchNetwork()
         // What the share extension left counts in which Macs are wanted.
         takeShares()
-        // Back to kept Macs: they go on in the background again.
-        if !kept.isEmpty { stay.begin(asked: false) }
         for h in hosts where wanted(h) { h.start() }
         unpairingsChanged()
         unpairDelivery.start()
@@ -169,46 +164,19 @@ final class AppModel: UnpairHosts {
         active = false
         // The extensions see the sessions as they were last.
         shareSessions()
-        let staying = stay.keeping ? kept : []
-        if staying.isEmpty {
-            monitor?.cancel()
-            monitor = nil
-            network = nil
-        }
+        monitor?.cancel()
+        monitor = nil
+        network = nil
         unpairDelivery.stop()
         // Each channel lets its transport go, kept to be resumed when the app comes back: in
-        // the time iOS gives a suspending app. The kept Macs stay connected while the
-        // continued processing task runs.
-        let closing = hosts.compactMap { h -> Task<Void, Never>? in
-            guard !staying.contains(h.id) else {
-                // What waits in its outbox goes now, as it would on closing.
-                h.flushOutbox()
-                return nil
-            }
-            return h.stop(sendOutbox: true, keep: true)
-        }
+        // the time iOS gives a suspending app.
+        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
         if !closing.isEmpty {
             let task = BackgroundTask(name: "denrei.close")
             Task {
                 for c in closing { await c.value }
                 task.end()
             }
-        }
-    }
-
-    /// The task that kept Macs connected ended: in the background, they go as the others did
-    /// when the app left the foreground.
-    private func letGo() {
-        guard !active else { return }
-        monitor?.cancel()
-        monitor = nil
-        network = nil
-        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
-        guard !closing.isEmpty else { return }
-        let task = BackgroundTask(name: "denrei.close")
-        Task {
-            for c in closing { await c.value }
-            task.end()
         }
     }
 
@@ -233,7 +201,7 @@ final class AppModel: UnpairHosts {
     }
 
     private func networkChanged(satisfied: Bool, interfaces: [String], cellularOnly: Bool) {
-        guard active || stay.keeping else { return }
+        guard active else { return }
         noLocalNetwork = satisfied && cellularOnly
         for h in hosts { h.noLocalNetwork = noLocalNetwork }
         let before = network
@@ -280,25 +248,24 @@ final class AppModel: UnpairHosts {
         connection.connectNow()
     }
 
-    /// `id` is kept connected, in the background too, until the user closes the connection.
+    /// `id` is connected while the app is in the foreground, until the user closes the
+    /// connection.
     private func keep(_ id: String) {
         closed.remove(id)
         kept.insert(id)
-        if active { stay.begin(asked: true) }
     }
 
-    /// The user closed the connection to `id`: it isn't connected again, in the foreground
-    /// or the background, until they open it or connect to it, or send it something.
+    /// The user closed the connection to `id`: it isn't connected again until they open it
+    /// or connect to it, or send it something.
     func closeConnection(_ id: String) {
         closed.insert(id)
         kept.remove(id)
-        if kept.isEmpty { stay.end() }
         host(id)?.stop(sendOutbox: true)
     }
 
     /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
     /// opened, or something for it waits. It stays connected until the app goes to the
-    /// background, or longer if it is kept (`kept`).
+    /// background, and connects again when the app comes back if it is still wanted.
     func want(_ id: String) {
         guard active, let connection = host(id), wanted(connection) else { return }
         connection.start()
@@ -466,11 +433,6 @@ final class AppModel: UnpairHosts {
         if shownHost == connection.id { shownHost = nil }
         kept.remove(connection.id)
         closed.remove(connection.id)
-        if kept.isEmpty, stay.keeping {
-            stay.end()
-            // In the background, nothing keeps the app running now: the others go too.
-            letGo()
-        }
         // The one left is the only Mac.
         for h in hosts { want(h.id) }
         return saved

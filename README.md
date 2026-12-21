@@ -34,7 +34,7 @@ Claude Code and Codex both have official remote control features. Some environme
 | Plugins for Claude Code and Codex | Register hooks that call the local daemon. `/denrei:on` (Claude Code) or `$denrei:on` (Codex) turns remote control on for a session |
 | The daemon (`denrei`, Rust) | Holds the agent's `Stop` hook while it waits for your phone, and returns your next instruction as the hook's result. Holds the permission hooks, and returns your answer to an approval. Keeps each session's event log for the phone |
 | denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
-| The denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and stays connected in the background while you keep a Mac connected |
+| The denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
 | The gateway | A small Cloudflare Worker that the daemon keeps a connection to. It relays the sealed requests that let the two sides find each other over the internet, and stores nothing |
 
 The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through the gateway's relay. denrei doesn't run the agents itself; it hooks into the sessions you already run.
