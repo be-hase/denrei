@@ -127,7 +127,7 @@ Each attempt is one str0m session on each side, set up through str0m's direct AP
 #### Servers and signaled values
 
 - **ICE servers.** `stun:stun.cloudflare.com:3478` by default. The daemon's `[transport] stun` sets the list; an empty list turns STUN off, which leaves host candidates and, while `[transport] port_mapping` is on, the router's mapping ([Port mapping](#port-mapping)). The app uses the default. There is no TURN.
-- **No trickling.** Each side gathers for at most 2 s, then sends all its candidates in one message. An attempt therefore takes one offer and one answer, plus resends when a relay request gets no answer ([Signaling](#signaling)).
+- **No trickling.** Each side gathers for at most 2 s, and usually much less ([Gathering](#gathering)), then sends all its candidates in one message. An attempt therefore takes one offer and one answer, plus resends when a relay request gets no answer ([Signaling](#signaling)).
 - **No SDP.** Both ends are denrei, so the signaling messages carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side applies the peer's values directly to its session.
 - **No mDNS names.** Candidates carry IP addresses; host candidates are never hidden behind mDNS names.
 - **Binding to identities.** The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
@@ -215,7 +215,7 @@ A Mac behind a home router's NAT is reachable from the internet only through a m
 A refusal, a zero port or lifetime, an unspecified external address, or a PCP address that isn't IPv4 means no mapping. Other datagrams from the gateway go on as any other datagram would.
 
 **Signaling.**
-- Gathering waits for a mapping that is still being asked for, within its 2 s limit. A mapping that only comes after gathering ended isn't signaled, and a gateway found only after the limit isn't asked.
+- Gathering waits for a mapping that is still being asked for, within its limits (2 s, and 300 ms after the first server-reflexive candidate). A mapping that only comes after gathering ended isn't signaled, and a gateway found only after the limit isn't asked.
 - The mapped address is signaled as a server-reflexive candidate whose base is the socket. It goes ahead of the STUN server's mapping when the two differ, since it holds for any peer.
 - It passes through the [candidate classes](#candidate-classes) like any other. A router that is itself behind a carrier's NAT maps to a shared address (100.64/10), which isn't signaled.
 - When the mapping lapses, or the router maps the socket to another address, the old address leaves str0m's candidates (unless the STUN server reported the same one).
@@ -440,7 +440,8 @@ Gathering finds each socket's server-reflexive candidate, and ends in the `gathe
   - maps to an address of a signaled class, of the socket's own family, with a port other than 0.
 
   A mapped address equal to the host address adds nothing. Answers to the gatherer's transactions, and the router's answers ([Port mapping](#port-mapping)), are consumed there; every other datagram goes to str0m.
-- **End.** Gathering ends when every socket is done and no port mapping or gateway lookup is pending, or 2 s after the attempt starts on the thread, whichever comes first.
+- **End.** Gathering ends when every socket is done and no port mapping or gateway lookup is pending, 300 ms after the first server-reflexive candidate (a STUN server's answer that maps to an address other than the socket's, or the router's mapping), or 2 s after the attempt starts on the thread, whichever comes first.
+  - The 300 ms bound keeps a side from waiting out the retransmits of what doesn't answer, most often a router that doesn't map. It also leaves out what answers slowly: another interface's server-reflexive candidate (cellular next to Wi-Fi, say), or a router's mapping that comes later. Such a mapping isn't signaled, as one after the 2 s limit isn't ([Port mapping](#port-mapping)).
   - A socket is done when it has an answer, when it is dropped, or when it has no server: its family has no literal server and every resolution for it has finished without an address.
   - Completion is judged only once every socket has its literal servers, so a socket without servers can't end gathering before another socket's first request.
 - **Order.** `ice.c` first lists one candidate per address family the side has: the server-reflexive one if there is one (the router's mapping before the STUN server's), otherwise the best global host one. Then come the others by priority, highest first. A sender that must shrink the offer therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).

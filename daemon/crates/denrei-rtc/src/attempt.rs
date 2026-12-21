@@ -36,6 +36,11 @@ pub const MAX_UNCONSUMED_FRAMES: usize = 256;
 pub const MAX_UNCONSUMED_BYTES: usize = 4 * 1024 * 1024;
 /// Gathering ends this long after `begin` at the latest.
 pub const GATHER_LIMIT: Duration = Duration::from_secs(2);
+/// After the first server-reflexive candidate (a STUN server's answer that maps elsewhere
+/// than the socket, or the router's mapping), gathering waits at most this much longer for
+/// the other sockets and the mapping. What is still missing by then is usually a router that
+/// doesn't map or a server that doesn't answer, whose retransmits would hold the answer back.
+pub const GATHER_GRACE: Duration = Duration::from_millis(300);
 /// The gatherer's retransmits, after the first request.
 const GATHER_RETRANSMITS: [Duration; 3] = [
     Duration::from_millis(250),
@@ -370,6 +375,13 @@ impl Attempt {
         }
     }
 
+    /// A server-reflexive candidate came: gathering ends within `GATHER_GRACE`.
+    fn shorten_gathering(&mut self, now: Instant) {
+        if let Some(until) = self.gather_until {
+            self.gather_until = Some(until.min(now + GATHER_GRACE));
+        }
+    }
+
     fn finish_gathering(&mut self, ctx: &mut Ctx) {
         self.gather_until = None;
         for tx in self.gather_tx.values_mut() {
@@ -488,6 +500,7 @@ impl Attempt {
             if let Ok(c) = Candidate::server_reflexive(mapped, s.local, "udp") {
                 self.rtc.add_local_candidate(c);
             }
+            self.shorten_gathering(now);
         }
         for tx in self.gather_tx.values_mut().filter(|t| t.sock == sock) {
             tx.next = None;
@@ -587,6 +600,7 @@ impl Attempt {
                     if let Ok(c) = Candidate::server_reflexive(external, s.local, "udp") {
                         self.rtc.add_local_candidate(c);
                     }
+                    self.shorten_gathering(now);
                 }
             }
             portmap::Outcome::Partial | portmap::Outcome::Failed => {}

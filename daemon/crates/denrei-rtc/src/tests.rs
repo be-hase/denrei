@@ -582,6 +582,49 @@ fn gathers_server_reflexive_candidates() {
 }
 
 #[test]
+fn gathering_ends_soon_after_the_first_server_reflexive_candidate() {
+    // The IPv4 server answers; the IPv6 one never does.
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let silent = UdpSocket::bind("[::1]:0").unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    let mapped: SocketAddr = "8.8.4.4:4242".parse().unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = server.recv_from(&mut buf) {
+            if let Some((_, id)) = crate::stun::header(&buf[..n]) {
+                let _ = server.send_to(&crate::stun::binding_success(id, mapped), from);
+            }
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![
+        crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap(),
+        crate::StunServer::parse(&format!("stun:[::1]:{silent_port}")).unwrap(),
+    ];
+    let mut dev = Side::new(cfg);
+    let t = Instant::now();
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let ice = dev.gathered(a);
+    let took = t.elapsed();
+    // Not the 1.75 s of the IPv6 socket's retransmits, nor the 2 s limit.
+    assert!(
+        took >= crate::attempt::GATHER_GRACE && took < Duration::from_millis(1000),
+        "{took:?}"
+    );
+    assert!(
+        ice.candidates[0].ends_with(" 8.8.4.4 4242 srflx"),
+        "{:?}",
+        ice.candidates
+    );
+    assert!(ice.candidates.iter().any(|c| c.contains(" ::1 ")));
+    drop(silent);
+}
+
+#[test]
 fn an_answer_that_cannot_be_the_sockets_address_is_passed_over() {
     let server = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();

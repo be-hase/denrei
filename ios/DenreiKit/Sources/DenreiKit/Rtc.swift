@@ -338,7 +338,7 @@ public final class RtcAttempt: FrameTransport {
         close(.closed)
     }
 
-    /// The attempt's own `ice`, once gathering has ended (at most 2 s).
+    /// The attempt's own `ice`, once gathering has ended (at most 2 s, usually far less).
     public func gathered() async throws(ConnectionError) -> Ice {
         let json = try await core.gatheredIce.next()
         do throws(DenreiError) { return try Ice(json: json) } catch {
