@@ -128,7 +128,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "追加日時"
+            "value" : "追加日"
           }
         }
       }
@@ -436,6 +436,7 @@
       }
     },
     "In Privacy & Security > Local Network, turn on denrei for Mac" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -868,6 +869,7 @@
       }
     },
     "Open Privacy & Security Settings…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1001,6 +1003,7 @@
       }
     },
     "Paired" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1352,11 +1355,22 @@
       }
     },
     "To see a session on the device, run /denrei:on in it (in Codex, $denrei:on)." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションをデバイスに表示するには、そのセッションで /denrei:on（Codexでは $denrei:on）を実行します。"
+          }
+        }
+      }
+    },
+    "To see a session on the device, run this in it:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションをデバイスに表示するには、そのセッションで次を実行します："
           }
         }
       }
@@ -1367,6 +1381,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試行"
+          }
+        }
+      }
+    },
+    "Turn On denrei for Mac in Privacy & Security > Local Network…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenrei for Macをオンにする…"
           }
         }
       }

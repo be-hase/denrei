@@ -227,7 +227,6 @@ import os
         }
         if needsLocalNetwork {
             lines.append(String(localized: "Internet path: this Mac found no address for devices"))
-            lines.append(String(localized: "In Privacy & Security > Local Network, turn on denrei for Mac"))
         }
         return lines
     }

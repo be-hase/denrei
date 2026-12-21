@@ -67,7 +67,10 @@ struct AttentionItems: View {
             Label(line, systemImage: "exclamationmark.triangle")
         }
         if model.needsLocalNetwork {
-            Button("Open Privacy & Security Settings…") { model.openLocalNetworkSettings() }
+            // System Settings has no link to the Local Network pane itself: the item names it.
+            Button("Turn On denrei for Mac in Privacy & Security > Local Network…") {
+                model.openLocalNetworkSettings()
+            }
         }
     }
 }

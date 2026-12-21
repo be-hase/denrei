@@ -50,6 +50,22 @@ enum Demo {
                 outdatedPlugins: [.claude]))
         draw(MenuList { MenuContent() }.environment(localOnly), "01e-menu-local-only", in: directory)
         draw(MenuList { MenuContent() }.environment(failed), "02-menu-items-daemon-failed", in: directory)
+        let attention = AppModel(paths: nowhere)
+        attention.demo(
+            .running, version: "0.1.0",
+            status: DaemonStatus(
+                version: "0.1.0", localPath: .up(port: 51820), devices: 2, pairingOpen: true,
+                relay: .connected(since: .now), internetNoAddress: true,
+                outdated: [.init(device: "My iPad", tooOld: .device), .init(device: "My iPhone", tooOld: .mac)]))
+        draw(MenuList { MenuContent() }.environment(attention), "02b-menu-attention", in: directory)
+        let external = AppModel(paths: nowhere)
+        external.demo(
+            .external, version: "0.1.0",
+            status: DaemonStatus(version: "0.1.0", localPath: .down, devices: 1, relay: .connecting(reason: "timed out")))
+        draw(MenuList { MenuContent() }.environment(external), "02c-menu-external", in: directory)
+        let starting = AppModel(paths: nowhere)
+        starting.demo(.restarting(at: .now, reason: "exited with status 1"))
+        draw(MenuList { MenuContent() }.environment(starting), "02d-menu-restarting", in: directory)
 
         for (name, step) in [
             ("03-pairing-qr", PairingModel.Step.waiting(link: link, expires: .now.addingTimeInterval(287))),
@@ -113,7 +129,9 @@ enum Demo {
 
     /// The window's frame and contents, drawn without it ever being on the screen.
     private static func save(_ window: NSWindow, _ name: String, in directory: URL) {
-        window.appearance = NSAppearance(named: .aqua)
+        // DENREI_DEMO_DARK=1 draws them dark.
+        let dark = ProcessInfo.processInfo.environment["DENREI_DEMO_DARK"] == "1"
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         RunLoop.main.run(until: .now.addingTimeInterval(0.5))
         guard let frame = window.contentView?.superview ?? window.contentView else { fail(name) }
         frame.layoutSubtreeIfNeeded()

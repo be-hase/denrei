@@ -161,16 +161,35 @@ struct PairingView: View {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(ok ? .green : .secondary)
-            Text(ok ? "Paired" : "Not paired")
-                .font(.title2.bold())
-            Text(Self.printable(message))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
             if ok {
-                Text("To see a session on the device, run /denrei:on in it (in Codex, $denrei:on).")
+                // The daemon's message names the device ("Paired with My iPhone"): it is the
+                // headline, rather than a "Paired" above it.
+                Text(Self.printable(message))
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 6) {
+                    Text("To see a session on the device, run this in it:")
+                        .foregroundStyle(.secondary)
+                    // On lines of their own, so that a command is never broken across two.
+                    Grid(alignment: .leading, verticalSpacing: 4) {
+                        GridRow {
+                            Text(verbatim: "/denrei:on").font(.body.monospaced())
+                            Text(verbatim: "Claude Code").foregroundStyle(.secondary)
+                        }
+                        GridRow {
+                            Text(verbatim: "$denrei:on").font(.body.monospaced())
+                            Text(verbatim: "Codex").foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+            } else {
+                Text("Not paired")
+                    .font(.title2.bold())
+                Text(Self.printable(message))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             HStack {
                 // The daemon didn't answer: its log says why.
