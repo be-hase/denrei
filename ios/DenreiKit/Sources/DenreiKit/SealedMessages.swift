@@ -101,7 +101,7 @@ public enum Signal: Sendable, Equatable {
     case other(String)
 
     /// The codes of `rtc.reject` (docs/spec/05-protocol.md#signaling-messages).
-    static let rejectCodes: Set<String> = ["busy", "revoked", "pairing_closed"]
+    static let rejectCodes: Set<String> = ["busy", "revoked", "pairing_closed", "unreachable"]
 
     /// Reads a signaling message from the host, if it is fresh: not expired, not expiring too
     /// late, and with an id `guard` hasn't seen.

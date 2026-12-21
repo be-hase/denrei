@@ -742,6 +742,9 @@ public struct Welcome: Decodable, Sendable {
         /// False when the Mac uses the local network only: the device then doesn't try the
         /// internet path (`PairedHost.update(localOnly:)`). Absent: true.
         public var internet: Bool
+        /// True when the Mac relays channels to other Macs on its network
+        /// (`PairedHost.update(hub:)`). Absent: false.
+        public var hub: Bool
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -752,6 +755,7 @@ public struct Welcome: Decodable, Sendable {
             grant = c.opt("grant")
             enrollment = c.opt("enrollment")
             internet = c.get("internet", true)
+            hub = c.get("hub", false)
         }
     }
 

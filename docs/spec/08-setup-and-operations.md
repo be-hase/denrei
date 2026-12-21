@@ -1,6 +1,6 @@
 # 08. Setup and operations
 
-Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0013](../adr/0013-mac-distribution.md), [0014](../adr/0014-staying-connected-in-the-background.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md)
+Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0013](../adr/0013-mac-distribution.md), [0014](../adr/0014-staying-connected-in-the-background.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
 denrei for Mac has official builds (section 1). The iOS app isn't on the App Store, so on the iPhone the way to run denrei is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds; section 3 applies once the iOS app is on the App Store. Everything from [Connecting](#connecting) on applies to both.
 
@@ -62,6 +62,7 @@ The Mac app's **Devices…** window (or `denrei devices`) lists the paired devic
 - **Staying connected.** The app keeps a connection while it is in the background, for as long as iOS lets it run ([07-ios-app](07-ios-app.md#lifecycle), [ADR-0014](../adr/0014-staying-connected-in-the-background.md)). With no notifications, the app shows what changed (an approval, a question, a finished turn) when it is opened or while it is connected, and the widget shows the sessions that need you ([07-ios-app](07-ios-app.md#widget)).
 - The Mac must be awake, with the Mac app running.
 - **Local network only.** With `transport.internet = false` in the configuration, the daemon never reaches the internet: no internet path, no STUN lookups or port mapping, and no connection to the gateway. Devices then connect to it on the same network only (its Wi-Fi, or the iPhone's Personal Hotspot). This suits a Mac whose network or policy keeps it off outside services: the daemon talks only to devices on the local network. The Mac app's menu says "Local network only", and the app, from the Mac's next `welcome`, doesn't try the internet path for it and says on its connection card how to reach it. The change takes effect when the daemon restarts; devices follow it at their next connection on the local network. The Mac app still checks for updates, which doesn't involve the gateway ([ADR-0015](../adr/0015-local-network-only.md)).
+- **Through another Mac.** A local-only Mac can still be reached from away when another Mac of yours on the same network runs the internet path and acts as a hub: choose **Hub for Macs on This Network** in that Mac's menu (off by default; the daemon restarts). The iPhone learns the pairing of the two by itself: connect to both on their network once, and from then on, away from it, the app reaches the local-only Mac through the hub. The local-only Mac itself still never reaches the internet; the hub relays its channel, encrypted end to end, which takes its traffic past its own network's controls ([04-transport](04-transport.md#through-a-hub), [ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md)). A daemon on its own takes `transport.hub = true`.
 
 ## Daily use
 
@@ -105,6 +106,7 @@ internet = true                 # false: local network only; no internet path, S
 listen_port = 0                 # 0: a port the system chooses
 stun = ["stun:stun.cloudflare.com:3478"]   # an empty list: no STUN lookups
 port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
+hub = false                     # a hub: relay this Mac's devices to other Macs on its network
 
 [relay]
 # gateway = "https://..."       # overrides the gateway the Mac app was built with
@@ -149,6 +151,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `transport.listen_port` | 0 to 65535 | The TCP port of the local path; 0 lets the system choose | [04 Local path](04-transport.md#local-path) |
 | `transport.stun` | `stun:host[:port]`, without credentials | The STUN servers of the internet path. An empty list turns STUN lookups off; host candidates, and the router's mapping when `port_mapping` gets one, remain | [04 ICE](04-transport.md#ice) |
 | `transport.port_mapping` | | Whether the daemon asks the router for a mapping, with PCP or NAT-PMP | [04 Port mapping](04-transport.md#port-mapping) |
+| `transport.hub` | | Whether the Mac is a hub: it relays its paired devices' channels to other Macs on its network. Only with `transport.internet`. denrei for Mac starts the daemon with `--hub` or `--no-hub`, from its menu, which decides over this item | [04 Through a hub](04-transport.md#through-a-hub) |
 | `relay.gateway` | `https` without credentials, query or fragment; `http` only to this Mac's loopback address | Unset, the daemon uses the gateway the Mac app passes it (`denrei daemon --gateway`, which must be `https` to a public host name). Set, it overrides that one, for example with a local gateway during development. `[push] gateway` is read as the same item | [04 Relay](04-transport.md#relay) |
 | `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC | `approvalWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
 | `attach.return_on_input` | | Whether input at the Mac after an approval of a turn started at the PC opened hands it to the PC | `returnOnInput`, [02 Claude Code](02-agent-adapters.md#claude-code) |
@@ -378,7 +381,7 @@ In `/Applications` the plugins find its daemon. It then starts as in [1](#1-inst
 
 [mac/README.md](../../mac/README.md) describes the build in detail: Debug builds without a team, the bundled daemon's architectures, Release builds and the tests.
 
-`denrei daemon` also runs on its own, without the Mac app, for development. It then uses the gateway its `relay.gateway` or `--gateway` gives, and offers the local path only without one. When one is already running, the Mac app uses it instead of starting its own, and its menu says "Using a daemon started elsewhere".
+`denrei daemon` also runs on its own, without the Mac app, for development. It then uses the gateway its `relay.gateway` or `--gateway` gives, and offers the local path only without one. When one is already running, the Mac app uses it instead of starting its own, and its menu says "Using a daemon started elsewhere"; its hub setting then can't be changed, since it reaches only a daemon the app starts.
 
 ### Build and install the iOS app
 

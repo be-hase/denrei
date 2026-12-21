@@ -19,12 +19,12 @@ use crate::channels::Moved;
 use crate::link::{Expect, HANDSHAKE_TIMEOUT, LinkCtx, Out, PEER_QUEUE, PeerTask};
 
 /// A channel that hears nothing for this long is closed (as on the local path).
-const SILENCE: Duration = Duration::from_secs(45);
+pub(super) const SILENCE: Duration = Duration::from_secs(45);
 /// Time to hand one frame to SCTP.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Frames queued on the attempt and not yet handed to SCTP, at most: well below the
 /// attempt's own queue, which closes the attempt when it fills.
-const SEND_WINDOW: u64 = 128;
+pub(super) const SEND_WINDOW: u64 = 128;
 /// `denrei-rtc`'s command queue was full: try again this soon.
 const BUSY_RETRY: Duration = Duration::from_millis(5);
 
@@ -110,7 +110,10 @@ async fn forward(
 }
 
 /// Waits until SCTP has taken frames up to `upto`. Fails when the attempt closed.
-async fn written_up_to(written: &mut watch::Receiver<u64>, upto: u64) -> anyhow::Result<()> {
+pub(super) async fn written_up_to(
+    written: &mut watch::Receiver<u64>,
+    upto: u64,
+) -> anyhow::Result<()> {
     loop {
         if *written.borrow_and_update() >= upto {
             return Ok(());
@@ -123,7 +126,7 @@ async fn written_up_to(written: &mut watch::Receiver<u64>, upto: u64) -> anyhow:
 }
 
 /// Queues one frame on the attempt, retrying while `denrei-rtc`'s command queue is full.
-async fn queue(
+pub(super) async fn queue(
     rtc: &dyn Backend,
     id: AttemptId,
     frame: Vec<u8>,

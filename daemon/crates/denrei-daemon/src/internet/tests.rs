@@ -1167,3 +1167,205 @@ mod live {
         assert_eq!(welcome["t"], "welcome", "{welcome}");
     }
 }
+
+// ------------------------------------------------------------ hub
+
+#[test]
+fn a_hub_forwards_only_to_other_hosts_on_its_networks() {
+    use crate::local::lan::Net;
+    let nets = [
+        Net::new(
+            "192.168.1.7".parse().unwrap(),
+            "255.255.255.0".parse().unwrap(),
+        )
+        .unwrap(),
+        Net::new(
+            "2001:db8:1:2::7".parse().unwrap(),
+            "ffff:ffff:ffff:ffff::".parse().unwrap(),
+        )
+        .unwrap(),
+    ];
+    let ok = |s: &str| hub::forwardable(s.parse().unwrap(), &nets);
+    assert!(ok("192.168.1.20:63335"));
+    assert!(ok("[2001:db8:1:2::20]:63335"));
+    // Its own address, another network, loopback, link-local, no port.
+    assert!(!ok("192.168.1.7:63335"));
+    assert!(!ok("192.168.2.20:63335"));
+    assert!(!ok("8.8.8.8:63335"));
+    assert!(!ok("127.0.0.1:63335"));
+    assert!(!ok("169.254.1.2:63335"));
+    assert!(!ok("[fe80::1]:63335"));
+    assert!(!ok("192.168.1.20:0"));
+    // An IPv4-mapped address counts as its IPv4 address.
+    assert!(ok("[::ffff:192.168.1.20]:63335"));
+}
+
+#[test]
+fn a_hub_connects_only_out_of_the_targets_interface() {
+    use crate::local::lan::Net;
+    let nets = [Net::new(
+        "192.168.1.7".parse().unwrap(),
+        "255.255.255.0".parse().unwrap(),
+    )
+    .unwrap()];
+    let ok = |target: &str, local: &str| {
+        hub::routed(target.parse().unwrap(), local.parse().unwrap(), &nets)
+    };
+    assert!(ok("192.168.1.20", "192.168.1.7"));
+    assert!(ok("::ffff:192.168.1.20", "192.168.1.7"));
+    // Out of another interface (a VPN's, say), or to another network.
+    assert!(!ok("192.168.1.20", "10.8.0.2"));
+    assert!(!ok("192.168.2.20", "192.168.1.7"));
+}
+
+#[tokio::test]
+async fn a_hub_ignores_an_address_with_a_zone() {
+    let h = Harness::new().await;
+    h.i.set_hub(true);
+    h.i.set_forward_check(|_| true);
+    let d = h.device("phone");
+    let offer = h.offer(
+        random16(),
+        &ice(1),
+        json!({"forward": "[2001:db8::20%4]:63335"}),
+    );
+    h.send(&d, &offer).await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
+    assert!(h.begun().is_empty());
+}
+
+#[tokio::test]
+async fn an_offer_to_relay_is_ignored_unless_the_mac_is_a_hub() {
+    let h = Harness::new().await;
+    h.i.set_forward_check(|_| true);
+    let d = h.device("phone");
+    let offer = h.offer(random16(), &ice(1), json!({"forward": "127.0.0.1:9"}));
+    h.send(&d, &offer).await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
+    assert!(h.begun().is_empty());
+}
+
+#[tokio::test]
+async fn a_hub_ignores_an_address_off_its_network() {
+    let h = Harness::new().await;
+    h.i.set_hub(true);
+    h.i.set_forward_check(|_| false);
+    let d = h.device("phone");
+    let offer = h.offer(
+        random16(),
+        &ice(1),
+        json!({"forward": "192.168.1.20:63335"}),
+    );
+    h.send(&d, &offer).await;
+    assert_eq!(h.raw_replies(1).await, vec![None]);
+    assert!(h.begun().is_empty());
+}
+
+#[tokio::test]
+async fn a_hub_rejects_a_target_it_cant_reach() {
+    let h = Harness::new().await;
+    h.i.set_hub(true);
+    h.i.set_forward_check(|_| true);
+    // A port nothing listens on.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    let d = h.device("phone");
+    let attempt = random16();
+    h.send(
+        &d,
+        &h.offer(attempt, &ice(1), json!({"forward": addr.to_string()})),
+    )
+    .await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    let reply = h.replies(&d, 1).await.remove(0);
+    assert_eq!(reply["t"], "rtc.reject");
+    assert_eq!(reply["code"], "unreachable");
+    assert_eq!(reply["attempt"], b64(&attempt));
+    h.closed(id).await;
+}
+
+#[tokio::test]
+async fn a_hub_relays_frames_unchanged_both_ways() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut h = Harness::new().await;
+    h.i.set_hub(true);
+    h.i.set_forward_check(|_| true);
+    let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = target.local_addr().unwrap();
+    let d = h.device("phone");
+    h.send(
+        &d,
+        &h.offer(random16(), &ice(1), json!({"forward": addr.to_string()})),
+    )
+    .await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    // The check's connection, closed at once.
+    let (probe, _) = timeout(WAIT, target.accept()).await.unwrap().unwrap();
+    drop(probe);
+    let answer = h.replies(&d, 1).await.remove(0);
+    assert_eq!(answer["t"], "rtc.answer");
+    assert_eq!(h.i.status().attempts, 1);
+
+    h.event(id, EventKind::Open("host 1.2.3.4".into()));
+    let (mut conn, _) = timeout(WAIT, target.accept()).await.unwrap().unwrap();
+    // The device's frame reaches the target with its length prefix, and nothing else.
+    h.event(id, EventKind::Frame(b"m1 from the device".to_vec()));
+    let mut got = vec![0u8; 4 + 18];
+    timeout(WAIT, conn.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got[..4], &18u32.to_be_bytes());
+    assert_eq!(&got[4..], b"m1 from the device");
+    until("the frame consumed", || {
+        h.rtc.consumed.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // The target's frame goes out on the data channel as it came.
+    conn.write_all(&denrei_proto::local::encode_frame(b"m2 from the target").unwrap())
+        .await
+        .unwrap();
+    let (on, frame) = h.frame().await;
+    assert_eq!(
+        (on, frame.as_slice()),
+        (id, b"m2 from the target".as_slice())
+    );
+    // The target closing ends the attempt.
+    drop(conn);
+    h.closed(id).await;
+}
+
+#[tokio::test]
+async fn a_relayed_channel_closing_closes_its_tcp_connection() {
+    use tokio::io::AsyncReadExt;
+    let h = Harness::new().await;
+    h.i.set_hub(true);
+    h.i.set_forward_check(|_| true);
+    let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = target.local_addr().unwrap();
+    let d = h.device("phone");
+    h.send(
+        &d,
+        &h.offer(random16(), &ice(1), json!({"forward": addr.to_string()})),
+    )
+    .await;
+    let [id] = h.begun()[..] else { panic!() };
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    drop(timeout(WAIT, target.accept()).await.unwrap().unwrap());
+    assert_eq!(h.replies(&d, 1).await[0]["t"], "rtc.answer");
+    h.event(id, EventKind::Open("host 1.2.3.4".into()));
+    let (mut conn, _) = timeout(WAIT, target.accept()).await.unwrap().unwrap();
+    h.event(
+        id,
+        EventKind::Closed {
+            reason: Reason::PeerClosed,
+            detail: "the device closed it".into(),
+        },
+    );
+    let mut buf = [0u8; 1];
+    let n = timeout(WAIT, conn.read(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(n, 0);
+}

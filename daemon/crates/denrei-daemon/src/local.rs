@@ -1,6 +1,6 @@
 //! The local path: a TCP listener announced with Bonjour (docs/spec/04-transport.md#local-path).
 
-mod lan;
+pub(crate) mod lan;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv6Addr, SocketAddr};
@@ -287,7 +287,10 @@ async fn serve_conn(
 
 /// Reads frames until the end of the stream. Fails when nothing was heard for
 /// [`SILENCE`], or a frame took longer than that to arrive whole.
-async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow::Result<()> {
+pub(crate) async fn read_frames(
+    mut rd: OwnedReadHalf,
+    tx: mpsc::Sender<Vec<u8>>,
+) -> anyhow::Result<()> {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
     let mut last_heard = Instant::now();

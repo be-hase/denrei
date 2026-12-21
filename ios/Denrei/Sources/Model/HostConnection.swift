@@ -34,12 +34,27 @@ final class HostConnection: Identifiable {
     /// When the try under way began, while `connecting`.
     private(set) var connectingSince: Date?
     /// The path of the channel while online.
-    private(set) var path: ChannelPath?
+    private(set) var path: ChannelPath? {
+        didSet { if case .internet? = path {} else { throughHub = nil } }
+    }
+    /// The hub's name while the channel runs through one (docs/spec/04-transport.md#through-a-hub).
+    private(set) var throughHub: String?
+    /// The hub of the try under way, which its progress and failure name.
+    private(set) var triedHub: String?
     /// How far an internet attempt has got, while `connecting` (it waits for the Mac).
     private(set) var progress: InternetProgress?
-    /// What `progress` says.
+    /// What `progress` says. Through a hub, the hub is the one asked, and answers.
     var note: String? {
-        switch progress {
+        if let hub = triedHub {
+            return switch progress {
+            case .offered?: String(localized: "Asking \(hub) over the internet…")
+            case .noAnswerYet?:
+                String(localized: "\(hub) didn't answer yet. It may be busy finding a way to connect. Still trying…")
+            case .answered?: String(localized: "\(hub) answered. Connecting through it…")
+            case nil: nil
+            }
+        }
+        return switch progress {
         case .offered?: String(localized: "Asking the Mac over the internet…")
         case .noAnswerYet?:
             String(localized: "The Mac didn't answer yet. It may be busy finding a way to connect. Still trying…")
@@ -162,6 +177,9 @@ final class HostConnection: Identifiable {
     private var unpairTimer: Task<Void, Never>?
     /// The internet path, when the build has a gateway.
     var internet: InternetPath?
+    /// The hub the internet path goes through, as the other paired Macs stand now
+    /// (`HubLink.hub(for:among:device:)`): none for a Mac that isn't local-only.
+    var hub: (() -> PairedHost?)?
     /// Every interface of the network is cellular, so no Mac can be found on it: the internet
     /// path starts at once instead of after `ChannelSession.internetAfter`.
     var noLocalNetwork = false
@@ -561,6 +579,15 @@ final class HostConnection: Identifiable {
         return switch error {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?")
+        // Through a hub, the internet path's answer is the hub's.
+        case .noAnswer where triedHub != nil:
+            String(localized: "\(triedHub ?? "") didn't answer over the internet in time.")
+        case .relay(.offline) where triedHub != nil:
+            String(localized: "\(triedHub ?? "") isn't reachable over the internet. Is it awake, with denrei for Mac running?")
+        case .noDirectPath where triedHub != nil:
+            String(localized: "This network can't connect directly to \(triedHub ?? ""). Try the iPhone's Personal Hotspot, or the same Wi-Fi as \(hostName).")
+        case .relay(.rateLimited) where triedHub != nil:
+            String(localized: "Too many requests to \(triedHub ?? "") over the internet for now. Trying again later.")
         case .noAnswer:
             String(localized: "The Mac didn't answer over the internet in time.")
         case .relay(.offline):
@@ -593,13 +620,19 @@ final class HostConnection: Identifiable {
             Task { @MainActor in self?.progressed(progress, generation) }
         }
         let kept = self.kept
+        let hub = internet == nil ? nil : self.hub?()
+        triedHub = hub?.name
+        // Asked again before each offer: the user may turn the link off, or forget the hub.
+        let linked: HubLink.Check? = hub.map { hub in
+            { @MainActor [weak self] in self?.hub?()?.id == hub.id }
+        }
         let reconnection: ChannelSession.Reconnection
         if let connect {
             reconnection = .connected(try await connect(host, keys, hello, progress))
         } else {
             do {
                 reconnection = try await ChannelSession.reconnect(
-                    to: host, keys: keys, hello: hello, internet: internet, kept: kept,
+                    to: host, via: hub, linked: linked, keys: keys, hello: hello, internet: internet, kept: kept,
                     internetAfter: noLocalNetwork ? .zero : ChannelSession.internetAfter, progress: progress)
             } catch {
                 // Refused by the host, or ended otherwise: the next try runs the handshake.
@@ -640,6 +673,8 @@ final class HostConnection: Identifiable {
         }
         self.session = session
         path = channelPath
+        if case .internet = channelPath { throughHub = hub?.name }
+        let logged = channelPath.logged + (throughHub == nil ? "" : ", through \(hub?.id.text.prefix(6) ?? "")")
         self.progress = nil
         unstored = false
         // Found here: the next search tries this address if no tag answers. Only a cache: if
@@ -647,11 +682,11 @@ final class HostConnection: Identifiable {
         // no such address.
         if host.update(reachedAt: address) { storeCache() }
         if let welcome {
-            Log.shared.add("host \(id.prefix(6)): connected (\(channelPath.logged))")
+            Log.shared.add("host \(id.prefix(6)): connected (\(logged))")
             handle(welcome)
             try endIfUnstored(&online)
         } else {
-            Log.shared.add("host \(id.prefix(6)): resumed (\(channelPath.logged))")
+            Log.shared.add("host \(id.prefix(6)): resumed (\(logged))")
             self.kept = nil
             state = .online
             // What the drain took off this channel before the background, in order.
@@ -827,6 +862,8 @@ final class HostConnection: Identifiable {
             }
             // A Mac that uses the local network only: its grant isn't used from now on.
             if host.update(localOnly: !w.host.internet) { changed = true }
+            // A hub relays channels to the local-only Macs on its network.
+            if host.update(hub: w.host.hub) { changed = true }
             if changed { storeDetails() }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
@@ -1010,6 +1047,15 @@ final class HostConnection: Identifiable {
 
     /// Stores the host after a change from the channel. If it can't be, the change is
     /// rolled back and the channel ends (`endIfUnstored`), so the next welcome brings it again.
+    /// Turns reaching this Mac through a hub on or off (the row's **Reach Through**). The
+    /// channel up now stays; the next try follows the switch. False if it can't be stored.
+    @discardableResult
+    func setHubLink(on: Bool) -> Bool {
+        guard host.hubLinkOff == on else { return true }
+        host.hubLinkOff = !on
+        return store()
+    }
+
     private func storeDetails() {
         if !store() { unstored = true }
     }

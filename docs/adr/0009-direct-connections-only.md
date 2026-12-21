@@ -1,6 +1,6 @@
 # ADR-0009: Direct connections only, with signaling through push notifications
 
-- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (signaling goes through the relay, not pushes)
+- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (signaling goes through the relay, not pushes) and [ADR-0018](0018-reaching-a-mac-through-another-mac.md) (a channel may pass through the owner's own Mac, which relays it unread)
 - Date: 2026-12-15
 - Supersedes: [ADR-0004](0004-relay-first-transport.md)
 

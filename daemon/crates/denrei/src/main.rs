@@ -49,6 +49,13 @@ enum Cmd {
         /// gateway` in the config takes precedence.
         #[arg(long)]
         gateway: Option<String>,
+        /// Be a hub: relay this Mac's devices to other Macs on its network, as the Mac app's
+        /// menu sets it. It takes precedence over `transport.hub` in the config.
+        #[arg(long, overrides_with = "no_hub")]
+        hub: bool,
+        /// Don't be a hub, whatever `transport.hub` says.
+        #[arg(long, overrides_with = "hub")]
+        no_hub: bool,
     },
     /// Hook client, run by the agent plugins. Reads the hook input from stdin.
     Hook {
@@ -178,10 +185,17 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
         denrei_daemon::paths::private_umask();
     }
     match cmd {
-        Cmd::Daemon { gateway } => {
+        Cmd::Daemon {
+            gateway,
+            hub,
+            no_hub,
+        } => {
             init_daemon_log(&paths);
             write_default_config(&paths);
             let mut cfg = Config::load(&paths.config_file)?;
+            if hub || no_hub {
+                cfg.transport.hub = hub;
+            }
             // An empty one (a build without a gateway) is none.
             if let Some(url) = gateway.filter(|u| !u.trim().is_empty())
                 && cfg.relay.gateway.is_none()

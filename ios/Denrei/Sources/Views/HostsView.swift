@@ -53,6 +53,7 @@ struct HostsView: View {
                     }
                     .contextMenu {
                         ConnectionButton(host: host)
+                        HubLinkToggle(host: host)
                     }
                     // Refused in cleartext, which proves nothing: never acted on by itself, but
                     // the user may forget the Mac here.
@@ -191,6 +192,8 @@ struct StateLabel: View {
             return String(localized: "Connecting…")
         case .online:
             switch host.path {
+            case .internet? where host.throughHub != nil:
+                return String(localized: "Connected through \(host.throughHub ?? "")")
             case .internet?: return String(localized: "Online · internet")
             case .local?: return String(localized: "Online · local network")
             case nil: return String(localized: "Online")

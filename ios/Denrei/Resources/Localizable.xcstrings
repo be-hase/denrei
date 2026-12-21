@@ -44,6 +44,46 @@
         }
       }
     },
+    "%@ answered. Connecting through it…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が応答しました。ハブ経由で接続しています…"
+          }
+        }
+      }
+    },
+    "%@ answers" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@の応答"
+          }
+        }
+      }
+    },
+    "%@ didn't answer over the internet in time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由で、時間内に%@から応答がありませんでした。"
+          }
+        }
+      }
+    },
+    "%@ didn't answer yet. It may be busy finding a way to connect. Still trying…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ%@から応答がありません。接続経路を探している可能性があります。試行を続けています…"
+          }
+        }
+      }
+    },
     "%@ hasn't been used in any directory on this Mac yet." : {
       "localizations" : {
         "ja" : {
@@ -82,6 +122,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@：%2$@（新しいワークツリー）"
+          }
+        }
+      }
+    },
+    "%@ isn't reachable over the internet. Is it awake, with denrei for Mac running?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由で%@に接続できません。スリープしておらず、denrei for Macが起動しているか確認してください。"
           }
         }
       }
@@ -725,12 +775,32 @@
         }
       }
     },
+    "Ask %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@に依頼"
+          }
+        }
+      }
+    },
     "Ask the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macに依頼"
+          }
+        }
+      }
+    },
+    "Asking %@ over the internet…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由で%@に問い合わせています…"
           }
         }
       }
@@ -1004,6 +1074,16 @@
         }
       }
     },
+    "Connect through %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@経由で接続"
+          }
+        }
+      }
+    },
     "Connected at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1020,6 +1100,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスから接続しました"
+          }
+        }
+      }
+    },
+    "Connected through %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@経由で接続済み"
           }
         }
       }
@@ -2773,6 +2863,16 @@
         }
       }
     },
+    "Reach Through %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@経由で接続"
+          }
+        }
+      }
+    },
     "Read replies aloud" : {
       "localizations" : {
         "ja" : {
@@ -3903,6 +4003,22 @@
         }
       }
     },
+    "This network can't connect directly to %@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network can't connect directly to %1$@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークから%1$@に直接接続できません。iPhoneのインターネット共有か、%2$@と同じWi-Fiをお試しください。"
+          }
+        }
+      }
+    },
     "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac." : {
       "localizations" : {
         "ja" : {
@@ -4079,6 +4195,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動したセッションの数がMacの上限に達しています。先にどれかを終了してください。"
+          }
+        }
+      }
+    },
+    "Too many requests to %@ over the internet for now. Trying again later." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の%@へのリクエストが多すぎます。しばらくしてから再試行します。"
           }
         }
       }

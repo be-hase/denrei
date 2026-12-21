@@ -1,6 +1,6 @@
 # 07. iOS app
 
-Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md), [0014](../adr/0014-staying-connected-in-the-background.md), [0017](../adr/0017-signaling-through-a-relay.md)
+Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md), [0014](../adr/0014-staying-connected-in-the-background.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
 ## Targets
 
@@ -33,6 +33,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 ### Hosts
 
 - The list of paired Macs, with their state ([connection states](#lifecycle): connected and over which path, or not connected and why) and a badge for sessions that need attention. A dot on the Mac's icon shows the state at a glance: green online, orange and pulsing while connecting, red after a failed try, grey otherwise. When a Mac can't be reached directly from this network, the reason says to try Personal Hotspot or the Mac's Wi-Fi.
+- **Through a hub.** A Mac set to the local network only, linked to a hub on its network ([04-transport](04-transport.md#through-a-hub)), is reached through the hub away from that network. Its row then says "Connected through <hub>". The row's menu has **Reach Through <hub>**, a check that is on while the link stands; turning it off keeps the app from using that hub for the Mac until it is turned on again. When the hub can't connect to the Mac, the row says "<hub> couldn't reach <Mac>. Connect to <Mac> on its network once, so the app learns its address." While the app connects through the hub, the steps and the row name the hub, which is the one asked and the one that answers; when the hub isn't reachable over the internet, doesn't answer in time, or has had too many requests, the row says so as for any Mac, with the hub's name, ahead of what the local network said. The hub is the first paired Mac in the list that fits. Turning the link off, or forgetting the hub, stops a try already under way: no more offers go, and an answer that comes back is not applied. When the hub is busy, the row names it.
 - With one paired Mac, the app opens its sessions directly.
 - **Connect** and **Close Connection**, a small button at the end of each row and in the row's menu: whether the app keeps the Mac connected, in the background too ([Lifecycle](#lifecycle)). The button offers what the user can change, not the state: **Close Connection** for a Mac the app connects to of the user's accord (even while it waits to try again), **Connect** for any other (even one connected only for something sent to it).
 - "Pair a Mac" opens the QR scanner. A link can also be pasted ([06-security](06-security.md#pairing)). Pairing asks for the device's name, which the Mac shows in its device list. A scanned link starts at once, and a pasted one when the user taps **Pair**.
@@ -249,8 +250,8 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
   - Only an `abort` answering `r1` or an authenticated error gives the channel up. Then the same transport runs the handshake and `hello`, and commands still waiting for a result on the old channel fail.
   - Without a transport the app sends nothing new on the channel; commands wait in the outbox as when offline.
 - **Answers.** The Mac's `rtc.answer`, or its `rtc.reject`, comes back as the relay's reply to the request that carried the offer, sealed to the device's box key ([04-transport](04-transport.md#signaling)).
-  - **Opening.** A reply from a paired host is opened with that host's key, and one from a host being paired over the internet with the key from the QR code.
-  - **Dropped.** A reply that doesn't open, a rejection with an unknown code, and one that doesn't fit the attempt's mode (`busy` fits either, `revoked` a device attempt, `pairing_closed` a pairing one) are dropped, and the attempt goes on until its deadline.
+  - **Opening.** A reply from a paired host is opened with that host's key, and one from a host being paired over the internet with the key from the QR code. Through a hub, the reply is the hub's, opened with the hub's key; the channel's handshake still pins the Mac behind it.
+  - **Dropped.** A reply that doesn't open, a rejection with an unknown code, and one that doesn't fit the attempt's mode (`busy` fits either, `revoked` a device attempt, `pairing_closed` a pairing one, `unreachable` only a device attempt through a hub) are dropped, and the attempt goes on until its deadline.
   - **Spent tickets.** A pairing request that may have reached the Mac (it replied, timed out, or failed on the way after it was sent) keeps its ticket as spent for that attempt; one the gateway answered at once that it couldn't forward (`503`, the Mac not connected) leaves the link usable.
 - **Pairing over the internet.** Once a `pair.offer` has gone out, the Mac may hold the ticket for that attempt.
   - **Given up.** A pairing given up then (the sheet closed, the app locked) leaves the attempt open until its deadline, and the next try with the same link sends the same attempt again, with the same `attempt` id and `ice`.

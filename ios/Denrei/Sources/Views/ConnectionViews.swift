@@ -52,6 +52,21 @@ struct ConnectionButton: View {
     }
 }
 
+/// In the row's menu, for a local-only Mac linked to a hub: whether the app reaches it through
+/// the hub (docs/spec/07-ios-app.md#hosts).
+struct HubLinkToggle: View {
+    let host: HostConnection
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let hub = model.hub(for: host, ignoringSwitch: true) {
+            Toggle(
+                "Reach Through \(hub.name)",
+                isOn: Binding(get: { !host.host.hubLinkOff }, set: { host.setHubLink(on: $0) }))
+        }
+    }
+}
+
 /// The same, as a small button at the end of the Mac's row.
 struct RowConnectionButton: View {
     let host: HostConnection
@@ -109,6 +124,8 @@ struct ConnectionSubtitle {
         let state = switch host.state {
         case .online:
             switch host.path {
+            case .internet? where host.throughHub != nil:
+                String(localized: "Connected through \(host.throughHub ?? "")")
             case .internet?: String(localized: "Online · internet")
             case .local?: String(localized: "Online · local network")
             case nil: String(localized: "Online")
@@ -140,7 +157,7 @@ struct ConnectionCard: View {
                 }
             }
             if host.state == .connecting, let progress = host.progress {
-                ConnectionSteps(progress: progress)
+                ConnectionSteps(progress: progress, hub: host.triedHub)
             }
             if let detail {
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
@@ -210,6 +227,8 @@ struct ConnectionCard: View {
 /// sides connect directly.
 private struct ConnectionSteps: View {
     let progress: InternetProgress
+    /// The hub the internet path goes through: the one asked, and the one that answers.
+    let hub: String?
 
     /// The step under way.
     private var current: Int {
@@ -220,7 +239,11 @@ private struct ConnectionSteps: View {
     }
 
     var body: some View {
-        let steps = [String(localized: "Ask the Mac"), String(localized: "The Mac answers"), String(localized: "Connect directly")]
+        let steps = if let hub {
+            [String(localized: "Ask \(hub)"), String(localized: "\(hub) answers"), String(localized: "Connect through \(hub)")]
+        } else {
+            [String(localized: "Ask the Mac"), String(localized: "The Mac answers"), String(localized: "Connect directly")]
+        }
         HStack(alignment: .top, spacing: 0) {
             ForEach(steps.indices, id: \.self) { i in
                 VStack(spacing: 4) {

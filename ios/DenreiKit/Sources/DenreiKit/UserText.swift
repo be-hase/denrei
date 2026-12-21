@@ -46,6 +46,10 @@ extension ConnectionError: LocalizedError {
         case .outdated(.mac(let name?)): String(localized: "Update denrei for Mac on \(name).", bundle: .module)
         case .outdated(.mac(nil)): String(localized: "Update denrei for Mac.", bundle: .module)
         case .macRefused(let why): String(localized: "The Mac refused: \(why.userText)", bundle: .module)
+        case .hubUnreachable(let hub, let mac):
+            String(localized: "\(hub) couldn't reach \(mac). Connect to \(mac) on its network once, so the app learns its address.", bundle: .module)
+        case .hubBusy(let hub): String(localized: "\(hub) is busy with other connections.", bundle: .module)
+        case .hubUnlinked: String(localized: "This Mac is no longer reached through another Mac.", bundle: .module)
         }
     }
 
@@ -78,6 +82,7 @@ extension ConnectionError: LocalizedError {
         case Reason.noGrant, SealedMessage.Failure.noEnrollment.description:
             String(localized: "connect to the Mac on the local network once first", bundle: .module)
         case Reason.unstored: String(localized: "this device couldn't store the Mac's details", bundle: .module)
+        case Reason.hubRemoved: String(localized: "the Mac it's reached through removed this device", bundle: .module)
         // The Mac's own, as denrei on the Mac words them; any other is shown as it came.
         case "this device is not paired": String(localized: "this device is not paired", bundle: .module)
         // Its words as the daemon sends them; the screen says where to start pairing.
@@ -127,6 +132,7 @@ extension ConnectionError: LocalizedError {
         public static let noKeys = "no device keys"
         static let noGrant = "the Mac hasn't given this device a grant for the relay yet"
         public static let unstored = "this device couldn't store the Mac's details"
+        static let hubRemoved = "the hub removed this device"
     }
 }
 

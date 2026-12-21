@@ -70,6 +70,8 @@ final class FakeRelay: Sendable {
         case unpaired(Int64)
         /// An answer sealed by another host.
         case foreign
+        /// An answer sealed by this host key (another paired Mac's, say).
+        case answerBy(P256.Signing.PrivateKey)
         /// An answer for another attempt.
         case otherAttempt
         case error(RelayError)
@@ -145,6 +147,8 @@ final class FakeRelay: Sendable {
                 return seal(signal("unpaired", [("enrollment", .int(enrollment))]), by: hostSign)
             case .foreign:
                 return answer(request.attempt, by: P256.Signing.PrivateKey())
+            case .answerBy(let key):
+                return answer(request.attempt, by: key)
             case .otherAttempt:
                 return answer(Data(repeating: 0, count: 16))
             case .error(let error):

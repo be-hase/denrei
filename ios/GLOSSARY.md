@@ -47,6 +47,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Internet path | インターネット経由 | In a sentence: インターネット経由で |
 | Gateway | ゲートウェイ | |
 | Relay (the gateway's) | 中継 | |
+| Hub | ハブ | A Mac that connects devices to the other Macs on its network. Through a hub: <hub>経由 |
 | Personal Hotspot | インターネット共有 | Apple's name for it |
 | Settings | 設定 | |
 | Acknowledgements | 謝辞 | The licenses of the code the apps are built from |

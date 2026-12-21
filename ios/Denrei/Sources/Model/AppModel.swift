@@ -131,6 +131,15 @@ final class AppModel: UnpairHosts {
         hosts.first { $0.id == id }
     }
 
+    /// The hub `host` is linked to among the paired Macs, in the list's order
+    /// (docs/spec/04-transport.md#through-a-hub). With `ignoringSwitch`, also while the user
+    /// turned the link off: what the row's **Reach Through** names.
+    func hub(for host: HostConnection, ignoringSwitch: Bool = false) -> PairedHost? {
+        var target = host.host
+        if ignoringSwitch { target.hubLinkOff = false }
+        return HubLink.hub(for: target, among: hosts.map(\.host))
+    }
+
     // MARK: Foreground and background
 
     func becameActive() {
@@ -461,6 +470,10 @@ final class AppModel: UnpairHosts {
         let connection = HostConnection(host: host, keys: keys)
         connection.internet = internet
         connection.noLocalNetwork = noLocalNetwork
+        connection.hub = { [weak self, weak connection] in
+            guard let self, let connection else { return nil }
+            return hub(for: connection)
+        }
         // The discovery key changes when the Mac revokes another device: keep the latest.
         connection.hostChanged = { [weak self] in self?.save() ?? false }
         connection.caughtUpHook = { [weak self] in self?.shareSessions() }

@@ -10,6 +10,7 @@
 //! `ice` is applied once; a repeated offer with the same `ice` gets the kept answer again,
 //! one with another `ice` is dropped, and so is any message for an attempt that is done.
 
+pub mod hub;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -135,6 +136,8 @@ impl Backend for Live {
 enum Mode {
     Device,
     Pairing,
+    /// A paired device's attempt that this Mac, a hub, relays to another Mac.
+    Hub,
 }
 
 impl Mode {
@@ -142,6 +145,7 @@ impl Mode {
         match self {
             Mode::Device => "device",
             Mode::Pairing => "pairing",
+            Mode::Hub => "hub",
         }
     }
 }
@@ -172,6 +176,10 @@ struct Attempt {
     /// The device mode's enrollment.
     device: Option<DeviceRec>,
     pairing: Option<PairBind>,
+    /// A hub's attempt: the target's address, which the data channel is relayed to.
+    forward: Option<std::net::SocketAddr>,
+    /// A hub's attempt whose target isn't checked yet: no answer goes out meanwhile.
+    checking: bool,
     /// The answer's `ice` once gathered (and pruned to fit a reply).
     answer: Option<Value>,
     /// True once the answer is gathered or the attempt failed: offers waiting for the answer
@@ -297,6 +305,11 @@ pub struct Inner {
     /// End-to-end tests only: candidates of every class are usable.
     allow_any_class: bool,
     pair_over_internet: AtomicBool,
+    /// The Mac is a hub (docs/spec/04-transport.md#through-a-hub).
+    hub: AtomicBool,
+    /// Whether a hub may relay to an address: [`hub::forwardable`] with this Mac's
+    /// interfaces, or a stand-in in tests.
+    forward_check: Mutex<hub::Check>,
     /// Takes pairing offers one at a time, so a reservation and its attempt go together.
     /// Taken before the pairing slot and the state, and never with the engine locked.
     pair_lock: Mutex<()>,
@@ -352,6 +365,10 @@ impl Internet {
             rtc,
             allow_any_class,
             pair_over_internet: AtomicBool::new(PAIR_OVER_INTERNET),
+            hub: AtomicBool::new(false),
+            forward_check: Mutex::new(Arc::new(|a| {
+                hub::forwardable(a, &crate::local::lan::interface_nets())
+            })),
             pair_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
         }));
@@ -387,6 +404,19 @@ impl Internet {
 
     pub fn pairs_over_internet(&self) -> bool {
         self.0.pair_over_internet.load(Ordering::Relaxed)
+    }
+
+    /// Makes the Mac a hub, or not.
+    pub fn set_hub(&self, on: bool) {
+        self.0.hub.store(on, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_forward_check(
+        &self,
+        check: impl Fn(std::net::SocketAddr) -> bool + Send + Sync + 'static,
+    ) {
+        *self.0.forward_check.lock().unwrap() = Arc::new(check);
     }
 
     #[cfg(test)]
@@ -425,13 +455,67 @@ impl Internet {
     /// back: the answer, a rejection, or nothing.
     pub(crate) async fn rtc_offer(&self, device: DeviceRec, msg: Value) -> Option<Value> {
         let (attempt, ice, expires) = offer_fields(&device.name, &msg)?;
+        let forward = match msg.get("forward") {
+            None => None,
+            Some(f) => Some(self.forward_field(&device.name, f)?),
+        };
         let key = Key {
             peer: device.id.clone(),
-            mode: Mode::Device,
+            mode: if forward.is_some() {
+                Mode::Hub
+            } else {
+                Mode::Device
+            },
             attempt,
         };
-        let verdict = self.take_device(key, ice, expires, &device);
+        let verdict = self.take_device(key, ice, expires, &device, forward);
+        if let (Verdict::Started(id), Some(addr)) = (&verdict, forward) {
+            // The target is checked while the answer is gathered, and the answer is given
+            // only once it passed: a repeat of the offer meanwhile gets none.
+            if !hub::reachable(addr, &self.forward_check()).await {
+                self.fail(*id, "unreachable".into());
+                return self
+                    .follow(Verdict::Reject("unreachable"), attempt, expires)
+                    .await;
+            }
+            if let Some(a) = self.state().attempts.get_mut(id) {
+                a.checking = false;
+            }
+        }
         self.follow(verdict, attempt, expires).await
+    }
+
+    fn forward_check(&self) -> hub::Check {
+        self.0
+            .forward_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// An offer's `forward`: an address this Mac, a hub, may relay to. `None`, logged, when
+    /// the Mac isn't a hub or the address isn't one.
+    fn forward_field(&self, sender: &str, f: &Value) -> Option<std::net::SocketAddr> {
+        if !self.0.hub.load(Ordering::Relaxed) {
+            tracing::info!(
+                device = sender,
+                "ignored an offer to relay: this Mac isn't a hub"
+            );
+            return None;
+        }
+        let check = self.forward_check();
+        let addr = f
+            .as_str()
+            .filter(|s| !s.contains('%'))
+            .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+            .filter(|a| check(*a));
+        if addr.is_none() {
+            tracing::info!(
+                device = sender,
+                "ignored an offer to relay to an address not on this network"
+            );
+        }
+        addr
     }
 
     /// A relayed message under a pairing grant: a `pair.offer` sealed by the signing key it
@@ -591,7 +675,14 @@ impl Internet {
     /// Takes a checked `rtc.offer`: drops it, repeats the answer, rejects it, or starts
     /// the attempt. The enrollment is checked with the engine locked, so a revocation either
     /// comes first or finds the attempt.
-    fn take_device(&self, key: Key, ice: Ice, expires: u64, device: &DeviceRec) -> Verdict {
+    fn take_device(
+        &self,
+        key: Key,
+        ice: Ice,
+        expires: u64,
+        device: &DeviceRec,
+        forward: Option<std::net::SocketAddr>,
+    ) -> Verdict {
         let e = self.0.ctx.engine.lock().unwrap_or_else(|e| e.into_inner());
         if !self.0.relay.same_enrollment(&e, device) {
             return Verdict::Dropped;
@@ -607,7 +698,8 @@ impl Internet {
                     .attempts
                     .get(&id)
                     .and_then(|a| a.device.as_ref())
-                    .is_some_and(|d| d.added_at == device.added_at && d.box_key == device.box_key);
+                    .is_some_and(|d| d.added_at == device.added_at && d.box_key == device.box_key)
+                    && st.attempts.get(&id).is_some_and(|a| a.forward == forward);
                 if !same {
                     tracing::info!("ignored an offer repeated from another enrollment");
                     return Verdict::Dropped;
@@ -619,7 +711,15 @@ impl Internet {
         if self.busy(&mut st, key.mode) {
             return Verdict::Reject("busy");
         }
-        match self.begin_attempt(&mut st, key, ice, expires, Some(device.clone()), None) {
+        match self.begin_attempt(
+            &mut st,
+            key,
+            ice,
+            expires,
+            Some(device.clone()),
+            None,
+            forward,
+        ) {
             Some(id) => Verdict::Started(id),
             None => Verdict::Dropped,
         }
@@ -697,7 +797,7 @@ impl Internet {
             if self.busy(&mut st, key.mode) {
                 Verdict::Reject("busy")
             } else {
-                match self.begin_attempt(&mut st, key, ice, expires, None, Some(bind)) {
+                match self.begin_attempt(&mut st, key, ice, expires, None, Some(bind), None) {
                     Some(id) => Verdict::Started(id),
                     None => Verdict::Dropped,
                 }
@@ -750,6 +850,8 @@ impl Internet {
     }
 
     /// Starts the attempt for an offer that passed everything. `None` if `denrei-rtc` can't.
+    // What the attempt is for (a device, a pairing, a hub's target) goes in as it is kept.
+    #[allow(clippy::too_many_arguments)]
     fn begin_attempt(
         &self,
         st: &mut State,
@@ -758,6 +860,7 @@ impl Internet {
         expires: u64,
         device: Option<DeviceRec>,
         pairing: Option<PairBind>,
+        forward: Option<std::net::SocketAddr>,
     ) -> Option<AttemptId> {
         let now = self.now();
         let mode = key.mode;
@@ -799,6 +902,8 @@ impl Internet {
                 expires,
                 device,
                 pairing,
+                forward,
+                checking: forward.is_some(),
                 answer: None,
                 settled: watch::channel(false).0,
                 failure: None,
@@ -850,7 +955,7 @@ impl Internet {
         let now = self.now();
         let st = self.state();
         let a = st.attempts.get(&id)?;
-        if a.revoked || a.open || a.failure.is_some() || now >= a.expires {
+        if a.revoked || a.open || a.checking || a.failure.is_some() || now >= a.expires {
             return None;
         }
         let ice = a.answer.as_ref()?;
@@ -948,6 +1053,35 @@ impl Internet {
         let Some(a) = st.attempts.get_mut(&id) else {
             return;
         };
+        if a.revoked {
+            drop(st);
+            self.0.rtc.close(id);
+            return;
+        }
+        // A hub's attempt is relayed to its target, unread.
+        if let Some(addr) = a.forward {
+            let (frames_tx, frames) = mpsc::unbounded_channel();
+            let (written_tx, written) = watch::channel(0);
+            a.open = true;
+            a.frames = Some(frames_tx);
+            a.written = Some(written_tx);
+            let task = tokio::spawn(hub::relay(
+                self.0.rtc.clone(),
+                id,
+                addr,
+                self.forward_check(),
+                frames,
+                written,
+            ));
+            a.task = Some(task.abort_handle());
+            tracing::info!(
+                mode = Mode::Hub.as_str(),
+                attempt = id,
+                "a data channel opened"
+            );
+            self.record(&mut st, Mode::Hub, "connected", None);
+            return;
+        }
         let expect = match &a.pairing {
             Some(p) => Expect::Pairing {
                 ticket: p.ticket,
@@ -1009,6 +1143,12 @@ impl Internet {
             self.record(&mut st, a.key.mode, "failed", Some(why));
         }
         drop(st);
+        // A relayed channel ends with its attempt: its TCP connection closes at once.
+        if a.forward.is_some()
+            && let Some(t) = &a.task
+        {
+            t.abort();
+        }
         // Before its `m3`, the reservation is released: the ticket is open again.
         if let Some(p) = &a.pairing
             && self
@@ -1053,7 +1193,7 @@ impl Internet {
         for (id, a) in st
             .attempts
             .iter_mut()
-            .filter(|(_, a)| a.key.peer == device && a.key.mode == Mode::Device)
+            .filter(|(_, a)| a.key.peer == device && a.key.mode != Mode::Pairing)
         {
             a.revoked = true;
             a.settled.send_replace(true);

@@ -32,6 +32,15 @@ struct MenuContent: View {
             .disabled(!model.supervisor.isReachable)
         Button("Devices…") { open(WindowID.devices) }
             .disabled(!model.supervisor.isReachable)
+        // docs/spec/04-transport.md#through-a-hub: the daemon restarts with the new setting.
+        Toggle(
+            "Hub for Macs on This Network",
+            isOn: Binding(get: { model.hub }, set: { model.setHub($0) })
+        )
+        .disabled(
+            model.supervisor.state != .running || model.supervisor.restarting
+                || (!model.canBeHub && !model.hub)
+        )
         Divider()
         Button("Install Command Line Tool…") { model.installCommandLineTool() }
         Toggle(

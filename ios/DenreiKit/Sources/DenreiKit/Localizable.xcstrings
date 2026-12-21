@@ -1,6 +1,32 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ couldn't reach %@. Connect to %@ on its network once, so the app learns its address." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ couldn't reach %2$@. Connect to %3$@ on its network once, so the app learns its address."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@は%2$@に接続できませんでした。%3$@のネットワークで一度接続すると、アプリがそのアドレスを覚えます。"
+          }
+        }
+      }
+    },
+    "%@ is busy with other connections." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がほかの接続を処理中です。"
+          }
+        }
+      }
+    },
     "%@: (diff not available)" : {
       "localizations" : {
         "ja" : {
@@ -667,6 +693,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
+          }
+        }
+      }
+    },
+    "This Mac is no longer reached through another Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacにはほかのMac経由で接続しなくなりました。"
           }
         }
       }
@@ -1774,6 +1810,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macはほかの画像を処理中です。もう一度お試しください"
+          }
+        }
+      }
+    },
+    "the Mac it's reached through removed this device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "経由するMacがこのデバイスを登録解除しました"
           }
         }
       }

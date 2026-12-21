@@ -141,12 +141,25 @@ pub async fn run(
     });
     // Offers come through the relay: without it there is no internet path.
     let internet = match (&ctx, &relay) {
-        (Some(ctx), Some(relay)) => Some(internet::Internet::start(
-            ctx.clone(),
-            relay.clone(),
-            transport.rtc_config(),
-            transport.allows_any_class(),
-        )),
+        (Some(ctx), Some(relay)) => {
+            let i = internet::Internet::start(
+                ctx.clone(),
+                relay.clone(),
+                transport.rtc_config(),
+                transport.allows_any_class(),
+            );
+            i.set_hub(transport.relays_for_others());
+            engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_hub(transport.relays_for_others());
+            if transport.relays_for_others() {
+                tracing::info!(
+                    "this Mac is a hub: it relays channels to other Macs on its network"
+                );
+            }
+            Some(i)
+        }
         _ => None,
     };
     let local = match &ctx {

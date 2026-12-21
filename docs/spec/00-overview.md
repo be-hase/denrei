@@ -1,6 +1,6 @@
 # 00. Overview
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0017](../adr/0017-signaling-through-a-relay.md)
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
 ## Purpose
 
@@ -20,7 +20,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Claude Code (terminal and Claude Desktop) and Codex (terminal TUI and desktop app), attached through plugin hooks
 - iOS and iPadOS 26 or later
 - One owner per host. The owner may pair several devices (iPhone and iPad), and one device may pair with several hosts
-- Direct connections only: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. The channel never goes through a relay or TURN ([ADR-0009](../adr/0009-direct-connections-only.md)). A Mac can be set to the local network only ([ADR-0015](../adr/0015-local-network-only.md))
+- Direct connections: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. The channel never goes through a server or TURN ([ADR-0009](../adr/0009-direct-connections-only.md)). A Mac can be set to the local network only ([ADR-0015](../adr/0015-local-network-only.md)), and then be reached from away through another Mac of the owner's on its network, which relays the channel unread ([ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md))
 - denrei for Mac, a menu bar app that runs the daemon ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
 - Official builds of the iOS app and the Mac app, and a gateway run by the project that relays sealed messages, which it can't read, and stores nothing. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). denrei for Mac is released; the iOS app isn't on the App Store, so it is built yourself ([08](08-setup-and-operations.md#building-it-yourself))
 

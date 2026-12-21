@@ -1,15 +1,15 @@
 # 04. Transport
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
 This document defines how frames get between a device and the Mac, and the relay gateway that sets up the internet path.
 
-Devices and the daemon exchange **frames**. A frame carries either a channel handshake message or an encrypted record ([05-protocol](05-protocol.md), [06-security](06-security.md)). Frames travel only over direct paths between the device and the Mac:
+Devices and the daemon exchange **frames**. A frame carries either a channel handshake message or an encrypted record ([05-protocol](05-protocol.md), [06-security](06-security.md)). Frames travel over direct paths between the device and the Mac:
 
 1. **Local**: a TCP connection on the same network. The device finds the daemon with Bonjour. This covers Personal Hotspot and a shared Wi-Fi.
 2. **Internet**: a WebRTC data channel, set up with ICE and STUN. The two sides exchange their connection details as sealed messages through the gateway's relay ([Relay](#relay)).
 
-No server carries frames. The relay carries only short sealed messages, never a channel, and there is no TURN. When neither path works, the device can't reach the Mac, and the app says so ([Choosing a path](#choosing-a-path)).
+No server carries frames. The relay carries only short sealed messages, never a channel, and there is no TURN. A channel may pass through a hub, one of the owner's own Macs, which relays its frames unread to a Mac on its network ([Through a hub](#through-a-hub)). When neither path works, the device can't reach the Mac, and the app says so ([Choosing a path](#choosing-a-path)).
 
 The channel's encryption doesn't depend on the path. Every path carries the same handshake and records.
 
@@ -134,7 +134,7 @@ Each attempt is one str0m session on each side, set up through str0m's direct AP
 
 #### Candidate classes
 
-These rules limit which addresses a signaling message can make either side send to. A device and a Mac on the same network use the local path. Signaling never carries their private addresses; ICE can still use one as a peer-reflexive address once it has sent an authenticated check (below).
+These rules limit which addresses a signaling message can make either side send to. A device and a Mac on the same network use the local path. Their candidates never carry private addresses; ICE can still use one as a peer-reflexive address once it has sent an authenticated check (below). The one private address in signaling is an offer's `forward` to a hub, sealed to the hub, which connects to it over TCP and never as an ICE candidate ([Through a hub](#through-a-hub)).
 
 | Class | Rule |
 | --- | --- |
@@ -550,6 +550,31 @@ A build with the test-only `e2e-unsignaled-classes` feature also takes `e2e_allo
 
 **Panics.** They are caught at every ABI entry and in the worker loop. A panic in the worker, for example while applying an `ice` after `denrei_rtc_apply_remote` returned, closes every attempt with `internal` and poisons the instance: later calls return an error, and only `denrei_rtc_free` still acts. Nothing unwinds into Swift. The daemon and the app use a new instance for later attempts.
 
+## Through a hub
+
+A hub is a Mac that relays a channel to another Mac on its own network, for a device that can reach the hub over the internet path but can't reach the other Mac ([ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md)). The case it serves is a Mac set to the local network only ([08-setup-and-operations](08-setup-and-operations.md#connecting)), with a Mac of the same owner beside it that runs the internet path.
+
+```
+device ── internet path (data channel) ──▶ hub ── local path (TCP) ──▶ target
+   └──────────── channel handshake and records, end to end ────────────┘
+```
+
+- **Off by default.** denrei for Mac turns the role on from its menu (**Hub for Macs on This Network**), and starts its daemon with `--hub`, or `--no-hub` while it is off, so the menu decides over the configuration; a daemon on its own takes `transport.hub = true`. Offers reach a hub only through its relay connection: without one, it relays no new channel, and the channels it relays go on. The hub's `welcome` says the role is on (`host.hub`, [05-protocol](05-protocol.md#hello)).
+- **The offer.** The device sends the hub an `rtc.offer` with `forward`, the target's last known address ([Discovery](#discovery)), under the hub's grant and sealed to the hub, as any of its offers ([05-protocol](05-protocol.md#signaling-messages)). The hub takes it as an attempt of its own: it counts toward the limits on attempts and offers ([Signaling](#signaling)), and its answer goes back the same way.
+- **What the hub forwards to.** Only an address that is local by the listener's rule ([Discovery](#discovery)), and only through a prefix of one of the hub's own interfaces: loopback and link-local addresses, an address with a zone, and the hub's own addresses, are refused. The port is any but 0. An offer to any other address gets no reply. Each TCP connection to the address checks it again against the interfaces as they are then, and is bound to the interface whose prefix (the longest, if several do) takes it in, and sent to the address directly, without routing: no route, a VPN's or a gateway's, carries it elsewhere.
+- **Checking the target first.** While it gathers, the hub opens a TCP connection to the address, within 2 s, and closes it at once. If it can't, it rejects the offer with `unreachable` and closes the attempt. The device then reports that the Mac isn't reachable through the hub. The answer goes out only after the check passed: a repeat of the offer meanwhile gets none.
+- **Relaying.** When the data channel opens, the hub connects to the address again, within 2 s, and relays frames both ways unchanged: each frame reassembled from the data channel ([Messages](#messages)) goes out on TCP with its length prefix ([Framing](#framing)), and each frame from TCP goes out on the data channel. Frames are at most 512 KiB either way. The hub never reads them: the device and the target run the channel handshake and the records end to end, the device pinning the target's host key ([06-security](06-security.md#channel-handshake)). The target sees a local connection from the hub, and applies its own limits to it, the 5 s handshake limit among them.
+- **Flow.** Once 128 frames wait for SCTP, the hub stops reading from TCP, past the few frames it already holds, and reports a frame from the data channel consumed once TCP has taken it, so each side's pace holds the other back.
+- **Ending.** The relayed channel ends when either side ends: the attempt closing closes the TCP connection at once, and TCP closing closes the attempt. It also ends when either side has sent nothing for 45 s, the [silence](#limits) limit, which each side's keepalives keep from coming. A channel resumed later goes through the hub again, or on a path of its own.
+- **Status.** The hub's log names a relayed attempt by its device and the target's address. `denrei status` counts it among the attempts open.
+
+The device learns which Mac can serve as a hub for which ([07-ios-app](07-ios-app.md#hosts)):
+
+- A Mac whose latest `welcome` says `host.hub` is a hub.
+- A local-only Mac (`host.internet` false) is linked to a hub when the device's last known addresses of the two fall in the same prefix: the same /24 for IPv4, the same /64 for IPv6. The link follows the addresses: it is made and lost as they change. With more than one hub in the prefix, the device takes the first in its list of Macs. The user can turn the link off for each Mac.
+- The internet path to a linked Mac goes through its hub ([Choosing a path](#choosing-a-path)). The device needs the hub's grant and enrollment, as for any offer to the hub, and the target's last known address.
+- A `revoked` or `unpaired` answer from the hub means the hub removed the device. The device says so for the target without forgetting the target, which hasn't removed it.
+
 ## Choosing a path
 
 The device picks a path each time it connects. It prefers the local path but never waits long for it, and it lets the two paths race once both are under way.
@@ -557,7 +582,7 @@ The device picks a path each time it connects. It prefers the local path but nev
 When the app comes to the foreground or needs to reconnect:
 
 1. It browses for the host's tags. If a service with one of them is found within 1 s, it connects locally.
-2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. When the latest network report (`NWPathMonitor`) lists only cellular interfaces, no Mac can be on that network, and the internet attempt starts at once instead of after 1 s, alongside the browsing. A local candidate found before that start still holds it back until it fails, as in any other case. The report can be a moment late (the first try after coming to the foreground uses the one from before), so this only moves when the internet attempt starts; both paths stay eligible either way. The internet path is used only when the device holds a usable grant from the host ([Relay](#relay)) and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)), and never for a host whose latest `welcome` said it uses the local network only (`host.internet`, [05-protocol](05-protocol.md#hello)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
+2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. When the latest network report (`NWPathMonitor`) lists only cellular interfaces, no Mac can be on that network, and the internet attempt starts at once instead of after 1 s, alongside the browsing. A local candidate found before that start still holds it back until it fails, as in any other case. The report can be a moment late (the first try after coming to the foreground uses the one from before), so this only moves when the internet attempt starts; both paths stay eligible either way. The internet path is used only when the device holds a usable grant from the host ([Relay](#relay)) and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)), and never directly to a host whose latest `welcome` said it uses the local network only (`host.internet`, [05-protocol](05-protocol.md#hello)): for such a host linked to a hub, the internet attempt goes through the hub instead ([Through a hub](#through-a-hub)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
 3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first message on that channel (`pair.host`) before it closes the other path ([Signaling](#signaling)).
 
 A network change or a broken connection starts over at step 1, resuming the channel on whichever path connects first ([Connection lifecycle](#connection-lifecycle-device)).

@@ -19,6 +19,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # listen_port = 0                 # 0: a port the system chooses
 # stun = ["stun:stun.cloudflare.com:3478"]   # an empty list turns STUN lookups off; host candidates and any router mapping remain
 # port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
+# hub = false                     # a hub: relay this Mac's devices to other Macs on its network (denrei for Mac sets it from its menu)
 
 # [relay]
 # gateway = "https://..."         # the Mac app passes its own; set here, it takes precedence (https, or http to localhost)
@@ -129,6 +130,9 @@ pub struct Transport {
     pub stun: Vec<String>,
     /// The internet path asks the router for a port mapping (PCP, else NAT-PMP).
     pub port_mapping: bool,
+    /// The Mac is a hub: it relays channels to other Macs on its network for its own paired
+    /// devices (docs/spec/04-transport.md#through-a-hub). Only with the internet path.
+    pub hub: bool,
     /// End-to-end tests only: the internet path may use loopback and private candidates.
     #[cfg(feature = "e2e-unsignaled-classes")]
     pub e2e_allow_unsignaled_classes: bool,
@@ -153,6 +157,11 @@ impl Transport {
         }
     }
 
+    /// Whether the Mac relays for others: a hub, with the internet path.
+    pub fn relays_for_others(&self) -> bool {
+        self.hub && self.internet
+    }
+
     /// Whether candidates of every class may be used: only with the end-to-end switch,
     /// which only an `e2e-unsignaled-classes` build has.
     pub fn allows_any_class(&self) -> bool {
@@ -171,6 +180,7 @@ impl Default for Transport {
             listen_port: 0,
             stun: vec![denrei_rtc::DEFAULT_STUN.to_owned()],
             port_mapping: true,
+            hub: false,
             #[cfg(feature = "e2e-unsignaled-classes")]
             e2e_allow_unsignaled_classes: false,
         }
@@ -273,6 +283,7 @@ struct RawTransport {
     listen_port: Option<u16>,
     stun: Option<Vec<String>>,
     port_mapping: Option<bool>,
+    hub: Option<bool>,
     /// Only a build with the `e2e-unsignaled-classes` feature knows it; others refuse it as
     /// an unknown key.
     #[cfg(feature = "e2e-unsignaled-classes")]
@@ -475,6 +486,7 @@ impl Config {
                     .transport
                     .port_mapping
                     .unwrap_or(d.transport.port_mapping),
+                hub: raw.transport.hub.unwrap_or(d.transport.hub),
                 #[cfg(feature = "e2e-unsignaled-classes")]
                 e2e_allow_unsignaled_classes: raw
                     .transport

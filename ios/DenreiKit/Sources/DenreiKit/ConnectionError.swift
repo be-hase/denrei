@@ -39,6 +39,15 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     case outdated(Outdated)
     /// The daemon's `refused`, in place of `welcome`, for a reason this version doesn't know.
     case macRefused(MacText)
+    /// The hub couldn't connect to the Mac at its last known address (`rtc.reject` with
+    /// `unreachable`, docs/spec/04-transport.md#through-a-hub).
+    case hubUnreachable(hub: String, mac: String)
+    /// The hub turned the attempt down: it is busy with other connections (`rtc.reject` with
+    /// `busy`).
+    case hubBusy(hub: String)
+    /// The link to the hub no longer stands (the user turned it off, or forgot the hub) as the
+    /// attempt through it went on: it ended there.
+    case hubUnlinked
 
     /// Which side is too old for the other.
     public enum Outdated: Sendable, Equatable {
@@ -117,6 +126,9 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .outdated(.app): "denrei on this device is too old for the Mac"
         case .outdated(.mac): "denrei for Mac is too old for this device"
         case .macRefused(let why): "the Mac refused: \(why.english)"
+        case .hubUnreachable(let hub, let mac): "\(hub) couldn't reach \(mac) on its network"
+        case .hubBusy(let hub): "\(hub) is busy with other connections"
+        case .hubUnlinked: "the link to the hub no longer stands"
         }
     }
 }

@@ -1,6 +1,6 @@
 # 05. Protocol
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0017](../adr/0017-signaling-through-a-relay.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
 This document defines what the daemon and its devices say to each other: the record layer of a channel, the application messages a channel carries, and the sealed one-shot messages that travel through the relay. How bytes get between the two ends is in [04-transport](04-transport.md); the handshake, the keys and the sealed-message construction are in [06-security](06-security.md).
 
@@ -162,6 +162,7 @@ Daemon → device:
 | `host.discovery_key`, `host.discovery_epoch` | The current discovery key ([04-transport](04-transport.md#discovery)), which changes when a device is revoked, and its epoch ([Discovery epochs](#discovery-epochs)) |
 | `host.enrollment` | The device's current enrollment: its `added_at`, as in the `paired` answer. The device puts it in every sealed message it sends ([Sealed one-shot messages](#sealed-one-shot-messages)), and keeps the one from the latest `welcome` or `paired` |
 | `host.internet` | `false` when the Mac uses the local network only (`transport.internet`, [08-setup-and-operations](08-setup-and-operations.md#connecting)); absent otherwise, which means `true`. The device keeps what the latest `welcome` says. While it is false, the device doesn't use its grant: it neither tries the internet path to that Mac nor sends it anything through the relay. The daemon then sends no `host.grant` either |
+| `host.hub` | `true` when the Mac relays channels to other Macs on its network ([04-transport](04-transport.md#through-a-hub)); absent otherwise. The device keeps what the latest `welcome` says |
 | `clock` | The daemon's clock |
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
@@ -946,9 +947,9 @@ Signaling messages are sealed messages that set up the internet path or end a pa
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
-| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below) |
+| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), and `forward` for an attempt through a hub: the target's address as `"<IPv4>:<port>"` or `"[<IPv6>]:<port>"`, a plain literal with no zone ([04-transport](04-transport.md#through-a-hub)). A daemon that isn't a hub drops an offer with `forward`, with no reply |
 | `rtc.answer` | host → device | `attempt`, `ice` |
-| `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `pairing_closed` (a `pair.offer` whose ticket is no longer open to it) |
+| `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `pairing_closed` (a `pair.offer` whose ticket is no longer open to it), `unreachable` (a hub that couldn't connect to the `forward` address) |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `ticket` (`SHA-256(T)`, 32 bytes), `sign_key`, `box_key` (65-byte SEC1 each), `proof` (32 bytes). Sent under the pairing link's grant ([pair.offer](#pairoffer)) |
 | `unpaired` | device → host | The device unpairs itself ([Unpairing](#unpairing)). The host revokes the enrollment the message names, exactly as at the Mac, and replies `unpaired.ack`. The device sends it again, with backoff, until the acknowledgement comes (in a reply, or on a channel opened to unpair) or the pending unpairing ends ([06-security](06-security.md#unpairing)) |
 | `unpaired` | host → device | `enrollment`: the Mac removed the device. The reply to any other message from a device whose latest enrollment was revoked. The device checks it with the pinned host key and its enrollment, and removes the host |

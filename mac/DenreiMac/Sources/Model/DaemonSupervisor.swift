@@ -48,6 +48,10 @@ import os
     /// The daemon process last seen answering.
     private var answeringPID: pid_t?
     private var stopping = false
+    /// Set by `stop()`, which a restart doesn't undo.
+    private var stopAsked = false
+    /// A restart is under way; the menu waits for it.
+    private(set) var restarting = false
     private var restartTask: Task<Void, Never>?
     /// `denrei init`, while it runs.
     private var initProcess: ProcessIdentity?
@@ -111,6 +115,23 @@ import os
         let gen = generation
         setState(.starting)
         Task { await launch(gen) }
+    }
+
+    /// Whether the daemon relays channels to other Macs on this network, as the menu sets it.
+    static var hub: Bool { UserDefaults.standard.bool(forKey: hubKey) }
+    static let hubKey = "DenreiHub"
+
+    /// Stops the daemon and starts it again, for a setting it takes at start. One at a time,
+    /// and not once the app stops the daemon to quit.
+    func restart() async {
+        guard !stopping, !restarting else { return }
+        restarting = true
+        defer { restarting = false }
+        await halt()
+        guard !stopAsked else { return }
+        stopping = false
+        fastFailures = 0
+        start()
     }
 
     /// "Try Again" after the app gave up.
@@ -245,8 +266,10 @@ import os
     private func spawn(_ gen: Int) {
         let p = Process()
         p.executableURL = helper
-        // The build's gateway, for the relay; the daemon's config may name another.
+        // The build's gateway, for the relay; the daemon's config may name another. The hub
+        // role is the menu's setting, over the config's (docs/spec/04-transport.md#through-a-hub).
         p.arguments = ["daemon"] + (BuildInfo.gateway.isEmpty ? [] : ["--gateway", BuildInfo.gateway])
+            + [Self.hub ? "--hub" : "--no-hub"]
         p.standardInput = FileHandle.nullDevice
         if let output = openLog() {
             p.standardOutput = output
@@ -481,6 +504,11 @@ import os
     /// Stops the app's daemon: SIGTERM, then SIGKILL if it is still running after a few
     /// seconds. A daemon started elsewhere is left alone.
     func stop() async {
+        stopAsked = true
+        await halt()
+    }
+
+    private func halt() async {
         stopping = true
         generation += 1
         restartTask?.cancel()

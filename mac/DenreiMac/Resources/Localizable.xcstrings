@@ -757,6 +757,16 @@
         }
       }
     },
+    "Hub for Macs on This Network" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークのMacのハブになる"
+          }
+        }
+      }
+    },
     "Rename" : {
       "localizations" : {
         "ja" : {

@@ -243,6 +243,10 @@ pub struct HostInfo {
     /// path. Absent: true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internet: Option<bool>,
+    /// True: the Mac relays channels to other Macs on its network, for its own paired devices
+    /// (docs/spec/04-transport.md#through-a-hub). Absent: false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

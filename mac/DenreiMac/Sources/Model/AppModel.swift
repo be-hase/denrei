@@ -262,6 +262,26 @@ import os
         }
     }
 
+    /// Whether this Mac relays channels to other Macs on its network for its devices. Only
+    /// with the internet path: a Mac on the local network only, or a build without a gateway,
+    /// can't. The setting reaches only a daemon the app starts.
+    private(set) var hub = DaemonSupervisor.hub
+
+    var canBeHub: Bool {
+        guard supervisor.state == .running, let status else { return false }
+        switch status.relay {
+        case .connected, .connecting: return true
+        case .localOnly, .off, .unknown: return false
+        }
+    }
+
+    func setHub(_ on: Bool) {
+        guard on != hub else { return }
+        hub = on
+        UserDefaults.standard.set(on, forKey: DaemonSupervisor.hubKey)
+        Task { await supervisor.restart() }
+    }
+
     func openLogs() {
         try? FileManager.default.createDirectory(at: paths.logs, withIntermediateDirectories: true)
         NSWorkspace.shared.open(paths.logs)

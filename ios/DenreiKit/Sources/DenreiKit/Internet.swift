@@ -171,10 +171,11 @@ public final class InternetPath: Sendable {
     /// `.noAnswer` when the Mac doesn't answer within the attempt's lifetime, and
     /// `.noDirectPath` when it answered but the channel didn't open.
     public func connect(
-        to host: PairedHost, keys: DeviceKeys, hello: Hello,
+        to host: PairedHost, via hub: PairedHost? = nil, linked: HubLink.Check? = nil, keys: DeviceKeys, hello: Hello,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> ChannelSession.Connected {
-        let reconnection = try await reconnect(to: host, keys: keys, hello: hello, kept: nil, progress: progress)
+        let reconnection = try await reconnect(
+            to: host, via: hub, linked: linked, keys: keys, hello: hello, kept: nil, progress: progress)
         guard case .connected(let connected) = reconnection else { throw .unexpected("resumed no channel") }
         return connected
     }
@@ -184,11 +185,11 @@ public final class InternetPath: Sendable {
     /// which then goes on without `hello`. Once the host refuses it, `kept` has ended, and
     /// the channel handshake follows on the same data channel.
     public func reconnect(
-        to host: PairedHost, keys: DeviceKeys, hello: Hello, kept: ChannelSession?,
-        progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
+        to host: PairedHost, via hub: PairedHost? = nil, linked: HubLink.Check? = nil, keys: DeviceKeys, hello: Hello,
+        kept: ChannelSession?, progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> ChannelSession.Reconnection {
         let kept = await ChannelSession.Kept(kept, attached: true)
-        switch try await establish(to: host, keys: keys, kept: kept, progress: progress) {
+        switch try await establish(to: host, via: hub, linked: linked, keys: keys, kept: kept, progress: progress) {
         case .opened(let opened): return .connected(try await ChannelSession.welcome(opened, hello: hello, enrollment: host.enrollment))
         case .resumed(let moved): return .resumed(moved)
         }
@@ -197,35 +198,61 @@ public final class InternetPath: Sendable {
     /// The internet path up to the end of the channel handshake, or of the resumption of
     /// `kept` on the data channel, which decides the winner in device mode
     /// (docs/spec/04-transport.md#signaling).
+    ///
+    /// With `hub`, the attempt goes through the hub to `host`, a Mac on the hub's network
+    /// (docs/spec/04-transport.md#through-a-hub): the offer, with `forward` (the host's last
+    /// address), is the hub's, under the hub's grant and sealed to it, and so is the reply; the
+    /// channel handshake on the data channel pins `host`. Before each offer goes out, `linked`
+    /// says whether the link to the hub still stands: once it doesn't (the user turned it off,
+    /// or forgot the hub), no offer goes, nor is an answer applied: the attempt ends with `.hubUnlinked`.
     func establish(
-        to host: PairedHost, keys: DeviceKeys, kept: ChannelSession.Kept?,
+        to host: PairedHost, via hub: PairedHost? = nil, linked: HubLink.Check? = nil, keys: DeviceKeys,
+        kept: ChannelSession.Kept?,
         progress: @escaping @Sendable (InternetProgress) -> Void
     ) async throws(ConnectionError) -> ChannelSession.Established {
-        guard let grant = host.usableGrant(device: keys.signer.publicKey) else {
+        let signaled = hub ?? host
+        guard let grant = signaled.usableGrant(device: keys.signer.publicKey) else {
             throw .unexpected(ConnectionError.Reason.noGrant)
         }
         // The offer is a sealed message: it names the enrollment, which a `welcome` gives.
-        guard host.enrollment != nil else {
+        guard signaled.enrollment != nil else {
             throw .unexpected(SealedMessage.Failure.noEnrollment.description)
         }
-        while true {
-            try checkQuiet(host.key, .device)
-            let pending = try await start(hostKey: host.key, mode: .device)
-            let outcome = try await drive(pending, keys: keys, enrollment: host.enrollment, progress: progress) {
-                attempt, ice, expires throws(ConnectionError) -> Offer in
-                let message = SignalMessage.rtcOffer(attempt: attempt, ice: ice, expires: expires)
-                do throws(SealedMessage.Failure) {
-                    return Offer(message: try SealedMessage.toHost(message, host: host, keys: keys), grant: grant, signer: keys.signer)
-                } catch .tooLarge {
-                    throw .channel(.tooLarge)
-                } catch {
-                    throw .unexpected(error.description)
-                }
-            } then: { transport, path throws(ConnectionError) in
-                try await ChannelSession.establish(
-                    to: host, keys: keys, over: transport, path: .internet(path), kept: kept)
+        var forward: String?
+        if hub != nil {
+            guard let address = host.lastAddress.flatMap(HubLink.forward) else {
+                throw .hubUnreachable(hub: signaled.name, mac: host.name)
             }
-            if case .done(let established) = outcome { return established }
+            forward = address
+        }
+        do throws(ConnectionError) {
+            while true {
+                try checkQuiet(signaled.key, .device)
+                let pending = try await start(hostKey: signaled.key, mode: .device)
+                let outcome = try await drive(
+                    pending, keys: keys, enrollment: signaled.enrollment, viaHub: hub != nil,
+                    linked: hub == nil ? nil : linked, progress: progress
+                ) {
+                    attempt, ice, expires throws(ConnectionError) -> Offer in
+                    let message = SignalMessage.rtcOffer(attempt: attempt, ice: ice, expires: expires, forward: forward)
+                    do throws(SealedMessage.Failure) {
+                        return Offer(
+                            message: try SealedMessage.toHost(message, host: signaled, keys: keys), grant: grant, signer: keys.signer)
+                    } catch .tooLarge {
+                        throw .channel(.tooLarge)
+                    } catch {
+                        throw .unexpected(error.description)
+                    }
+                } then: { transport, path throws(ConnectionError) in
+                    try await ChannelSession.establish(
+                        to: host, keys: keys, over: transport, path: .internet(path), kept: kept)
+                }
+                if case .done(let established) = outcome { return established }
+            }
+        } catch .hubUnreachable where hub != nil {
+            throw .hubUnreachable(hub: signaled.name, mac: host.name)
+        } catch .hubBusy where hub != nil {
+            throw .hubBusy(hub: signaled.name)
         }
     }
 
@@ -591,8 +618,13 @@ public final class InternetPath: Sendable {
     /// on the way may have reached the Mac, so the attempt goes on until its deadline. An
     /// attempt given up before its answer was applied, after an offer went out, is left open if
     /// `keepIfGivenUp` says so; otherwise it closes.
+    ///
+    /// `viaHub`: the replies are a hub's, whose removal of this device (`unpaired`, or `revoked`)
+    /// is about the hub, never the Mac behind it: the attempt ends with `Reason.hubRemoved`; and
+    /// only a hub says `unreachable`. Each offer goes only while `linked` says yes.
     func drive<T: Sendable>(
-        _ pending: PendingAttempt, keys: DeviceKeys, enrollment: Int64?,
+        _ pending: PendingAttempt, keys: DeviceKeys, enrollment: Int64?, viaHub: Bool = false,
+        linked: HubLink.Check? = nil,
         progress: @escaping @Sendable (InternetProgress) -> Void,
         keepIfGivenUp: (() -> Bool)? = nil,
         offer: (Data, Ice, UInt64) throws(ConnectionError) -> Offer,
@@ -633,6 +665,8 @@ public final class InternetPath: Sendable {
                     try await Self.sleep(until: until)
                     continue
                 }
+                // Through a hub the user turned off, or forgot, meanwhile: nothing goes.
+                if let linked, await !linked() { throw .hubUnlinked }
                 let request = try build()
                 // Only now is the attempt offered: one given up meanwhile sends nothing.
                 let sending = pending.sending()
@@ -650,8 +684,15 @@ public final class InternetPath: Sendable {
                     mayHaveGone = true
                     pending.reached()
                     retry = timing.retry
-                    switch reply.flatMap({ read($0, pending: pending, keys: keys) }) {
+                    switch reply.flatMap({ read($0, pending: pending, keys: keys, viaHub: viaHub) }) {
                     case .answer(let theirs)?: answer = theirs
+                    case .reject("busy")? where viaHub:
+                        // Named by `establish`.
+                        throw ConnectionError.hubBusy(hub: "")
+                    case .reject("revoked")? where viaHub:
+                        throw ConnectionError.network(ConnectionError.Reason.hubRemoved)
+                    case .unpaired(let e)? where viaHub && e == enrollment:
+                        throw ConnectionError.network(ConnectionError.Reason.hubRemoved)
                     case .reject(let code)?: throw Self.rejected(code)
                     case .unpaired(let e)? where e == enrollment: throw ConnectionError.unpaired(enrollment: e)
                     case .unpaired?, nil: break
@@ -693,6 +734,8 @@ public final class InternetPath: Sendable {
                 if answer == nil, wait > .zero { try await Self.sleep(for: wait) }
             }
             pending.answered()
+            // An answer to an offer that left before the link was turned off: not applied.
+            if let linked, await !linked() { throw .hubUnlinked }
             let left = pending.openBy - ContinuousClock.now
             guard left >= timing.minimumLeft else {
                 pending.close(.closed)
@@ -718,8 +761,9 @@ public final class InternetPath: Sendable {
     /// Reads a reply: sealed by the attempt's pinned host key, a fresh signaling message about
     /// this attempt. A rejection that doesn't fit the attempt's mode
     /// (docs/spec/05-protocol.md#signaling-messages: `revoked` for a device, `pairing_closed`
-    /// for a pairing, `busy` for either), or anything else, reads as `nil`.
-    private func read(_ reply: String, pending: PendingAttempt, keys: DeviceKeys) -> AttemptReply? {
+    /// for a pairing, `busy` for either, `unreachable` from a hub), or anything else, reads as
+    /// `nil`.
+    private func read(_ reply: String, pending: PendingAttempt, keys: DeviceKeys, viaHub: Bool) -> AttemptReply? {
         guard let json = try? SealedMessage.fromHost(reply, hostKey: pending.hostKey, deviceID: keys.id, box: keys.box)
         else { return nil }
         let signal = replay.withLock { Signal.parse(json, now: unixNow(), replay: &$0) }
@@ -729,6 +773,7 @@ public final class InternetPath: Sendable {
         case .rtcReject(let attempt, let code)? where attempt == pending.id:
             switch (code, pending.mode) {
             case ("busy", _), ("revoked", .device), ("pairing_closed", .pairing): return .reject(code)
+            case ("unreachable", .device) where viaHub: return .reject(code)
             default: return nil
             }
         case .unpaired(let enrollment)? where pending.mode == .device:
@@ -752,18 +797,22 @@ public final class InternetPath: Sendable {
         // Sealed with the pinned host key, so the Mac's own word: it removed this device.
         case "revoked": .unpaired(enrollment: nil)
         case "pairing_closed": .pairingRefused(MacText(ConnectionError.Reason.codeClosed))
+        // Only a hub sends it; the attempt names the hub and the Mac behind it.
+        case "unreachable": .hubUnreachable(hub: "", mac: "")
         default: .unexpected("the Mac refused the connection (\(code))")
         }
     }
 }
 
 extension SignalMessage {
-    /// `rtc.offer`, for `attempt` (16 bytes): it expires with the attempt.
-    public static func rtcOffer(attempt: Data, ice: Ice, expires: UInt64) -> Data {
-        let fields: [(String, JSONText)] = [
+    /// `rtc.offer`, for `attempt` (16 bytes): it expires with the attempt. `forward`, for an
+    /// attempt through a hub, is the Mac's address behind it (`HubLink.forward`).
+    public static func rtcOffer(attempt: Data, ice: Ice, expires: UInt64, forward: String? = nil) -> Data {
+        var fields: [(String, JSONText)] = [
             ("t", .string("rtc.offer")), ("id", .string(randomMessageID())), ("expires", .uint(expires)),
             ("attempt", .string(Base64URL.encode(attempt))), ("ice", ice.jsonText),
         ]
+        if let forward { fields.append(("forward", .string(forward))) }
         return Data(JSONText.object(fields).serialized.utf8)
     }
 

@@ -50,7 +50,23 @@ impl Net {
         }
     }
 
-    fn contains(&self, ip: IpAddr) -> bool {
+    /// The interface's own address.
+    pub fn own(&self) -> IpAddr {
+        match *self {
+            Net::V4 { addr, .. } => IpAddr::V4(addr.into()),
+            Net::V6 { addr, .. } => IpAddr::V6(addr.into()),
+        }
+    }
+
+    /// The prefix's length in bits.
+    pub fn len(&self) -> u32 {
+        match *self {
+            Net::V4 { mask, .. } => mask.count_ones(),
+            Net::V6 { mask, .. } => mask.count_ones(),
+        }
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
         match (*self, ip) {
             (Net::V4 { addr, mask }, IpAddr::V4(p)) => (p.to_bits() ^ addr) & mask == 0,
             (Net::V6 { addr, mask }, IpAddr::V6(p)) => (p.to_bits() ^ addr) & mask == 0,
@@ -149,6 +165,37 @@ pub fn interface_nets() -> Vec<Net> {
     // SAFETY: `head` came from getifaddrs and is freed once.
     unsafe { libc::freeifaddrs(head) };
     out
+}
+
+/// The index of the interface that has address `own`, if one that is up has it.
+pub fn interface_index(own: IpAddr) -> Option<u32> {
+    let mut found = None;
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list freed below with freeifaddrs.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: `cur` is a node of the list getifaddrs returned, not yet freed.
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_flags as libc::c_int & libc::IFF_UP == 0 {
+            continue;
+        }
+        // SAFETY: the pointer is null or points at a sockaddr owned by the list.
+        if unsafe { ip_of(ifa.ifa_addr) } == Some(own) {
+            // SAFETY: `ifa_name` is the interface's NUL-terminated name, owned by the list.
+            let index = unsafe { libc::if_nametoindex(ifa.ifa_name) };
+            if index != 0 {
+                found = Some(index);
+                break;
+            }
+        }
+    }
+    // SAFETY: `head` came from getifaddrs and is freed once.
+    unsafe { libc::freeifaddrs(head) };
+    found
 }
 
 /// The address in an AF_INET or AF_INET6 sockaddr.

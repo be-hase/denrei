@@ -170,6 +170,11 @@ public struct PairedHost: Codable, Sendable {
     /// The host uses the local network only, as its last `welcome` said: the device doesn't
     /// use its grant (`usableGrant`), so it doesn't try the internet path.
     public internal(set) var localOnly = false
+    /// The host relays channels to other Macs on its network, as its last `welcome` said
+    /// (`host.hub`, docs/spec/04-transport.md#through-a-hub).
+    public internal(set) var hub = false
+    /// The user turned off reaching this host through a hub (the row's **Reach Through**).
+    public var hubLinkOff = false
 
     public init(
         key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
@@ -198,6 +203,13 @@ public struct PairedHost: Codable, Sendable {
     public mutating func update(localOnly new: Bool) -> Bool {
         guard new != localOnly else { return false }
         localOnly = new
+        return true
+    }
+
+    /// Keeps what a `welcome` says of the host's role as a hub. True if it changed.
+    public mutating func update(hub new: Bool) -> Bool {
+        guard new != hub else { return false }
+        hub = new
         return true
     }
 
@@ -261,6 +273,8 @@ public struct PairedHost: Codable, Sendable {
             merged.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
         }
         if new.lastAddress == nil { merged.lastAddress = lastAddress }
+        // The user's own choice outlasts a new pairing.
+        merged.hubLinkOff = hubLinkOff
         // Whether the Mac is local only, the pairing answer doesn't say: the new pairing may
         // be one over the internet, so it isn't carried over, and the next `welcome` says.
         return merged
@@ -282,6 +296,8 @@ public struct PairedHost: Codable, Sendable {
         case grant
         case enrollment
         case localOnly = "local_only"
+        case hub
+        case hubLinkOff = "hub_link_off"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -297,6 +313,8 @@ public struct PairedHost: Codable, Sendable {
         grant = try? c.decodeIfPresent(Signed.self, forKey: .grant)
         enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
         localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+        hub = try c.decodeIfPresent(Bool.self, forKey: .hub) ?? false
+        hubLinkOff = try c.decodeIfPresent(Bool.self, forKey: .hubLinkOff) ?? false
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -318,6 +336,8 @@ public struct PairedHost: Codable, Sendable {
         try c.encodeIfPresent(grant, forKey: .grant)
         try c.encodeIfPresent(enrollment, forKey: .enrollment)
         if localOnly { try c.encode(true, forKey: .localOnly) }
+        if hub { try c.encode(true, forKey: .hub) }
+        if hubLinkOff { try c.encode(true, forKey: .hubLinkOff) }
     }
 }
 

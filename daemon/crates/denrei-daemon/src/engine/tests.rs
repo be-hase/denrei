@@ -2047,6 +2047,25 @@ fn welcome_says_when_the_mac_uses_the_local_network_only() {
 }
 
 #[test]
+fn welcome_says_when_the_mac_is_a_hub() {
+    let hello = Hello {
+        app: Default::default(),
+        clock: 0,
+        resume: Default::default(),
+        want: Default::default(),
+        rev: None,
+        min_rev: None,
+    };
+    // Only once the daemon started the internet path as a hub: not from the config alone.
+    let mut config = Config::default();
+    config.transport.hub = true;
+    let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
+    assert_eq!(e.welcome(&hello).0.host.hub, None);
+    e.set_hub(true);
+    assert_eq!(e.welcome(&hello).0.host.hub, Some(true));
+}
+
+#[test]
 fn only_an_approval_in_a_turn_started_at_the_pc_watches_for_input_there() {
     // From a device: devices have it until a decision or the stop wait.
     let mut e = engine();

@@ -61,7 +61,7 @@ enum PathChoice {
     /// handed to `discard`. When both fail, the more telling failure is thrown: the internet
     /// path's, unless the local one did more than find nothing.
     static func first<T: Sendable>(
-        internetAfter: Duration,
+        internetAfter: Duration, throughHub: Bool = false,
         local: @escaping @Sendable (LocalSearch) async throws(ConnectionError) -> T,
         internet: (@Sendable () async throws(ConnectionError) -> T)?,
         discard: @escaping @Sendable (T) async -> Void
@@ -143,13 +143,17 @@ enum PathChoice {
             if let value = winner.take() { await discard(value) }
             throw .closed
         }
-        throw best(local: localError, internet: internetError)
+        throw best(local: localError, internet: internetError, throughHub: throughHub)
     }
 
     /// The failure to report: the internet path's, unless the local one is more than not
-    /// finding the Mac.
-    static func best(local: ConnectionError?, internet: ConnectionError?) -> ConnectionError {
+    /// finding the Mac. Through a hub, the internet path's: away from its network, the Mac
+    /// is reached through the hub only, and the hub's failure says why it wasn't.
+    static func best(local: ConnectionError?, internet: ConnectionError?, throughHub: Bool = false) -> ConnectionError {
         guard let internet else { return local ?? .notFound }
+        // Ended because the link no longer stands: the hub's is no answer at all.
+        if internet == .hubUnlinked { return local ?? internet }
+        if throughHub, internet != .closed { return internet }
         switch local {
         case nil, .notFound?, .timeout?: return internet
         default: return internet == .noAnswer || internet == .closed ? local! : internet
@@ -187,21 +191,30 @@ extension ChannelSession {
     /// and `kept` goes on without `hello`. Once the host refuses it, `kept` has ended, and
     /// candidates run the device handshake. A kept channel that isn't resumed this time
     /// stays kept, unless it ended.
+    ///
+    /// With `hub` (`HubLink.hub(for:among:)`), the internet path goes through the hub to
+    /// `host` (docs/spec/04-transport.md#through-a-hub): the offer is the hub's, the channel
+    /// `host`'s, and no offer goes once `linked` says the link no longer stands. A hub
+    /// without a usable grant or an enrollment is as a Mac without them: no internet path.
     public static func reconnect(
-        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?,
+        to host: PairedHost, via hub: PairedHost? = nil, linked: HubLink.Check? = nil, keys: DeviceKeys, hello: Hello, internet: InternetPath?,
         kept: ChannelSession?, browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Reconnection {
         let kept = await Kept(kept)
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         // The offer is a sealed message, which names the enrollment: a host stored without
-        // one is reached on the local network until a `welcome` gives it.
-        let reachable = internet != nil && host.usableGrant(device: keys.signer.publicKey) != nil
-            && host.enrollment != nil
+        // one is reached on the local network until a `welcome` gives it. Through a hub, the
+        // offer is the hub's, and goes to the host's last address.
+        let signaled = hub ?? host
+        let reachable = internet != nil && signaled.usableGrant(device: keys.signer.publicKey) != nil
+            && signaled.enrollment != nil
+            && (hub == nil || host.lastAddress.flatMap(HubLink.forward) != nil)
         let canBrowse = host.discoveryKey != nil || fallback != nil
         let internetPath: (@Sendable () async throws(ConnectionError) -> Established)? = if let internet, reachable {
             { () throws(ConnectionError) -> Established in
-                try await internet.establish(to: host, keys: keys, kept: kept, progress: progress)
+                try await internet.establish(
+                    to: host, via: hub, linked: linked, keys: keys, kept: kept, progress: progress)
             }
         } else {
             nil
@@ -210,7 +223,7 @@ extension ChannelSession {
             throw .unexpected(ConnectionError.Reason.pairAgain)
         }
         let (established, _) = try await PathChoice.first(
-            internetAfter: internetAfter,
+            internetAfter: internetAfter, throughHub: internetPath != nil && hub != nil,
             local: { search throws(ConnectionError) -> Established in
                 guard canBrowse else { throw .notFound }
                 return try await LocalPath.first(
