@@ -613,7 +613,7 @@ struct LaunchTests {
         #expect(text("busy", "a turn is running; change the settings when it is idle", "busy_turn")
             == "The settings can't be changed right now.\n(a turn is running; change the settings when it is idle)")
         #expect(text("not_launched", "only sessions launched from a device have settings to change", "settings_not_launched")
-            == "Only sessions started from a device have settings to change here.")
+            == "Only sessions started from the app have settings to change here.")
         #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
         #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know that session or launch any more.")
         #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)

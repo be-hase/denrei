@@ -1340,16 +1340,6 @@
         }
       }
     },
-    "Desktop app" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "デスクトップアプリ"
-          }
-        }
-      }
-    },
     "Device name" : {
       "localizations" : {
         "ja" : {
@@ -2340,6 +2330,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac"
+          }
+        }
+      }
+    },
+    "Mac Terminal" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのターミナル"
+          }
+        }
+      }
+    },
+    "Mac desktop app" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのデスクトップアプリ"
           }
         }
       }
@@ -3464,16 +3474,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サブエージェント：%@"
-          }
-        }
-      }
-    },
-    "Terminal" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターミナル"
           }
         }
       }

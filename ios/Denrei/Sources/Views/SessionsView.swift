@@ -360,8 +360,8 @@ private struct SessionRow: View {
     /// The agent and where the session runs: its state is the section's.
     static func describe(_ s: SessionSummary) -> String {
         let place: String = switch s.surface {
-        case .terminal: String(localized: "Terminal")
-        case .desktop: String(localized: "Desktop app")
+        case .terminal: String(localized: "Mac Terminal")
+        case .desktop: String(localized: "Mac desktop app")
         case .launched: String(localized: "Launched from the App")
         default: s.surface.rawValue
         }
