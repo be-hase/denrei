@@ -1447,6 +1447,12 @@
     },
     {
       "detail": {
+        "code": "queued_resuming_claude"
+      },
+      "english": "queued; resuming the Claude session to deliver it if it is idle"
+    },
+    {
+      "detail": {
         "code": "restarting"
       },
       "english": "restarting"
@@ -1492,6 +1498,12 @@
         "code": "waking"
       },
       "english": "resuming the Codex session; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "resuming_claude"
+      },
+      "english": "resuming the Claude session if it is idle; try again in a moment"
     },
     {
       "detail": {
@@ -1684,6 +1696,12 @@
         "code": "busy_stop"
       },
       "english": "the session is being stopped"
+    },
+    {
+      "detail": {
+        "code": "busy_resuming"
+      },
+      "english": "the session is being resumed; try again in a moment"
     },
     {
       "detail": {
@@ -1915,6 +1933,12 @@
     },
     {
       "detail": {
+        "code": "resume_failed"
+      },
+      "english": "the session couldn't be resumed"
+    },
+    {
+      "detail": {
         "code": "bound_elsewhere"
       },
       "english": "bound to a session it didn't start"
@@ -2086,6 +2110,30 @@
         "code": "session_not_uuid"
       },
       "english": "the session id isn't a UUID"
+    },
+    {
+      "detail": {
+        "code": "claude_turn_running"
+      },
+      "english": "a turn is running in it"
+    },
+    {
+      "detail": {
+        "code": "claude_open_at_mac"
+      },
+      "english": "it is open in a terminal at the Mac"
+    },
+    {
+      "detail": {
+        "code": "claude_state_unknown"
+      },
+      "english": "denrei couldn't tell whether it is idle"
+    },
+    {
+      "detail": {
+        "code": "claude_may_be_asking"
+      },
+      "english": "it may be waiting at the Mac for a permission or an answer"
     },
     {
       "detail": {
@@ -2405,6 +2453,26 @@
         }
       },
       "english": "Codex didn't resume this session (it didn't start a turn within 2 minutes). Queued instructions stay queued; the next one tries again."
+    },
+    {
+      "detail": {
+        "code": "claude_not_resumed",
+        "hint": "claude attach b3372839",
+        "reason": {
+          "code": "claude_turn_running"
+        }
+      },
+      "english": "denrei didn't resume Claude Code (a turn is running in it). The next instruction tries again; it can also be continued at the Mac with claude attach b3372839."
+    },
+    {
+      "detail": {
+        "code": "claude_resume_stopped",
+        "hint": "claude attach b3372839",
+        "reason": {
+          "code": "restart_timeout"
+        }
+      },
+      "english": "Claude Code couldn't be resumed (the session didn't come back within 2 minutes). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
     },
     {
       "detail": {

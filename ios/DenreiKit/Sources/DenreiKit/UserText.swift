@@ -352,6 +352,16 @@ public struct MacText: Hashable, Sendable {
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
                 "Codex couldn't switch to the new settings (\(why)). It runs with the settings it had.", bundle: kit)
+        case "claude_not_resumed":
+            guard let why = reason(), let hint = string("hint") else { return nil }
+            return LocalizedStringResource(
+                "denrei didn't resume Claude Code (\(why)). The next instruction tries again; it can also be continued at the Mac with \(hint).",
+                bundle: kit)
+        case "claude_resume_stopped":
+            guard let why = reason(), let hint = string("hint") else { return nil }
+            return LocalizedStringResource(
+                "Claude Code couldn't be resumed (\(why)). The session was stopped and rc is off; continue it at the Mac with \(hint).",
+                bundle: kit)
         case "wake_failed":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
@@ -428,6 +438,8 @@ public struct MacText: Hashable, Sendable {
         case "unchanged": LocalizedStringResource("unchanged", bundle: kit, comment: "A launched session's settings")
         case "queued_restarting":
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
+        case "queued_resuming_claude":
+            LocalizedStringResource("queued; resuming the Claude session to deliver it if it is idle", bundle: kit)
         // Why a restart with new settings failed.
         case "bg_copied":
             LocalizedStringResource("claude --bg started a copy of the session instead of resuming it", bundle: kit)
@@ -455,6 +467,8 @@ public struct MacText: Hashable, Sendable {
         case "busy_wake":
             LocalizedStringResource("Codex is resuming this session; try again in a moment", bundle: kit)
         case "busy_stop": LocalizedStringResource("the session is being stopped", bundle: kit)
+        case "busy_resuming":
+            LocalizedStringResource("the session is being resumed; try again in a moment", bundle: kit)
         case "settings_not_launched":
             LocalizedStringResource("only sessions launched from a device have settings to change", bundle: kit)
         // Why a launch or a resumption failed.
@@ -471,6 +485,8 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("checking session state, try again in a moment", bundle: kit)
         case "waking":
             LocalizedStringResource("resuming the Codex session; try again in a moment", bundle: kit)
+        case "resuming_claude":
+            LocalizedStringResource("resuming the Claude session if it is idle; try again in a moment", bundle: kit)
         case "stale": LocalizedStringResource("this command was sent too long ago", bundle: kit)
         case "reconnected_since_sent":
             LocalizedStringResource("the session was reconnected after this command was sent", bundle: kit)
@@ -574,6 +590,13 @@ public struct MacText: Hashable, Sendable {
         case "thread_not_uuid": LocalizedStringResource("the thread id isn't a UUID", bundle: kit)
         case "restart_withdrawn": LocalizedStringResource("the restart was withdrawn", bundle: kit)
         case "session_not_uuid": LocalizedStringResource("the session id isn't a UUID", bundle: kit)
+        // Why a Claude session wasn't resumed.
+        case "claude_turn_running": LocalizedStringResource("a turn is running in it", bundle: kit)
+        case "claude_open_at_mac": LocalizedStringResource("it is open in a terminal at the Mac", bundle: kit)
+        case "claude_state_unknown":
+            LocalizedStringResource("denrei couldn't tell whether it is idle", bundle: kit)
+        case "claude_may_be_asking":
+            LocalizedStringResource("it may be waiting at the Mac for a permission or an answer", bundle: kit)
         // Pairing.
         case "pair_gone": LocalizedStringResource("denrei pair is no longer waiting", bundle: kit)
         case "pair_stopped": LocalizedStringResource("denrei pair was stopped", bundle: kit)
@@ -596,6 +619,7 @@ public struct MacText: Hashable, Sendable {
         case "unsafe_mode": LocalizedStringResource("unsafe permission mode", bundle: kit)
         case "not_launch_session": LocalizedStringResource("not the session the launch started", bundle: kit)
         case "restart_failed": LocalizedStringResource("the restart with new settings failed", bundle: kit)
+        case "resume_failed": LocalizedStringResource("the session couldn't be resumed", bundle: kit)
         case "it_failed": LocalizedStringResource("it failed", bundle: kit)
         // Pairing (cont.).
         case "not_confirmed_at_mac": LocalizedStringResource("not confirmed at the Mac", bundle: kit)

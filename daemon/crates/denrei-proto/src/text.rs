@@ -124,6 +124,7 @@ fixed! {
     queued_waking = "queued; resuming the Codex session to deliver it";
     queued_not_waiting = "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends";
     queued_restarting = "queued; it will be delivered once the session has restarted";
+    queued_resuming_claude = "queued; resuming the Claude session to deliver it if it is idle";
     restarting = "restarting";
     next_turn = "applies from the next turn";
     unchanged = "unchanged";
@@ -134,6 +135,7 @@ fixed! {
     session_rc_off = "this session is not connected (rc is off)";
     unsynced = "checking session state, try again in a moment";
     waking = "resuming the Codex session; try again in a moment";
+    resuming_claude = "resuming the Claude session if it is idle; try again in a moment";
     stale = "this command was sent too long ago";
     reconnected_since_sent = "the session was reconnected after this command was sent";
     reconnected_since_answered = "the session was reconnected after the message you answered";
@@ -166,6 +168,7 @@ fixed! {
     busy_restart = "the session is already changing its settings";
     busy_wake = "Codex is resuming this session; try again in a moment";
     busy_stop = "the session is being stopped";
+    busy_resuming = "the session is being resumed; try again in a moment";
     device_uploads_full = "too many images are waiting to be sent from this device";
     host_images_full = "the Mac keeps too many images; send more once older ones are gone";
     session_images_full = "this session keeps too many images; start a new one to send more";
@@ -208,6 +211,7 @@ fixed! {
     unsafe_mode = "unsafe permission mode";
     not_launch_session = "not the session the launch started";
     restart_failed = "the restart with new settings failed";
+    resume_failed = "the session couldn't be resumed";
 
     // Why a launch failed, or ended.
     bound_elsewhere = "bound to a session it didn't start";
@@ -241,6 +245,10 @@ fixed! {
     thread_not_uuid = "the thread id isn't a UUID";
     restart_withdrawn = "the restart was withdrawn";
     session_not_uuid = "the session id isn't a UUID";
+    claude_turn_running = "a turn is running in it";
+    claude_open_at_mac = "it is open in a terminal at the Mac";
+    claude_state_unknown = "denrei couldn't tell whether it is idle";
+    claude_may_be_asking = "it may be waiting at the Mac for a permission or an answer";
     it_failed = "it failed";
 
     // Pairing.
@@ -545,6 +553,32 @@ impl Text {
         .with_text("reason", reason)
     }
 
+    /// Notice `launch.wake_failed`: a Claude session wasn't resumed, and runs as it did;
+    /// `hint` continues it at the Mac.
+    pub fn claude_not_resumed(reason: &Text, hint: &str) -> Self {
+        Self::coded(
+            "claude_not_resumed",
+            format!(
+                "denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}."
+            ),
+        )
+        .with_text("reason", reason)
+        .with("hint", hint)
+    }
+
+    /// Notice `launch.wake_failed`: resuming a Claude session failed once it was stopped;
+    /// `hint` continues it.
+    pub fn claude_resume_stopped(reason: &Text, hint: &str) -> Self {
+        Self::coded(
+            "claude_resume_stopped",
+            format!(
+                "Claude Code couldn't be resumed ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}."
+            ),
+        )
+        .with_text("reason", reason)
+        .with("hint", hint)
+    }
+
     /// Notice `launch.wake_failed`.
     pub fn wake_failed(reason: &Text) -> Self {
         Self::coded(
@@ -648,6 +682,8 @@ impl Text {
             Text::claude_settings_stopped(&Text::bg_failed(), "claude attach b3372839"),
             Text::codex_settings_kept(&Text::plain("thread/resume failed: boom")),
             Text::wake_failed(&Text::wake_timeout()),
+            Text::claude_not_resumed(&Text::claude_turn_running(), "claude attach b3372839"),
+            Text::claude_resume_stopped(&Text::restart_timeout(), "claude attach b3372839"),
             Text::diff_too_large("/Users/u/app/data.json", 120, 3),
             Text::diff_unread("/Users/u/app/big.bin"),
             Text::diff_unavailable("/Users/u/app/.env"),

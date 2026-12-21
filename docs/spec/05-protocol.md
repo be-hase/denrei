@@ -484,7 +484,7 @@ Result codes:
 | `storage` | The daemon can't read or write its database or files, or is stopping |
 | `too_large` | The result was too large for one record ([above](#messages-too-large-for-a-record)), or an upload declared empty or over 10 MiB |
 | `stale` | Sent too long ago: `staleThreshold` on a channel; 10 minutes, or more than 1 minute ahead, for a sealed message |
-| `no_session`, `rc_off`, `unsynced` | The session is unknown, not rc on, or not yet synced after a daemon restart ([03](03-session-lifecycle.md)) |
+| `no_session`, `rc_off`, `unsynced` | The session is unknown, not rc on, or not yet synced after a daemon restart ([03](03-session-lifecycle.md)). With `unsynced`, `message` says whether a launched session is being resumed (`waking`, `resuming_claude`) |
 | `old_epoch`, `newer_turn`, `stopped` | A reply bound to what the user saw no longer applies ([prompt.send](#promptsend)) |
 | `empty`, `queue_full` | An instruction with no text and no images; a session whose queue is full (`queueLimit`) |
 | `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
@@ -528,6 +528,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_waking` | queued; resuming the Codex session to deliver it |
 | `queued_not_waiting` | queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends |
 | `queued_restarting` | queued; it will be delivered once the session has restarted |
+| `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
 | `restarting` | restarting |
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
@@ -541,6 +542,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `session_rc_off` | this session is not connected (rc is off) |
 | `unsynced` | checking session state, try again in a moment |
 | `waking` | resuming the Codex session; try again in a moment |
+| `resuming_claude` | resuming the Claude session if it is idle; try again in a moment |
 | `stale` | this command was sent too long ago |
 | `reconnected_since_sent` | the session was reconnected after this command was sent |
 | `reconnected_since_answered` | the session was reconnected after the message you answered |
@@ -573,6 +575,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_restart` | the session is already changing its settings |
 | `busy_wake` | Codex is resuming this session; try again in a moment |
 | `busy_stop` | the session is being stopped |
+| `busy_resuming` | the session is being resumed; try again in a moment |
 | `device_uploads_full` | too many images are waiting to be sent from this device |
 | `host_images_full` | the Mac keeps too many images; send more once older ones are gone |
 | `session_images_full` | this session keeps too many images; start a new one to send more |
@@ -621,6 +624,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `unsafe_mode` | unsafe permission mode |
 | `not_launch_session` | not the session the launch started |
 | `restart_failed` | the restart with new settings failed |
+| `resume_failed` | the session couldn't be resumed |
 
 **Why a launch failed, or ended.**
 
@@ -637,7 +641,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `exec_ended_early` | codex exec ended before the launch was confirmed |
 | `session_closed` | its session was closed |
 
-**Why a restart with new settings, a stop or a wake failed.**
+**Why a restart with new settings, a stop or a wake failed, or a Claude session wasn't resumed.**
 
 | `code` | English |
 | --- | --- |
@@ -660,6 +664,10 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `thread_not_uuid` | the thread id isn't a UUID |
 | `restart_withdrawn` | the restart was withdrawn |
 | `session_not_uuid` | the session id isn't a UUID |
+| `claude_turn_running` | a turn is running in it |
+| `claude_open_at_mac` | it is open in a terminal at the Mac |
+| `claude_state_unknown` | denrei couldn't tell whether it is idle |
+| `claude_may_be_asking` | it may be waiting at the Mac for a permission or an answer |
 | `it_failed` | it failed |
 
 **Versions.** When one side is too old for the other ([Versions and compatibility](#versions-and-compatibility)).
@@ -725,6 +733,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_settings_stopped` | `reason`, `hint` | Claude Code couldn't restart with the new settings ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `codex_settings_kept` | `reason` | Codex couldn't switch to the new settings ({reason}). It runs with the settings it had. |
 | `wake_failed` | `reason` | Codex didn't resume this session ({reason}). Queued instructions stay queued; the next one tries again. |
+| `claude_not_resumed` | `reason`, `hint` | denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}. |
+| `claude_resume_stopped` | `reason`, `hint` | Claude Code couldn't be resumed ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `diff_too_large` | `path`, `added`, `removed` | {path}: +{added} -{removed} (diff too large to show) |
 | `diff_unread` | `path` | {path}: changes a file (diff too large to show) |
 | `diff_unavailable` | `path` | {path}: (diff not available) |

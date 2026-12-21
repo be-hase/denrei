@@ -1208,7 +1208,7 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
     else {
         panic!()
     };
-    e.stop_wait_ended(&w.sid, w.waiter);
+    e.stop_wait_ended(&w.sid, w.waiter, true);
     assert!(e.sessions[SID].waiter.is_none());
     drain(&mut events);
     let call = |turn_gen| HookCall {
@@ -1244,7 +1244,7 @@ fn a_claude_turn_first_seen_at_its_stop_drops_replies_to_the_one_before() {
     let epoch = e.sessions[SID].rec.rc_epoch;
     let asked = e.sessions[SID].rec.last_seq;
     // Typed at the PC during the wait: the wait ends, no prompt hook comes.
-    e.stop_wait_ended(&w.sid, w.waiter);
+    e.stop_wait_ended(&w.sid, w.waiter, true);
     assert!(bound_reply(&mut e, epoch, asked).ok);
     let gen_ = e.sessions[SID].rec.turn_gen;
     let reply = hook(
@@ -1920,6 +1920,7 @@ fn the_digest_is_of_the_sorted_compact_masked_input() {
 
 mod attachments;
 mod background;
+mod claude_wake;
 mod codex;
 mod fuzz;
 mod launch_settings;

@@ -1077,13 +1077,13 @@ async fn stop_wait(
                 Some(WaitSignal::Release) | None => return result(wr, None).await,
             },
             _ = sleep_until(deadline.into()) => {
-                lock(engine).stop_wait_ended(&sid, waiter);
+                lock(engine).stop_wait_ended(&sid, waiter, false);
                 return result(wr, None).await;
             }
             line = lines.next() => {
                 if !matches!(line, Ok(Some(_))) {
                     // The hook process went away (Esc at the PC).
-                    lock(engine).stop_wait_ended(&sid, waiter);
+                    lock(engine).stop_wait_ended(&sid, waiter, true);
                     return Ok(());
                 }
             }

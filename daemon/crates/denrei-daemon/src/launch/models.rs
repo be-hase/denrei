@@ -6,7 +6,7 @@
 //! config can replace (`[launch] claude_models`).
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -26,9 +26,11 @@ pub const FRESH: Duration = Duration::from_secs(60 * 60);
 pub const RETRY: Duration = Duration::from_secs(60);
 /// How long `codex debug models` may take, the wait for a place to run included.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-/// The most output of `codex debug models` read; more is a failure. The catalog carries
-/// each model's instructions, so it is large (about 1 MB).
+/// The most output of `codex debug models` (or `claude agents`) read; more is a failure.
+/// The catalog carries each model's instructions, so it is large (about 1 MB).
 pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+/// The command that prints Codex's catalog.
+const MODELS: &[&str] = &["debug", "models"];
 /// The most models kept, the most effort levels kept of each, and the longest name shown.
 pub const MAX_MODELS: usize = 32;
 pub const MAX_EFFORTS: usize = 16;
@@ -197,7 +199,7 @@ impl Catalog {
                 let bin = bins
                     .get(Agent::Codex)
                     .ok_or_else(|| "the codex command wasn't found".to_owned())?;
-                run(&bin, TIMEOUT).await
+                run(&bin, MODELS, TIMEOUT).await
             })
         }))
     }
@@ -311,54 +313,69 @@ impl Drop for Group {
     }
 }
 
-/// Runs `<bin> debug models` within `limit`, once one of the runner's places is free: its
-/// standard output, at most `MAX_OUTPUT` bytes. It runs in a process group of its own,
-/// which is killed if it is given up.
-async fn run(bin: &Path, limit: Duration) -> Result<Vec<u8>, String> {
-    let bin: PathBuf = bin.to_owned();
-    let work = async move {
+/// Runs `<bin> <args>` (`codex debug models`) within `limit`, once one of the runner's
+/// places is free: its standard output, at most `MAX_OUTPUT` bytes. It runs from `/` in a
+/// process group of its own, which is killed if it is given up.
+pub(super) async fn run(bin: &Path, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let work = async {
         let _slot = super::COMMAND_SLOTS
             .acquire()
             .await
             .map_err(|_| "closed".to_owned())?;
-        let mut cmd = tokio::process::Command::new(&bin);
-        cmd.args(["debug", "models"])
-            // Not in any project: only the user's own configuration applies.
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .kill_on_drop(true);
-        crate::paths::user_umask(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        // Dropped before `child`, while its leader is still there to reap.
-        let mut group = Group(child.id().and_then(|p| i32::try_from(p).ok()));
-        let mut out = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            // One byte more than kept tells output that is too large.
-            stdout
-                .take(MAX_OUTPUT as u64 + 1)
-                .read_to_end(&mut out)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if out.len() > MAX_OUTPUT {
-            // Dropped, the group is killed, then the child.
-            return Err("its output was too large".to_owned());
-        }
-        let status = child.wait().await;
-        // Reaped: the group's id may name another group from now on.
-        group.0 = None;
-        let status = status.map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err(format!("it exited with {status}"));
-        }
-        Ok(out)
+        output(bin, args).await
     };
     tokio::time::timeout(limit, work)
         .await
         .unwrap_or_else(|_| Err("it took too long".to_owned()))
+}
+
+/// Like `run`, for a caller that already holds one of the runner's places (`claude agents`
+/// right before a `claude stop`).
+pub(super) async fn run_in_place(
+    bin: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(limit, output(bin, args))
+        .await
+        .unwrap_or_else(|_| Err("it took too long".to_owned()))
+}
+
+async fn output(bin: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        // Not in any project: only the user's own configuration applies.
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    crate::paths::user_umask(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // Dropped before `child`, while its leader is still there to reap.
+    let mut group = Group(child.id().and_then(|p| i32::try_from(p).ok()));
+    let mut out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        // One byte more than kept tells output that is too large.
+        stdout
+            .take(MAX_OUTPUT as u64 + 1)
+            .read_to_end(&mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if out.len() > MAX_OUTPUT {
+        // Dropped, the group is killed, then the child.
+        return Err("its output was too large".to_owned());
+    }
+    let status = child.wait().await;
+    // Reaped: the group's id may name another group from now on.
+    group.0 = None;
+    let status = status.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("it exited with {status}"));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -616,7 +633,7 @@ mod tests {
     }
 
     /// A fake `codex`: a shell script running `body`.
-    fn fake(dir: &Path, body: &str) -> PathBuf {
+    fn fake(dir: &Path, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("codex");
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -639,7 +656,7 @@ mod tests {
                 out.display()
             ),
         );
-        let got = run(&bin, TIMEOUT).await.unwrap();
+        let got = run(&bin, MODELS, TIMEOUT).await.unwrap();
         assert_eq!(parse(&got).unwrap()[0].model, "gpt-a");
         assert_eq!(std::fs::read_to_string(&args).unwrap(), "debug models\n/\n");
 
@@ -655,9 +672,14 @@ mod tests {
     async fn codex_failing() {
         let dir = tempfile::tempdir().unwrap();
         let failing = fake(dir.path(), "echo '{\"models\": []}'; exit 3");
-        assert!(run(&failing, TIMEOUT).await.unwrap_err().contains("exited"));
+        assert!(
+            run(&failing, MODELS, TIMEOUT)
+                .await
+                .unwrap_err()
+                .contains("exited")
+        );
         let missing = dir.path().join("no-such-codex");
-        assert!(run(&missing, TIMEOUT).await.is_err());
+        assert!(run(&missing, MODELS, TIMEOUT).await.is_err());
         let c = Catalog::new(Bins {
             claude: None,
             codex: Some(missing),
@@ -672,7 +694,7 @@ mod tests {
         // Endless output: cut off at the cap, and the command killed.
         let bin = fake(dir.path(), "exec yes");
         assert_eq!(
-            run(&bin, TIMEOUT).await.unwrap_err(),
+            run(&bin, MODELS, TIMEOUT).await.unwrap_err(),
             "its output was too large"
         );
     }
@@ -687,7 +709,10 @@ mod tests {
             &format!("sleep 30 & echo $! > '{}'; wait", pid.display()),
         );
         let limit = Duration::from_secs(2);
-        assert_eq!(run(&bin, limit).await.unwrap_err(), "it took too long");
+        assert_eq!(
+            run(&bin, MODELS, limit).await.unwrap_err(),
+            "it took too long"
+        );
         let child: i32 = std::fs::read_to_string(&pid)
             .unwrap()
             .trim()
@@ -707,7 +732,10 @@ mod tests {
         let bin = fake(dir.path(), "exec sleep 30");
         let limit = Duration::from_millis(300);
         let started = std::time::Instant::now();
-        assert_eq!(run(&bin, limit).await.unwrap_err(), "it took too long");
+        assert_eq!(
+            run(&bin, MODELS, limit).await.unwrap_err(),
+            "it took too long"
+        );
         let took = started.elapsed();
         assert!(took >= limit && took < Duration::from_secs(5), "{took:?}");
     }

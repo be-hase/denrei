@@ -116,7 +116,7 @@ A launch's prompt is not an instruction until the launch is bound: it is kept wi
 | cancelled | Ended from a device before binding, or before a bound Claude launch was confirmed; or `starting` when its device was revoked |
 | ended | Ended from a device after binding, or its session was purged |
 
-A bound Claude launch is also `restarting` while it restarts with new settings ([02-agent-adapters](02-agent-adapters.md#settings)): from `launch.settings` until its resumed session binds back or the restart fails. Nothing is delivered to its session meanwhile, and the session's `SessionEnd` doesn't close it. A bound Codex launch may have settings still to apply, which its next wake carries.
+A bound Claude launch is also `restarting` while it restarts with new settings ([02-agent-adapters](02-agent-adapters.md#settings)): from `launch.settings` until its resumed session binds back or the restart fails. Nothing is delivered to its session meanwhile, and the session's `SessionEnd` doesn't close it. A wake of a Claude session ([02-agent-adapters](02-agent-adapters.md#waking-a-claude-session)) restarts it the same way, with the settings it has; it isn't shown or stored as `restarting`, and a hook of the session or a stop of its turn withdraws it until its `claude stop` is let run. From then on, until its check turn's `Stop`, the launch stores that it is waking. A bound Codex launch may have settings still to apply, which its next wake carries.
 
 ## Transitions
 
@@ -146,6 +146,7 @@ A bound Claude launch is also `restarting` while it restarts with new settings (
 | Launch mismatch | `launchMismatch` | daemon | Claude: the bound session isn't the one started, or `--bg` failed. The session is set rc off and the launch fails |
 | Launch fails | `launchFail` | daemon | Not bound within 2 minutes, the agent's command failed, or an unsafe mode at binding. What was started is stopped |
 | Settings change | `handle(Settings)` | device | `launch.settings` for a bound launch whose session is connected and idle ([02-agent-adapters](02-agent-adapters.md#settings)). Claude: the launch is `restarting`, the session's process is stopped and resumed with the new settings; instructions accepted meanwhile stay queued. Codex: the settings apply from the next turn, which a settings wake starts; a waiting `Stop` hook is released |
+| Claude wake | `claudeWake`, `wakeWithdrawn` | daemon | An instruction from a device that would be taken, for a launched Claude session that is unsynced, or idle with instructions queued, with no `Stop` hook waiting and no stop under way ([02-agent-adapters](02-agent-adapters.md#waking-a-claude-session)): a restart with the settings it has. Its stop runs only if, right before it, `claude agents` shows the agent idle and the session still needs the wake with no turn since; a hook or a stop of the turn before then withdraws it. It goes on as a restart with new settings (rebind, failures), and its check turn re-syncs the session |
 | Rebind | `launchRebind` | agent | Claude: the resumed session's marked prompt, with the launch's new secret, from the same session, with rc on. The epoch stays; its check turn runs, and the queued instructions are delivered at its `Stop` |
 | Restart fails | `restartStopFails`, `restartFails` | daemon | Claude: before the stop, the session keeps running and its previous settings. After it (the resume failed, a copy was started, the resumed session was refused, or it wasn't bound back within 2 minutes), the session is set rc off and what was resumed is stopped |
 | End | `handle(End)` | device | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch, or a bound Claude launch not yet confirmed, is cancelled |
@@ -187,6 +188,7 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 - It runs again the `claude stop` of any launch whose stop hadn't run.
 - A bound Claude launch whose short id never arrived fails, and its session is set rc off.
 - A bound Claude launch that was restarting with new settings is no longer: its session is set rc off and its process stopped ("the denrei daemon restarted"), with the attach hint. It keeps the settings it had.
+- A wake of a Claude session whose stop wasn't let run yet is forgotten: the session stays rc on and unsynced like the others. One whose stop was, and whose check turn hadn't ended (stored with the launch), leaves the session rc on and unsynced too, but the stopped process's `SessionEnd` doesn't close it until the session re-syncs, and the resumed session's marked prompt still binds it back, also while a wake tried again checks the agent.
 - A Codex launch whose settings were still to apply keeps them so: its next wake carries them.
 - A bound launch whose session is gone ends.
 
@@ -196,7 +198,7 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 - A process with that pid and another start time means the `exec` is gone.
 - Launches whose `exec` exited are skipped. So is one whose `exec` bound before it was stored: it is left to run, and its hooks are handled as a resident session's.
 
-**Waking launched Codex sessions.** Once the leftovers are gone, the daemon sends a wake to each bound Codex launch whose session is active with rc on: its `Stop` hook stopped waiting when the daemon went away, and the wake's turn re-syncs the session.
+**Waking launched Codex sessions.** Once the leftovers are gone, the daemon sends a wake to each bound Codex launch whose session is active with rc on: its `Stop` hook stopped waiting when the daemon went away, and the wake's turn re-syncs the session. Claude launches are woken later, for an instruction (below).
 
 - One whose leftover couldn't be ended gets a `launch.wake_failed` notice instead, and the next instruction tries again.
 - A turn still being stopped gets no wake until the stop is confirmed. When the turn ran in a leftover `exec`, that `exec` ending confirms it, and the wake follows.
@@ -212,7 +214,7 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 
 - Any hook that shows another turn ends it at once: a prompt without a marker, or (Codex) another turn's id.
 - A Claude `Stop` (which names no turn) is taken as the check turn's only when the last prompt of its transcript is the check's marked one. When that can't be told, the turn is mirrored.
-- A bound Claude launch has no wake. Until its session's next hook, instructions for it are refused as for any unsynced session, and it can be continued at the PC (`claude attach`) or ended.
+- A bound Claude launch is woken only for an instruction ([02-agent-adapters](02-agent-adapters.md#waking-a-claude-session)): waking it stops and resumes its process, which the daemon doesn't do to every launched session at each of its starts. The first instruction for its unsynced session is refused (`unsynced`, saying the session is being resumed), since an unsynced session keeps nothing queued, and the daemon wakes it if `claude agents` (and for a `blocked` session, its transcript) shows the agent idle right before the stop. Once the wake's check turn has re-synced the session, instructions are taken again. If the agent isn't idle, or that can't be told, devices are told why; a turn that runs re-syncs the session at its `Stop`, and it can also be continued at the PC (`claude attach`) or ended.
 
 ## Invariants (checked by the model)
 

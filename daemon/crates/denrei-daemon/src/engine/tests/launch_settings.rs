@@ -192,7 +192,7 @@ fn a_claude_session_restarts_with_new_settings_and_binds_back() {
     // The old process stops: its end doesn't close the session.
     assert!(e.launch_restart_wanted(&id, &token));
     e.launch_restart_stopped(&id, &token);
-    e.stop_wait_ended(LSID, w.waiter);
+    e.stop_wait_ended(LSID, w.waiter, true);
     assert_eq!(
         done(claude_hook(
             &mut e,
@@ -372,7 +372,7 @@ fn a_restart_that_fails_once_stopped_turns_rc_off() {
     let token = restart(&mut e, &id, &chosen(None, Some("low"), None));
     assert!(lab_send(&mut e, LSID, "later").ok);
     e.launch_restart_stopped(&id, &token);
-    e.stop_wait_ended(LSID, w.waiter);
+    e.stop_wait_ended(LSID, w.waiter, true);
     e.launch_restart_failed(&id, &token, Text::plain("Not logged in"), true, true);
     let s = e.session(LSID).unwrap();
     assert!(!s.rc);

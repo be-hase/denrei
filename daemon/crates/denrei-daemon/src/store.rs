@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_launch_reason_detail.sql"),
     include_str!("../migrations/0021_outdated_devices.sql"),
     include_str!("../migrations/0022_relay.sql"),
+    include_str!("../migrations/0023_launch_wakes.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -202,6 +203,8 @@ pub struct LaunchRec {
     pub settings: denrei_proto::LaunchSettings,
     /// Claude Code: its session is restarting with new settings.
     pub restarting: bool,
+    /// Claude Code: a wake stopped (or is stopping) its session's process to resume it.
+    pub waking: bool,
     /// Codex: the next wake switches the thread to `settings`.
     pub settings_pending: bool,
     /// Codex: the settings the thread had before the latest change, put back when the
@@ -373,9 +376,10 @@ impl Store {
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
-                           restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail)
+                           restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
+                           waking)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -385,7 +389,8 @@ impl Store {
                            secret = excluded.secret, model = excluded.model, effort = excluded.effort,
                            mode = excluded.mode, restarting = excluded.restarting,
                            settings_pending = excluded.settings_pending, prev_model = excluded.prev_model,
-                           prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode",
+                           prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode,
+                           waking = excluded.waking",
                         params![
                             l.id,
                             l.device_id,
@@ -420,7 +425,8 @@ impl Store {
                             l.reason
                                 .as_ref()
                                 .and_then(|r| r.detail())
-                                .map(serde_json::Value::to_string)
+                                .map(serde_json::Value::to_string),
+                            l.waking
                         ],
                     )?;
                 }
@@ -586,7 +592,7 @@ impl Store {
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
-                    settings_pending, prev_model, prev_effort, prev_mode, reason_detail
+                    settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -629,6 +635,7 @@ impl Store {
                     mode: r.get(24)?,
                 },
                 restarting: r.get(25)?,
+                waking: r.get(31)?,
                 settings_pending: r.get(26)?,
                 prev_settings: denrei_proto::LaunchSettings {
                     model: r.get(27)?,

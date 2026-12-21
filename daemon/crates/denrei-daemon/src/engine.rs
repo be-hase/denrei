@@ -1892,6 +1892,9 @@ impl Engine {
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
+        // Any hook of the session shows its process at work: a wake not yet let stop it no
+        // longer stands on what was checked.
+        self.withdraw_claude_wake(&sid);
         // The hook itself is current (the agent waits on it), but a diff computed while the
         // session moved on may describe a file another turn has changed: drop it.
         if diff.is_some() && diff_token != self.diff_token(&sid) {
@@ -1940,7 +1943,9 @@ impl Engine {
                 }
             } else {
                 // A current hook of a turn shows a wake's turn ran (a prompt may be blocked).
-                if !prompt {
+                // Not an end: the process a wake stopped ends after the session was bound
+                // back.
+                if !prompt && event != "SessionEnd" {
                     self.wake_progressed(&sid);
                 }
                 // Codex: the sandbox is read from the rollout the latest hook of the session's
@@ -3571,6 +3576,7 @@ impl Engine {
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
+        self.claude_resynced(sid);
 
         if self.drop_unsafe_codex(sid) {
             return HookReply::Done(None);
@@ -3687,19 +3693,24 @@ impl Engine {
             return StopPoll::Release;
         }
         let r = match self.take_for_delivery(sid) {
-            Some(d) => StopPoll::Deliver(d),
+            Some(d) => {
+                // The hook waited for it.
+                self.claude_stop_waited(sid);
+                StopPoll::Deliver(d)
+            }
             None => StopPoll::Wait,
         };
         self.commit();
         r
     }
 
-    /// The `Stop` hook's wait ended (timeout, or the hook process went away).
-    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64) {
+    /// The `Stop` hook's wait ended: its time ran out, or (`gone`) the hook process went
+    /// away (it doesn't wait, or was ended).
+    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64, gone: bool) {
         if let Some(s) = self.sessions.get_mut(sid)
-            && s.waiter.as_ref().is_some_and(|w| w.id == waiter)
+            && s.waiter.take_if(|w| w.id == waiter).is_some()
         {
-            s.waiter = None;
+            self.claude_stop_wait_ended(sid, gone);
             // A launched Codex session: what is queued now needs a wake.
             if self.maybe_wake(sid, false) {
                 self.commit();
@@ -4472,6 +4483,14 @@ impl Engine {
             > self.cfg.stale_threshold.as_millis() as i64
     }
 
+    /// Whether a command sent at `sent_at` for session `sid` would be taken for its time:
+    /// not stale, and not sent before the session's rc epoch began.
+    fn fresh_for(&self, sid: &str, sent_at: i64) -> bool {
+        self.sessions.get(sid).is_some_and(|s| {
+            !self.sent_too_long_ago(sent_at) && self.on_daemon_clock(sent_at) >= s.rec.rc_epoch_at
+        })
+    }
+
     /// Common acceptance rules for commands that act on a running session.
     #[allow(clippy::result_large_err)]
     fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
@@ -4490,6 +4509,69 @@ impl Engine {
         }
         if self.on_daemon_clock(sent_at) < s.rec.rc_epoch_at {
             return err("old_epoch", Text::reconnected_since_sent());
+        }
+        Ok(())
+    }
+
+    /// What an instruction for session `sid` must meet besides `check_live`: a reply is
+    /// bound to the rc epoch and the event it answers, and an instruction sent before a
+    /// stop from the same sender, and overtaken by it, isn't taken. Checked before a wake
+    /// too, so only an instruction that would be taken asks for one.
+    #[allow(clippy::result_large_err)]
+    fn prompt_admissible(
+        &self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+        sid: &str,
+        epoch: Option<i64>,
+        after_seq: Option<i64>,
+    ) -> Result<(), CommandResult> {
+        let id = &cmd.command_id;
+        let s = self
+            .sessions
+            .get(sid)
+            .ok_or_else(|| CommandResult::err(id, "no_session", Text::unknown_session()))?;
+        match (epoch, after_seq) {
+            (None, None) => {}
+            (Some(e), Some(_)) if e != s.rec.rc_epoch => {
+                return Err(CommandResult::err(
+                    id,
+                    "old_epoch",
+                    Text::reconnected_since_answered(),
+                ));
+            }
+            (Some(_), Some(seq)) if seq > s.rec.last_seq || seq < 1 => {
+                return Err(CommandResult::err(
+                    id,
+                    "bad_request",
+                    Text::plain("after_seq names no event of this session"),
+                ));
+            }
+            (Some(_), Some(seq)) if s.pc_turn_seq > seq => {
+                return Err(CommandResult::err(id, "newer_turn", Text::newer_turn()));
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                return Err(CommandResult::err(
+                    id,
+                    "bad_request",
+                    Text::plain("epoch and after_seq go together"),
+                ));
+            }
+        }
+        // Sent before a stop from the same sender, and overtaken by it.
+        let owner = Self::owner_of(device, device_id);
+        let (window, received) = (self.stop_window(), self.received_at());
+        if s.stops.get(&owner).is_some_and(|v| {
+            v.iter()
+                .any(|(at, taken)| cmd.sent_at < *at && received - taken <= window)
+        }) {
+            return Err(CommandResult::err(
+                id,
+                "stopped",
+                Text::stopped_since_sent(),
+            ));
         }
         Ok(())
     }
@@ -4533,54 +4615,36 @@ impl Engine {
                 after_seq,
             } => {
                 if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
-                    // A launched Codex session not re-synced (its wake failed): wake it again.
-                    if r.code.as_deref() == Some("unsynced") && self.maybe_wake(sid, true) {
-                        r.set_message(Text::waking());
+                    if r.code.as_deref() == Some("unsynced") {
+                        // A launched Codex session not re-synced (its wake failed): wake it
+                        // again. A launched Claude session (after a restart of the daemon):
+                        // wake it, for an instruction that would otherwise be taken.
+                        let owner = Self::owner_of(device, device_id);
+                        if self.maybe_wake(sid, true) {
+                            r.set_message(Text::waking());
+                        } else if self.fresh_for(sid, cmd.sent_at)
+                            && self
+                                .prompt_admissible(device, device_id, cmd, sid, *epoch, *after_seq)
+                                .is_ok()
+                            && !(text.trim().is_empty() && attachments.is_empty())
+                            && self
+                                .check_attachments(id, &owner, attachments, Some(sid))
+                                .is_ok()
+                            && self.wake_claude(sid)
+                        {
+                            r.set_message(Text::resuming_claude());
+                        }
                     }
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
-                // A reply is bound to the rc epoch and the event it answers.
-                let s = &self.sessions[sid];
-                let bound = match (epoch, after_seq) {
-                    (None, None) => Ok(()),
-                    (Some(e), Some(_)) if *e != s.rec.rc_epoch => Err(CommandResult::err(
-                        id,
-                        "old_epoch",
-                        Text::reconnected_since_answered(),
-                    )),
-                    (Some(_), Some(seq)) if *seq > s.rec.last_seq || *seq < 1 => {
-                        Err(CommandResult::err(
-                            id,
-                            "bad_request",
-                            Text::plain("after_seq names no event of this session"),
-                        ))
-                    }
-                    (Some(_), Some(seq)) if s.pc_turn_seq > *seq => {
-                        Err(CommandResult::err(id, "newer_turn", Text::newer_turn()))
-                    }
-                    (Some(_), Some(_)) => Ok(()),
-                    _ => Err(CommandResult::err(
-                        id,
-                        "bad_request",
-                        Text::plain("epoch and after_seq go together"),
-                    )),
-                };
-                if let Err(r) = bound {
+                if let Err(r) =
+                    self.prompt_admissible(device, device_id, cmd, sid, *epoch, *after_seq)
+                {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
-                // Sent before a stop from the same sender, and overtaken by it.
                 let owner = Self::owner_of(device, device_id);
-                let (window, received) = (self.stop_window(), self.received_at());
-                if self.sessions[sid].stops.get(&owner).is_some_and(|v| {
-                    v.iter()
-                        .any(|(at, taken)| cmd.sent_at < *at && received - taken <= window)
-                }) {
-                    let r = CommandResult::err(id, "stopped", Text::stopped_since_sent());
-                    self.reject_prompt(sid, id, &r);
-                    return r;
-                }
                 if text.trim().is_empty() && attachments.is_empty() {
                     return CommandResult::err(id, "empty", Text::empty_instruction());
                 }
@@ -4592,7 +4656,11 @@ impl Engine {
                 if s.queue.len() >= self.cfg.queue_limit {
                     let waiting = s.queue.len();
                     // A launched Codex session whose wake failed: try again for what waits.
+                    // A launched Claude session whose `Stop` hook doesn't wait: wake it.
                     let woken = self.maybe_wake(sid, false);
+                    if !woken {
+                        self.wake_claude(sid);
+                    }
                     let r = CommandResult::err(
                         id,
                         "queue_full",
@@ -4640,7 +4708,13 @@ impl Engine {
                     } else {
                         self.maybe_wake(sid, false)
                     };
-                let message = if self.restarting(sid) {
+                // A launched Claude session idle with no `Stop` hook waiting: a wake delivers.
+                if !waiting && !busy && !woken {
+                    self.wake_claude(sid);
+                }
+                let message = if self.claude_waking(sid) {
+                    Text::queued_resuming_claude()
+                } else if self.restarting(sid) {
                     Text::queued_restarting()
                 } else if waiting {
                     Text::delivering()
@@ -4676,6 +4750,8 @@ impl Engine {
                 )
             }
             CommandOp::TurnStop { s: sid, generation } => {
+                // Whatever it stops: a wake not yet let stop the process stands down.
+                self.withdraw_claude_wake(sid);
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     return r;
                 }

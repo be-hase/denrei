@@ -183,7 +183,7 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 
 ## Persistence (daemon SQLite)
 
-The database is `denrei.db` in the data directory. Its schema is the migrations in `daemon/crates/denrei-daemon/migrations/`, applied in order; `PRAGMA user_version` holds the number applied, and a daemon refuses a database made by a newer one. The tables follow [03-session-lifecycle](03-session-lifecycle.md). The schema as of migration 22, in summary (some indexes and column defaults are left out):
+The database is `denrei.db` in the data directory. Its schema is the migrations in `daemon/crates/denrei-daemon/migrations/`, applied in order; `PRAGMA user_version` holds the number applied, and a daemon refuses a database made by a newer one. The tables follow [03-session-lifecycle](03-session-lifecycle.md). The schema as of migration 23, in summary (some indexes and column defaults are left out):
 
 ```sql
 -- Sessions and their state machines (03-session-lifecycle)
@@ -321,6 +321,7 @@ CREATE TABLE launches (
   effort         TEXT,
   mode           TEXT,                     -- Claude Code's permission mode
   restarting     INTEGER NOT NULL,         -- Claude Code: restarting with new settings
+  waking         INTEGER NOT NULL,         -- Claude Code: a wake let `claude stop` run, and hasn't bound back
   settings_pending INTEGER NOT NULL,       -- Codex: the next wake switches the thread to the settings
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL

@@ -541,6 +541,180 @@ module lifecycle_test {
       .then(restart)
       .expect(ok and L1.restart == NoRestart and not(sess(st, "s2").rc))
 
+  // ------------------------------------------------------- Claude wakes
+
+  // The daemon restarts: the idle Claude session is unsynced, and an
+  // instruction is refused. A wake restarts it with its own settings; the
+  // rebind's check turn re-syncs it, and the next instruction is delivered.
+  run claudeUnsyncedTest =
+    claudeIdleTest
+      .then(restart)
+      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 2: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and st.seen.keys().contains(2) and not(st.instrs.keys().contains(2)))
+
+  run claudeWakeTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .expect(ok and L1.restart == BeforeStop and L1.wake and L1.restartTo == L1.settings)
+      .then(restartStopped(1))
+      .then(launchRebind(1))
+      .expect(ok and sess(st, "s2").synced and sess(st, "s2").checkTurn and sess(st, "s2").epoch == 1
+              and L1.restart == NoRestart and reachWakeRebound)
+      .then(finishTurn("s2", false))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
+      .then(receiveChannel("d1"))
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered)
+
+  // Not while a Stop hook waits, nor during a restart with new settings.
+  run claudeWakeNotWhileWaitingTest =
+    claudeIdleTest
+      .then(claudeWake(1).fail())
+
+  run claudeWakeNotDuringRestartTest =
+    restartQueuedTest
+      .then(claudeWake(1).fail())
+
+  // A Stop hook's wait ended with nothing to take, and an instruction comes:
+  // queued, held by the wake, delivered after its rebind.
+  run claudeWakeQueuedTest =
+    claudeIdleTest
+      .then(stopWaitEnds("s2"))
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and instrState(2) == Queued)
+      .then(claudeWake(1))
+      .expect(ok and st.instrs.get(2).restart == L1.restartId and not(sess(st, "s2").stopWaiting))
+      .then(restartStopped(1))
+      .then(launchRebind(1))
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered and reachDeliveredAfterWake)
+
+  // A daemon restart during a wake forgets it: rc stays on, unsynced, and
+  // what it resumed can't bind back; another wake can follow.
+  run claudeWakeForgottenTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(restart)
+      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced) and L1.restart == NoRestart
+              and not(L1.wakeLeft) and reachWakeForgotten)
+
+  run claudeWakeForgottenNoRebindTest = claudeWakeForgottenTest.then(launchRebind(1).fail())
+
+  run claudeWakeAgainTest =
+    claudeWakeForgottenTest
+      .then(claudeWake(1))
+      .expect(ok and L1.restart == BeforeStop)
+
+  // A daemon restart once the wake's stop ran: the session stays rc on, its
+  // old process's SessionEnd closes nothing, and the resumed session binds
+  // back.
+  run claudeWakeLeftTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(restartStopped(1))
+      .then(restart)
+      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced) and L1.wakeLeft)
+
+  run claudeWakeLeftNoEndTest = claudeWakeLeftTest.then(localSessionEnd("s2").fail())
+
+  run claudeWakeLeftReboundTest =
+    claudeWakeLeftTest
+      .then(launchRebind(1))
+      .expect(ok and sess(st, "s2").synced and not(L1.wakeLeft) and reachWakeLeftRebound)
+
+  // Once the session re-synced, its end closes it, and the left wake is over.
+  run claudeWakeLeftEndsTest =
+    claudeWakeLeftTest
+      .then(localTurnStart("s2"))
+      .then(finishTurn("s2", false))
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed and not(L1.wakeLeft))
+
+  // Nothing may have been resumed: the next wake tries again, and keeps the
+  // left one: the old process's end still closes nothing.
+  run claudeWakeLeftAgainTest =
+    claudeWakeLeftTest
+      .then(claudeWake(1))
+      .expect(ok and L1.restart == BeforeStop and L1.wakeLeft)
+
+  run claudeWakeLeftAgainNoEndTest = claudeWakeLeftAgainTest.then(localSessionEnd("s2").fail())
+
+  // Refused before its stop: the left wake still stands.
+  run claudeWakeLeftAgainKeptTest =
+    claudeWakeLeftAgainTest
+      .then(restartStopFails(1))
+      .expect(ok and L1.restart == NoRestart and L1.wakeLeft)
+      .then(localSessionEnd("s2").fail())
+
+  // What the left wake resumed binds back while the retry checks the agent:
+  // the retry is withdrawn (kept), and the left wake is bound back.
+  run claudeWakeLeftAgainReboundTest =
+    claudeWakeLeftAgainTest
+      .then(launchRebind(1))
+      .expect(ok and sess(st, "s2").synced and L1.restart == NoRestart and not(L1.wakeLeft)
+              and reachWakeLeftRebound
+              and st.restartEnds.get(L1.restartId) == "kept")
+
+  // A daemon restart after the rebind, before the check turn ended: still
+  // stored as waking, so the old process's end closes nothing.
+  run claudeWakeReboundRestartTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(restartStopped(1))
+      .then(launchRebind(1))
+      .then(restart)
+      .expect(ok and L1.wakeLeft and not(sess(st, "s2").synced) and sess(st, "s2").rc)
+      .then(localSessionEnd("s2").fail())
+
+  // Once the check turn ended, a daemon restart leaves nothing stored.
+  run claudeWakeOverRestartTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(restartStopped(1))
+      .then(launchRebind(1))
+      .then(finishTurn("s2", false))
+      .then(restart)
+      .expect(ok and not(L1.wakeLeft))
+
+  // A turn that starts before the wake's stop runs: the stop isn't let run,
+  // and the wake ends before it.
+  run claudeWakeTurnSinceTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(localTurnStart("s2"))
+      .then(restartStopped(1).fail())
+
+  run claudeWakeWithdrawnTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(localTurnStart("s2"))
+      .then(restartStopFails(1))
+      .expect(ok and L1.restart == NoRestart and sess(st, "s2").rc)
+
+  // A turn the daemon last saw running stays running across a daemon restart;
+  // the session is unsynced, and a wake may come (the agent may have ended it).
+  run restartKeepsRunningTurnTest =
+    claudeIdleTest
+      .then(localTurnStart("s2"))
+      .then(restart)
+      .expect(ok and sess(st, "s2").turn == Running and not(sess(st, "s2").synced))
+      .then(claudeWake(1))
+      .expect(ok and L1.restart == BeforeStop)
+
+  // A wake that fails past the stop: rc off, as for a restart.
+  run claudeWakeFailsTest =
+    claudeUnsyncedTest
+      .then(claudeWake(1))
+      .then(restartStopped(1))
+      .then(restartFails(1))
+      .expect(ok and not(sess(st, "s2").rc) and L1.lostEpoch == 1)
+
   // Not while a turn runs (busy).
   run settingsBusyTest =
     launchTest

@@ -6,13 +6,19 @@ record how the daemon runs them and play the agents through `denrei hook`, as th
 `claude --bg` prints a short id and runs a background session whose first prompt is the one
 it was given (`--resume <id>`: that session again); `claude stop` ends it; `codex exec` runs
 one turn and exits; `codex exec resume --remote` runs one turn of a thread and exits; `codex
-queue` runs a turn of the thread with the message. A device client (`denrei dev-client`) lists
+queue` runs a turn of the thread with the message; `claude agents --json --all` lists the
+Claude sessions, `working` while a turn runs and `blocked` once it is over, and each session
+writes a transcript that shows how its last turn ended. A device client (`denrei dev-client`) lists
 the candidates from a temporary Claude and Codex history, starts a launch in each agent (the
 Claude one with a model, effort and permission mode), sees it bound, checks the fake got its
 first instruction, changes the settings while it is idle (Claude restarts and binds back;
 Codex takes them with its next wake, with an effort level only its model catalog has, which
 the fake prints for `codex debug models`) and checks an instruction sent meanwhile arrives, and
-ends it.
+ends it. Then it launches another Claude session, restarts the daemon while its `Stop` hook
+waits, and sends instructions to the session, which is unsynced: each is refused, and wakes it
+only when it is idle. While `claude agents` shows a turn running, or the transcript ends with
+a tool call and no result, nothing is stopped; once idle, it is stopped and resumed, the stopped
+process's `SessionEnd` doesn't close it, it binds back, and the next instruction arrives.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
@@ -52,8 +58,22 @@ def hook(event, data):
     r = subprocess.run([DENREI, "hook", "--agent", AGENT, event], input=json.dumps(data),
                        capture_output=True, text=True)
     out = json.loads(r.stdout) if r.stdout.strip() else None
-    record(hook=event, out=out)
+    record(hook=event, sid=data.get("session_id"), out=out)
     return out
+
+def agent_state(sid, state):
+    """What `claude agents` shows of a background session; a file `<sid>.override` wins."""
+    with open(os.path.join(STATE, sid + ".agent"), "w") as f:
+        json.dump({"id": sid[:8], "kind": "background", "sessionId": sid, "state": state}, f)
+
+def transcript(base, *lines):
+    with open(base["transcript_path"], "a") as f:
+        for line in lines:
+            f.write(json.dumps(line) + "\n")
+
+def said_line(text):
+    return {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                             "content": [{"type": "text", "text": text}]}}
 
 def detach(args):
     subprocess.Popen([sys.executable, sys.argv[0]] + args, stdin=subprocess.DEVNULL,
@@ -68,22 +88,33 @@ def claude_session(sid, prompt, cwd, mode, resumed):
         f.write(str(os.getpid()))
     def ended(*_):
         hook("SessionEnd", {"session_id": sid, "cwd": cwd, "reason": "other"})
+        agent_state(sid, "stopped")
         os.remove(pid_file)
         sys.exit(0)
     signal.signal(signal.SIGTERM, ended)
     base = {"session_id": sid, "cwd": cwd, "permission_mode": mode,
             "transcript_path": os.path.join(STATE, sid + ".jsonl")}
+    agent_state(sid, "working")
     if resumed == "1":
         time.sleep(1)  # time for the device to queue an instruction while it restarts
+    transcript(base, {"type": "user", "message": {"role": "user", "content": prompt}})
     if blocked(hook("UserPromptSubmit", dict(base, prompt=prompt))):
         return
     said = "ready"
     while True:
+        # The turn's last message comes before its Stop hooks run.
+        transcript(base, said_line(said))
         out = hook("Stop", dict(base, stop_hook_active=said != "ready", last_assistant_message=said))
         if not blocked(out):
-            signal.pause()  # idle until `claude stop`
+            # The turn is over: Claude Code records it, and `claude agents` shows the
+            # session blocked (its last turn asked the user something) until `claude stop`.
+            transcript(base, {"type": "system", "subtype": "stop_hook_summary"},
+                       {"type": "system", "subtype": "turn_duration", "durationMs": 1000})
+            agent_state(sid, "blocked")
+            signal.pause()
             return
-        record(delivered=out["reason"])
+        record(delivered=out["reason"], sid=sid)
+        transcript(base, {"type": "user", "message": {"role": "user", "content": out["reason"]}})
         said = "done"
 
 def codex_turn(thread, turn, prompt, cwd, rollout):
@@ -113,6 +144,17 @@ elif AGENT == "claude" and a[:1] == ["--bg"]:
     print(f"backgrounded · {sid[:8]}")
     sys.stdout.flush()
     detach(["--session", sid, a[-1], os.getcwd(), mode, "1" if resumed else "0"])
+elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
+    record(argv=a, cwd=os.getcwd())
+    listed = []
+    for name in sorted(os.listdir(STATE)):
+        if name.endswith(".agent"):
+            entry = json.load(open(os.path.join(STATE, name)))
+            override = os.path.join(STATE, entry["sessionId"] + ".override")
+            if os.path.exists(override):
+                entry["state"] = open(override).read().strip()
+            listed.append(entry)
+    print(json.dumps(listed))
 elif AGENT == "claude" and a[:1] == ["stop"]:
     record(argv=a)
     try:
@@ -379,6 +421,94 @@ def main(work):
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
         print("End ended the Codex launch")
+
+        # A restart of the daemon: the Stop hook that waited returns, and the session is
+        # idle, unsynced, with no hook to come. An instruction wakes it: `claude agents` shows
+        # it blocked, its transcript shows the turn ended, so it is stopped and resumed, binds
+        # back, and the next instruction is delivered.
+        send("/candidates claude")
+        until(lambda l: l.strip().startswith("1."), "the Claude candidates again")
+        send("/launch claude 1 say hello")
+        line = until(lambda l: "] launch " in l and " starting: " in l, "the second Claude launch")
+        woken_id = line.split("] launch ", 1)[1].split()[0]
+        line = until(lambda l: f"] launch {woken_id} " in l and " bound:" in l, "its binding")
+        short = line.rsplit("claude attach ", 1)[1].split(";")[0].strip()
+        session = line.split("→ ", 1)[1].split(";")[0].strip()
+        sid = session.split(":", 1)[1]
+        wait_for(log, lambda r: r.get("delivered") == "[denrei] say hello" and r.get("sid") == sid,
+                 "its first instruction")
+        time.sleep(1)  # its next Stop hook waits
+        stops = len([r for r in records(log) if r.get("hook") == "Stop" and r.get("sid") == sid])
+        client.kill()
+        client = None
+        daemon.restart()
+        with deadline(30, "the waiting Stop hook to return"):
+            while len([r for r in records(log) if r.get("hook") == "Stop" and r.get("sid") == sid]) <= stops:
+                time.sleep(0.1)
+        client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        until(lambda l: "/help for commands" in l, "the welcome after the restart")
+        send(f"/use {session}")
+        state = os.path.join(work, "fake-state")
+
+        def claude_runs(name):
+            return [r for r in records(log) if r.get("agent") == "claude" and r.get("argv", [None])[0] == name]
+
+        def refused_wake(text, why):
+            checks = len(claude_runs("agents"))
+            send(text)
+            until(lambda l: "error (unsynced): resuming the Claude session if it is idle" in l,
+                  "the instruction refused while the session is unsynced", 10)
+            until(lambda l: f"denrei didn't resume Claude Code ({why})" in l, "the wake's notice")
+            assert len(claude_runs("agents")) == checks + 1, claude_runs("agents")
+            assert not [r for r in claude_runs("stop") if r["argv"] == ["stop", short]], "stopped"
+
+        # Not idle: a turn runs (as if one began at the Mac meanwhile). Nothing is stopped.
+        with open(os.path.join(state, sid + ".override"), "w") as f:
+            f.write("working")
+        refused_wake("are you there", "a turn is running in it")
+        os.remove(os.path.join(state, sid + ".override"))
+        print("after a restart of the daemon, a Claude session with a turn running isn't woken")
+
+        # Blocked, but its transcript ends with a tool call and no result: it may wait at a
+        # permission prompt. Nothing is stopped.
+        path = os.path.join(state, sid + ".jsonl")
+        with open(path) as f:
+            ended = f.read()
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {
+                "role": "assistant", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}}) + "\n")
+        refused_wake("are you there", "it may be waiting at the Mac for a permission or an answer")
+        with open(path, "w") as f:
+            f.write(ended)
+        print("nor one whose transcript shows a tool call left unanswered")
+
+        # Idle: stopped and resumed with a new marker, bound back.
+        send("are you there")
+        until(lambda l: "error (unsynced): resuming the Claude session if it is idle" in l,
+              "the instruction that wakes the session", 10)
+        wait_for(log, lambda r: r.get("argv") == ["stop", short], "claude stop for the wake")
+        resume = wait_for(log, lambda r: r.get("argv", [None])[:3] == ["--bg", "--resume", sid],
+                          "claude --bg --resume for the wake")["argv"]
+        assert is_marker(resume[-1], woken_id), resume
+        assert resume[-1].endswith("denrei launch check. Do not use tools; reply only 'ready'."), resume
+        wait_for(log, lambda r: r.get("hook") == "UserPromptSubmit" and r.get("sid") == sid
+                 and len([x for x in records(log) if x.get("hook") == "UserPromptSubmit"
+                          and x.get("sid") == sid]) == 2, "the resumed session's marked prompt")
+        # The stopped process's SessionEnd didn't close it.
+        wait_for(log, lambda r: r.get("hook") == "SessionEnd" and r.get("sid") == sid,
+                 "the stopped process's SessionEnd")
+        send("are you there now")
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] are you there now",
+                       "the instruction after the wake")
+        assert got["sid"] == sid, got
+        assert len(claude_runs("stop")) == 3 and len(claude_runs("agents")) == 3, records(log)
+        send("/ls")
+        until(lambda l: short in l and "rc=on" in l, "rc on after the wake", 10)
+        print("after a restart of the daemon, an instruction woke the idle Claude session, "
+              "which bound back and got the next one")
+        send(f"/end {woken_id}")
+        until(lambda l: f"] launch {woken_id} " in l and " ended:" in l, "the woken launch's end")
 
         send("/end abcdefgh")
         until(lambda l: "error (no_session)" in l, "an unknown launch refused")

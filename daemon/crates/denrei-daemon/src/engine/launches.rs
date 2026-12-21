@@ -1,7 +1,7 @@
 //! Launches from devices (docs/spec/02-agent-adapters.md#launching-sessions-from-a-device):
 //! `launch.candidates`, `launch.start` and `session.end`, binding a launch by the marker of
-//! its first prompt, Codex wakes, and restart recovery. The agents' commands themselves run
-//! in `launch::Runner`, which reports back through `Reporter`.
+//! its first prompt, Codex and Claude Code wakes, and restart recovery. The agents' commands
+//! themselves run in `launch::Runner`, which reports back through `Reporter`.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,7 @@ use denrei_proto::Text;
 use denrei_proto::{LaunchInfo, LaunchRef, LaunchSettings, LaunchState};
 
 use super::*;
-use crate::launch::{self, Action, Leftover, Marker, settings};
+use crate::launch::{self, Action, Leftover, Marker, agents::Activity, settings};
 
 pub(super) struct Launch {
     pub rec: LaunchRec,
@@ -56,9 +56,26 @@ pub(super) struct Launch {
     /// Claude Code: bound back after a restart. Until its check turn ends, a `SessionEnd`
     /// is taken as the stopped process's, which can come late.
     pub rebound: bool,
+    /// Claude Code: bound back, until a later hook shows its check turn ran (the hook client
+    /// may not have got the daemon's answer, and blocked the prompt): by the restart's
+    /// token, with when and the turn it started. Its timer settles a turn that never ran.
+    pub rebound_watch: Option<Woke>,
+    /// Claude Code: a wake from before a restart of the daemon had let `claude stop` run
+    /// (`rec.waking`). Until the session re-syncs, the old process's `SessionEnd` doesn't
+    /// close it, and the resumed process's marked prompt (with the stored secret) binds it
+    /// back. A wake tried again meanwhile keeps both.
+    pub wake_left: bool,
+    /// Claude Code: a wake bound the session back, and no `Stop` hook has shown yet that it
+    /// waits (an instruction it waited for).
+    pub wake_unproven: bool,
+    /// Claude Code: after a wake, its check turn never showed running, or a `Stop` hook's
+    /// process went away before its wait ended, with nothing delivered: another wake would
+    /// restart the session in vain. Until a `Stop` hook waits for an instruction and gets
+    /// it (in memory).
+    pub wake_fruitless: bool,
 }
 
-/// A Claude Code session restarting with new settings.
+/// A Claude Code session restarting: with new settings, or with its own to wake it.
 pub(super) struct Restart {
     /// Names this restart in the runner's reports.
     pub(super) token: String,
@@ -66,6 +83,15 @@ pub(super) struct Restart {
     pub(super) settings: LaunchSettings,
     /// `claude --bg --resume` resumed the session.
     pub(super) resumed: bool,
+    /// A wake (docs/spec/02-agent-adapters.md#waking-a-claude-session): the settings
+    /// stay, and devices aren't shown it as restarting. Until its stop is let run, a hook
+    /// of the session or a stop of its turn withdraws it, and a restart of the daemon
+    /// forgets it.
+    pub(super) wake: bool,
+    /// The engine let `claude stop` run (`restart_may_stop`).
+    pub(super) stopping: bool,
+    /// The session's turn generation when it began: a turn since stops it.
+    pub(super) turn_gen: i64,
 }
 
 /// A wake whose turn the daemon let run.
@@ -153,6 +179,10 @@ fn new_launch(
         withdrawn: None,
         withdrawn_stop: false,
         rebound: false,
+        rebound_watch: None,
+        wake_left: false,
+        wake_unproven: false,
+        wake_fruitless: false,
     }
 }
 
@@ -441,6 +471,15 @@ impl Engine {
                     if restarted {
                         l.rec.stop_pending = rec.short_id.is_some();
                     }
+                    // A wake that had stopped (or was stopping) the process: the session
+                    // stays connected, and what it resumed may still bind back.
+                    let live = rec.session_id.as_ref().is_some_and(|sid| {
+                        self.sessions
+                            .get(sid)
+                            .is_some_and(|s| s.rec.status == SessionStatus::Active && s.rec.rc)
+                    });
+                    l.wake_left = rec.waking && !restarted && live && rec.agent == Agent::Claude;
+                    l.rec.waking = l.wake_left;
                     let r = launch_ref(&l.rec);
                     if let Some(sid) = &rec.session_id
                         && let Some(s) = self.sessions.get_mut(sid)
@@ -451,7 +490,7 @@ impl Engine {
                         l.bind_epoch = s.rec.rc_epoch;
                     }
                     if restarted && let Some(sid) = &rec.session_id {
-                        self.restart_stopped_notice(id, sid, &Text::daemon_restarted());
+                        self.restart_stopped_notice(id, sid, &Text::daemon_restarted(), false);
                         self.rc_off(sid, Origin::Pc, Text::restart_failed());
                     }
                 }
@@ -549,7 +588,15 @@ impl Engine {
             return;
         };
         l.wake = None;
+        l.rebound_watch = None;
+        l.wake_left = false;
+        l.wake_unproven = false;
+        l.wake_fruitless = false;
+        let was_waking = std::mem::take(&mut l.rec.waking);
         let Some(r) = l.restart.take() else {
+            if was_waking {
+                self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+            }
             return;
         };
         l.rec.restarting = false;
@@ -577,6 +624,7 @@ impl Engine {
         };
         if let Some(l) = self.launches.get_mut(&id) {
             l.woke = None;
+            l.rebound_watch = None;
         }
     }
 
@@ -749,6 +797,7 @@ impl Engine {
             prev_settings: chosen.clone(),
             settings: chosen.clone(),
             restarting: false,
+            waking: false,
             created_at: now,
             updated_at: now,
         };
@@ -810,7 +859,9 @@ impl Engine {
         if new == l.rec.settings && l.restart.is_none() {
             return CommandResult::ok(id, Some(Text::unchanged()));
         }
-        let busy = if l.restart.is_some() {
+        let busy = if l.restart.as_ref().is_some_and(|r| r.wake) {
+            Some(Text::busy_resuming())
+        } else if l.restart.is_some() {
             Some(Text::busy_restart())
         } else if l.rec.stop_pending {
             Some(Text::busy_stop())
@@ -873,26 +924,64 @@ impl Engine {
         sid: &str,
         new: LaunchSettings,
     ) -> CommandResult {
-        let Some(uuid) = sid.strip_prefix("claude:").map(str::to_owned) else {
+        if sid.strip_prefix("claude:").is_none() {
             return err(id, "not_launched", Text::settings_not_launched());
-        };
-        let cwd = self.sessions[sid].rec.cwd.clone();
-        let l = self.launches.get_mut(lid).expect("checked");
-        let Some(short_id) = l.rec.short_id.clone() else {
+        }
+        if !self.begin_restart(lid, sid, new, false) {
             return err(id, "unsynced", Text::unsynced());
+        }
+        tracing::info!(sid, launch = %lid, "restarting a launched session with new settings");
+        CommandResult::ok(id, Some(Text::restarting()))
+    }
+
+    /// Claude Code: stops session `sid`'s process and resumes it with `settings`: new ones,
+    /// or for a wake its own. Returns false when the session can't be named to `claude`.
+    fn begin_restart(
+        &mut self,
+        lid: &str,
+        sid: &str,
+        settings: LaunchSettings,
+        wake: bool,
+    ) -> bool {
+        let Some(uuid) = sid.strip_prefix("claude:").map(str::to_owned) else {
+            return false;
+        };
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        let (cwd, turn_gen) = (s.rec.cwd.clone(), s.rec.turn_gen);
+        let transcript = s.rec.transcript_path.clone().filter(|_| wake);
+        let Some(l) = self.launches.get_mut(lid) else {
+            return false;
+        };
+        let Some(short_id) = l.rec.short_id.clone() else {
+            return false;
         };
         let token = launch::new_id();
         // A new secret: the resumed session's marked prompt binds it back. Until then the
-        // launch keeps the settings it runs with.
-        l.rec.secret = launch::new_secret();
-        l.rec.restarting = true;
+        // launch keeps the settings it runs with. A wake left by a restart of the daemon
+        // keeps the stored one: what that wake resumed may still bind back with it.
+        if !(wake && l.wake_left) {
+            l.rec.secret = launch::new_secret();
+        }
+        // A wake isn't shown as a restart. It is stored once its stop is let run
+        // (`rec.waking`): until then a restart of the daemon forgets it.
+        l.rec.restarting = !wake;
+        if !wake {
+            l.wake_left = false;
+        }
         l.restart = Some(Restart {
             token: token.clone(),
-            settings: new.clone(),
+            settings: settings.clone(),
             resumed: false,
+            wake,
+            stopping: false,
+            turn_gen,
         });
         let secret = launch::Secret(l.rec.secret.clone());
-        self.launch_changed(lid);
+        if !wake {
+            self.launch_changed(lid);
+        }
         self.act(Action::Restart {
             id: lid.to_owned(),
             token,
@@ -900,10 +989,11 @@ impl Engine {
             session_uuid: uuid,
             cwd,
             secret,
-            settings: new,
+            settings,
+            wake,
+            transcript,
         });
-        tracing::info!(sid, launch = %lid, "restarting a launched session with new settings");
-        CommandResult::ok(id, Some(Text::restarting()))
+        true
     }
 
     /// Whether launched session `sid` is restarting with new settings: nothing is delivered
@@ -913,30 +1003,44 @@ impl Engine {
     }
 
     /// Whether a `SessionEnd` of launched session `sid` is the one of its process stopped
-    /// for a restart: while restarting, and until the check turn after it is bound back
-    /// ends (`claude stop` may return before the stopped process's last hook).
+    /// for a restart: while restarting, until the check turn after it is bound back ends
+    /// (`claude stop` may return before the stopped process's last hook), and after a wake
+    /// a restart of the daemon came in the middle of, until the session re-syncs.
     pub(super) fn end_of_restarted(&self, sid: &str) -> bool {
+        let s = self.sessions.get(sid);
         self.launch_of(sid).is_some_and(|l| {
             l.restart.is_some()
-                || (l.rebound && self.sessions.get(sid).is_some_and(|s| s.rec.check_turn))
+                || (l.wake_left && s.is_some_and(|s| !s.rec.synced))
+                || (l.rebound && s.is_some_and(|s| s.rec.check_turn))
         })
     }
 
-    /// The notice of a restart that failed once the session's process was stopped.
-    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &Text) {
-        let hint = self
-            .launches
+    /// What continues launch `lid`'s Claude session at the Mac.
+    fn claude_hint(&self, lid: &str) -> String {
+        self.launches
             .get(lid)
             .and_then(|l| attach_hint(&l.rec))
-            .unwrap_or_else(|| "claude attach".into());
-        self.emit(
-            sid,
-            EventBody::notice(
-                NoticeLevel::Warn,
+            .unwrap_or_else(|| "claude attach".into())
+    }
+
+    /// The notice of a restart (a wake if `wake`) that failed once the session's process
+    /// was stopped.
+    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &Text, wake: bool) {
+        let hint = self.claude_hint(lid);
+        let (code, text) = if wake {
+            (
+                "launch.wake_failed",
+                Text::claude_resume_stopped(why, &hint),
+            )
+        } else {
+            (
                 "launch.settings_failed",
                 Text::claude_settings_stopped(why, &hint),
-                Some(lid.to_owned()),
-            ),
+            )
+        };
+        self.emit(
+            sid,
+            EventBody::notice(NoticeLevel::Warn, code, text, Some(lid.to_owned())),
         );
     }
 
@@ -963,20 +1067,23 @@ impl Engine {
             }
             return;
         }
-        l.restart = None;
+        let wake = l.restart.take().is_some_and(|r| r.wake);
         l.rec.restarting = false;
+        // A wake left by a restart of the daemon still stands: what it resumed may bind back.
+        l.rec.waking = l.wake_left;
         let sid = l.rec.session_id.clone().unwrap_or_default();
-        tracing::warn!(launch = %lid, %why, stopped, "a restart with new settings failed");
+        tracing::warn!(launch = %lid, %why, stopped, wake, "a restart of a launched session failed");
         self.launch_changed(lid);
         if !stopped {
+            let notice = if wake {
+                let hint = self.claude_hint(lid);
+                ("launch.wake_failed", Text::claude_not_resumed(&why, &hint))
+            } else {
+                ("launch.settings_failed", Text::claude_settings_kept(&why))
+            };
             self.emit(
                 &sid,
-                EventBody::notice(
-                    NoticeLevel::Warn,
-                    "launch.settings_failed",
-                    Text::claude_settings_kept(&why),
-                    Some(lid.to_owned()),
-                ),
+                EventBody::notice(NoticeLevel::Warn, notice.0, notice.1, Some(lid.to_owned())),
             );
             // What was queued meanwhile goes to the `Stop` hook still waiting.
             if let Some(w) = self.sessions.get(&sid).and_then(|s| s.waiter.as_ref()) {
@@ -984,8 +1091,16 @@ impl Engine {
             }
             return;
         }
-        self.restart_stopped_notice(lid, &sid, &why);
-        self.rc_off(&sid, Origin::Pc, Text::restart_failed());
+        self.restart_stopped_notice(lid, &sid, &why, wake);
+        self.rc_off(
+            &sid,
+            Origin::Pc,
+            if wake {
+                Text::resume_failed()
+            } else {
+                Text::restart_failed()
+            },
+        );
         if resumed {
             self.stop_launch(lid);
         }
@@ -1010,21 +1125,39 @@ impl Engine {
             tracing::warn!(sid, launch = %lid, "blocked a restart prompt from another directory");
             return unexpected();
         }
+        // A wake from before a restart of the daemon has no restart under way, nor a timer.
+        let running = self.launches[lid].restart.is_some();
         let token = self.launches[lid]
             .restart
             .as_ref()
             .map(|r| r.token.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(launch::new_id);
         if self.is_unsafe(input) {
             let why = Text::launch_bypasses();
-            self.fail_restart(lid, &token, why.clone(), true, true);
+            if running {
+                self.fail_restart(lid, &token, why.clone(), true, true);
+            } else {
+                let l = self.launches.get_mut(lid).expect("checked");
+                l.wake_left = false;
+                l.rec.waking = false;
+                self.launch_changed(lid);
+                self.restart_stopped_notice(lid, sid, &why, true);
+                self.rc_off(sid, Origin::Pc, Text::resume_failed());
+                self.stop_launch(lid);
+            }
             return block(format!("denrei: restart refused: {why}."));
         }
         let l = self.launches.get_mut(lid).expect("checked");
+        let mut wake = true;
         if let Some(r) = l.restart.take() {
             l.rec.settings = r.settings;
+            wake = r.wake;
         }
         l.rec.restarting = false;
+        // A wake stays stored until its check turn ends (`claude_resynced`): a restart of the
+        // daemon before then still takes the stopped process's `SessionEnd` as such.
+        l.rec.waking = wake && l.rec.waking;
+        l.wake_left = false;
         l.rebound = true;
         // A new turn from the device, like the bind turn: not mirrored, no tools.
         self.release_waiter(sid);
@@ -1045,17 +1178,36 @@ impl Engine {
         s.rec.synced = true;
         s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+        // Until a later hook shows the check turn ran, the restart's timer still watches it.
+        let turn_gen = self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen);
+        if let Some(l) = self.launches.get_mut(lid) {
+            l.rebound_watch = Some(Woke {
+                wake: token.clone(),
+                at: now_ms(),
+                turn_gen,
+            });
+            l.wake_unproven = wake;
+        }
+        if !running {
+            self.act(Action::WatchRestart {
+                id: lid.to_owned(),
+                token,
+            });
+        }
         self.launch_changed(lid);
-        self.emit(
-            sid,
-            EventBody::notice(
-                NoticeLevel::Info,
-                "launch.settings_changed",
-                Text::claude_settings_changed(),
-                Some(lid.to_owned()),
-            ),
-        );
-        tracing::info!(sid, launch = %lid, "a restarted session was bound back");
+        // A wake changed nothing the device chose.
+        if !wake {
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "launch.settings_changed",
+                    Text::claude_settings_changed(),
+                    Some(lid.to_owned()),
+                ),
+            );
+        }
+        tracing::info!(sid, launch = %lid, wake, "a restarted session was bound back");
         confirm()
     }
 
@@ -1244,7 +1396,14 @@ impl Engine {
                     tracing::info!(sid, "blocked a launch prompt of no launch");
                     return unexpected();
                 };
-                if self.launches.get(&id).is_some_and(|l| l.restart.is_some()) {
+                // A restart's, or a wake's from before a restart of the daemon (until the
+                // session re-syncs otherwise).
+                let unsynced = self.sessions.get(sid).is_some_and(|s| !s.rec.synced);
+                if self
+                    .launches
+                    .get(&id)
+                    .is_some_and(|l| l.restart.is_some() || (l.wake_left && unsynced))
+                {
                     return self.rebind(agent, sid, input, &id);
                 }
                 // Claude: once `claude --bg` named its session, only that one.
@@ -1595,6 +1754,155 @@ impl Engine {
             settings,
         });
         true
+    }
+
+    /// Claude Code: the launch of session `sid` when a wake would let it take instructions
+    /// again (docs/spec/02-agent-adapters.md#waking-a-claude-session): the session is active
+    /// with rc on, no `Stop` hook waits and no stop is under way, and it is unsynced (a
+    /// restart of the daemon), or idle with something queued (no background subagent
+    /// keeps the hook from waiting). The launch is bound and confirmed, with no restart
+    /// or stop of its own under way (`during`: but for its own wake, not yet stopping),
+    /// and no earlier wake showed its `Stop` hooks don't wait.
+    /// A wake left by a restart of the daemon may be tried again (nothing may have been
+    /// resumed).
+    fn claude_wake_fits(&self, sid: &str, during: bool) -> Option<String> {
+        let s = self.sessions.get(sid)?;
+        if s.rec.status != SessionStatus::Active
+            || !s.rec.rc
+            || s.provisional
+            || s.waiter.is_some()
+            || s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+        {
+            return None;
+        }
+        let stuck = s.rec.turn == TurnState::Idle
+            && !s.queue.is_empty()
+            && !s.background.iter().any(|t| t.kind == "subagent");
+        if s.rec.synced && !stuck {
+            return None;
+        }
+        let l = self.launch_of(sid)?;
+        let own = match &l.restart {
+            None => !during,
+            Some(r) => during && r.wake,
+        };
+        let fits = own
+            && l.rec.agent == Agent::Claude
+            && l.rec.state == LaunchState::Bound
+            && l.rec.session_id.as_deref() == Some(sid)
+            && l.rec.short_id.is_some()
+            && l.withdrawn.is_none()
+            && !l.rec.stop_pending
+            && !l.wake_fruitless;
+        fits.then(|| l.rec.id.clone())
+    }
+
+    /// Claude Code: whether a wake of session `sid` is under way.
+    pub(super) fn claude_waking(&self, sid: &str) -> bool {
+        self.launch_of(sid).is_some_and(|l| {
+            l.rec.agent == Agent::Claude && l.restart.as_ref().is_some_and(|r| r.wake)
+        })
+    }
+
+    /// Claude Code: an instruction that would be taken came for session `sid`, which a wake
+    /// would let take instructions again: the daemon wakes it, a restart with its own
+    /// settings whose stop runs only if the agent is idle right then. Only an instruction
+    /// from a device asks for one. Returns whether a wake is under way (asked for now, or
+    /// before).
+    pub(super) fn wake_claude(&mut self, sid: &str) -> bool {
+        if self.claude_waking(sid) {
+            return true;
+        }
+        let Some(lid) = self.claude_wake_fits(sid, false) else {
+            return false;
+        };
+        if !sid.strip_prefix("claude:").is_some_and(launch::is_uuid) {
+            return false;
+        }
+        // The settings it resumes with must still be allowed (unsafe modes may have been
+        // turned off since the launch).
+        let settings = self.launches[&lid].rec.settings.clone();
+        if let Err(why) =
+            settings::check(Agent::Claude, &settings, self.cfg.allow_unsafe_modes, &[])
+        {
+            self.wake_refused(&lid, sid, &why);
+            return false;
+        }
+        tracing::info!(sid, launch = %lid, "waking a Claude session, if it is idle");
+        self.begin_restart(&lid, sid, settings, true)
+    }
+
+    /// Devices are told why session `sid` of launch `lid` wasn't woken.
+    fn wake_refused(&mut self, lid: &str, sid: &str, why: &Text) {
+        tracing::info!(sid, launch = %lid, %why, "not waking a Claude session");
+        let hint = self.claude_hint(lid);
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.wake_failed",
+                Text::claude_not_resumed(why, &hint),
+                Some(lid.to_owned()),
+            ),
+        );
+    }
+
+    /// A hook of session `sid` came, or its turn was stopped: a wake not yet let stop the
+    /// process no longer stands on what was checked, and is withdrawn (the next instruction
+    /// asks again).
+    pub(super) fn withdraw_claude_wake(&mut self, sid: &str) {
+        let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone()) else {
+            return;
+        };
+        let Some(l) = self.launches.get_mut(&id) else {
+            return;
+        };
+        if l.restart.as_ref().is_some_and(|r| r.wake && !r.stopping) {
+            l.restart = None;
+            tracing::info!(sid, launch = %id, "a wake was withdrawn before its stop");
+        }
+    }
+
+    /// A `Stop` hook of launched session `sid` waited for an instruction, and got it: its
+    /// hooks wait. (One that delivers what is queued as the turn ends shows nothing of it.)
+    pub(super) fn claude_stop_waited(&mut self, sid: &str) {
+        if let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone())
+            && let Some(l) = self.launches.get_mut(&id)
+        {
+            l.wake_unproven = false;
+            l.wake_fruitless = false;
+        }
+    }
+
+    /// The wait of a `Stop` hook of launched session `sid` ended: the hook's process went
+    /// away (`gone`), or its time ran out. The first one after a wake whose process went
+    /// away with nothing delivered shows the session's hooks don't wait: it isn't woken
+    /// again for nothing.
+    pub(super) fn claude_stop_wait_ended(&mut self, sid: &str, gone: bool) {
+        if let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone())
+            && let Some(l) = self.launches.get_mut(&id)
+            && std::mem::take(&mut l.wake_unproven)
+            && gone
+        {
+            l.wake_fruitless = true;
+            tracing::warn!(sid, launch = %id, "after a wake, a Stop hook didn't wait; not waking it again");
+        }
+    }
+
+    /// Launched session `sid` re-synced at a `Stop` hook: a wake (one from before a restart
+    /// of the daemon included) is over, its check turn ended. Not while a wake's stop runs:
+    /// that `Stop` is the old process's.
+    pub(super) fn claude_resynced(&mut self, sid: &str) {
+        if let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone())
+            && let Some(l) = self.launches.get_mut(&id)
+            && l.restart.is_none()
+            && (l.wake_left || l.rec.waking)
+        {
+            l.wake_left = false;
+            l.rec.waking = false;
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        }
     }
 
     /// The `exec` of settings wake `wake` of launch `id` is over, or never started. `failed`:
@@ -2115,11 +2423,198 @@ impl Engine {
         self.commit();
     }
 
-    pub fn launch_restart_timeout(&mut self, id: &str, token: &str) {
-        if self.launch_restart_wanted(id, token) {
-            self.fail_restart(id, token, Text::restart_timeout(), true, true);
-        }
+    /// Right before a `claude stop` of restart `token` of launch `id`: whether the session's
+    /// process may still be stopped. A wake needs the session to still need it, no turn
+    /// since it began, the settings still allowed, and `activity` (what `claude agents`
+    /// says now) idle; a restart with new settings, the session still idle. If not, the
+    /// restart ends here (a wake no longer needed, quietly; otherwise devices are told why).
+    pub fn launch_restart_may_stop(
+        &mut self,
+        id: &str,
+        token: &str,
+        activity: Option<Activity>,
+    ) -> bool {
+        let ok = self.restart_may_stop(id, token, activity);
         self.commit();
+        // A wake not stored can't be told after a restart of the daemon.
+        ok && !self.store_failed
+    }
+
+    fn restart_may_stop(&mut self, id: &str, token: &str, activity: Option<Activity>) -> bool {
+        if !self.launch_restart_wanted(id, token) {
+            self.fail_restart(id, token, Text::restart_withdrawn(), false, false);
+            return false;
+        }
+        let l = &self.launches[id];
+        let Some(r) = l.restart.as_ref() else {
+            return false;
+        };
+        let (wake, turn_gen, settings) = (r.wake, r.turn_gen, r.settings.clone());
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        let Some(s) = self.sessions.get(&sid) else {
+            self.fail_restart(id, token, Text::restart_withdrawn(), false, false);
+            return false;
+        };
+        let moved = s.rec.turn_gen != turn_gen;
+        let stopping = r.stopping;
+        let why = if wake {
+            // A try after a failed `claude stop`, with a turn since: devices are told.
+            if moved && stopping {
+                self.fail_restart(id, token, Text::claude_turn_running(), false, false);
+                return false;
+            }
+            if moved || self.claude_wake_fits(&sid, true).as_deref() != Some(id) {
+                self.drop_wake(id);
+                tracing::info!(sid, launch = %id, "a Claude session no longer needs a wake");
+                return false;
+            }
+            match activity {
+                Some(Activity::Idle) => {
+                    settings::check(Agent::Claude, &settings, self.cfg.allow_unsafe_modes, &[])
+                        .err()
+                }
+                Some(Activity::Blocked) => Some(Text::claude_may_be_asking()),
+                Some(Activity::Busy) => Some(Text::claude_turn_running()),
+                Some(Activity::AtMac) => Some(Text::claude_open_at_mac()),
+                Some(Activity::Unknown(why)) => {
+                    tracing::warn!(sid, launch = %id, %why, "can't tell whether a Claude session is idle");
+                    Some(Text::claude_state_unknown())
+                }
+                None => Some(Text::claude_state_unknown()),
+            }
+        } else if moved
+            || s.turn_active()
+            || s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+            || !s.approvals.is_empty()
+        {
+            Some(Text::claude_turn_running())
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.fail_restart(id, token, why, false, false);
+            return false;
+        }
+        let l = self.launches.get_mut(id).expect("wanted");
+        if let Some(r) = l.restart.as_mut() {
+            r.stopping = true;
+        }
+        // Stored with the new secret: a restart of the daemon from now on keeps the session
+        // connected, and lets what is resumed bind back.
+        if wake {
+            l.rec.waking = true;
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        }
+        tracing::info!(sid, launch = %id, wake, "stopping a Claude session's process to restart it");
+        true
+    }
+
+    /// The 2 minutes of restart `token` of launch `id` are up, or the watch of the check
+    /// turn after it bound the session back. Returns when to check again.
+    pub fn launch_restart_timeout(&mut self, id: &str, token: &str) -> Option<std::time::Duration> {
+        let next = self.restart_timeout(id, token);
+        self.commit();
+        next
+    }
+
+    fn restart_timeout(&mut self, id: &str, token: &str) -> Option<std::time::Duration> {
+        if self.launch_restart_wanted(id, token) {
+            let r = self.launches[id].restart.as_ref().expect("wanted");
+            let (resumed, stopping) = (r.resumed, r.stopping);
+            if resumed {
+                // The runner is done: what it resumed is stopped now.
+                self.fail_restart(id, token, Text::restart_timeout(), true, true);
+            } else if !stopping {
+                // Its stop never ran: the session is as it was.
+                self.fail_restart(id, token, Text::restart_timeout(), false, false);
+            } else {
+                // The stop or the resume may still run: whatever it resumes is stopped once
+                // the runner reports, never before.
+                self.withdraw_restart(id, token, Text::restart_timeout());
+            }
+            return None;
+        }
+        let l = self.launches.get_mut(id)?;
+        let w = l.rebound_watch.as_ref().filter(|w| w.wake == token)?;
+        let age = now_ms().saturating_sub(w.at).max(0) as u64;
+        let limit = launch::WAKE_TIMEOUT.as_millis() as u64;
+        if age < limit {
+            return Some(std::time::Duration::from_millis(limit - age));
+        }
+        let turn_gen = w.turn_gen;
+        l.rebound_watch = None;
+        let sid = l.rec.session_id.clone()?;
+        if self
+            .sessions
+            .get(&sid)
+            .is_some_and(|s| s.rec.turn_gen == turn_gen && s.rec.rc)
+        {
+            // Its check turn never showed running: over. After a restart with new settings
+            // the next instruction wakes the session; after a wake, waking it again would
+            // likely be in vain.
+            tracing::warn!(sid, launch = %id, "a restarted session's check turn didn't run");
+            let l = self.launches.get_mut(id).expect("watched");
+            if std::mem::take(&mut l.wake_unproven) {
+                l.wake_fruitless = true;
+            }
+            if std::mem::take(&mut l.rec.waking) {
+                self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+            }
+            self.settle_exec_turn(&sid);
+            let hint = self.claude_hint(id);
+            self.emit(
+                &sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "launch.wake_failed",
+                    Text::claude_not_resumed(&Text::turn_not_run(), &hint),
+                    Some(id.to_owned()),
+                ),
+            );
+        }
+        None
+    }
+
+    /// The wake of launch `id` is no longer needed: dropped, without a notice. What a wake
+    /// left by a restart of the daemon stored stays.
+    fn drop_wake(&mut self, id: &str) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        l.restart = None;
+        let left = l.wake_left;
+        if std::mem::replace(&mut l.rec.waking, left) != left {
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        }
+    }
+
+    /// Restart `token` of launch `id` is given up while its stop or resume may still run:
+    /// the session goes rc off, and the runner's report of what it resumed (if anything)
+    /// stops that.
+    fn withdraw_restart(&mut self, id: &str, token: &str, why: Text) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        let wake = l.restart.take().is_some_and(|r| r.wake);
+        l.rec.restarting = false;
+        l.rec.waking = false;
+        l.withdrawn = Some(token.to_owned());
+        l.withdrawn_stop = !l.rec.stop_pending;
+        l.rec.stop_pending = true;
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        tracing::warn!(launch = %id, %why, wake, "a restart of a launched session was given up");
+        self.launch_changed(id);
+        self.restart_stopped_notice(id, &sid, &why, wake);
+        self.rc_off(
+            &sid,
+            Origin::Pc,
+            if wake {
+                Text::resume_failed()
+            } else {
+                Text::restart_failed()
+            },
+        );
     }
 }
 
@@ -2188,7 +2683,16 @@ impl launch::Report for Reporter {
     fn restart_failed(&self, id: &str, token: &str, reason: Text, stopped: bool, resumed: bool) {
         self.with(|e| e.launch_restart_failed(id, token, reason, stopped, resumed));
     }
-    fn restart_timeout(&self, id: &str, token: &str) {
-        self.with(|e| e.launch_restart_timeout(id, token));
+    fn restart_may_stop(&self, id: &str, token: &str, activity: Option<Activity>) -> bool {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A daemon shutting down stops nothing more.
+        !e.stopped && e.launch_restart_may_stop(id, token, activity)
+    }
+    fn restart_timeout(&self, id: &str, token: &str) -> Option<std::time::Duration> {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if e.stopped {
+            return None;
+        }
+        e.launch_restart_timeout(id, token)
     }
 }

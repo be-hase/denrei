@@ -128,7 +128,11 @@ module lifecycle {
     settingsWake: bool,  // Codex: a settings wake whose marker is still taken (its turn not started)
     settingsExec: bool,  // Codex: the settings wake's `exec` runs (until it exits)
     settingsGen: int,    // Codex: the turn the settings wake started
-    restart: RestartPhase, // Claude: restarting with new settings
+    restart: RestartPhase, // Claude: restarting with new settings, or woken
+    wake: bool,          // Claude: the restart in flight is a wake (its own settings; stored once its stop runs)
+    restartGen: int,     // Claude: the session's turn generation when the restart began
+    wakeLeft: bool,      // Claude: a wake whose stop ran, and whose check turn hadn't ended, was under way at a daemon restart
+    leftId: int,         // ghost: the restart that wake was
     restartTo: int,      // Claude: the settings it restarts with
     restartId: int,      // ghost: the restart in flight (from 1)
     restartEpoch: int,   // the session's rc epoch at launch.settings
@@ -211,6 +215,7 @@ module lifecycle {
     restartEnds: int -> str,
     deliveredDuringRestart: Set[int], // instructions delivered while their session's launch restarted
     rollbackTo: Set[int],             // the settings failed Codex settings wakes went back to
+    wakes: Set[int],                  // ghost: the restarts that were Claude wakes
   }
 
   var st: State
@@ -238,8 +243,8 @@ module lifecycle {
     everBound: false, confirmed: false, boundEpoch: 0, prompt: 0,
     claude: true, settings: 0, prev: 0, pending: false, settingsWake: false,
     settingsExec: false, settingsGen: 0,
-    restart: NoRestart, restartTo: 0, restartId: 0, restartEpoch: 0, restartInc: 0,
-    rebound: false, taken: 0, rebindOk: true, lostEpoch: 0,
+    restart: NoRestart, wake: false, restartGen: 0, wakeLeft: false, leftId: 0, restartTo: 0, restartId: 0,
+    restartEpoch: 0, restartInc: 0, rebound: false, taken: 0, rebindOk: true, lostEpoch: 0,
   }
 
   pure def sess(st: State, s: str): Session = st.sessions.get(s)
@@ -332,11 +337,13 @@ module lifecycle {
   }
 
   // A SessionEnd of session s is the one of its process stopped for a restart:
-  // while restarting, and until the check turn after the rebind ends.
+  // while restarting, until the check turn after the rebind ends, and after a
+  // daemon restart during a wake whose stop ran, until the session re-syncs.
   pure def endOfRestarted(st: State, s: str): bool = {
     val l = launchOf(st, s)
     l > 0 and (st.launches.get(l).restart != NoRestart
-               or (st.launches.get(l).rebound and sess(st, s).checkTurn))
+               or (st.launches.get(l).rebound and sess(st, s).checkTurn)
+               or (st.launches.get(l).wakeLeft and not(sess(st, s).synced)))
   }
 
   // rc off (and rc on again) withdraws a restart (what it resumed is stopped;
@@ -350,7 +357,7 @@ module lifecycle {
       val L = st.launches.get(l)
       val inFlight = L.restart != NoRestart
       { ...st,
-        launches: st.launches.set(l, { ...L, restart: NoRestart, settingsWake: false,
+        launches: st.launches.set(l, { ...L, restart: NoRestart, settingsWake: false, wakeLeft: false,
                                        lostEpoch: if (inFlight) L.restartEpoch else L.lostEpoch }),
         restartEnds: if (inFlight) st.restartEnds.put(L.restartId, "withdrawn") else st.restartEnds }
     }
@@ -581,7 +588,7 @@ module lifecycle {
         instrs: ss.queue.foldl(st.instrs, (m, id) =>
           if (m.get(id).restart == 0) m.set(id, { ...m.get(id), restart: st.nextRestart }) else m),
         nextRestart: st.nextRestart + 1,
-        launches: st.launches.set(l, { ...L, restart: BeforeStop, restartTo: c.settings,
+        launches: st.launches.set(l, { ...L, restart: BeforeStop, wake: false, restartGen: ss.gen, restartTo: c.settings,
           restartId: st.nextRestart, restartEpoch: ss.epoch, restartInc: ss.incarnation }) }, c)
     } else {
       val st1 = { ...st, launches: st.launches.set(l, { ...L,
@@ -1027,10 +1034,12 @@ module lifecycle {
   // counts as ended and pending approvals expire. While the session's launch
   // restarts, and until the check turn after its rebind ends, a SessionEnd is
   // the stopped process's and closes nothing; nor does one of a Codex settings
-  // wake's `exec`.
+  // wake's `exec`; nor, after a daemon restart during a wake whose stop ran,
+  // one before the session re-syncs.
   action localSessionEnd(s: str): bool = {
     val ss = sess(st, s)
-    val st1 = expireApprovals(markUnknown(discardQueue(st, s), s), s)
+    // rc goes off: a wake left from before a daemon restart is over.
+    val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
     all {
       ss.status == Active,
       not(endOfRestarted(st, s)),
@@ -1164,11 +1173,20 @@ module lifecycle {
   }
 
   // Claude: `claude stop` ran, and `claude --bg --resume` runs next. (A Stop
-  // hook that waited ends with the process: `stopWaitEnds`.)
+  // hook that waited ends with the process: `stopWaitEnds`.) The daemon lets
+  // the stop run only while what it began for still holds, with no turn since:
+  // for new settings, the session idle; for a wake, the session still needing
+  // it. (Whether the agent itself is idle, which `claude agents` tells right
+  // before, isn't modeled.) Otherwise the restart ends before the stop
+  // (restartStopFails), as when a hook or a stop of the turn withdraws a wake.
   action restartStopped(l: int): bool = {
     val L = st.launches.get(l)
+    val ss = sess(st, L.session)
     all {
       L.restart == BeforeStop,
+      ss.gen == L.restartGen,
+      if (L.wake) wakeNeeded(st, l)
+      else ss.turn == Idle and not(ss.stopRequested) and not(pendingAppr(st, L.session)),
       st' = { ...st, launches: st.launches.set(l, { ...L, restart: AfterStop }) },
     }
   }
@@ -1194,23 +1212,74 @@ module lifecycle {
   // (no tools, not mirrored), like the bind turn; what was queued meanwhile
   // stays queued, for that turn's Stop. Approvals left expire and an
   // instruction whose delivery is unknown is reported.
+  // After a daemon restart during a wake whose stop ran (`wakeLeft`), the
+  // resumed session's marked prompt (with the stored secret) still binds it
+  // back, also while a wake tried again hasn't let its stop run: its hook
+  // withdraws that one (kept).
   action launchRebind(l: int): bool = {
     val L = st.launches.get(l)
     val s = L.session
     val ss = sess(st, s)
     val st1 = expireApprovals(markUnknown(st, s), s)
+    val left = L.wakeLeft and L.restart != AfterStop and not(ss.synced)
     val same = launchOf(st, s) == l and ss.epoch == L.restartEpoch and ss.incarnation == L.restartInc
+    val ends =
+      if (not(left)) st1.restartEnds.put(L.restartId, "rebound")
+      else if (L.restart == BeforeStop)
+        st1.restartEnds.put(L.restartId, "kept").put(L.leftId, "reboundAfterRestart")
+      else st1.restartEnds.put(L.leftId, "reboundAfterRestart")
     all {
-      L.restart == AfterStop,
+      L.restart == AfterStop or left,
       L.state == Bound,
       ss.status == Active, ss.rc,
       st' = setS({ ...st1,
-          restartEnds: st1.restartEnds.put(L.restartId, "rebound"),
+          restartEnds: ends,
           launches: st1.launches.set(l, { ...L, restart: NoRestart, settings: L.restartTo,
-                                          taken: L.restartTo, rebound: true,
+                                          taken: L.restartTo, rebound: true, wakeLeft: false,
                                           rebindOk: L.rebindOk and same }) }, s,
         { ...sess(st1, s), synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
           stopRequested: false, checkTurn: true }),
+    }
+  }
+
+  // Claude: whether launch l's session needs a wake (02, Waking a Claude
+  // session): a confirmed launch whose session is active with rc on, with no
+  // Stop hook waiting and no stop under way, and either unsynced (after a
+  // daemon restart) or idle with something queued.
+  pure def wakeNeeded(st: State, l: int): bool = {
+    val L = st.launches.get(l)
+    val ss = sess(st, L.session)
+    and {
+      L.state == Bound, L.claude, L.confirmed, launchOf(st, L.session) == l,
+      ss.status == Active, ss.rc, not(ss.stopWaiting), ss.turn != Stopping, not(ss.stopRequested),
+      not(ss.synced) or (ss.turn == Idle and ss.queue.length() > 0),
+    }
+  }
+
+  // Claude: a wake, for an instruction from a device, while the session needs
+  // one and no restart is under way. The instruction that asks for it isn't
+  // modeled: the wake may come whenever this holds. It goes on as a restart
+  // with new settings (restartStopFails, restartStopped, restartFails,
+  // launchRebind): its stop runs only while the session still needs it and no
+  // turn started since (restartStopped); the rebind's check turn re-syncs the
+  // session; what is queued is held by it as by a restart. A wake left by a
+  // daemon restart (`wakeLeft`) stays so until the session is bound back or
+  // re-syncs: what it resumed may still bind back.
+  action claudeWake(l: int): bool = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val ss = sess(st, s)
+    all {
+      L.restart == NoRestart,
+      wakeNeeded(st, l),
+      st' = { ...st,
+        instrs: ss.queue.foldl(st.instrs, (m, id) =>
+          if (m.get(id).restart == 0) m.set(id, { ...m.get(id), restart: st.nextRestart }) else m),
+        nextRestart: st.nextRestart + 1,
+        wakes: st.wakes.union(Set(st.nextRestart)),
+        launches: st.launches.set(l, { ...L, restart: BeforeStop, wake: true, restartGen: ss.gen,
+          restartTo: L.settings,
+          restartId: st.nextRestart, restartEpoch: ss.epoch, restartInc: ss.incarnation }) },
     }
   }
 
@@ -1316,8 +1385,12 @@ module lifecycle {
   // reported; starting launches fail, and so do bound ones not yet confirmed
   // (their session is set rc off). A Claude restart with new settings in
   // flight ends: its session is set rc off (and what it resumed stopped). A
-  // Codex settings wake (its marker and `exec`) is forgotten; its settings
-  // stay to apply.
+  // Claude wake whose stop hadn't run is forgotten; one whose stop ran is
+  // stored, and left (`wakeLeft`): either way its session stays rc on,
+  // unsynced, and a left one's resumed session can still bind back. A Codex
+  // settings wake (its marker and `exec`) is forgotten; its settings stay to
+  // apply. A turn the daemon last saw running stays so (the agent may still
+  // run it), and one awaiting an approval is running, the approval expired.
   // Channels drop; sealed commands in flight and the stored command results survive.
   //
   // A session that had stop_requested becomes Stopping (03, restart step 2):
@@ -1333,7 +1406,8 @@ module lifecycle {
         val a1 = expireApprovals(markUnknown(discardQueue(acc, s), s), s)
         val kept =
           if (literal) { ...sess(a1, s), synced: false, turn: if (stopInFlight(ss)) ss.turn else Idle, stopWaiting: false }
-          else { ...sess(a1, s), synced: false, turn: if (stopInFlight(ss)) Stopping else Idle,
+          else { ...sess(a1, s), synced: false,
+                 turn: if (stopInFlight(ss)) Stopping else if (ss.turn == Idle) Idle else Running,
                  stopWaiting: false, stopRequested: false }
         setS(a1, s, kept)
       }
@@ -1348,6 +1422,17 @@ module lifecycle {
                           L.prompt, i => { ...i, state: Discarded })
         val a2 = if (sess(a1, L.session).status == Active) doRcOff(a1, L.session) else a1
         setS(a2, L.session, { ...sess(a2, L.session), awaitingConfirm: false, launch: 0 })
+      } else if (L.state == Bound and L.restart != NoRestart and L.wake) {
+        val left = L.restart == AfterStop
+        // A retry of a wake left before keeps that one left.
+        { ...acc, launches: acc.launches.set(l, { ...L, restart: NoRestart, wake: false,
+                    wakeLeft: left or L.wakeLeft, leftId: if (left) L.restartId else L.leftId }),
+                  restartEnds: acc.restartEnds.put(L.restartId, if (left) "left" else "forgotten") }
+      } else if (L.state == Bound and L.restart == NoRestart and L.wake and L.rebound
+                 and sess(acc, L.session).status == Active and sess(acc, L.session).rc
+                 and sess(acc, L.session).checkTurn) {
+        // Bound back, its check turn not over: still stored as waking.
+        { ...acc, launches: acc.launches.set(l, { ...L, wakeLeft: true, leftId: L.restartId }) }
       } else if (L.state == Bound and L.restart != NoRestart and sess(acc, L.session).status == Active) {
         val a1 = doRcOff(acc, L.session)
         { ...a1, restartEnds: a1.restartEnds.put(L.restartId, "failed") }
@@ -1411,6 +1496,7 @@ module lifecycle {
     restartEnds: Map(),
     deliveredDuringRestart: Set(),
     rollbackTo: Set(),
+    wakes: Set(),
   }
 
   action init: bool = st' = INIT
@@ -1474,11 +1560,11 @@ module lifecycle {
       },
       // launches
       any { launchBind(l, s, flag), launchConfirm(l), launchMismatch(l), launchFail(l) },
-      // launch settings
+      // launch settings, and wakes
       any {
         restartStopFails(l), restartStopped(l), restartFails(l), launchRebind(l),
         codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l),
+        codexSettingsExecExits(l), codexWakeTurn(l), claudeWake(l),
       },
       // devices
       deviceSend(d, op, sealed),
@@ -1504,7 +1590,7 @@ module lifecycle {
       any {
         restartStopFails(l), restartStopped(l), restartFails(l), launchRebind(l),
         codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l),
+        codexSettingsExecExits(l), codexWakeTurn(l), claudeWake(l),
       },
       any { deviceSend(d, op, false), receiveChannel(d) },
       any {
@@ -1820,6 +1906,19 @@ module lifecycle {
   val reachRestartKept: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "kept")
   val reachRestartFailed: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "failed")
   val reachRestartWithdrawn: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "withdrawn")
+  // Claude wakes: bound back (the session re-synced), forgotten by a daemon
+  // restart; an instruction queued during a wake, delivered after its rebind.
+  val reachWakeRebound: bool = st.wakes.exists(r => getOr(st.restartEnds, r, "") == "rebound")
+  val reachWakeForgotten: bool = st.wakes.exists(r => getOr(st.restartEnds, r, "") == "forgotten")
+  // A wake whose stop ran, under way at a daemon restart, bound back after it.
+  val reachWakeLeftRebound: bool =
+    st.wakes.exists(r => getOr(st.restartEnds, r, "") == "reboundAfterRestart")
+  val reachDeliveredAfterWake: bool =
+    st.instrs.keys().exists(id => {
+      val i = st.instrs.get(id)
+      i.state == Delivered and st.wakes.contains(i.restart)
+        and getOr(st.restartEnds, i.restart, "") == "rebound"
+    })
   // An instruction queued during a restart, delivered after the rebind.
   val reachDeliveredAfterRebind: bool =
     st.instrs.keys().exists(id => {

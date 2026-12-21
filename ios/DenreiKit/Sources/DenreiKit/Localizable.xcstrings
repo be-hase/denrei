@@ -189,6 +189,22 @@
         }
       }
     },
+    "Claude Code couldn't be resumed (%@). The session was stopped and rc is off; continue it at the Mac with %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code couldn't be resumed (%1$@). The session was stopped and rc is off; continue it at the Mac with %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeを再開できませんでした（%1$@）。セッションは停止し、リモートコントロールはオフです。Macで%2$@を実行して続けてください。"
+          }
+        }
+      }
+    },
     "Claude Code couldn't restart with the new settings (%@). It keeps running with its previous settings." : {
       "localizations" : {
         "ja" : {
@@ -877,6 +893,16 @@
         }
       }
     },
+    "a turn is running in it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンが実行中です"
+          }
+        }
+      }
+    },
     "a turn is running; change the settings when it is idle" : {
       "localizations" : {
         "ja" : {
@@ -1213,6 +1239,32 @@
         }
       }
     },
+    "denrei couldn't tell whether it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiは待機中かどうかを確認できませんでした"
+          }
+        }
+      }
+    },
+    "denrei didn't resume Claude Code (%@). The next instruction tries again; it can also be continued at the Mac with %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei didn't resume Claude Code (%1$@). The next instruction tries again; it can also be continued at the Mac with %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはClaude Codeを再開しませんでした（%1$@）。次の指示でもう一度試します。Macで%2$@を実行して続けることもできます。"
+          }
+        }
+      }
+    },
     "denrei doesn't run sessions that bypass permission prompts" : {
       "localizations" : {
         "ja" : {
@@ -1369,6 +1421,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "失敗しました"
+          }
+        }
+      }
+    },
+    "it is open in a terminal at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのターミナルで開かれています"
+          }
+        }
+      }
+    },
+    "it may be waiting at the Mac for a permission or an answer" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで承認か回答を待っている可能性があります"
           }
         }
       }
@@ -1643,6 +1715,16 @@
         }
       }
     },
+    "queued; resuming the Claude session to deliver it if it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。Claudeのセッションが待機中なら、指示を届けるために再開します"
+          }
+        }
+      }
+    },
     "queued; resuming the Codex session to deliver it" : {
       "localizations" : {
         "ja" : {
@@ -1700,6 +1782,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再起動中"
+          }
+        }
+      }
+    },
+    "resuming the Claude session if it is idle; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeのセッションが待機中なら再開します。しばらくしてからもう一度お試しください"
           }
         }
       }
@@ -2165,6 +2257,16 @@
         }
       }
     },
+    "the session couldn't be resumed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを再開できませんでした"
+          }
+        }
+      }
+    },
     "the session didn't come back within 2 minutes" : {
       "localizations" : {
         "ja" : {
@@ -2201,6 +2303,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションはすでに設定を変更しているところです"
+          }
+        }
+      }
+    },
+    "the session is being resumed; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを再開しているところです。少し待ってからもう一度お試しください"
           }
         }
       }

@@ -235,6 +235,7 @@ A launch that is not bound within 2 minutes fails ("not confirmed in time"), and
 - With `--worktree` the session runs in `<dir>/.claude/worktrees/<name>`.
 - The bind turn's `Stop` hook receives the real prompt once it is queued, or waits like any `Stop` of an rc on session until then, or when there is none.
 - If the launch fails after `--bg` succeeded, the daemon runs `claude stop <short id>`. A stop is kept until it has run: `claude stop` exits 0 for a session it stopped or that had already stopped; another exit is tried twice more, 5 seconds apart, and then the session is taken as gone. A `claude stop` that doesn't finish is run again by a later End of the launch (devices get a `launch.stop_failed` notice when an End waited on it) or after a restart.
+- **Waking.** Instructions reach a launched Claude Code session only through a `Stop` hook that waits. When none does and the session is idle, the daemon restarts it with the settings it has ([Waking a Claude session](#waking-a-claude-session)).
 - **End**: the daemon stops the current turn (tools are denied from then on), sets rc off (which releases a waiting `Stop` hook) and runs `claude stop <short id>`. `claude stop` keeps the conversation (and a worktree): `SessionEnd` arrives and closes the session, and `claude attach <short id>` opens it again at the PC.
 - **Open on Mac**: `claude attach <short id>` opens the running session in a terminal. It stays connected: typing there ends the wait for the device, as at any PC.
 
@@ -284,17 +285,18 @@ Otherwise it is refused (`busy`). The same settings again change nothing (`uncha
 **Claude Code: a restart.** A running Claude Code session can't change these, so the daemon restarts its process:
 
 1. The launch gets a new secret and shows `restarting`. Until it is bound back, nothing is delivered to the session. Instructions sent meanwhile are queued ("queued; it will be delivered once the session has restarted"), and the session's `SessionEnd` doesn't close it.
-2. The daemon runs `claude stop <short id>`, as for End.
-3. It then runs `claude --bg --resume <session id> <settings> "[denrei <new secret>] denrei launch check. Do not use tools; reply only 'ready'."` in the session's directory, which is resolved again first. `--resume` continues the same session id while that session isn't running, which is why it is stopped first: one still running would be copied under a new id. If `--bg` names another short id, that copy is stopped and the restart fails.
+2. The daemon runs `claude stop <short id>`, as for End. Each try first waits for one of the runner's places; then the daemon checks that the session is still idle (no turn started since `launch.settings`, no approval or stop under way) and runs `claude stop` in that place. A session that isn't fails the restart before the stop ("a turn is running in it"). Unlike a wake, a restart doesn't ask `claude agents`: the session is synced, so each of its turns starts with a hook the daemon answers before the model runs, and its `Stop` hook usually still waits, which `claude agents` may show as a turn running.
+3. It then runs `claude --bg --resume <session id> <settings> "[denrei <new secret>] denrei launch check. Do not use tools; reply only 'ready'."` in the session's directory, which is resolved again first. `--resume` continues the same session id while that session isn't running, which is why it is stopped first: one still running would be copied under a new id. If `--bg` names another short id, that copy is stopped and the restart fails. The resume, too, first waits for a place; a restart withdrawn or timed out by then resumes nothing.
 4. The resumed session's marked prompt binds it back: the same session, launch and rc epoch. The prompt must come from the session's own id, in the launch's directory, with rc still on and not in an unsafe mode. Its turn is a check turn like the bind turn (not mirrored, no tools). The launch then shows the new settings, devices get a `launch.settings_changed` notice, and the instructions queued meanwhile are delivered at that turn's `Stop`. Until that `Stop`, a `SessionEnd` is taken as the stopped process's, which may come after `claude stop` returned, and doesn't close the session.
+5. Until a later hook shows the check turn running, the daemon watches it: the hook client may not have received the daemon's answer, and blocked the prompt. A `SessionEnd` shows nothing of it (it is the stopped process's). If no hook does within 2 minutes of the bind, the turn is taken as over, devices get a `launch.wake_failed` notice ("its turn didn't run"), and the next instruction wakes the session ([Waking a Claude session](#waking-a-claude-session)); after a wake, it doesn't (below).
 
 The session id goes on the command line only in the form of a UUID; any other fails the restart before anything is stopped.
 
 A restart can fail:
 
-- **Before the stop.** If `claude stop` fails (after the same retries as for End), the session keeps running with its previous settings. Devices get a `launch.settings_failed` notice, and what was queued goes to its waiting `Stop` hook.
-- **After the stop.** If `--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes, the session is set rc off. The 2 minutes count from the start of the restart, before `claude stop`, so they can also run out while that stop is still running. Devices get a `launch.settings_failed` notice with the `claude attach <short id>` hint, and whatever was resumed is stopped. The conversation stays, and `claude attach <short id>` opens it again at the Mac, as after End.
-- **Restart of the daemon.** If the daemon restarts during a restart, the session is set rc off and stopped ("the denrei daemon restarted").
+- **Before the stop.** If `claude stop` fails (after the same retries as for End), the session isn't idle any more when a try comes, or the 2 minutes below run out before a try was let run, the session keeps running with its previous settings. Devices get a `launch.settings_failed` notice, and what was queued goes to its waiting `Stop` hook.
+- **After the stop.** If `--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes, the session is set rc off. The 2 minutes count from the start of the restart, so they can also run out while `claude stop` or `claude --bg --resume` still runs or waits for a place. Devices get a `launch.settings_failed` notice with the `claude attach <short id>` hint, and whatever was resumed is stopped: at once if `--bg --resume` had answered, or else once it does, never before (a stop that ran first would leave what it then resumes running). The conversation stays, and `claude attach <short id>` opens it again at the Mac, as after End.
+- **Restart of the daemon.** If the daemon restarts during a restart, the session is set rc off and stopped ("the denrei daemon restarted"). A `claude --bg --resume` still running then isn't waited for: the stop at the daemon's start may come first, and leave what it then resumes running in the background (its marked prompt is refused, so it runs no turn). The same holds for a restart given up on its timeout whose resume was still running when the daemon stopped.
 
 End, rc off and the session's end withdraw a restart. What it resumed is stopped: at once if `--bg --resume` had answered, or else once it does. The stop to do is stored, so a restart of the daemon runs it too. Permission rules the user allowed for the session at the PC ("allow for this session") may not survive the restart.
 
@@ -314,6 +316,65 @@ If the settings wake fails (`exec` exits before its turn starts, or the wake tim
 - **Back to the default.** `--remote` keeps a setting that is left out, so a Codex session can't go back to its default model or effort once one was set (`bad_setting`); choosing a value works.
 - **Launched with settings.** A Codex launch started with settings gives them to `codex exec`. Its first wake is a settings wake too, so the thread on the local app-server takes them.
 
+### Waking a Claude session
+
+A launched Claude Code session takes instructions from devices only through a `Stop` hook that waits for them. Two things leave one idle with no hook waiting, where nothing changes until it is used at the Mac:
+
+- **A restart of the daemon.** The hook that waited returns, and the session is unsynced until its next hook ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)). An idle background session sends none.
+- **A queue no hook waits for.** A `Stop` hook ended without taking what is queued (its process went away, or a plugin's hook doesn't wait), so the session is idle with instructions queued.
+
+The daemon then **wakes** the session: it restarts it with the settings it has, as for new settings ([Settings](#settings)), and the restart's check turn re-syncs it.
+
+**When.** A wake is asked for only by an instruction from a device (`prompt.send`) that would otherwise be taken: fresh, of the session's rc epoch, not empty, a reply bound to an event of the current epoch, not overtaken by a stop from the same sender, and with images that are the device's uploads it may send. Never by the daemon itself, so a session whose hooks don't wait can't make it restart the session over and over. The daemon doesn't wake sessions at its start either: after a restart of the Mac, that would resume every launched session, used or not. The session must be:
+
+- bound to a confirmed Claude launch, active with rc on;
+- without a `Stop` hook waiting, a turn being stopped or a stop requested;
+- unsynced, or synced and idle with instructions queued and no background subagent running (its result starts a turn of its own, whose `Stop` delivers);
+- not restarting, not being woken, and without a stop of its process still to do;
+- not shown by an earlier wake to be woken in vain (below).
+
+Its settings must still be allowed: a launch in `bypassPermissions` isn't woken once `allow_unsafe_modes` is off. Devices get a `launch.wake_failed` notice that says why.
+
+**Is it idle?** `claude stop` would end a turn that still runs: the daemon may have restarted mid-turn, a turn may have started at the Mac meanwhile, or a turn's hooks may not reach it. There is no command that stops a session only if it is idle, so the daemon checks right before each `claude stop` try. The try first waits for one of the runner's places; in that place the daemon runs `claude agents --json --all`, which lists Claude Code's sessions as a JSON array, needs no terminal and starts nothing; the engine then decides, and `claude stop` runs in the same place. Nothing waits between the check and the stop but the check itself. That window can't be closed: a turn that starts in it (typed at the Mac right then) is still ended. The daemon reads the entries whose `sessionId` is the session's:
+
+| Entry | Means |
+| --- | --- |
+| `kind: background`, `state: working` | A turn runs |
+| `kind: interactive`, `status: busy` | A turn runs, in a terminal at the Mac |
+| `kind: interactive`, any other `status` | It is open in a terminal at the Mac |
+| `kind: background`, `state` `done` or `stopped` | Idle: its last turn ended, or its process is gone |
+| `kind: background`, `state: blocked` | It waits for the user: its last turn ended asking something, or a turn waits at a permission prompt or for the answer to a question tool |
+
+The session is idle only when every entry says so. A turn running wins over anything else. A session that isn't listed, an entry of another kind or state, an entry that names no session (or an empty one) and isn't a background one that is `done` or `stopped` (it may be this one), output that isn't a JSON array, an exit other than 0 or a timeout can't be told, and is not taken as idle. The command runs from `/`, with stdin closed, in a process group of its own, and has 10 seconds; its standard output is read up to 8 MiB. The engine's lock isn't held while it runs.
+
+**`blocked`.** A session that asked something as its turn ended (the turn after a `Stop` hook that waited and returned with the daemon looks like that) is idle, but one waiting at a permission prompt is not, and `claude agents` doesn't tell them apart. The session's transcript does (its path, from the session's hooks): the daemon reads its last megabyte, from the first whole line, and takes `blocked` as idle only when the last message of the session (not a subagent's) is the assistant's, calls no tool, and either ended the turn (`stop_reason: end_turn`) or is followed by the record Claude Code writes when a turn is over (`stop_hook_summary`, `turn_duration`). A tool call with no result after it, a prompt or a tool result last, a transcript that can't be read, or no such record: not idle ("it may be waiting at the Mac for a permission or an answer"). A line after the last message, or before any, that isn't JSON (damaged, or still being written) may be the record that tells: it can't be told then. The transcript is read only if it is a regular file, opened without blocking (a pipe in its place can't hold the read), and within 5 seconds; past that it can't be told.
+
+The engine lets the stop run only if, besides an idle agent, the session still needs the wake (the conditions above), no turn started since the wake began, and the settings are still allowed. A hook of the session or a `turn.stop` for it before then withdraws the wake at once: it no longer stands on what was checked.
+
+**Then.**
+
+- **Idle.** The daemon stores that the session is being woken, with the new secret, and runs `claude stop <short id>`, then `claude --bg --resume <session id> <its settings> "[denrei <new secret>] denrei launch check. Do not use tools; reply only 'ready'."`; the marked prompt binds the session back, all as in a restart with new settings. Its check turn re-syncs the session, and its `Stop` delivers what is queued or waits, and ends the wake: until then it stays stored. If no hook shows the check turn running within 2 minutes, it is taken as over (step 5 of a restart), and the session isn't woken again (below).
+- **No longer needed** (a hook re-synced it, a `Stop` hook waits, its queue was cleared, rc went off). The wake is dropped without a notice.
+- **Not idle, or it can't be told.** Nothing is stopped. Devices get a `launch.wake_failed` notice that says why, with the attach hint. The session stays as it was: a turn that runs re-syncs it at its `Stop`, and the next instruction tries again.
+
+**Meanwhile.**
+
+- An instruction for an unsynced session is refused (`unsynced`, "resuming the Claude session if it is idle; try again in a moment"): an unsynced session keeps nothing queued ([03](03-session-lifecycle.md#invariants-checked-by-the-model)). For a synced one it is queued ("queued; resuming the Claude session to deliver it if it is idle").
+- `launch.settings` is refused: with `unsynced` while the session is unsynced (checked first, as for any command on a session), otherwise with `busy` ("the session is being resumed; try again in a moment"), also for the settings it already has.
+- As during a restart, nothing is delivered to the session, and its `SessionEnd` doesn't close it once the stop was let run (before that, a `SessionEnd` withdraws the wake and closes the session as usual).
+- The launch isn't shown as `restarting`, its settings stay, and devices get no `launch.settings_changed` notice.
+
+**Failures**, as a restart's:
+
+- If `claude stop` fails, or the 2 minutes run out before a stop was let run, the session runs as it was, and devices get a `launch.wake_failed` notice. The next instruction tries again. Each retry of a failed `claude stop` is checked as the first try; one that finds the session not idle, or a turn started since, ends the wake with a notice.
+- If it fails after the stop (`--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes), the session is set rc off ("the session couldn't be resumed"). Devices get a `launch.wake_failed` notice with the attach hint, and whatever was resumed is stopped, never before `--bg --resume` answers. Nothing tries again by itself.
+
+**Wakes in vain.** A wake whose check turn never shows running (step 5 of a restart), or after which the first `Stop` hook's process goes away before its wait ends with nothing taken (a plugin's hook that returns, or is ended), shows that restarting the session for each instruction would be in vain. The session isn't woken again until a `Stop` hook waits for an instruction and takes it. A `Stop` hook whose wait runs its whole time (`stop_wait`) shows nothing against it; a `Stop` that takes what is queued as its turn ends shows nothing of waiting. This is kept in memory: a restart of the daemon forgets it.
+
+End, rc off, a new rc on and the session's end withdraw a wake, as they withdraw a restart. Permission rules the user allowed for the session at the Mac may not survive a wake, as for a restart.
+
+**A restart of the daemon during a wake.** Before the stop was let run, the wake is forgotten: nothing was stopped, the session is unsynced like any other, and the next instruction wakes it again. Once it was, until its check turn's `Stop` (stored with the launch), the session stays connected and unsynced: the stopped process's `SessionEnd`, which may reach the new daemon, doesn't close it, and the resumed session's marked prompt (with the stored secret) still binds it back, its check turn watched as above. Until the session re-syncs, any `SessionEnd` is taken as that one. If nothing was resumed, the next instruction wakes the session again (`claude agents` shows it `stopped`). That wake keeps the stored secret, so what the first one resumed still binds back during its check, and what was stored stays if it is refused.
+
 ### Models
 
 The app's model and effort pickers offer the models of the agent's catalog by their names, with the version (`launch.models`, [05-protocol](05-protocol.md#models)), never a bare alias.
@@ -331,7 +392,7 @@ The app's model and effort pickers offer the models of the agent's catalog by th
 - A `launch.start` is refused (`limit`) when `maxLaunched` (default 5, 1 to 50) launches already count: those `starting`, and those bound whose session is active with rc on. rc on at the PC isn't limited, so a launched session turned on again there can make more count. The app lists launched sessions and can end several at once.
 - A `launch.start` whose `sent_at` (corrected by the channel's clock offset) is more than `staleThreshold` (default 10 min) before the channel received it is refused (`stale`), as are other device commands. The time of receipt is taken before the agent's history is read.
 - Launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`) come from paired devices. A local client (not a paired device) gets `not_allowed`, unless the config sets `[launch] dev_local_clients = true`, for development only.
-- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `codex queue`, `codex app-server daemon start`, `codex debug models`; a restart's `claude stop` and `claude --bg --resume` each take one); others wait for a place. Each command, the wait for its place included, has 60 seconds (`codex debug models`, 10). Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output (of `codex debug models`, up to 8 MiB of its output, and none of its error output). A launch's timers end when it is over.
+- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `claude agents`, `codex queue`, `codex app-server daemon start`, `codex debug models`; a restart's `claude stop` and `claude --bg --resume` each take one); others wait for a place. Each command, the wait for its place included, has 60 seconds (`codex debug models` and `claude agents`, 10). Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output (of `codex debug models` and `claude agents`, up to 8 MiB of its output, and none of its error output). A launch's timers end when it is over.
 - `attachments` in `launch.start` go with its prompt, the session's first instruction ([Attachments](#attachments)). A missing or empty `prompt` without attachments launches a session that waits for its first instruction.
 
 ## Mirroring

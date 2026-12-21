@@ -23,3 +23,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0017](0017-signaling-through-a-relay.md) | Signaling through a relay the Mac stays connected to, and no push notifications | Accepted |
 | [0018](0018-reaching-a-mac-through-another-mac.md) | Reaching a local-only Mac through another Mac on its network | Accepted |
 | [0019](0019-letting-connections-go-in-the-background.md) | Letting connections go in the background | Accepted |
+| [0020](0020-waking-launched-claude-sessions.md) | Waking launched Claude sessions by restarting them, for an instruction | Accepted |

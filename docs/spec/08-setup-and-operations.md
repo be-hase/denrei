@@ -447,7 +447,7 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 | --- | --- |
 | `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself; with `--swift`, also a device that forgets the Mac while the daemon is stopped, and tells it on a channel opened only for that once the daemon is back |
 | `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images |
-| `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands |
+| `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands; `launch-e2e.py` also wakes a launched Claude session after a restart of the daemon, and leaves one with a turn running or a tool call unanswered as it is |
 | `transcript-e2e.py` | The assistant's text read from the transcript while a turn runs, and the final reply once |
 | `internet-e2e.py` | The internet path on one machine, through the gateway Worker run locally |
 | `codex-e2e.py` | The Codex plugin against a real `codex exec`. It calls the model, so it runs only with `DENREI_CODEX_E2E=1` |
