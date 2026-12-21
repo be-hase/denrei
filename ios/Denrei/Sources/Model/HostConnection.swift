@@ -162,6 +162,9 @@ final class HostConnection: Identifiable {
     private var unpairTimer: Task<Void, Never>?
     /// The internet path, when the build has a gateway.
     var internet: InternetPath?
+    /// Every interface of the network is cellular, so no Mac can be found on it: the internet
+    /// path starts at once instead of after `ChannelSession.internetAfter`.
+    var noLocalNetwork = false
     /// The device outbox: its commands for this host go out after `caught_up`, and leave it
     /// once their result is seen.
     var outbox: Outbox?
@@ -597,7 +600,7 @@ final class HostConnection: Identifiable {
             do {
                 reconnection = try await ChannelSession.reconnect(
                     to: host, keys: keys, hello: hello, internet: internet, kept: kept,
-                    progress: progress)
+                    internetAfter: noLocalNetwork ? .zero : ChannelSession.internetAfter, progress: progress)
             } catch {
                 // Refused by the host, or ended otherwise: the next try runs the handshake.
                 if let kept {

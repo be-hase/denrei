@@ -41,6 +41,11 @@ final class AppModel: UnpairHosts {
     /// Watches the network while the app is active.
     private var monitor: NWPathMonitor?
     private var network: (satisfied: Bool, interfaces: [String])?
+    /// Every interface of the network is cellular, so no Mac can be on it: the connections
+    /// don't wait for the local path before the internet path. It holds the latest report, of
+    /// this activation or the one before, so the first try after coming back uses the last
+    /// one seen; a stale value only starts the internet path early or late, never alone.
+    private var noLocalNetwork = false
     /// The Mac whose screens are open: its sessions, or one of them, a launch. The app
     /// connects to a Mac only while it is wanted (`wanted(_:)`), not to every paired one.
     var shownHost: String? {
@@ -193,17 +198,25 @@ final class AppModel: UnpairHosts {
     private func watchNetwork() {
         guard monitor == nil else { return }
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             let satisfied = path.status == .satisfied
             let interfaces = path.availableInterfaces.map(\.name)
-            Task { @MainActor in self?.networkChanged(satisfied: satisfied, interfaces: interfaces) }
+            let cellularOnly = !path.availableInterfaces.isEmpty
+                && path.availableInterfaces.allSatisfy { $0.type == .cellular }
+            Task { @MainActor in
+                // A report of a monitor already let go doesn't count.
+                guard let self, let monitor, self.monitor === monitor else { return }
+                self.networkChanged(satisfied: satisfied, interfaces: interfaces, cellularOnly: cellularOnly)
+            }
         }
         monitor.start(queue: DispatchQueue(label: "denrei.network"))
         self.monitor = monitor
     }
 
-    private func networkChanged(satisfied: Bool, interfaces: [String]) {
+    private func networkChanged(satisfied: Bool, interfaces: [String], cellularOnly: Bool) {
         guard active || stay.keeping else { return }
+        noLocalNetwork = satisfied && cellularOnly
+        for h in hosts { h.noLocalNetwork = noLocalNetwork }
         let before = network
         network = (satisfied, interfaces)
         internet?.setInterfaces(interfaces)
@@ -447,6 +460,7 @@ final class AppModel: UnpairHosts {
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
         let connection = HostConnection(host: host, keys: keys)
         connection.internet = internet
+        connection.noLocalNetwork = noLocalNetwork
         // The discovery key changes when the Mac revokes another device: keep the latest.
         connection.hostChanged = { [weak self] in self?.save() ?? false }
         connection.caughtUpHook = { [weak self] in self?.shareSessions() }
