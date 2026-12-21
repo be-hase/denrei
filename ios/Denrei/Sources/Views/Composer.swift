@@ -118,11 +118,11 @@ struct Composer: View {
     /// arguments and send; one the app runs runs now.
     private func choose(_ command: SlashCommand) {
         switch command.run {
-        case .agent:
-            session.draft = SlashPalette.written(command, agent: agent) + " "
-            focused = true
         case .none:
             break
+        case _ where SlashPalette.takesArguments(command):
+            session.draft = SlashPalette.written(command, agent: agent) + " "
+            focused = true
         default:
             session.draft = ""
             perform(command, "")
@@ -131,8 +131,8 @@ struct Composer: View {
 
     /// What the command named in the field takes, while nothing is written after it.
     private var argumentHint: String? {
-        guard let (command, args) = SlashPalette.named(session.draft, in: session.commands, agent: agent),
-              command.run == .agent, args.isEmpty, let hint = command.hint, !hint.isEmpty else { return nil }
+        guard let (command, args) = SlashPalette.named(session.draft, in: session.paletteCommands, agent: agent),
+              command.run != .none, args.isEmpty, let hint = command.hint, !hint.isEmpty else { return nil }
         return hint
     }
 
@@ -344,8 +344,17 @@ struct Composer: View {
         session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty
     }
 
+    /// While a turn runs, what is sent waits for it to end; a command the app or the daemon
+    /// runs now doesn't (`/btw`, `/copy`).
     private var queues: Bool {
-        session.summary.turn != .idle
+        session.summary.turn != .idle && !runsNow
+    }
+
+    /// The field names a command that runs now rather than being sent to the agent.
+    private var runsNow: Bool {
+        guard let (command, _) = SlashPalette.named(session.draft, in: session.paletteCommands, agent: agent)
+        else { return false }
+        return [.daemon, .settings, .newSession].contains(command.run)
     }
 
     private var placeholder: LocalizedStringKey {
@@ -371,7 +380,7 @@ struct Composer: View {
         guard canSend else { return }
         // A slash command the app runs itself runs here; one the agent runs is named in the
         // instruction, so the Mac checks it and builds what the agent gets.
-        let named = automatic ? nil : SlashPalette.named(typed, in: session.commands, agent: agent)
+        let named = automatic ? nil : SlashPalette.named(typed, in: session.paletteCommands, agent: agent)
         if let (command, args) = named, [.daemon, .settings, .newSession].contains(command.run) {
             perform(command, args)
             return

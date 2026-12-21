@@ -425,6 +425,39 @@ enum Demo: String {
                     | Free space | 153.8k | 76.9% |
                     """,
             ]),
+            event(2, "command.output", [
+                "command_id": "demo-shop-btw", "name": "btw",
+                "args": say("Is applyCoupon used anywhere else?", "applyCoupon はほかでも使われている？"),
+                "text": say("Only in `src/checkout.ts`, once, when the order is placed.",
+                            "`src/checkout.ts` で1回、注文の確定時にだけ使われています。"),
+            ]),
+            event(1, "command.output", [
+                "command_id": "demo-shop-diff", "name": "diff", "format": "diff",
+                "text": """
+                    diff --git a/src/cart.ts b/src/cart.ts
+                    index 3b18e51..a1f9c02 100644
+                    --- a/src/cart.ts
+                    +++ b/src/cart.ts
+                    @@ -10,6 +10,7 @@
+                     export function total(cart: Cart): number {
+                    -  return cart.items.reduce((sum, i) => sum + i.price, 0) - cart.discount;
+                    +  const items = cart.items.reduce((sum, i) => sum + i.price * i.count, 0);
+                    +  return Math.max(0, items - cart.discount);
+                     }
+                    diff --git a/test/cart.test.ts b/test/cart.test.ts
+                    index 77c2d1e..90b4e3a 100644
+                    --- a/test/cart.test.ts
+                    +++ b/test/cart.test.ts
+                    @@ -21,3 +21,7 @@
+                     it("adds items", () => {
+                       expect(total(cart)).toBe(1500);
+                     });
+                    +
+                    +it("never goes below zero", () => {
+                    +  expect(total({ items: [], discount: 500 })).toBe(0);
+                    +});
+                    """,
+            ]),
             json(summary("claude:shop", "claude", "shop", surface: "launched",
                          settings: ["model": "claude-opus-5-5", "effort": "high"],
                          restart: "compact").merging([
@@ -491,6 +524,11 @@ enum Demo: String {
                         run: launched ? "settings" : "none", why: launched ? nil : "launched_only"),
                 command("new", "start a new chat during a conversation", kind: "builtin",
                         run: launched ? "new_session" : "none", why: launched ? nil : "launched_only"),
+                command("compact", "summarize conversation to prevent hitting the context limit", kind: "builtin",
+                        run: launched ? "daemon" : "none", why: launched ? nil : "launched_only"),
+                command("review", "review my current changes and find issues", kind: "builtin",
+                        hint: "<optional instructions>", run: "daemon"),
+                command("diff", "show git diff (including untracked files)", kind: "builtin", run: "daemon"),
             ]
         }
         let onlyLaunched = launched ? nil : "launched_only"
@@ -503,11 +541,14 @@ enum Demo: String {
                     why: "user_only"),
             command("lint-fix", say("Fix what the linter reports", "リンターの指摘を直す"), kind: "skill",
                     source: "plugin:frontend-tools"),
-            command("code-review", "Review the changes on this branch", kind: "builtin", run: "agent"),
             command("compact", "Clear conversation history but keep a summary in context", kind: "builtin",
                     hint: "<optional custom summarization instructions>", run: launched ? "daemon" : "none",
                     why: onlyLaunched),
             command("context", "Visualize current context usage as a colored grid", kind: "builtin", run: "daemon"),
+            command("diff", "View uncommitted changes", kind: "builtin", run: "daemon"),
+            command("btw", "Ask a quick side question without interrupting the main conversation", kind: "builtin",
+                    hint: "<question>", run: "daemon"),
+            command("plan", "Enable plan mode", kind: "builtin", run: launched ? "settings" : "none", why: onlyLaunched),
             command("usage", "Show plan usage limits", kind: "builtin", run: "daemon"),
             command("model", "Set the AI model for Claude Code", kind: "builtin", hint: "[model]",
                     run: launched ? "settings" : "none", why: onlyLaunched),
@@ -515,6 +556,7 @@ enum Demo: String {
                     run: launched ? "settings" : "none", why: onlyLaunched),
             command("clear", "Clear conversation history and free up context", kind: "builtin",
                     run: launched ? "new_session" : "none", why: onlyLaunched),
+            command("code-review", "Review the changes on this branch", kind: "builtin", run: "agent"),
         ]
     }
 

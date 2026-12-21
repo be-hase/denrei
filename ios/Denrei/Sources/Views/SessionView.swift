@@ -15,6 +15,14 @@ struct SessionView: View {
     @State private var compacting: String?
     /// `/clear` (or Codex's `/new`) chosen, until it is confirmed.
     @State private var renewing: SlashCommand?
+    /// `/plan` chosen, until it is confirmed.
+    @State private var planning = false
+    /// `/rename` chosen without a name: the name being written.
+    @State private var renaming: String?
+    /// `/export`'s file, while the share sheet shows it.
+    @State private var exported: ExportedFile?
+    /// A short confirmation at the top (`/copy`), gone after a moment.
+    @State private var toast: String?
     /// The folded turns opened.
     @State private var openFolds: Set<String> = []
     @State private var voice = VoiceInput()
@@ -211,10 +219,13 @@ struct SessionView: View {
             }
             reader.read(reply.markdown)
         }
-        .modifier(CommandDialogs(compacting: $compacting, renewing: $renewing, compact: { args in
-            session.draft = ""
-            run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args))
-        }, renew: renew))
+        .modifier(CommandDialogs(agent: session.summary.agent, compacting: $compacting, renewing: $renewing,
+                                 planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
+                                 compact: { args in
+                                     session.draft = ""
+                                     run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args))
+                                 },
+                                 renew: renew, plan: plan, rename: rename))
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
         } message: {
@@ -227,12 +238,21 @@ struct SessionView: View {
         }
     }
 
-    /// The confirmations of `/compact` and `/clear`, apart so the body type-checks in time.
+    /// What slash commands show: the confirmations of `/compact`, `/clear` and `/plan`, the
+    /// name `/rename` asks for, `/export`'s share sheet and `/copy`'s confirmation. Apart so
+    /// the body type-checks in time.
     private struct CommandDialogs: ViewModifier {
+        let agent: Agent
         @Binding var compacting: String?
         @Binding var renewing: SlashCommand?
+        @Binding var planning: Bool
+        @Binding var renaming: String?
+        @Binding var exported: ExportedFile?
+        @Binding var toast: String?
         let compact: (String) -> Void
         let renew: () -> Void
+        let plan: () -> Void
+        let rename: (String) -> Void
 
         func body(content: Content) -> some View {
             content
@@ -241,7 +261,11 @@ struct SessionView: View {
                                     titleVisibility: .visible, presenting: compacting) { args in
                     Button("Compact") { compact(args) }
                 } message: { _ in
-                    Text("Claude Code restarts with a summary of the conversation so far in place of it.")
+                    if agent == .codex {
+                        Text("Codex goes on with a summary of the conversation so far in place of it.")
+                    } else {
+                        Text("Claude Code restarts with a summary of the conversation so far in place of it.")
+                    }
                 }
                 .confirmationDialog("End this session and start a new one here?",
                                     isPresented: Binding(get: { renewing != nil }, set: { if !$0 { renewing = nil } }),
@@ -250,19 +274,63 @@ struct SessionView: View {
                 } message: { _ in
                     Text("This session's agent stops on the Mac, and a new one starts in the same directory with the same settings.")
                 }
+                .confirmationDialog("Switch to Plan mode?", isPresented: $planning, titleVisibility: .visible) {
+                    Button("Switch to Plan Mode", action: plan)
+                } message: {
+                    Text("Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything.")
+                }
+                .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                    TextField("Label", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
+                    Button("Cancel", role: .cancel) {}
+                    Button("Rename") { if let name = renaming { rename(name) } }
+                }
+                .sheet(item: $exported) { file in
+                    ShareSheet(items: [file.url]).ignoresSafeArea()
+                }
+                .overlay(alignment: .top) {
+                    if let toast {
+                        Text(toast)
+                            .font(.footnote.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .task {
+                                try? await Task.sleep(for: .seconds(2))
+                                withAnimation { self.toast = nil }
+                            }
+                            .onAppear { AccessibilityNotification.Announcement(toast).post() }
+                    }
+                }
+                .animation(.easeOut(duration: 0.2), value: toast)
         }
     }
 
-    /// A slash command the app runs itself (`SlashCommand.Run`): Settings for `/model` and
-    /// `/effort`, the daemon's built-ins (`/compact` once confirmed), and a new session in
-    /// place of this one (`/clear`, `/new`).
+    /// A slash command the app runs: one of its own (`/copy`, `/export`, `/rename`), Settings
+    /// for `/model` and `/effort`, `/plan` once confirmed, the daemon's built-ins (`/compact`
+    /// once confirmed, `/btw` with its question), and a new session in place of this one
+    /// (`/clear`, `/new`).
     private func perform(_ command: SlashCommand, _ args: String) {
+        if SlashPalette.isLocal(command) { return local(command.name, args) }
         switch command.run {
+        case .settings where command.name == "plan":
+            session.draft = ""
+            if session.summary.launchSettings.mode == "plan" {
+                toast = String(localized: "This session is already in Plan mode.")
+            } else if let blocked = session.settingsBlocked(in: host) {
+                error = blocked
+            } else {
+                planning = true
+            }
         case .settings:
             session.draft = ""
             showingSettings = true
         case .daemon where command.name == "compact":
             compacting = args
+        case .daemon where command.name == "btw" && args.isEmpty:
+            // It needs the question.
+            session.draft = "/btw "
         case .daemon:
             session.draft = ""
             // What it says comes as its own row; until then, a line says it runs.
@@ -272,6 +340,48 @@ struct SessionView: View {
             renewing = command
         default:
             break
+        }
+    }
+
+    /// The commands the app runs itself, with nothing sent but a rename.
+    private func local(_ name: String, _ args: String) {
+        session.draft = ""
+        switch name {
+        case "copy":
+            if let reply = session.lastReply {
+                UIPasteboard.general.string = reply
+                toast = String(localized: "Copied the last reply")
+            } else {
+                toast = String(localized: "There is no reply to copy yet.")
+            }
+        case "export":
+            do {
+                exported = try SessionExport.write(session)
+            } catch {
+                self.error = String(localized: "The conversation couldn't be exported: \(error.localizedDescription)")
+            }
+        case "rename":
+            if args.isEmpty { renaming = session.title } else { rename(args) }
+        default:
+            break
+        }
+    }
+
+    private func rename(_ name: String) {
+        run(.sessionRename(session: session.id, label: name.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    /// `/plan`: the settings it runs with, in Plan mode, as Settings… would apply them.
+    private func plan() {
+        let current = session.summary.launchSettings
+        let settings = LaunchSettings(model: current.model, effort: current.effort, mode: "plan")
+        Task {
+            do {
+                let message = try await host.change(settings: settings, of: session.id)
+                if let message { session.localNotice(message.userText) }
+            } catch {
+                self.error = LaunchRefusal.text(error, for: .settings)
+            }
         }
     }
 
@@ -349,15 +459,16 @@ struct SessionView: View {
     }
 
     /// `quiet`: what the Mac answers isn't shown (a command whose output comes as its row).
-    private func run(_ op: Command.Op, quiet: Bool = false) {
+    private func run(_ op: Command.Op, commandID: String = UUIDv7.make(), quiet: Bool = false) {
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
-                let result = try await host.send(op)
+                let result = try await host.send(op, commandID: commandID)
                 if !quiet, let message = result.message, message.code != "compacting" {
                     session.localNotice(message.userText)
                 }
             } catch {
+                if case .sessionCommand = op { session.commandRefused() }
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }
         }
@@ -390,8 +501,12 @@ private struct TimelineRow: View {
             EmptyView()
         case .notice:
             NoticeRow(item: item, times: 1)
-        case let .output(name, markdown):
-            CommandOutputCard(name: name, markdown: markdown)
+        case let .output(name, markdown, title, format):
+            if format == "diff" {
+                CommandDiffCard(name: name, diff: markdown)
+            } else {
+                CommandOutputCard(name: name, markdown: markdown, title: title, plain: format != nil)
+            }
         }
     }
 }
@@ -432,6 +547,10 @@ private struct NoticeRow: View {
 private struct CommandOutputCard: View {
     let name: String
     let markdown: String
+    /// The question it answers (`/btw`), as its title.
+    var title: String? = nil
+    /// Plain text, in a format this version doesn't know: shown as it is.
+    var plain = false
     @State private var open = false
     @State private var height: CGFloat = 0
     @Environment(\.displayScale) private var scale
@@ -440,12 +559,31 @@ private struct CommandOutputCard: View {
     var body: some View {
         let long = height > Self.shut + 40
         VStack(alignment: .leading, spacing: 8) {
-            Label {
-                Text(verbatim: "/" + name).font(.subheadline.monospaced().weight(.semibold))
-            } icon: {
-                Image(systemName: "terminal").foregroundStyle(.secondary)
+            if let title {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "/" + name).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(title).font(.subheadline.weight(.semibold))
+                    }
+                } icon: {
+                    Image(systemName: "questionmark.bubble").foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Label {
+                    Text(verbatim: "/" + name).font(.subheadline.monospaced().weight(.semibold))
+                } icon: {
+                    Image(systemName: "terminal").foregroundStyle(.secondary)
+                }
             }
-            MarkdownView(markdown)
+            Group {
+                if plain {
+                    Text(verbatim: markdown).font(.footnote.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    MarkdownView(markdown)
+                }
+            }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 .frame(maxHeight: long && !open ? Self.shut : nil, alignment: .top)
                 .clipped()
@@ -467,6 +605,89 @@ private struct CommandOutputCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+    }
+}
+
+/// What `/diff` said, when it is a unified diff: each file with its counts, and its diff
+/// (long ones shortened, with Show all, and Full Screen). With more than three files, each
+/// opens on a tap.
+private struct CommandDiffCard: View {
+    let name: String
+    let diff: String
+    @State private var open: Set<String> = []
+    @State private var full: UnifiedDiff.File?
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let files = UnifiedDiff.files(diff)
+        let all = UnifiedDiff.stats(UnifiedDiff.parse(diff))
+        let folds = files.count > 3
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label {
+                    Text(verbatim: "/" + name).font(.subheadline.monospaced().weight(.semibold))
+                } icon: {
+                    Image(systemName: "terminal").foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Text("\(files.count) files").font(.caption).foregroundStyle(.secondary)
+                DiffCounts(added: all.added, removed: all.removed)
+            }
+            ForEach(files) { file in
+                let shown = !folds || open.contains(file.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation { if open.contains(file.id) { open.remove(file.id) } else { open.insert(file.id) } }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: file.path).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
+                            Spacer(minLength: 8)
+                            let counts = UnifiedDiff.stats(UnifiedDiff.parse(file.diff))
+                            DiffCounts(added: counts.added, removed: counts.removed)
+                            if folds {
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary).rotationEffect(.degrees(shown ? 90 : 0))
+                            }
+                        }
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!folds)
+                    .accessibilityValue(folds ? Text(shown ? "Expanded" : "Collapsed") : Text(verbatim: ""))
+                    if shown {
+                        DiffView(file.diff)
+                        Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { full = file }
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+        .sheet(item: $full) { file in
+            DiffSheet(title: file.path, diff: file.diff, detail: nil)
+        }
+    }
+}
+
+/// "+12 −3", in the diff's colors.
+private struct DiffCounts: View {
+    let added: Int
+    let removed: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "+\(added)").foregroundStyle(Color.goodText)
+            Text(verbatim: "−\(removed)").foregroundStyle(Color.badText)
+        }
+        .font(.caption.monospacedDigit())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [String(localized: "\(added) lines added"),
+                                            String(localized: "\(removed) lines removed")].joined(separator: ", ")))
     }
 }
 

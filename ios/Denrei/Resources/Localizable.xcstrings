@@ -309,6 +309,22 @@
         }
       }
     },
+    "%lld files" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld files"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lldファイル"
+          }
+        }
+      }
+    },
     "%lld files edited" : {
       "localizations" : {
         "ja" : {
@@ -477,6 +493,22 @@
     },
     "%lld." : {
       "shouldTranslate" : false
+    },
+    "(%lld images)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(%lld images)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（画像%lld枚）"
+          }
+        }
+      }
     },
     "+%lld" : {
       "shouldTranslate" : false
@@ -1166,6 +1198,16 @@
         }
       }
     },
+    "Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが、同じモデルとエフォートのままプランモードで再起動します。計画を立て、変更する前に確認します。"
+          }
+        }
+      }
+    },
     "Claude Code restarts to take new settings; the conversation goes on." : {
       "localizations" : {
         "ja" : {
@@ -1270,6 +1312,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexでは、実行中のセッションのモデルやエフォートをデフォルトに戻せません。"
+          }
+        }
+      }
+    },
+    "Codex goes on with a summary of the conversation so far in place of it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexが、これまでの会話の代わりにその要約を持って続けます。"
+          }
+        }
+      }
+    },
+    "Collapsed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折りたたみ"
           }
         }
       }
@@ -1484,6 +1546,16 @@
         }
       }
     },
+    "Copied the last reply" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最後の返答をコピーしました"
+          }
+        }
+      }
+    },
     "Copy" : {
       "localizations" : {
         "ja" : {
@@ -1520,6 +1592,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コードをコピー"
+          }
+        }
+      }
+    },
+    "Copy the last reply" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最後の返答をコピー"
           }
         }
       }
@@ -1990,6 +2072,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "エラー"
+          }
+        }
+      }
+    },
+    "Expanded" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展開"
           }
         }
       }
@@ -3434,6 +3526,16 @@
         }
       }
     },
+    "Rename this session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの名前を変更"
+          }
+        }
+      }
+    },
     "Repository" : {
       "comment" : "Where a Codex skill comes from",
       "localizations" : {
@@ -3687,6 +3789,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定…"
+          }
+        }
+      }
+    },
+    "Share the conversation as Markdown" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話をMarkdownで共有"
           }
         }
       }
@@ -3961,6 +4073,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サブエージェント：%@"
+          }
+        }
+      }
+    },
+    "Switch to Plan Mode" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プランモードに切り替え"
+          }
+        }
+      }
+    },
+    "Switch to Plan mode; Claude Code restarts" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プランモードに切り替えます。Claude Codeは再起動します"
+          }
+        }
+      }
+    },
+    "Switch to Plan mode?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プランモードに切り替えますか？"
           }
         }
       }
@@ -4433,6 +4575,22 @@
         }
       }
     },
+    "The conversation couldn't be exported: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The conversation couldn't be exported: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を書き出せませんでした：%@"
+          }
+        }
+      }
+    },
     "The first prompt is too long to send. Shorten it and launch again." : {
       "localizations" : {
         "ja" : {
@@ -4529,6 +4687,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップロードが完了しませんでした。もう一度送信してください。"
+          }
+        }
+      }
+    },
+    "There is no reply to copy yet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コピーできる返答はまだありません。"
           }
         }
       }
@@ -4695,6 +4863,16 @@
         }
       }
     },
+    "This session is already in Plan mode." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションはすでにプランモードです。"
+          }
+        }
+      }
+    },
     "This session isn't under remote control any more." : {
       "localizations" : {
         "ja" : {
@@ -4711,16 +4889,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションはリモートコントロールされていないため、ここでは設定を変更できません。"
-          }
-        }
-      }
-    },
-    "This session offers no commands" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションで使えるコマンドはありません"
           }
         }
       }
@@ -5167,6 +5335,16 @@
         }
       }
     },
+    "You" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "あなた"
+          }
+        }
+      }
+    },
     "You can't reconnect from this device. To connect again, run $denrei:on in the session on the Mac." : {
       "localizations" : {
         "ja" : {
@@ -5217,6 +5395,37 @@
         }
       }
     },
+    "You, at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "あなた（Mac）"
+          }
+        }
+      }
+    },
+    "[name]" : {
+      "comment" : "The argument of /rename",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[名前]"
+          }
+        }
+      }
+    },
+    "denied" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒否"
+          }
+        }
+      }
+    },
     "denrei" : {
       "shouldTranslate" : false
     },
@@ -5255,6 +5464,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ドル %@"
+          }
+        }
+      }
+    },
+    "failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "失敗"
           }
         }
       }

@@ -208,6 +208,11 @@ final class Screens: XCTestCase {
             .firstMatch.tap()
         sleep(1)
         try check(app, "29c-slash-chosen")
+        // The built-in ones, the app's own last.
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10))
+        scrollPalette(app, times: 6)
+        sleep(1)
+        try check(app, "29g-slash-built-in")
         app = launch("sessions")
         open(app, "api-server")
         field = composerField(app)
@@ -216,18 +221,34 @@ final class Screens: XCTestCase {
         field.typeText("/")
         sleep(2)
         // The built-in ones, below the session's own.
-        let list = app.scrollViews.containing(.staticText, identifier: japanese ? "組み込み" : "Built-in").firstMatch
-        for _ in 0..<3 { list.swipeUp(velocity: .slow) }
+        scrollPalette(app, times: 3)
         sleep(1)
         try check(app, "29d-slash-disabled")
     }
 
-    /// A command sent from here, what `/context` said, and `/compact` under way.
+    /// What `/btw` and `/diff` said, with `/compact` under way; above them, a command sent from
+    /// here and what `/context` said.
     @MainActor func test29eCommandOutput() throws {
         let app = launch("commands")
         open(app, "shop")
         sleep(2)
         try check(app, "29e-command-output-compacting")
+        app.swipeDown(velocity: .slow)
+        sleep(1)
+        try check(app, "29f-command-context")
+    }
+
+    /// Scrolls the `/` palette's list up, found by its Built-in header once: as it scrolls, the
+    /// header goes out of it.
+    @MainActor private func scrollPalette(_ app: XCUIApplication, times: Int) {
+        let list = app.scrollViews.containing(.staticText, identifier: japanese ? "組み込み" : "Built-in").firstMatch
+        XCTAssert(list.waitForExistence(timeout: 5))
+        let frame = list.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<times {
+            origin.withOffset(CGVector(dx: frame.midX, dy: frame.maxY - 20))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: frame.midX, dy: frame.minY + 10)))
+        }
     }
 
     /// The composer's field, by its placeholder: idle, or with a turn running.

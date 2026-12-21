@@ -8,8 +8,10 @@ struct TimelineItem: Identifiable {
         case assistant(markdown: String, final: Bool)
         case tool(Tool)
         case notice(text: String, level: NoticeLevel)
-        /// What a command the daemon ran said (`command.output`): its name, and Markdown.
-        case output(name: String, markdown: String)
+        /// What a command the daemon ran said (`command.output`): its name, its text, the
+        /// question it answers (`/btw`), and what the text is: nil for Markdown, `diff` for a
+        /// unified diff (`/diff`), another for plain text.
+        case output(name: String, markdown: String, title: String? = nil, format: String? = nil)
     }
 
     struct Tool {
@@ -296,6 +298,11 @@ final class SessionModel: Identifiable {
     private(set) var commandsState: CommandsState = .notLoaded
     /// When this device got the list.
     private(set) var commandsLoadedAt: Date?
+    /// The palette's commands: the session's own, with the ones the app runs itself
+    /// (`SlashPalette.merged`).
+    var paletteCommands: [SlashCommand] {
+        SlashPalette.merged(commands)
+    }
 
     enum CommandsState: Equatable {
         case notLoaded
@@ -479,6 +486,23 @@ final class SessionModel: Identifiable {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }
 
+    /// The latest reply's Markdown (`/copy`): the last final reply, or the latest text of a
+    /// turn that hasn't given one.
+    var lastReply: String? {
+        var latest: String?
+        for item in items.reversed() {
+            guard case let .assistant(markdown, final) = item.kind else { continue }
+            if final { return markdown }
+            if latest == nil { latest = markdown }
+        }
+        return latest
+    }
+
+    /// A command the Mac refused: its running line goes.
+    func commandRefused() {
+        items.removeAll { $0.id.hasPrefix("running-") }
+    }
+
     /// The line that says command `name` (`/context`, `/usage`) runs, until what it says
     /// comes, or it fails.
     func runningNotice(_ name: String) {
@@ -652,7 +676,9 @@ final class SessionModel: Identifiable {
             }
         case .commandOutput(let output):
             items.removeAll { $0.id.hasPrefix("running-\(output.name)-") }
-            append(TimelineItem(id: id, at: at, kind: .output(name: output.name, markdown: output.text)))
+            let title = output.name == "btw" ? output.args : nil
+            append(TimelineItem(id: id, at: at, kind: .output(
+                name: output.name, markdown: output.text, title: title, format: output.format)))
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break

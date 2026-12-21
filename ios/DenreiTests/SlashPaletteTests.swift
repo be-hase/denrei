@@ -113,7 +113,7 @@ struct SessionCommandsTests {
         try session.apply(event(3, #""kind":"command.output","command_id":"c1","name":"context","text":"**46k** tokens""#), live: true)
         #expect(session.items.count == 2)
         #expect(session.items.first?.command == PromptCommand(name: "hello", args: "Carol"))
-        guard case let .output(name, markdown) = session.items.last?.kind else {
+        guard case let .output(name, markdown, _, _) = session.items.last?.kind else {
             Issue.record("no output row")
             return
         }
@@ -171,5 +171,102 @@ struct ModelLabelTests {
         let first = Composer.modelLabel(settings: LaunchSettings(), agent: .codex, catalog: codex)
         #expect(first.name == "GPT-5.2-Codex")
         #expect(first.effort == SettingsDraft.effortName("medium"))
+    }
+}
+
+/// The commands the app runs itself, and what they make.
+@MainActor
+struct AppCommandsTests {
+    @Test func theAppsOwnAreListedOnceAndLast() {
+        let listed = [SlashCommand(name: "rename", kind: "builtin", run: .none, why: "user_only"),
+                      SlashCommand(name: "compact", kind: "builtin", run: .daemon),
+                      SlashCommand(name: "plan", kind: "builtin", run: .settings)]
+        let merged = SlashPalette.merged(listed)
+        #expect(merged.map(\.name) == ["compact", "plan", "copy", "export", "rename"])
+        #expect(merged.filter { $0.name == "rename" }.allSatisfy(SlashPalette.isLocal))
+        #expect(SlashPalette.merged([]).map(\.name) == ["copy", "export", "rename"])
+        #expect(SlashPalette.about(listed[2]) == String(localized: "Switch to Plan mode; Claude Code restarts"))
+    }
+
+    @Test func btwWaitsForItsQuestion() {
+        #expect(SlashPalette.takesArguments(SlashCommand(name: "btw", kind: "builtin", run: .daemon)))
+        #expect(!SlashPalette.takesArguments(SlashCommand(name: "context", kind: "builtin", run: .daemon)))
+        #expect(SlashPalette.takesArguments(SlashCommand(name: "review-pr", run: .agent)))
+    }
+
+    @Test func aDiffIsSplitByFile() {
+        let diff = """
+            diff --git a/src/a.ts b/src/a.ts
+            --- a/src/a.ts
+            +++ b/src/a.ts
+            @@ -1 +1 @@
+            -x
+            +y
+            diff --git a/old.txt b/old.txt
+            deleted file mode 100644
+            --- a/old.txt
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -gone
+            """
+        let files = UnifiedDiff.files(diff)
+        #expect(files.map(\.path) == ["src/a.ts", "old.txt"])
+        #expect(files[1].diff == "@@ -1 +0,0 @@\n-gone")
+        #expect(UnifiedDiff.files("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b").map(\.path) == ["x"])
+    }
+
+    private func model() throws -> SessionModel {
+        let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"id":"claude:a","agent":"claude","cwd":"/Users/me/src/shop","surface":"launched","rc":true,"status":"active","turn":"idle","last_seq":1}]}"#
+        guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
+            throw DenreiError.malformed("welcome")
+        }
+        return SessionModel(summary: s)
+    }
+
+    private func event(_ seq: Int64, _ fields: String) throws -> Event {
+        let json = #"{"t":"event","s":"claude:a","seq":\#(seq),"at":100,"# + fields + "}"
+        guard case .event(let e) = try ServerMessage(json: Data(json.utf8)) else { throw DenreiError.malformed("event") }
+        return e
+    }
+
+    @Test func btwsAnswerIsTitledWithItsQuestionAndDiffIsADiff() throws {
+        let session = try model()
+        try session.apply(event(2, #""kind":"command.output","command_id":"c1","name":"btw","args":"Is it used elsewhere?","text":"No.""#), live: true)
+        try session.apply(event(3, #""kind":"command.output","command_id":"c2","name":"diff","format":"diff","text":"diff --git a/x b/x\n+y""#), live: true)
+        try session.apply(event(4, #""kind":"command.output","command_id":"c3","name":"diff","text":"No changes.""#), live: true)
+        let kinds = session.items.compactMap { item -> (String?, String?)? in
+            if case let .output(_, _, title, format) = item.kind { return (title, format) }
+            return nil
+        }
+        #expect(kinds.map(\.0) == ["Is it used elsewhere?", nil, nil])
+        #expect(kinds.map(\.1) == [nil, "diff", nil])
+    }
+
+    @Test func copyTakesTheLastReply() throws {
+        let session = try model()
+        #expect(session.lastReply == nil)
+        try session.apply(event(2, #""kind":"message.assistant","final":true,"markdown":"Done.""#), live: true)
+        try session.apply(event(3, #""kind":"message.user","origin":"device","text":"more""#), live: true)
+        try session.apply(event(4, #""kind":"message.assistant","final":false,"markdown":"Looking…""#), live: true)
+        #expect(session.lastReply == "Done.", "a final reply first")
+        try session.apply(event(5, #""kind":"message.assistant","final":true,"markdown":"All **set**.""#), live: true)
+        #expect(session.lastReply == "All **set**.")
+    }
+
+    @Test func exportIsMarkdownOfTheTimeline() throws {
+        let session = try model()
+        try session.apply(event(2, #""kind":"message.user","origin":"device","text":"Fix the total""#), live: true)
+        try session.apply(event(3, #""kind":"tool.started","tool_use_id":"t","name":"Bash","summary":"Bash: npm test","input":{}"#), live: true)
+        try session.apply(event(4, #""kind":"tool.finished","tool_use_id":"t","ok":false"#), live: true)
+        try session.apply(event(5, #""kind":"notice","level":"info","code":"x","text":"Connected""#), live: true)
+        try session.apply(event(6, #""kind":"message.assistant","final":true,"markdown":"Fixed.""#), live: true)
+        let text = SessionExport.markdown(title: "shop", agent: .claude, cwd: "/Users/me/src/shop", items: session.items,
+                                          at: Date(timeIntervalSince1970: 0))
+        #expect(text.hasPrefix("# shop\n\nClaude Code · ~/src/shop · "))
+        #expect(text.contains("Fix the total"))
+        #expect(text.contains("- `Bash: npm test` (\(String(localized: "failed")))"))
+        #expect(text.contains("Fixed."))
+        #expect(!text.contains("Connected"), "notices are left out")
+        #expect(SessionExport.fileName(title: "a/b: c", at: Date(timeIntervalSince1970: 0)).hasPrefix("a-b- c 1970-01-01"))
     }
 }

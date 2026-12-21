@@ -16,7 +16,8 @@ struct SlashPaletteView: View {
     private var agent: Agent { session.summary.agent }
 
     var body: some View {
-        let sections = SlashPalette.sections(session.commands, query: query, agent: agent)
+        let sections = SlashPalette.sections(session.paletteCommands, query: query, agent: agent)
+        let note = self.note
         let count = sections.reduce(0) { $0 + $1.1.count }
         Group {
             if count > 0 {
@@ -34,15 +35,25 @@ struct SlashPaletteView: View {
                                 row(command)
                             }
                         }
+                        // The app's own are listed meanwhile: what of the session's isn't.
+                        if let note {
+                            noteView(note)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                        }
                     }
                     .padding(.bottom, 6)
                 }
                 // About four and a half rows: the half shows there is more.
                 .frame(maxHeight: typeSize.isAccessibilitySize ? 300 : rowHeight * 4.5)
-                .fixedSize(horizontal: false, vertical: count <= 3)
+                .fixedSize(horizontal: false, vertical: count + (note == nil ? 0 : 1) <= 3)
                 .scrollBounceBehavior(.basedOnSize)
             } else {
-                state
+                Group {
+                    if let note { noteView(note) } else { Text("No command matches") }
+                }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,27 +75,32 @@ struct SlashPaletteView: View {
         }
     }
 
-    /// Why nothing is listed.
-    @ViewBuilder private var state: some View {
+    /// What of the session's own commands isn't listed, and why.
+    private enum Note: Equatable {
+        case loading, failed(String), offline
+    }
+
+    private var note: Note? {
         switch session.commandsState {
+        case .loading: return .loading
+        case .notLoaded where host.state == .online: return .loading
+        case .failed(let why) where session.commands.isEmpty: return .failed(why)
+        default: return session.commands.isEmpty && host.state != .online ? .offline : nil
+        }
+    }
+
+    @ViewBuilder private func noteView(_ note: Note) -> some View {
+        switch note {
         case .loading:
             loading
-        case .notLoaded where host.state == .online:
-            loading
-        case .failed(let why) where session.commands.isEmpty:
+        case .failed(let why):
             Label {
                 Text("The commands couldn't be loaded: \(why)")
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningText)
             }
-        default:
-            if host.state != .online, session.commands.isEmpty {
-                Text("Connect to the Mac to see commands")
-            } else if session.commands.isEmpty {
-                Text("This session offers no commands")
-            } else {
-                Text("No command matches")
-            }
+        case .offline:
+            Text("Connect to the Mac to see commands")
         }
     }
 

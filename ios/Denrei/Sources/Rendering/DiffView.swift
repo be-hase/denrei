@@ -46,6 +46,39 @@ enum UnifiedDiff {
         return out
     }
 
+    /// One file's part of a diff of several (`/diff`): its path, and its hunks (the whole part
+    /// when it has none, a binary file's say).
+    struct File: Equatable, Identifiable {
+        var path: String
+        var diff: String
+        var id: String { path }
+    }
+
+    /// A diff split by file, at each `diff --git` line (one part when there is none). The path
+    /// is the new side's (`+++ b/…`), or the old one's for a deleted file.
+    static func files(_ diff: String) -> [File] {
+        var parts: [[Substring]] = []
+        for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("diff --git ") || parts.isEmpty { parts.append([]) }
+            parts[parts.count - 1].append(line)
+        }
+        return parts.compactMap { lines in
+            let text = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            guard !text.isEmpty else { return nil }
+            func side(_ prefix: String) -> String? {
+                guard let line = lines.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+                let path = line.dropFirst(prefix.count).split(separator: "\t").first.map(String.init) ?? ""
+                if path == "/dev/null" { return nil }
+                return path.hasPrefix("a/") || path.hasPrefix("b/") ? String(path.dropFirst(2)) : path
+            }
+            let git = lines.first.flatMap { $0.hasPrefix("diff --git ") ? $0.split(separator: " ").last.map { String($0.dropFirst(2)) } : nil }
+            // The header lines say what the path says: the diff starts at its first hunk.
+            let hunks = lines.firstIndex { $0.hasPrefix("@@") }.map { lines[$0...].joined(separator: "\n") }
+            return File(path: side("+++ ") ?? side("--- ") ?? git ?? "",
+                        diff: hunks?.trimmingCharacters(in: .newlines) ?? text)
+        }
+    }
+
     /// Added and removed line counts.
     static func stats(_ lines: [DiffLine]) -> (added: Int, removed: Int) {
         (lines.count { $0.kind == .added }, lines.count { $0.kind == .removed })

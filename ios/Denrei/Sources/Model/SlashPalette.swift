@@ -75,6 +75,38 @@ enum SlashPalette {
         return (command, args)
     }
 
+    /// The source of the commands the app runs itself, with no message to the Mac.
+    static let appSource = "app"
+
+    /// Whether the app runs `command` itself: `/copy`, `/export`, `/rename`.
+    static func isLocal(_ command: SlashCommand) -> Bool { command.source == appSource }
+
+    /// The commands the app runs itself, in every session.
+    static func appCommands() -> [SlashCommand] {
+        [
+            SlashCommand(name: "copy", description: String(localized: "Copy the last reply"), kind: "builtin",
+                         source: appSource, run: .daemon),
+            SlashCommand(name: "export", description: String(localized: "Share the conversation as Markdown"),
+                         kind: "builtin", source: appSource, run: .daemon),
+            SlashCommand(name: "rename", description: String(localized: "Rename this session"),
+                         hint: String(localized: "[name]", comment: "The argument of /rename"), kind: "builtin",
+                         source: appSource, run: .daemon),
+        ]
+    }
+
+    /// The session's commands with the app's own: a name the app runs itself is listed once,
+    /// as the app's.
+    static func merged(_ listed: [SlashCommand]) -> [SlashCommand] {
+        let own = appCommands()
+        return listed.filter { command in !own.contains { $0.name == command.name } } + own
+    }
+
+    /// Whether choosing `command` writes it into the field for its arguments rather than
+    /// running it: those the agent runs, and `/btw`, which needs its question.
+    static func takesArguments(_ command: SlashCommand) -> Bool {
+        command.run == .agent || (command.run == .daemon && command.name == "btw")
+    }
+
     /// Where a command comes from, in a word, for the tag at the right of its row.
     static func tag(_ command: SlashCommand) -> String? {
         guard command.kind != "builtin", let source = command.source else { return nil }
@@ -100,6 +132,8 @@ enum SlashPalette {
             case "user_only": String(localized: "Can be run only at the Mac")
             default: String(localized: "Can't be run from here")
             }
+        case .settings where command.name == "plan":
+            String(localized: "Switch to Plan mode; Claude Code restarts")
         case .settings: String(localized: "Opens the session's settings")
         case .newSession: String(localized: "Ends this session and starts a new one here")
         default: command.description
