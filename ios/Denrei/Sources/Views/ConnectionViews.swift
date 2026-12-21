@@ -136,12 +136,11 @@ enum ConnectionText {
     }
 }
 
-/// Under the Mac's name: a dot in the state's colour, and the state, short.
+/// Under the Mac's name: the state, short. A navigation subtitle shows neither a symbol nor a
+/// colour, so it has no dot: a grey one would say nothing.
 struct ConnectionSubtitle {
     static func text(_ host: HostConnection) -> Text {
-        // A symbol (an image) doesn't show in a navigation subtitle: the dot is a character.
-        let dot = Text(verbatim: "●").foregroundStyle(host.state.tint)
-        return Text("\(dot) \(ConnectionText.title(host))")
+        Text(ConnectionText.title(host))
     }
 }
 
@@ -222,7 +221,8 @@ struct ConnectionCard: View {
             case .online:
                 EmptyView()
             default:
-                Button("Connect", systemImage: "bolt.horizontal.circle.fill") { model.connect(host.id) }
+                // Text only: the filled symbol takes the button's own colour and shows as a gap.
+                Button("Connect") { model.connect(host.id) }
                     .buttonStyle(.borderedProminent)
             }
         }
