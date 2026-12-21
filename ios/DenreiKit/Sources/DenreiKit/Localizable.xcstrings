@@ -1838,6 +1838,16 @@
         }
       }
     },
+    "queued; it will be delivered once the conversation is compacted" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。会話の圧縮後に届けられます"
+          }
+        }
+      }
+    },
     "queued; it will be delivered once the session has restarted" : {
       "localizations" : {
         "ja" : {
@@ -1965,6 +1975,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サンドボックスなしで実行される（danger-full-access）"
+          }
+        }
+      }
+    },
+    "say what to ask after the command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドのあとに聞きたいことを書いてください"
           }
         }
       }
@@ -2466,6 +2486,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションはすでに設定を変更しているところです"
+          }
+        }
+      }
+    },
+    "the session is being compacted; try again when it has finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを圧縮しています。終わってからもう一度お試しください"
           }
         }
       }

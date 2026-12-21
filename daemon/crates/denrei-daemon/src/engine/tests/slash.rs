@@ -5,6 +5,7 @@
 
 use super::launching::*;
 use super::*;
+use crate::launch::slash::Output;
 use crate::launch::slash::{Item, Lists};
 use crate::launch::{Action, agents::Activity, launch_prompt};
 use denrei_proto::{LaunchState, PromptCommand};
@@ -275,30 +276,44 @@ fn context_and_usage_are_read_for_any_session() {
             Action::CommandReport {
                 sid,
                 command_id,
+                agent: Agent::Claude,
                 name,
                 resume,
                 cwd,
+                args,
             },
         ] => {
             assert_eq!(
-                (sid.as_str(), name.as_str(), resume.as_deref(), cwd.as_str()),
-                (SID, "context", Some("s1"), "/tmp")
+                (
+                    sid.as_str(),
+                    name.as_str(),
+                    resume.as_deref(),
+                    cwd.as_str(),
+                    args.as_str()
+                ),
+                (SID, "context", Some("s1"), "/tmp", "")
             );
             command_id.clone()
         }
         other => panic!("expected a report, got {other:?}"),
     };
-    e.command_output(SID, &id, "context", Ok("## Context Usage\n\n27.7k".into()));
+    e.command_output(
+        SID,
+        &id,
+        "context",
+        "",
+        Ok(Output::markdown("## Context Usage\n\n27.7k")),
+    );
     assert!(builtin(&mut e, SID, "usage", None).ok);
     assert!(matches!(
         &e.take_launch_actions()[..],
         [Action::CommandReport { resume: None, .. }]
     ));
-    e.command_output(SID, "c2", "usage", Err(Text::command_slow()));
+    e.command_output(SID, "c2", "usage", "", Err(Text::command_slow()));
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(
         b,
-        EventBody::CommandOutput { command_id, name, text }
+        EventBody::CommandOutput { command_id, name, text, args: None, format: None }
             if *command_id == id && name == "context" && text == "## Context Usage\n\n27.7k"
     )));
     assert_eq!(
@@ -331,6 +346,79 @@ fn context_and_usage_are_read_for_any_session() {
         Some("no_session")
     );
     assert!(e.take_launch_actions().is_empty());
+}
+
+#[test]
+fn diff_and_btw_run_for_any_session() {
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let _w = on_and_wait(&mut e);
+    // `/diff`: in the session's directory, read by the daemon.
+    assert!(builtin(&mut e, SID, "diff", None).ok);
+    let Action::CommandReport {
+        command_id,
+        name,
+        resume,
+        cwd,
+        ..
+    } = e.take_launch_actions().remove(0)
+    else {
+        panic!("expected a report")
+    };
+    assert_eq!(
+        (name.as_str(), resume, cwd.as_str()),
+        ("diff", None, "/tmp")
+    );
+    e.command_output(
+        SID,
+        &command_id,
+        "diff",
+        "",
+        Ok(Output::diff("diff --git a/x b/x\n")),
+    );
+    // `/btw`: its question, on a fork of the session; none is refused.
+    assert_eq!(
+        builtin(&mut e, SID, "btw", Some("  ")).code.as_deref(),
+        Some("bad_request")
+    );
+    assert!(builtin(&mut e, SID, "btw", Some(" which file? ")).ok);
+    let Action::CommandReport {
+        command_id: asked,
+        resume,
+        args,
+        ..
+    } = e.take_launch_actions().remove(0)
+    else {
+        panic!("expected a report")
+    };
+    assert_eq!(
+        (resume.as_deref(), args.as_str()),
+        (Some("s1"), "which file?")
+    );
+    e.command_output(
+        SID,
+        &asked,
+        "btw",
+        &args,
+        Ok(Output::markdown("`config.rs`")),
+    );
+    let evs = drain(&mut events);
+    let outputs: Vec<_> = evs
+        .iter()
+        .filter_map(|b| match b {
+            EventBody::CommandOutput {
+                name, args, format, ..
+            } => Some((name.as_str(), args.as_deref(), format.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs,
+        [
+            ("diff", None, Some("diff")),
+            ("btw", Some("which file?"), None)
+        ]
+    );
 }
 
 /// A bound Claude launch whose bind turn ended: its `Stop` hook waits.
@@ -742,4 +830,148 @@ fn an_end_taken_for_a_stop_that_failed_closes_the_session() {
     assert!(!e.launch_restart_may_stop(&id, &token, Some(Activity::Stopped)));
     assert!(!e.launch_restart_wanted(&id, &token));
     assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+}
+
+/// A resident Codex launch (its `exec` exited) with the fixture's rollout.
+fn resident(lab: &Lab, e: &mut Engine) -> String {
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    resident_codex(lab, e, rollout.to_str().unwrap())
+}
+
+#[test]
+fn codex_compacts_on_its_app_server_and_wakes_for_what_waited() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = resident(&lab, &mut e);
+    let mut events = e.subscribe();
+    let r = builtin(&mut e, CSID, "compact", None);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.message.as_deref(), Some("compacting"));
+    let token = match &e.take_launch_actions()[..] {
+        [
+            Action::CodexCompact {
+                id: l,
+                token,
+                thread,
+                ..
+            },
+        ] => {
+            assert_eq!((l.as_str(), thread.as_str()), (id.as_str(), THREAD));
+            token.clone()
+        }
+        other => panic!("expected a compaction, got {other:?}"),
+    };
+    let shown = e.session(CSID).unwrap().launch.clone().unwrap();
+    assert!(shown.restarting && shown.restart_reason.as_deref() == Some("compact"));
+    // Meanwhile: queued, with no wake; no second compaction.
+    let sent = lab_send(&mut e, CSID, "go on");
+    assert_eq!(
+        sent.message.as_deref(),
+        Some("queued; it will be delivered once the conversation is compacted")
+    );
+    assert!(e.take_launch_actions().is_empty());
+    assert_eq!(
+        builtin(&mut e, CSID, "compact", None).code.as_deref(),
+        Some("busy")
+    );
+    // A turn typed at the PC meanwhile: its Stop hook neither takes what is queued nor holds
+    // the turn open for the compaction to wait on.
+    let rollout = lab.root.join("rollout.jsonl");
+    let rollout = rollout.to_str().unwrap();
+    let pc = json!({"turn_id": "01a27877-0000-7000-8000-00000000beef"});
+    let mut prompt = pc.clone();
+    prompt["prompt"] = json!("at the PC");
+    done(codex_hook(&mut e, rollout, "UserPromptSubmit", prompt));
+    let mut stop = pc.clone();
+    stop["stop_hook_active"] = json!(false);
+    let reply = codex_hook(&mut e, rollout, "Stop", stop);
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert_eq!(e.sessions[CSID].queue.len(), 1);
+    e.launch_codex_compacted(&id, &token, Ok(()));
+    assert!(!e.session(CSID).unwrap().launch.clone().unwrap().restarting);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { .. }]
+    ));
+    assert_eq!(
+        notices(&drain(&mut events), "command.compacted"),
+        ["Compacted the conversation."]
+    );
+}
+
+#[test]
+fn rc_off_ends_the_wait_for_a_codex_compaction() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = resident(&lab, &mut e);
+    assert!(builtin(&mut e, CSID, "compact", None).ok);
+    let Action::CodexCompact { token, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a compaction")
+    };
+    assert!(e.codex_compact_wanted(&id, &token));
+    e.command("phone", &cmd(CommandOp::SessionRcOff { s: CSID.into() }));
+    assert!(!e.codex_compact_wanted(&id, &token));
+    let mut events = e.subscribe();
+    e.launch_codex_compacted(&id, &token, Err(Text::plain("late")));
+    assert!(notices(&drain(&mut events), "command.failed").is_empty());
+    // A failure is told.
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = resident(&lab, &mut e);
+    let mut events = e.subscribe();
+    assert!(builtin(&mut e, CSID, "compact", None).ok);
+    let Action::CodexCompact { token, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a compaction")
+    };
+    e.launch_codex_compacted(&id, &token, Err(Text::plain("usage limit")));
+    assert_eq!(
+        notices(&drain(&mut events), "command.failed"),
+        ["/compact failed (usage limit)."]
+    );
+}
+
+#[test]
+fn codex_reviews_and_diffs_run_beside_its_thread() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    resident(&lab, &mut e);
+    assert!(builtin(&mut e, CSID, "review", Some("only the parser")).ok);
+    match &e.take_launch_actions()[..] {
+        [
+            Action::CommandReport {
+                agent: Agent::Codex,
+                name,
+                resume: None,
+                args,
+                ..
+            },
+        ] => {
+            assert_eq!(
+                (name.as_str(), args.as_str()),
+                ("review", "only the parser")
+            );
+        }
+        other => panic!("expected a review, got {other:?}"),
+    }
+    assert!(builtin(&mut e, CSID, "diff", None).ok);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::CommandReport {
+            agent: Agent::Codex,
+            ..
+        }]
+    ));
+    // Claude Code's own aren't Codex's.
+    for name in ["context", "btw"] {
+        assert_eq!(
+            builtin(&mut e, CSID, name, Some("x")).code.as_deref(),
+            Some("bad_command"),
+            "{name}"
+        );
+    }
 }

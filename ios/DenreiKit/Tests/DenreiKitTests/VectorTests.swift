@@ -429,7 +429,21 @@ import Testing
         #expect(said == CommandOutput(
             commandID: "0193b2c4-0000-7000-8000-000000000002", name: "context",
             text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"))
+        #expect(!said.isDiff)
         #expect(output.command == nil)
+        guard case .event(let diffed) = try ServerMessage(json: message("command_output_diff")),
+              case .commandOutput(let diff) = diffed.body
+        else { Issue.record("command_output_diff isn't command.output"); return }
+        #expect(diff == CommandOutput(
+            commandID: "0193b2c4-0000-7000-8000-000000000003", name: "diff",
+            text: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n hello\n+world\n", format: "diff"))
+        #expect(diff.isDiff)
+        guard case .event(let asked) = try ServerMessage(json: message("command_output_btw")),
+              case .commandOutput(let btw) = asked.body
+        else { Issue.record("command_output_btw isn't command.output"); return }
+        #expect(btw == CommandOutput(
+            commandID: "0193b2c4-0000-7000-8000-000000000004", name: "btw", args: "which file holds the config?",
+            text: "`daemon/crates/denrei-daemon/src/config.rs`."))
         guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
               case let .notice(level, code, noticeText, launch) = compacted.body
         else { Issue.record("notice_compacted isn't a notice"); return }

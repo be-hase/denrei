@@ -174,13 +174,12 @@ impl Engine {
         if !slash::valid_args(args) {
             return err("bad_request", Text::bad_command_args());
         }
-        let Some(b) = slash::daemon_builtin(s.rec.agent, name) else {
+        let agent = s.rec.agent;
+        let Some(b) = slash::daemon_builtin(agent, name) else {
             return err("bad_command", Text::command_not_offered());
         };
-        let (cwd, uuid) = (
-            s.rec.cwd.clone(),
-            sid.strip_prefix("claude:").map(str::to_owned),
-        );
+        let cwd = s.rec.cwd.clone();
+        let uuid = sid.strip_prefix("claude:").map(str::to_owned);
         let lid = self.bound_launch(sid);
         if b.launched_only && lid.is_none() {
             return err("not_launched", Text::command_launched_only());
@@ -189,11 +188,19 @@ impl Engine {
             r.command_id = id.to_owned();
             return r;
         }
-        let Some(uuid) = uuid else {
+        if agent == Agent::Claude && uuid.is_none() {
             return err("bad_command", Text::command_not_offered());
-        };
-        match b.name {
-            "compact" => {
+        }
+        let question = args.trim();
+        match (agent, b.name) {
+            (Agent::Codex, "compact") => {
+                let lid = lid.expect("launched");
+                self.codex_compact(id, &lid, sid)
+            }
+            (Agent::Claude, "btw") if question.is_empty() => {
+                err("bad_request", Text::command_needs_args())
+            }
+            (Agent::Claude, "compact") => {
                 let lid = lid.expect("launched");
                 if let Some(why) = self.launch_busy(&lid, sid, Text::busy_running()) {
                     return err("busy", why);
@@ -224,35 +231,54 @@ impl Engine {
                 CommandResult::ok(id, Some(Text::compacting()))
             }
             _ => {
+                // `/context` and `/btw` read the Claude session they are for.
+                let resume = matches!(b.name, "context" | "btw")
+                    .then_some(uuid)
+                    .flatten();
                 self.act(Action::CommandReport {
                     sid: sid.to_owned(),
                     command_id: id.to_owned(),
+                    agent,
                     name: b.name.to_owned(),
-                    resume: (b.name == "context").then_some(uuid),
+                    resume,
                     cwd,
+                    args: question.to_owned(),
                 });
                 CommandResult::ok(id, Some(Text::command_running()))
             }
         }
     }
 
-    /// What built-in `name` of `session.command` `command_id` said for session `sid`
-    /// (`command.output`), or why it said nothing (notice `command.failed`).
+    /// What built-in `name` of `session.command` `command_id` (with `args`, none when
+    /// empty) said for session `sid` (`command.output`), or why it said nothing (notice
+    /// `command.failed`).
     pub fn command_output(
         &mut self,
         sid: &str,
         command_id: &str,
         name: &str,
-        result: Result<String, Text>,
+        args: &str,
+        result: Result<slash::Output, Text>,
     ) {
         if !self.sessions.contains_key(sid) {
             return;
         }
+        // A diff is kept within its bytes (masked first), cut at a line; Markdown, within
+        // the characters the agents' reports have.
         let body = match result {
-            Ok(text) => EventBody::CommandOutput {
+            Ok(out) => EventBody::CommandOutput {
                 command_id: command_id.to_owned(),
                 name: name.to_owned(),
-                text: self.clip(&text, MAX_OUTPUT),
+                args: (!args.is_empty()).then(|| self.clip(args, slash::MAX_ARGS)),
+                text: match out.format {
+                    Some(_) => {
+                        let mut text = self.redactor.text(&out.text);
+                        crate::launch::git::bound(&mut text);
+                        text
+                    }
+                    None => self.clip(&out.text, MAX_OUTPUT),
+                },
+                format: out.format.map(str::to_owned),
             },
             Err(why) => EventBody::notice(
                 NoticeLevel::Warn,

@@ -3598,6 +3598,11 @@ impl Engine {
         if self.exec_phase(sid) {
             return HookReply::Done(None);
         }
+        // Codex: while its thread is being compacted, the hook doesn't hold the turn open
+        // (the compaction waits for the thread to be idle), and what is queued waits for it.
+        if self.codex_compacting(sid) {
+            return HookReply::Done(None);
+        }
 
         // Wait for the next instruction.
         self.release_waiter(sid);
@@ -3638,8 +3643,9 @@ impl Engine {
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
-        // Its process is about to be stopped, or the resumed one isn't bound back yet.
-        if self.restarting(sid) {
+        // Its process is about to be stopped, or the resumed one isn't bound back yet; or
+        // its Codex thread is being compacted.
+        if self.restarting(sid) || self.codex_compacting(sid) {
             return None;
         }
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
@@ -4757,6 +4763,8 @@ impl Engine {
                     Text::queued_resuming_claude()
                 } else if self.restarting(sid) {
                     Text::queued_restarting()
+                } else if self.codex_compacting(sid) {
+                    Text::queued_compacting()
                 } else if waiting {
                     Text::delivering()
                 } else if woken {

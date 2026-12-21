@@ -1068,7 +1068,10 @@ public struct Event: Decodable, Sendable {
                 level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
                 launch: c.opt("launch"))
         case "command.output":
-            return .commandOutput(CommandOutput(commandID: c.opt("command_id"), name: try c.req("name"), text: try c.req("text")))
+            let args: String? = c.opt("args")
+            return .commandOutput(CommandOutput(
+                commandID: c.opt("command_id"), name: try c.req("name"), args: args.flatMap { $0.isEmpty ? nil : $0 },
+                text: try c.req("text"), format: c.opt("format")))
         default:
             return .unknown
         }

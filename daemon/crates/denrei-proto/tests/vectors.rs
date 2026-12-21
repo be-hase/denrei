@@ -1264,7 +1264,37 @@ fn message_vectors() -> Value {
             body: EventBody::CommandOutput {
                 command_id: "0193b2c4-0000-7000-8000-000000000002".into(),
                 name: "context".into(),
+                args: None,
                 text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)".into(),
+                format: None,
+            },
+        }))
+        .unwrap(),
+        // `/diff`: a unified diff, which `format` says.
+        "command_output_diff": serde_json::to_value(ServerMessage::Event(Event {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            seq: 17,
+            at: 1_765_700_000_900,
+            body: EventBody::CommandOutput {
+                command_id: "0193b2c4-0000-7000-8000-000000000003".into(),
+                name: "diff".into(),
+                args: None,
+                text: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n hello\n+world\n".into(),
+                format: Some("diff".into()),
+            },
+        }))
+        .unwrap(),
+        // `/btw`: its question goes with the answer.
+        "command_output_btw": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 18,
+            at: 1_765_700_001_000,
+            body: EventBody::CommandOutput {
+                command_id: "0193b2c4-0000-7000-8000-000000000004".into(),
+                name: "btw".into(),
+                args: Some("which file holds the config?".into()),
+                text: "`daemon/crates/denrei-daemon/src/config.rs`.".into(),
+                format: None,
             },
         }))
         .unwrap(),

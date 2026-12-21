@@ -65,6 +65,38 @@ pub static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 pub const MAX_COMPACTIONS: usize = 2;
 pub static COMPACT_SLOTS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_COMPACTIONS);
+/// What a built-in the daemon ran says (`command.output`): its text, and what the text is
+/// (`format`; `None` for Markdown).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub text: String,
+    pub format: Option<&'static str>,
+}
+
+impl Output {
+    pub fn markdown(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            format: None,
+        }
+    }
+
+    /// A unified diff (`format: diff`).
+    pub fn diff(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            format: Some("diff"),
+        }
+    }
+}
+
+/// How many `/btw` and Codex `/review` runs go at once; others wait for a place. Both call
+/// a model, so each may take minutes: they don't take the places of the list reads.
+pub const MAX_ASKS: usize = 2;
+pub static ASK_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_ASKS);
+/// How long `/btw` has, the wait for its place included.
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+
 /// The settings every `claude -p` the daemon runs gets: no hook fires (the denrei plugin's
 /// would take the run for a session of its own).
 pub const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
@@ -122,8 +154,8 @@ const fn builtin(
 }
 
 /// Claude Code's built-ins devices are offered, in the order shown. The daemon runs
-/// `compact`, `context` and `usage`; `model`, `effort` and `clear` are the device's own
-/// (settings, a new session). The rest are skills Claude Code bundles, which its model
+/// `compact`, `context`, `usage`, `diff` and `btw`; `model`, `effort`, `plan` and `clear`
+/// are the device's own (settings, a new session). The rest are skills Claude Code bundles, which its model
 /// invokes like a custom one (those of Claude Code 2.1.353 that its Skill tool lists).
 /// Any other built-in isn't offered: typed into the agent as text it would do nothing.
 pub const CLAUDE_BUILTINS: &[Builtin] = &[
@@ -142,6 +174,14 @@ pub const CLAUDE_BUILTINS: &[Builtin] = &[
         None,
     ),
     builtin("usage", Run::Daemon, false, "Show plan usage limits", None),
+    builtin("diff", Run::Daemon, false, DIFF_DESCRIPTION, None),
+    builtin(
+        "btw",
+        Run::Daemon,
+        false,
+        "Ask a side question without adding it to the conversation",
+        Some("<question>"),
+    ),
     builtin(
         "model",
         Run::Settings,
@@ -155,6 +195,14 @@ pub const CLAUDE_BUILTINS: &[Builtin] = &[
         true,
         "Set the model's effort level",
         Some("<low|medium|high|xhigh|max>"),
+    ),
+    // The device sets the permission mode `plan` (`launch.settings`).
+    builtin(
+        "plan",
+        Run::Settings,
+        true,
+        "Switch to plan mode: Claude plans before it changes anything",
+        None,
     ),
     builtin(
         "clear",
@@ -181,7 +229,11 @@ pub const CLAUDE_BUILTINS: &[Builtin] = &[
     builtin("run", Run::Agent, false, "", None),
 ];
 
-/// Codex's built-ins devices are offered: the device's own (settings, a new session).
+/// What `/diff` says it does.
+const DIFF_DESCRIPTION: &str = "Show the uncommitted changes in the session's repository";
+
+/// Codex's built-ins devices are offered. The daemon runs `compact`, `review` and `diff`;
+/// `model` and `new` are the device's own (settings, a new session).
 pub const CODEX_BUILTINS: &[Builtin] = &[
     builtin(
         "model",
@@ -190,6 +242,21 @@ pub const CODEX_BUILTINS: &[Builtin] = &[
         "Choose what model and reasoning effort to use",
         None,
     ),
+    builtin(
+        "compact",
+        Run::Daemon,
+        true,
+        "Summarize the conversation to free up context",
+        None,
+    ),
+    builtin(
+        "review",
+        Run::Daemon,
+        false,
+        "Review the uncommitted changes and list what to fix",
+        Some("<optional instructions>"),
+    ),
+    builtin("diff", Run::Daemon, false, DIFF_DESCRIPTION, None),
     builtin(
         "new",
         Run::NewSession,
@@ -207,7 +274,7 @@ pub fn builtins(agent: Agent) -> &'static [Builtin] {
     }
 }
 
-/// Claude Code's built-in `name` that the daemon runs (`session.command`).
+/// The built-in `name` of `agent` that the daemon runs (`session.command`).
 pub fn daemon_builtin(agent: Agent, name: &str) -> Option<&'static Builtin> {
     builtins(agent)
         .iter()
@@ -555,6 +622,16 @@ pub fn front_matter(path: &Path, root: &Path) -> Option<FrontMatter> {
 /// it, without following a link. So no link on the way, nor one swapped in meanwhile, leads
 /// out of `root`. Opened without blocking, so a pipe in its place can't hold the read.
 pub fn open_under(root: &Path, path: &Path) -> Option<std::fs::File> {
+    open_under_with(root, path, 0)
+}
+
+/// Like `open_under`, for a root with no link on its way (a resolved directory): a link put
+/// in its place isn't followed either.
+pub fn open_under_strictly(root: &Path, path: &Path) -> Option<std::fs::File> {
+    open_under_with(root, path, libc::O_NOFOLLOW)
+}
+
+fn open_under_with(root: &Path, path: &Path, root_flags: libc::c_int) -> Option<std::fs::File> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
@@ -582,7 +659,7 @@ pub fn open_under(root: &Path, path: &Path) -> Option<std::fs::File> {
         (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
     };
     let root = CString::new(root.as_os_str().as_bytes()).ok()?;
-    let mut dir = open(None, &root, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let mut dir = open(None, &root, libc::O_RDONLY | libc::O_DIRECTORY | root_flags)?;
     for p in dirs {
         dir = open(
             Some(&dir),
@@ -1137,6 +1214,61 @@ pub async fn claude_report(
         Vec::new(),
         REPORT_TIMEOUT,
         Some(&READ_SLOTS),
+        None,
+        |v| {
+            if v.get("type").and_then(Value::as_str) == Some("result") {
+                result = Some(v);
+            }
+            Flow::Next
+        },
+    )
+    .await;
+    report_result(result, ran)
+}
+
+/// What `/btw` asks the model: the question, as a side question about the conversation.
+/// It starts with a word, so it is never read as a slash command or an option.
+fn side_question(question: &str) -> String {
+    format!(
+        "A side question about this conversation. Answer it briefly from what you already \
+         know, without tools; the conversation goes on afterwards as before:\n\n{}",
+        question.trim()
+    )
+}
+
+/// `/btw <question>`: the answer of `claude -p` on a fork of the session `uuid` names that
+/// isn't written (in `cwd`, where its project is), with no tools, no hook and no MCP server.
+/// It calls the model; nothing of the session changes, so it can run while a turn runs.
+pub async fn claude_ask(bin: &Path, uuid: &str, cwd: &str, question: &str) -> Result<String, Text> {
+    if !super::is_uuid(uuid) {
+        return Err(Text::session_not_uuid());
+    }
+    if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
+        return Err(Text::session_moved());
+    }
+    let args: Vec<String> = vec![
+        "-p".to_owned(),
+        "--no-session-persistence".to_owned(),
+        "--output-format".to_owned(),
+        "json".to_owned(),
+        "--strict-mcp-config".to_owned(),
+        "--settings".to_owned(),
+        NO_HOOKS.to_owned(),
+        // One value: `--tools` takes several, and would take the prompt for one.
+        "--tools=".to_owned(),
+        "--resume".to_owned(),
+        uuid.to_owned(),
+        "--fork-session".to_owned(),
+        side_question(question),
+    ];
+    let mut result: Option<Value> = None;
+    let ran = run_lines(
+        bin,
+        &args,
+        Path::new(cwd),
+        Vec::new(),
+        ASK_TIMEOUT,
+        Some(&ASK_SLOTS),
         None,
         |v| {
             if v.get("type").and_then(Value::as_str) == Some("result") {

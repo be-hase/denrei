@@ -170,8 +170,11 @@ fn what_a_session_offers_devices() {
             s("compact", "daemon", None),
             s("context", "daemon", None),
             s("usage", "daemon", None),
+            s("diff", "daemon", None),
+            s("btw", "daemon", None),
             s("model", "settings", None),
             s("effort", "settings", None),
+            s("plan", "settings", None),
             s("clear", "new_session", None),
             s("code-review", "agent", None),
             s("hello", "agent", None),
@@ -185,8 +188,11 @@ fn what_a_session_offers_devices() {
             s("compact", "none", Some("launched_only")),
             s("context", "daemon", None),
             s("usage", "daemon", None),
+            s("diff", "daemon", None),
+            s("btw", "daemon", None),
             s("model", "none", Some("launched_only")),
             s("effort", "none", Some("launched_only")),
+            s("plan", "none", Some("launched_only")),
             s("clear", "none", Some("launched_only")),
             s("code-review", "agent", None),
             s("hello", "agent", None),
@@ -198,11 +204,13 @@ fn what_a_session_offers_devices() {
     assert_eq!(all[0].description, "Compact it");
     assert_eq!(all[1].description, "Show current context usage");
     assert_eq!(all[0].kind, "builtin");
-    assert_eq!(all[7].kind, "custom");
-    assert_eq!(all[7].source.as_deref(), Some("project"));
+    assert_eq!(all[10].kind, "custom");
+    assert_eq!(all[10].source.as_deref(), Some("project"));
     assert!(runs_in_agent(Agent::Claude, &items, "hello"));
     assert!(runs_in_agent(Agent::Claude, &items, "code-review"));
-    for not in ["sub:deep", "compact", "model", "goal", "nope"] {
+    for not in [
+        "sub:deep", "compact", "model", "plan", "btw", "diff", "goal", "nope",
+    ] {
         assert!(!runs_in_agent(Agent::Claude, &items, not), "{not}");
     }
     // Codex: its skills, and the device's own built-ins.
@@ -215,9 +223,19 @@ fn what_a_session_offers_devices() {
         codex,
         [
             s("model", "none", Some("launched_only")),
+            s("compact", "none", Some("launched_only")),
+            s("review", "daemon", None),
+            s("diff", "daemon", None),
             s("new", "none", Some("launched_only")),
             s("cgreet", "agent", None),
         ]
+    );
+    // Claude Code's own built-ins denrei has no way to run (`/rename`) aren't offered.
+    let rename = vec![listed_builtin("rename", "Rename the conversation")];
+    assert!(
+        !offer(Agent::Claude, &rename, true)
+            .iter()
+            .any(|c| c.name == "rename")
     );
 }
 

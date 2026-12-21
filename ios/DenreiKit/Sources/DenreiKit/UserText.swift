@@ -453,6 +453,8 @@ public struct MacText: Hashable, Sendable {
         case "compacting": LocalizedStringResource("compacting", bundle: kit, comment: "A launched session's conversation")
         case "queued_restarting":
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
+        case "queued_compacting":
+            LocalizedStringResource("queued; it will be delivered once the conversation is compacted", bundle: kit)
         case "queued_resuming_claude":
             LocalizedStringResource("queued; resuming the Claude session to deliver it if it is idle", bundle: kit)
         // Why a restart with new settings failed.
@@ -482,6 +484,8 @@ public struct MacText: Hashable, Sendable {
         case "busy_wake":
             LocalizedStringResource("Codex is resuming this session; try again in a moment", bundle: kit)
         case "busy_stop": LocalizedStringResource("the session is being stopped", bundle: kit)
+        case "busy_compacting":
+            LocalizedStringResource("the session is being compacted; try again when it has finished", bundle: kit)
         case "busy_resuming":
             LocalizedStringResource("the session is being resumed; try again in a moment", bundle: kit)
         case "busy_running":
@@ -495,6 +499,8 @@ public struct MacText: Hashable, Sendable {
         case "command_launched_only":
             LocalizedStringResource("only sessions launched from a device can run this command", bundle: kit)
         case "command_not_offered": LocalizedStringResource("this session doesn't offer this command", bundle: kit)
+        case "command_needs_args":
+            LocalizedStringResource("say what to ask after the command", bundle: kit)
         case "bad_command_args":
             LocalizedStringResource(
                 "a command's arguments are at most 2,000 characters, without control characters", bundle: kit)

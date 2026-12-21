@@ -318,7 +318,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts; `restart_reason?`, while it does for new settings or to compact: `settings` or `compact`, absent for a wake), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts and while a Codex session compacts; `restart_reason?`, while it does for new settings or to compact: `settings` or `compact`, absent for a wake), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -331,7 +331,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `prompt.state` | `command_id`, `state`, `reason?`, `detail?` (what `reason` says, [Text codes](#text-codes)), `position?`. See [prompt.state](#promptstate) |
 | `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices) |
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
-| `command.output` | `command_id` (of the `session.command`), `name`, `text` (Markdown): what a command the daemon ran said ([Slash commands](#slash-commands)) |
+| `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)). What the daemon writes for the user comes with its code ([Text codes](#text-codes)).
@@ -423,7 +423,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
-| `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `compact` ([Slash commands](#slash-commands)) |
+| `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
@@ -534,6 +534,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_not_waiting` | queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends |
 | `queued_restarting` | queued; it will be delivered once the session has restarted |
 | `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
+| `queued_compacting` | queued; it will be delivered once the conversation is compacted |
 | `restarting` | restarting |
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
@@ -582,6 +583,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_restart` | the session is already changing its settings |
 | `busy_wake` | Codex is resuming this session; try again in a moment |
 | `busy_stop` | the session is being stopped |
+| `busy_compacting` | the session is being compacted; try again when it has finished |
 | `busy_resuming` | the session is being resumed; try again in a moment |
 | `busy_running` | a turn is running; try again when it is idle |
 | `busy_background` | a background task is running; try again when it has finished |
@@ -590,6 +592,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `command_launched_only` | only sessions launched from a device can run this command |
 | `command_not_offered` | this session doesn't offer this command |
 | `bad_command_args` | a command's arguments are at most 2,000 characters, without control characters |
+| `command_needs_args` | say what to ask after the command |
 | `device_uploads_full` | too many images are waiting to be sent from this device |
 | `host_images_full` | the Mac keeps too many images; send more once older ones are gone |
 | `session_images_full` | this session keeps too many images; start a new one to send more |
@@ -892,11 +895,11 @@ A device offers a session's slash commands in its composer. How each one runs, a
 | --- | --- |
 | `agent` | `prompt.send` with `command` (below) |
 | `daemon` | `session.command` (below) |
-| `settings` | `launch.settings` with the value chosen (`/model`, `/effort`) |
+| `settings` | `launch.settings` with the value chosen (`/model`, `/effort`); for `plan`, the permission mode `plan` with no choice to make |
 | `new_session` | `session.end`, then `launch.start` in the session's directory with its settings (`/clear`, `/new`) |
 | `none` | Nothing: listed so the user learns it exists. `why` says why: `launched_only` (only a session launched from a device runs it) or `user_only` (its author keeps the model from invoking it, so it runs only typed at the Mac) |
 
-- A `run` or `why` the app doesn't know is taken as `none`.
+- A `run` or `why` the app doesn't know is taken as `none`. `plan` is `run: settings` so that an app that doesn't know it still has the settings to set it in.
 - `fresh_at` is when the daemon read the agent's list (daemon time, ms). It is kept for 10 minutes; a request after that reads it again, which can take up to 15 seconds.
 - A list that can't be read, and none read before, is `unavailable` ("the agent's commands couldn't be read").
 - `commands.list` goes over a channel only, isn't stored, and runs again when repeated. A daemon that doesn't know it answers `unsupported`: the app then offers `/model` for a launched session (by `launch.settings`) and sends anything else as text.
@@ -913,9 +916,19 @@ A device offers a session's slash commands in its composer. How each one runs, a
  "s": "claude:b337…", "name": "compact", "args": "keep the API decisions"}
 ```
 
-- `context` and `usage` run for any Claude Code session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`). They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name` and `text`, Markdown of at most 32,768 characters. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
-- `compact` runs only for a launched Claude Code session (`not_launched`, "only sessions launched from a device can run this command"), on the same terms as `launch.settings`: rc on, synced, fresh, idle (`busy`, "a turn is running; try again when it is idle"), with no background task running (`busy`, "a background task is running; try again when it has finished"), and with settings the Mac allows (`bad_setting`). Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". The session's `launch` shows `restarting: true` with `restart_reason: "compact"` until it is bound back; `prompt.send` meanwhile is queued as during any restart. Devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens.") or a `command.failed` one; either way the session is resumed. If the restart itself fails, a `command.failed` notice says whether the session runs on or was stopped and set rc off, with the command that continues it at the Mac.
-- Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` only: the instructions for the summary.
+- `context`, `usage`, `btw` (Claude Code), `review` (Codex) and `diff` (both) run for any session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), even while a turn runs. They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name`, `args` (absent when empty: `btw`'s question, `review`'s instructions) and `text`, Markdown of at most 32,768 characters, or with `format: "diff"` a unified diff of at most 64 KiB (`diff`; "Not a Git repository." or "No changes." are Markdown). A `format` the app doesn't know is shown as plain text. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
+
+```json
+{"t": "event", "s": "codex:019b…", "seq": 17, "at": 1765700000900, "kind": "command.output", "command_id": "0193…", "name": "diff",
+ "text": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n hello\n+world\n", "format": "diff"}
+{"t": "event", "s": "claude:b337…", "seq": 18, "at": 1765700001000, "kind": "command.output", "command_id": "0193…", "name": "btw",
+ "args": "which file holds the config?",
+ "text": "`daemon/crates/denrei-daemon/src/config.rs`."}
+```
+
+- `btw` needs a question (`bad_request`, "say what to ask after the command").
+- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), on the same terms as `launch.settings`: rc on, synced, fresh, idle (`busy`, "a turn is running; try again when it is idle"). For Claude Code, also with no background task running (`busy`, "a background task is running; try again when it has finished") and with settings the Mac allows (`bad_setting`); for Codex, with no instruction queued (`busy`, "an instruction is being delivered; try again in a moment"). Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". The session's `launch` shows `restarting: true` with `restart_reason: "compact"` until it is done; `prompt.send` meanwhile is queued ("queued; it will be delivered once the session has restarted" for Claude Code, "queued; it will be delivered once the conversation is compacted" for Codex), and `launch.settings` is `busy` ("the session is being compacted; try again when it has finished" for Codex). Devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens.", or "Compacted the conversation." for Codex) or a `command.failed` one. A Claude Code session is resumed either way; if the restart itself fails, a `command.failed` notice says whether the session runs on or was stopped and set rc off, with the command that continues it at the Mac.
+- Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` (Claude Code: the instructions for the summary), `btw` (the question) and `review` (what to review, in place of the uncommitted changes); the others ignore it.
 - `session.command` is stored and de-duplicated like other commands, and goes over a channel only.
 
 ### Attachments
@@ -1188,7 +1201,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, a `command.output` and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |

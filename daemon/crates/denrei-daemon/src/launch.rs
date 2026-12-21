@@ -34,6 +34,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 pub mod agents;
+pub mod codex;
+pub mod git;
 pub mod models;
 pub mod settings;
 pub mod slash;
@@ -648,14 +650,25 @@ pub enum Action {
         transcript: Option<String>,
         compact: Option<String>,
     },
-    /// Claude Code: what built-in `name` (`context`, `usage`) says, for session `sid`
-    /// (`session.command` `command_id`): `/context` of the session `resume` names, on a fork
-    /// of it in `cwd`.
+    /// What built-in `name` of `agent` says, for session `sid` (`session.command`
+    /// `command_id`, with `args`): Claude Code's `/context` and `/btw` of the session
+    /// `resume` names, on a fork of it in `cwd`, and its `/usage`; `/diff` in `cwd`; Codex's
+    /// `/review` of what changed in `cwd`.
     CommandReport {
         sid: String,
         command_id: String,
+        agent: Agent,
         name: String,
         resume: Option<String>,
+        cwd: String,
+        args: String,
+    },
+    /// Codex: `/compact` of launch `id`'s thread `thread` (its session in `cwd`), as
+    /// `token`; reported with `codex_compacted`.
+    CodexCompact {
+        id: String,
+        token: String,
+        thread: String,
         cwd: String,
     },
     /// Claude Code: the restart timer of launch `id` (`restart_timeout`), for a session
@@ -766,7 +779,18 @@ pub trait Report: Send + Sync + 'static {
     fn restart_compacted(&self, id: &str, token: &str, result: Result<Option<(u64, u64)>, Text>);
     /// What built-in `name` of `session.command` `command_id` said for session `sid`, or why
     /// it said nothing.
-    fn command_output(&self, sid: &str, command_id: &str, name: &str, result: Result<String, Text>);
+    fn command_output(
+        &self,
+        sid: &str,
+        command_id: &str,
+        name: &str,
+        args: &str,
+        result: Result<slash::Output, Text>,
+    );
+    /// Whether `/compact` `token` of Codex launch `id` is still the one under way.
+    fn codex_compact_wanted(&self, id: &str, token: &str) -> bool;
+    /// `/compact` `token` of Codex launch `id` ended: compacted, or why not.
+    fn codex_compacted(&self, id: &str, token: &str, result: Result<(), Text>);
 }
 
 /// The agents' commands, from the config or found where they are usually installed.
@@ -1113,18 +1137,40 @@ impl Runner {
             Action::CommandReport {
                 sid,
                 command_id,
+                agent,
                 name,
                 resume,
                 cwd,
+                args,
             } => {
-                let result = match self.bins.get(Agent::Claude) {
-                    Some(bin) => slash::claude_report(&bin, &name, resume.as_deref(), &cwd).await,
-                    None => Err(Text::command_not_found("claude")),
-                };
+                let result = self
+                    .command_report(agent, &name, resume.as_deref(), &cwd, &args)
+                    .await;
                 if let Err(why) = &result {
                     tracing::warn!(sid, name, %why, "a built-in command failed");
                 }
-                self.report.command_output(&sid, &command_id, &name, result);
+                self.report
+                    .command_output(&sid, &command_id, &name, &args, result);
+            }
+            Action::CodexCompact {
+                id,
+                token,
+                thread,
+                cwd,
+            } => {
+                let result = match self.bins.get(Agent::Codex) {
+                    Some(bin) => {
+                        let report = self.report.clone();
+                        let (lid, tok) = (id.clone(), token.clone());
+                        let cancel = move || !report.codex_compact_wanted(&lid, &tok);
+                        codex::compact(&bin, &cwd, &thread, &cancel).await
+                    }
+                    None => Err(Text::command_not_found("codex")),
+                };
+                if let Err(why) = &result {
+                    tracing::warn!(launch = %id, %why, "a Codex compaction failed");
+                }
+                self.report.codex_compacted(&id, &token, result);
             }
             Action::WatchRestart { id, token } => self.watch_restart(&id, &token),
             Action::ConfirmGone { id, short_id } => self.confirm_gone(&id, &short_id).await,
@@ -1353,6 +1399,32 @@ impl Runner {
     /// done if `claude agents` shows the session may run (open in a terminal, a turn running,
     /// or a background entry while the background service runs) or can't be read; otherwise
     /// it is stopped, as End did, and once that is known the engine may close it.
+    /// What built-in `name` of `agent` says (`Action::CommandReport`).
+    async fn command_report(
+        &self,
+        agent: Agent,
+        name: &str,
+        resume: Option<&str>,
+        cwd: &str,
+        args: &str,
+    ) -> Result<slash::Output, Text> {
+        if name == "diff" {
+            return git::diff(cwd).await;
+        }
+        let Some(bin) = self.bins.get(agent) else {
+            return Err(Text::command_not_found(agent.as_str()));
+        };
+        let text = match (agent, name) {
+            (Agent::Claude, "btw") => {
+                slash::claude_ask(&bin, resume.unwrap_or_default(), cwd, args).await
+            }
+            (Agent::Claude, _) => slash::claude_report(&bin, name, resume, cwd).await,
+            (Agent::Codex, "review") => codex::review(&bin, cwd, args).await,
+            (Agent::Codex, _) => Err(Text::command_not_offered()),
+        };
+        text.map(slash::Output::markdown)
+    }
+
     async fn confirm_gone(&self, id: &str, short: &str) {
         let Some(bin) = self.bins.get(Agent::Claude) else {
             return;
@@ -2569,10 +2641,20 @@ mod tests {
             sid: &str,
             command_id: &str,
             name: &str,
-            result: Result<String, Text>,
+            _: &str,
+            result: Result<slash::Output, Text>,
         ) {
-            let result = result.map_err(|t| t.to_string());
+            let result = result.map(|o| o.text).map_err(|t| t.to_string());
             self.push(format!("output {sid} {command_id} {name} {result:?}"));
+        }
+        fn codex_compact_wanted(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn codex_compacted(&self, _: &str, _: &str, result: Result<(), Text>) {
+            self.push(format!(
+                "codex_compacted {:?}",
+                result.map_err(|t| t.to_string())
+            ));
         }
     }
 

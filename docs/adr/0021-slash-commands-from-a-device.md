@@ -1,6 +1,6 @@
 # ADR-0021: Slash commands from a device: the model runs custom ones, the daemon runs built-ins
 
-- Status: Accepted
+- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them
 - Date: 2026-12-21
 
 ## Context
@@ -28,6 +28,16 @@ What the agents do offer outside their prompt:
 - **Claude Code's models come from the same answer.** `launch.models` for Claude Code offers the models Claude Code lists, with the daemon's own list standing in when they can't be read, and the config's in place of both.
 - **Codex: skills only, for now.** Codex's skills are listed (`skills/list`) and go through the model; its built-ins offered are the device's own (`/model`, `/new`).
 
+Amended on 2026-12-21: more built-ins, Codex's among them ([02-agent-adapters](../spec/02-agent-adapters.md#commands-the-daemon-runs)).
+
+- **`/btw` runs as `/context` does**, on a fork of a Claude Code session that is never written, with no tool for the model (`--tools=`): it changes nothing of the session, so it runs for any session, even while a turn runs.
+- **`/diff` is the daemon's own**, from `git` in the session's directory, for both agents: neither agent's `/diff` runs outside its prompt. Git runs without a pager, an external diff, text conversion or a file system monitor, and rewrites nothing. It is a unified diff, which `command.output` marks with `format: diff` so the app shows it as a diff.
+- **`/plan` is a setting**, `run: settings` for the permission mode `plan`, rather than a new kind of `run`: an app that doesn't know it still has the settings to set it in.
+- **Codex's `/review` runs on a thread of its own**, on an app-server of the daemon's with hooks off, and the thread is never written. On the session's own thread, the review's turn fires the denrei plugin's hooks as the session's (`UserPromptSubmit` with the review's prompt, the tools' hooks), with no `Stop` to end it, and adds the review to the conversation. So it runs for any Codex session.
+- **Codex's `/compact` runs on Codex's local app-server**, the one a launched session's wakes resume its thread on, over its control socket: a second app-server would write the thread under the one that holds it. Only for a launched session that is idle, after the waiting `Stop` hook is let go. The denrei plugin's hooks don't fire for it; Codex runs the user's own `PreCompact` and `PostCompact` hooks, if any.
+- **These commands run with the user's own configuration**, as the agent or Git would in the user's terminal in that directory, since a paired device can already have the agent run anything there. denrei doesn't try to keep out what that configuration loads or runs: a Git clean filter, a partial clone's fetch, Claude Code's project settings and context, the MCP servers Codex enables. It keeps out what is cheap and certain: the agents' tools and hooks where the command needs none, Git's pagers, diff drivers and file system monitor, a working tree outside the session's directory, and any write to the session's conversation.
+- **Apps' own commands aren't listed.** `/rename`, `/copy` and `/export` are the app's; Claude Code's `/rename` isn't offered, so it isn't there twice.
+
 ## Consequences
 
 - A command that goes through the model is the model's doing, not the agent's own handling of a typed command: it may decline or misread it, and a skill it invokes may ask for approval.
@@ -36,5 +46,8 @@ What the agents do offer outside their prompt:
 - The user's own `PreCompact` and `PostCompact` hooks don't run for a compaction from a device, as all hooks are off for its `claude -p`.
 - MCP servers' prompts aren't listed: listing them would start the project's MCP servers. `/context` runs without them too, so it doesn't count their tools.
 - Claude Code's bundled skills offered are the ones of the version the table was made from; a newer one is offered only once the table has it. Its list format and `initialize` request are Claude Code's SDK protocol; if they change, the list can't be read and only the device's own built-ins remain.
-- Codex's `/compact`, `/review` and usage, through its app server, are left for later.
+- Codex's usage, through its app server, is left for later.
+- A review by Codex's `/review` isn't part of the session's conversation: the model doesn't see it unless the user sends it on. Its thread runs in the session's directory with the user's Codex configuration, so it reads the project as the session would.
+- `/btw` calls the model with the whole conversation, as a turn would, and its answer is a fork's: the next turn doesn't know it was asked.
+- A Codex compaction whose end the daemon doesn't see (its time is up, the daemon restarts) is told as failed, though Codex may finish it; the next turn then has the compacted conversation. A client that starts a turn in the thread meanwhile, at the same app-server or another, isn't kept out ([02-agent-adapters](../spec/02-agent-adapters.md#commands-the-daemon-runs)).
 - The app falls back on an older Mac: `commands.list` is `unsupported` there, so it offers `/model` (by `launch.settings`) and sends anything else as text, which the model reads the same way.

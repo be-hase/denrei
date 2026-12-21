@@ -125,6 +125,7 @@ fixed! {
     queued_not_waiting = "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends";
     queued_restarting = "queued; it will be delivered once the session has restarted";
     queued_resuming_claude = "queued; resuming the Claude session to deliver it if it is idle";
+    queued_compacting = "queued; it will be delivered once the conversation is compacted";
     restarting = "restarting";
     next_turn = "applies from the next turn";
     command_running = "running; what it says follows in the session";
@@ -178,6 +179,8 @@ fixed! {
     command_launched_only = "only sessions launched from a device can run this command";
     command_not_offered = "this session doesn't offer this command";
     bad_command_args = "a command's arguments are at most 2,000 characters, without control characters";
+    command_needs_args = "say what to ask after the command";
+    busy_compacting = "the session is being compacted; try again when it has finished";
     device_uploads_full = "too many images are waiting to be sent from this device";
     host_images_full = "the Mac keeps too many images; send more once older ones are gone";
     session_images_full = "this session keeps too many images; start a new one to send more";

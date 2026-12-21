@@ -16,8 +16,10 @@ Codex takes them with its next wake, with an effort level only its model catalog
 the fake prints for `codex debug models`) and checks an instruction sent meanwhile arrives.
 It lists each session's slash commands (Claude's from the fake's answer to the SDK's
 `initialize` on `claude -p`, Codex's skills from `skills/list` on `codex app-server`), sends a
-custom command and a skill for the model to run, gets `/context` and `/usage` as command output
-(`claude -p`), and compacts the Claude session (`claude agents` shows it parked in its `Stop`
+custom command and a skill for the model to run, gets `/context`, `/usage` and `/btw` as command
+output (`claude -p`), and Codex's `/diff` and `/review` (on `codex app-server --disable hooks`),
+compacts the Codex thread over `codex app-server proxy` (a WebSocket) and sends it an
+instruction afterwards, and compacts the Claude session (`claude agents` shows it parked in its `Stop`
 hook, then `claude stop`, `claude -p --resume … "/compact …"`, which goes on once the test has
 queued an instruction, and `claude --bg --resume`), which binds back with that instruction; Claude
 Code's models come from its answer to `initialize`. Then it ends both. Then it launches another Claude session, restarts the daemon while its `Stop` hook
@@ -297,6 +299,8 @@ elif AGENT == "claude" and a[:1] == ["-p"]:
              "compact_metadata": {"trigger": "manual", "pre_tokens": 27712, "post_tokens": 6840}})
         say({"type": "result", "subtype": "success", "is_error": False, "result": "",
              "session_id": a[a.index("--resume") + 1]})
+    elif a[-1].startswith("A side question"):
+        result("It is in config.rs.")
     elif a[-1] == "/context":
         result("## Context Usage\n\n**Tokens:** 27.7k / 200k (14%)")
     elif a[-1] == "/usage":
@@ -320,6 +324,86 @@ elif AGENT == "codex" and a == ["app-server"]:
                 skill("browse", scope="user", pluginId="browser@openai-bundled"),
             ], "errors": []}]}}))
         sys.stdout.flush()
+elif AGENT == "codex" and a == ["app-server", "--disable", "hooks"]:
+    # /review: JSON-RPC on stdio, on a thread of the daemon's own.
+    record(argv=a, cwd=os.getcwd())
+    for line in sys.stdin:
+        m = json.loads(line)
+        say = lambda v: (print(json.dumps(v)), sys.stdout.flush())
+        if m.get("method") == "initialize":
+            say({"id": m["id"], "result": {"userAgent": "fake"}})
+        elif m.get("method") == "thread/start":
+            record(review_thread=m["params"])
+            say({"id": m["id"], "result": {"thread": {"id": "review-thread"}}})
+        elif m.get("method") == "review/start":
+            record(review=m["params"])
+            say({"id": m["id"], "result": {"turn": {"id": "t1"}, "reviewThreadId": "review-thread"}})
+            say({"method": "item/completed", "params": {"threadId": "review-thread", "turnId": "t1",
+                 "item": {"type": "exitedReviewMode", "id": "i1", "review": "No issues found."}}})
+elif AGENT == "codex" and a == ["app-server", "proxy"]:
+    # The local app-server's control socket: a WebSocket on stdio. /compact of a thread.
+    import base64, hashlib, struct
+    record(argv=a, cwd=os.getcwd())
+    rd, wr = sys.stdin.buffer, sys.stdout.buffer
+    key = ""
+    while True:
+        line = rd.readline()
+        if line in (b"", b"\r\n", b"\n"):
+            break
+        k, _, v = line.decode().partition(":")
+        if k.strip().lower() == "sec-websocket-key":
+            key = v.strip()
+    accept = base64.b64encode(hashlib.sha1(
+        (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    wr.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
+    wr.flush()
+    def recv():
+        while True:
+            h = rd.read(2)
+            if len(h) < 2:
+                return None
+            op, n = h[0] & 15, h[1] & 127
+            if n == 126:
+                n = struct.unpack(">H", rd.read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", rd.read(8))[0]
+            mask = rd.read(4) if h[1] & 128 else bytes(4)
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(rd.read(n)))
+            if op == 8:
+                return None
+            if op in (1, 2):
+                return json.loads(data)
+    def send(v):
+        data = json.dumps(v).encode()
+        n = len(data)
+        head = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + struct.pack(">H", n)
+        wr.write(head + data)
+        wr.flush()
+    while True:
+        m = recv()
+        if m is None:
+            break
+        method = m.get("method")
+        if method == "initialize":
+            send({"id": m["id"], "result": {"userAgent": "fake"}})
+        elif method == "thread/resume":
+            record(resume=m["params"])
+            send({"id": m["id"], "result": {"thread": {"id": m["params"]["threadId"],
+                                                       "status": {"type": "idle"}}}})
+        elif method == "thread/compact/start":
+            thread = m["params"]["threadId"]
+            record(compact=thread)
+            send({"id": m["id"], "result": {}})
+            # A turn that ended before completes late: none of the compaction's.
+            send({"method": "turn/completed", "params": {"threadId": thread,
+                  "turn": {"id": "t0", "status": "completed"}}})
+            send({"method": "turn/started", "params": {"threadId": thread,
+                  "turn": {"id": "c1", "status": "inProgress"}}})
+            send({"method": "item/completed", "params": {"threadId": thread, "turnId": "c1",
+                  "item": {"type": "contextCompaction", "id": "i1"}}})
+            send({"method": "turn/completed", "params": {"threadId": thread,
+                  "turn": {"id": "c1", "status": "completed"}}})
 elif AGENT == "codex" and a[:3] == ["app-server", "daemon", "start"]:
     record(argv=a)
 elif AGENT == "codex" and a[:1] == ["queue"]:
@@ -499,6 +583,9 @@ def main(work):
             "/usage [daemon] - Show session cost and plan usage",
             "/model [settings] <model> - Set the AI model for Claude Code",
             "/effort [settings] <low|medium|high|xhigh|max> - Set the model's effort level",
+            "/diff [daemon] - Show the uncommitted changes in the session's repository",
+            "/btw [daemon] <question> - Ask a side question without adding it to the conversation",
+            "/plan [settings] - Switch to plan mode: Claude plans before it changes anything",
             "/clear [new_session] - Start a new session with empty context",
             "/code-review [agent] - Review code for bugs",
             "/hello [agent] (project) <name> - Say hello to someone",
@@ -530,7 +617,17 @@ def main(work):
         send("/cmd usage")
         until(lambda l: l.strip() == "Current session: 12% used", "the usage output")
         assert p_runs()[-1]["cwd"] == "/" and p_runs()[-1]["argv"][-1] == "/usage", p_runs()[-1]
-        print("/context and /usage came back as command output")
+        send("/cmd btw")
+        until(lambda l: "error (bad_request): say what to ask after the command" in l,
+              "/btw without a question refused", 10)
+        send("/cmd btw where is the config?")
+        until_all(["] /btw where is the config?:", "It is in config.rs."], "the /btw output")
+        btw = p_runs()[-1]
+        assert btw["cwd"] == repo and "--tools=" in btw["argv"], btw
+        assert btw["argv"][-4:-1] == ["--resume", session.split(":", 1)[1], "--fork-session"], btw
+        assert btw["argv"][-1].endswith("\n\nwhere is the config?"), btw
+        assert "--no-session-persistence" in btw["argv"], btw
+        print("/context, /usage and /btw came back as command output")
         stops_before = len([r for r in records(log) if r.get("argv", [None])[0] == "stop"])
         send("/cmd compact keep the API decisions")
         # Its result, and the session shown restarting to compact, in either order.
@@ -630,6 +727,9 @@ def main(work):
         print("new Codex settings went with its next wake, then the instruction")
         send("/commands")
         until_all(["/model [settings] - Choose what model and reasoning effort to use",
+                   "/compact [daemon] - Summarize the conversation to free up context",
+                   "/review [daemon] <optional instructions> - Review the uncommitted changes and list what to fix",
+                   "/diff [daemon] - Show the uncommitted changes in the session's repository",
                    "/new [new_session] - Start a new chat in the same place",
                    "/cgreet [agent] (repo) - Greet someone",
                    "/browse [agent] (plugin:browser) - browse skill"], "the Codex skills")
@@ -639,10 +739,37 @@ def main(work):
         got = wait_for(log, lambda r: r.get("delivered") == "[denrei] $cgreet Frank",
                        "the Codex skill delivered")
         assert got["agent"] == "codex", got
-        send("/cmd compact")
+        send("/cmd context")
         until(lambda l: "error (bad_command): this session doesn't offer this command" in l,
-              "a built-in Codex sessions don't offer here refused", 10)
+              "a built-in Codex sessions don't offer refused", 10)
         print("the Codex skills were listed, and one went to the model")
+        # /diff: git in the session's directory, whose `.git` is no repository.
+        send("/cmd diff")
+        until(lambda l: l.strip() == "Not a Git repository.", "the Codex /diff output")
+        # /review: on the fake's own app-server with hooks off, on a thread that isn't written.
+        send("/cmd review look at the tests")
+        until(lambda l: l.strip() == "No issues found.", "the Codex /review output")
+        started = [r for r in records(log) if "review_thread" in r][-1]["review_thread"]
+        assert started == {"cwd": repo, "ephemeral": True, "sandbox": "read-only",
+                           "approvalPolicy": "never"}, started
+        asked = [r for r in records(log) if "review" in r][-1]["review"]
+        assert asked["target"] == {"type": "custom", "instructions": "look at the tests"}, asked
+        assert [r for r in records(log) if r.get("argv") == ["app-server", "--disable", "hooks"]][-1]["cwd"] == repo
+        print("/diff and /review came back as command output")
+        # /compact: on the local app-server, through its proxy; the Stop hook that waited is let
+        # go, and the next instruction goes by a wake as ever.
+        thread = session.split(":", 1)[1]
+        send("/cmd compact")
+        until_all(["ok: compacting", "(restarting: compact)"], "the Codex compact result", 10)
+        until(lambda l: "! Info: Compacted the conversation." in l, "the Codex compaction's notice")
+        assert [r for r in records(log) if r.get("compact")][-1]["compact"] == thread
+        assert [r for r in records(log) if r.get("resume")][-1]["resume"] == {
+            "threadId": thread, "excludeTurns": True}
+        assert [r for r in records(log) if r.get("argv") == ["app-server", "proxy"]][-1]["cwd"] == repo
+        send("after the compaction")
+        wait_for(log, lambda r: r.get("delivered") == "[denrei] after the compaction",
+                 "the instruction after the Codex compaction")
+        print("/compact compacted the Codex thread on its app-server; the next instruction went by a wake")
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
         print("End ended the Codex launch")

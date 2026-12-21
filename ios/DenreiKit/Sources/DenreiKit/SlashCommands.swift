@@ -120,17 +120,28 @@ public struct SlashCommand: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// What a command the daemon ran said (`command.output`): `/context`, `/usage`.
+/// What a command the daemon ran said (`command.output`): `/context`, `/usage`, `/diff`,
+/// `/btw`, Codex's `/review`.
 public struct CommandOutput: Sendable, Equatable {
     /// The `session.command` it answers.
     public var commandID: String?
     public var name: String
-    /// Markdown.
+    /// The command's arguments as they were sent (`/btw`'s question); nil when it had none.
+    public var args: String?
+    /// Markdown, or what `format` says.
     public var text: String
+    /// What `text` is: nil for Markdown, `diff` for a unified diff. One this version
+    /// doesn't know is shown as plain text.
+    public var format: String?
 
-    public init(commandID: String?, name: String, text: String) {
+    public init(commandID: String?, name: String, args: String? = nil, text: String, format: String? = nil) {
         self.commandID = commandID
         self.name = name
+        self.args = args
         self.text = text
+        self.format = format
     }
+
+    /// Whether `text` is a unified diff (`format: diff`).
+    public var isDiff: Bool { format == "diff" }
 }

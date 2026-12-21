@@ -330,6 +330,28 @@
       "t": "event",
       "text": "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"
     },
+    "command_output_btw": {
+      "args": "which file holds the config?",
+      "at": 1765700001000,
+      "command_id": "0193b2c4-0000-7000-8000-000000000004",
+      "kind": "command.output",
+      "name": "btw",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 18,
+      "t": "event",
+      "text": "`daemon/crates/denrei-daemon/src/config.rs`."
+    },
+    "command_output_diff": {
+      "at": 1765700000900,
+      "command_id": "0193b2c4-0000-7000-8000-000000000003",
+      "format": "diff",
+      "kind": "command.output",
+      "name": "diff",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "seq": 17,
+      "t": "event",
+      "text": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n hello\n+world\n"
+    },
     "commands_list": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "id": "7",
@@ -1644,6 +1666,12 @@
     },
     {
       "detail": {
+        "code": "queued_compacting"
+      },
+      "english": "queued; it will be delivered once the conversation is compacted"
+    },
+    {
+      "detail": {
         "code": "restarting"
       },
       "english": "restarting"
@@ -1947,6 +1975,18 @@
         "code": "bad_command_args"
       },
       "english": "a command's arguments are at most 2,000 characters, without control characters"
+    },
+    {
+      "detail": {
+        "code": "command_needs_args"
+      },
+      "english": "say what to ask after the command"
+    },
+    {
+      "detail": {
+        "code": "busy_compacting"
+      },
+      "english": "the session is being compacted; try again when it has finished"
     },
     {
       "detail": {

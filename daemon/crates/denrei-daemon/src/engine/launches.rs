@@ -46,6 +46,9 @@ pub(super) struct Launch {
     pub restart: Option<Restart>,
     /// Codex: the wake that switches the thread to `rec.settings`, until its `exec` exits.
     pub settings_wake: Option<String>,
+    /// Codex: `/compact` under way, by its token (`rec.restarting`, with the reason
+    /// `compact`, tells devices and a restart of the daemon). No wake is sent meanwhile.
+    pub codex_compact: Option<String>,
     /// Codex: the turn (`turn_gen`) the settings wake started, once its marker came.
     pub settings_turn: Option<i64>,
     /// Claude Code: a restart withdrawn (rc off) before its `claude --bg --resume` was
@@ -201,6 +204,7 @@ fn new_launch(
         git_dir: None,
         restart: None,
         settings_wake: None,
+        codex_compact: None,
         settings_turn: None,
         withdrawn: None,
         withdrawn_stop: false,
@@ -673,6 +677,13 @@ impl Engine {
         l.wake_unproven = false;
         l.wake_fruitless = false;
         let was_waking = std::mem::take(&mut l.rec.waking);
+        // Codex's compaction goes on at Codex; only the wait for it ends.
+        if l.codex_compact.take().is_some() {
+            l.rec.restarting = false;
+            l.rec.restart_reason = None;
+            self.launch_changed(&id);
+            return;
+        }
         let Some(r) = l.restart.take() else {
             if was_waking {
                 self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
@@ -982,6 +993,8 @@ impl Engine {
         let (l, s) = (self.launches.get(lid)?, self.sessions.get(sid)?);
         if l.restart.as_ref().is_some_and(|r| r.wake) {
             Some(Text::busy_resuming())
+        } else if l.codex_compact.is_some() {
+            Some(Text::busy_compacting())
         } else if l.restart.is_some() {
             Some(Text::busy_restart())
         } else if l.rec.stop_pending {
@@ -1003,6 +1016,94 @@ impl Engine {
         } else {
             None
         }
+    }
+
+    /// Codex `/compact` (`session.command` `command_id`) of launched session `sid`'s thread,
+    /// on Codex's local app-server: only while nothing runs in it, no wake or settings
+    /// change is under way and nothing waits to be delivered. A `Stop` hook still waiting
+    /// holds the turn open at Codex, so it ends with nothing first, as at rc off; what is
+    /// sent meanwhile is queued, and delivered by a wake once the compaction has ended.
+    pub(super) fn codex_compact(
+        &mut self,
+        command_id: &str,
+        lid: &str,
+        sid: &str,
+    ) -> CommandResult {
+        if let Some(why) = self.launch_busy(lid, sid, Text::busy_running()) {
+            return err(command_id, "busy", why);
+        }
+        if self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+            return err(command_id, "busy", Text::busy_delivery());
+        }
+        let Some(thread) = sid.strip_prefix("codex:").map(str::to_owned) else {
+            return err(command_id, "not_launched", Text::command_launched_only());
+        };
+        self.release_waiter(sid);
+        let token = launch::new_id();
+        let l = self.launches.get_mut(lid).expect("bound");
+        l.codex_compact = Some(token.clone());
+        l.rec.restarting = true;
+        l.rec.restart_reason = Some("compact".into());
+        l.rec.restart_stopping = false;
+        let cwd = l.rec.cwd.clone();
+        self.launch_changed(lid);
+        self.act(Action::CodexCompact {
+            id: lid.to_owned(),
+            token,
+            thread,
+            cwd,
+        });
+        tracing::info!(sid, launch = %lid, "compacting a launched Codex session");
+        CommandResult::ok(command_id, Some(Text::compacting()))
+    }
+
+    /// Whether `/compact` `token` of Codex launch `id` is still under way.
+    pub fn codex_compact_wanted(&self, id: &str, token: &str) -> bool {
+        self.launches.get(id).is_some_and(|l| {
+            l.rec.state == LaunchState::Bound && l.codex_compact.as_deref() == Some(token)
+        })
+    }
+
+    /// Session `sid`'s launch compacts its Codex thread.
+    pub(super) fn codex_compacting(&self, sid: &str) -> bool {
+        self.launch_of(sid)
+            .is_some_and(|l| l.codex_compact.is_some())
+    }
+
+    /// `/compact` `token` of Codex launch `id` ended: devices are told how, and what was
+    /// queued meanwhile is delivered by a wake.
+    pub fn launch_codex_compacted(&mut self, id: &str, token: &str, result: Result<(), Text>) {
+        if !self.codex_compact_wanted(id, token) {
+            return;
+        }
+        let l = self.launches.get_mut(id).expect("wanted");
+        l.codex_compact = None;
+        l.rec.restarting = false;
+        l.rec.restart_reason = None;
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        self.launch_changed(id);
+        let notice = match result {
+            Ok(()) => (
+                NoticeLevel::Info,
+                "command.compacted",
+                Text::compacted_plain(),
+            ),
+            Err(why) => {
+                let why = self.masked_text(&why);
+                tracing::warn!(sid, launch = %id, %why, "a Codex compaction failed");
+                (
+                    NoticeLevel::Warn,
+                    "command.failed",
+                    Text::command_failed("compact", &why),
+                )
+            }
+        };
+        self.emit(
+            &sid,
+            EventBody::notice(notice.0, notice.1, notice.2, Some(id.to_owned())),
+        );
+        self.maybe_wake(&sid, false);
+        self.commit();
     }
 
     /// Claude Code: stops the session's process and resumes it with `new`
@@ -1886,6 +1987,7 @@ impl Engine {
             || l.rec.state != LaunchState::Bound
             || l.exec_running
             || l.wake.is_some()
+            || l.codex_compact.is_some()
         {
             return false;
         }
@@ -3143,9 +3245,17 @@ impl launch::Report for Reporter {
         sid: &str,
         command_id: &str,
         name: &str,
-        result: Result<String, Text>,
+        args: &str,
+        result: Result<crate::launch::slash::Output, Text>,
     ) {
-        self.with(|e| e.command_output(sid, command_id, name, result));
+        self.with(|e| e.command_output(sid, command_id, name, args, result));
+    }
+    fn codex_compact_wanted(&self, id: &str, token: &str) -> bool {
+        let e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !e.stopped && e.codex_compact_wanted(id, token)
+    }
+    fn codex_compacted(&self, id: &str, token: &str, result: Result<(), Text>) {
+        self.with(|e| e.launch_codex_compacted(id, token, result));
     }
     fn gone_check(&self, id: &str) -> Option<(String, String)> {
         let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());

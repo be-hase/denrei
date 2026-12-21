@@ -733,14 +733,23 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Value>,
     },
-    /// What a built-in command the daemon ran says (`session.command`: `context`, `usage`).
+    /// What a built-in command the daemon ran says (`session.command`: `context`, `usage`,
+    /// `diff`, `btw`, `review`).
     #[serde(rename = "command.output")]
     CommandOutput {
         /// The `command_id` of the `session.command`.
         command_id: String,
         name: String,
-        /// Markdown, as the agent wrote it.
+        /// The command's arguments as the device sent them (`/btw`'s question), when it
+        /// had any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<String>,
+        /// Markdown, as the agent wrote it, or what `format` says.
         text: String,
+        /// What `text` is: absent, Markdown; `diff`, a unified diff (`git diff`'s). An open
+        /// set: a device shows one it doesn't know as plain text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
     },
     /// Host-wide: a launch changed state.
     #[serde(rename = "launch.updated")]

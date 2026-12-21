@@ -354,8 +354,22 @@ impl State {
                 p(text);
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
-            EventBody::CommandOutput { name, text, .. } => {
-                p(format!("/{name}:\n{}", indent(&first_lines(text, 40))))
+            EventBody::CommandOutput {
+                name,
+                args,
+                text,
+                format,
+                ..
+            } => {
+                let args = args.as_deref().map(|a| format!(" {a}")).unwrap_or_default();
+                let format = format
+                    .as_deref()
+                    .map(|f| format!(" ({f})"))
+                    .unwrap_or_default();
+                p(format!(
+                    "/{name}{args}{format}:\n{}",
+                    indent(&first_lines(text, 40))
+                ))
             }
             EventBody::Omitted { original } => p(format!("({original} too large to show)")),
             EventBody::LaunchUpdated(l) => {
