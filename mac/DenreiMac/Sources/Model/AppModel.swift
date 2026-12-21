@@ -143,71 +143,88 @@ import os
 
     var menuBarSymbol: String {
         switch supervisor.state {
-        case .running, .external: "iphone.radiowaves.left.and.right"
+        case .running, .external:
+            attentionLines.isEmpty && !needsLocalNetwork ? "iphone.radiowaves.left.and.right" : "exclamationmark.triangle"
         case .failed, .notBundled: "exclamationmark.triangle"
         default: "iphone"
         }
     }
 
-    var daemonLine: String {
+    /// The menu's first line: whether denrei runs, and how devices reach this Mac.
+    var statusLine: String {
         switch supervisor.state {
         case .stopped: String(localized: "The daemon is stopped")
         case .starting: String(localized: "Starting the daemon…")
-        case .running:
-            if let v = supervisor.version {
-                String(localized: "denrei \(v) is running")
-            } else {
-                String(localized: "denrei is running")
-            }
-        case .external: String(localized: "Using a daemon started elsewhere")
+        case .running, .external: runningLine
         case .restarting(_, let reason):
-            String(localized: "The daemon stopped (\(Self.short(reason))); restarting…")
-        case .failed(let reason):
-            String(localized: "The daemon keeps stopping: \(Self.short(reason))")
+            String(localized: "The daemon stopped (\(Self.short(reason, limit: 50))); restarting…")
+        case .failed: String(localized: "denrei can't start")
         case .notBundled: String(localized: "This build has no bundled daemon")
         }
     }
 
-    var canRetry: Bool {
-        if case .failed = supervisor.state { true } else { false }
+    /// Why the daemon keeps stopping, under the status line.
+    var failureLine: String? {
+        if case .failed(let reason) = supervisor.state { Self.short(reason, limit: 60) } else { nil }
     }
 
-    var detailLines: [String] {
-        guard supervisor.isReachable else { return [] }
-        if let statusError { return [String(localized: "No answer: \(Self.short(statusError))")] }
-        guard let status else { return [] }
+    /// A ticket is open, from the pairing window or from `denrei pair`.
+    var pairingLine: String? {
+        supervisor.isReachable && statusError == nil && status?.pairingOpen == true
+            ? String(localized: "A pairing is open") : nil
+    }
+
+    var externalLine: String? {
+        supervisor.state == .external ? String(localized: "Using a daemon started elsewhere") : nil
+    }
+
+    /// The relay carries devices' offers for the internet path: without it, devices reach
+    /// this Mac on the local network only.
+    private var runningLine: String {
+        if let statusError { return String(localized: "On · no answer: \(Self.short(statusError, limit: 50))") }
+        guard let status else { return String(localized: "On") }
+        let localDown = status.localPath == .down
+        switch status.relay {
+        case .connected:
+            return localDown
+                ? String(localized: "On · internet only") : String(localized: "On · local network and internet")
+        case .localOnly:
+            return localDown ? String(localized: "On · local network off") : String(localized: "On · local network only")
+        case .off:
+            return localDown
+                ? String(localized: "On · local network off (no gateway in this build)")
+                : String(localized: "On · local network only (no gateway in this build)")
+        case .connecting(nil):
+            return localDown
+                ? String(localized: "On · local network off · internet path connecting…")
+                : String(localized: "On · internet path connecting…")
+        case .connecting:
+            return localDown
+                ? String(localized: "On · local network off · internet path reconnecting…")
+                : String(localized: "On · internet path reconnecting…")
+        case .unknown: return localDown ? String(localized: "On · local network off") : String(localized: "On")
+        }
+    }
+
+    /// What needs the user, each a line: devices refused for their revisions (each too-old
+    /// one by name, and once if this Mac's app is too old for a device's), plugins older
+    /// than the daemon needs as their latest hooks said, and an internet answer without an
+    /// address.
+    var attentionLines: [String] {
+        guard supervisor.isReachable, statusError == nil, let status else { return [] }
         var lines: [String] = []
-        switch status.localPath {
-        case .up(let port?): lines.append(String(localized: "Local network: on (port \(String(port)))"))
-        case .up(nil): lines.append(String(localized: "Local network: on"))
-        case .down: lines.append(String(localized: "Local network: off"))
-        case .unknown: break
-        }
-        if let n = status.devices {
-            lines.append(
-                n == 0
-                    ? String(localized: "No paired devices")
-                    : String(localized: "Paired devices: \(n)"))
-        }
-        if status.pairingOpen == true {
-            lines.append(String(localized: "A pairing is open"))
-        }
-        // Devices refused for their revisions: each too-old one by name, and once if this
-        // Mac's app is too old for a device's.
         for o in status.outdated where o.tooOld == .device {
             lines.append(String(localized: "Update denrei on \(Self.short(o.device, limit: 40))"))
         }
         if status.outdated.contains(where: { $0.tooOld == .mac }) {
             lines.append(String(localized: "A newer iPhone app needs this Mac's app updated"))
         }
-        // Plugins older than the daemon needs, as their latest hooks said.
         for plugin in status.outdatedPlugins {
             switch plugin {
             case .claude: lines.append(String(localized: "Update denrei's Claude Code plugin"))
             case .codex: lines.append(String(localized: "Update denrei's Codex plugin"))
             }
         }
-        lines.append(relayLine(status.relay))
         if needsLocalNetwork {
             lines.append(String(localized: "Internet path: this Mac found no address for devices"))
             lines.append(String(localized: "In Privacy & Security > Local Network, turn on denrei for Mac"))
@@ -215,27 +232,38 @@ import os
         return lines
     }
 
-    /// The rc-on sessions, a few at most.
-    var sessionLines: [String] {
-        guard supervisor.isReachable, statusError == nil else { return [] }
-        let shown = connectedSessions.prefix(8).map { s in
-            String(localized: "\(Self.short(s.title, limit: 40)) (\(s.agent))")
-        }
-        let more = connectedSessions.count - shown.count
-        return more > 0 ? shown + [String(localized: "and \(more) more")] : shown
+    /// The rc-on sessions, as the latest status poll gave them; nil while it can't be trusted.
+    var sessions: [SessionInfo]? {
+        supervisor.isReachable && statusError == nil && status != nil ? connectedSessions : nil
     }
 
-    /// The relay carries devices' offers for the internet path: without it, devices reach
-    /// this Mac on the local network only.
-    private func relayLine(_ relay: DaemonStatus.Relay) -> String {
-        switch relay {
-        case .localOnly: String(localized: "Local network only: no internet path")
-        case .off: String(localized: "Internet path: off (no gateway in this build)")
-        case .connecting(nil): String(localized: "Internet path: connecting…")
-        case .connecting: String(localized: "Internet path: reconnecting…")
-        case .connected: String(localized: "Internet path: ready")
-        case .unknown: String(localized: "Internet path: unknown")
+    /// The rc-on sessions, for the sessions submenu.
+    var sessionLines: [(id: String, text: String)] {
+        guard let sessions else { return [] }
+        let shown = sessions.prefix(Self.sessionsShown).map { s in
+            (id: s.id, text: String(localized: "\(Self.short(s.title, limit: 40)) — \(Self.agentName(s.agent))"))
         }
+        let more = sessions.count - shown.count
+        return more > 0 ? shown + [(id: "", text: String(localized: "and \(more) more"))] : shown
+    }
+
+    static let sessionsShown = 30
+
+    static func agentName(_ agent: String) -> String {
+        switch agent {
+        case "claude": "Claude Code"
+        case "codex": "Codex"
+        default: agent
+        }
+    }
+
+    /// The daemon's own version and local port, for About.
+    var daemonVersionLine: String? {
+        guard supervisor.isReachable, let v = supervisor.version else { return nil }
+        if case .up(let port?) = status?.localPath {
+            return String(localized: "Daemon \(v) · port \(String(port))")
+        }
+        return String(localized: "Daemon \(v)")
     }
 
     static func short(_ text: String, limit: Int = 80) -> String {

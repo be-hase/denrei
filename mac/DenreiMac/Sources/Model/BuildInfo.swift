@@ -14,6 +14,10 @@ enum BuildInfo {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
     }
 
+    static var build: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    }
+
     /// The bundled `denrei` binary.
     static var helper: URL {
         Bundle.main.bundleURL.appending(path: "Contents/Helpers/denrei")

@@ -38,8 +38,18 @@ enum Demo {
         let failed = AppModel(paths: nowhere)
         failed.demo(
             .failed(reason: DaemonText.shown("another denrei daemon is already running (lock /Users/me/denrei/daemon.lock)")))
-        draw(MenuList().environment(running), "01-menu-items", in: directory)
-        draw(MenuList().environment(failed), "02-menu-items-daemon-failed", in: directory)
+        draw(MenuList { MenuContent() }.environment(running), "01-menu-items", in: directory)
+        draw(MenuList { SessionItems() }.environment(running), "01b-menu-sessions", in: directory)
+        draw(MenuList { SettingsItems() }.environment(running), "01c-menu-settings", in: directory)
+        draw(MenuList { AboutItems(open: { _ in }) }.environment(running), "01d-menu-about", in: directory)
+        let localOnly = AppModel(paths: nowhere)
+        localOnly.demo(
+            .running, version: "0.1.0",
+            status: DaemonStatus(
+                version: "0.1.0", localPath: .up(port: 56678), devices: 1, pairingOpen: false, relay: .localOnly,
+                outdatedPlugins: [.claude]))
+        draw(MenuList { MenuContent() }.environment(localOnly), "01e-menu-local-only", in: directory)
+        draw(MenuList { MenuContent() }.environment(failed), "02-menu-items-daemon-failed", in: directory)
 
         for (name, step) in [
             ("03-pairing-qr", PairingModel.Step.waiting(link: link, expires: .now.addingTimeInterval(287))),
@@ -53,7 +63,7 @@ enum Demo {
         ] {
             let model = AppModel(paths: nowhere)
             model.pairing.demo(step)
-            draw(PairingView().environment(model), name, title: String(localized: "Pair a Device"), in: directory)
+            draw(PairingView().environment(model), name, title: String(localized: "Pair a New Device"), in: directory)
         }
 
         running.devices.demo([
@@ -65,9 +75,9 @@ enum Demo {
                 lastSeenAt: nil, revoked: false),
         ])
         let size = CGSize(width: 620, height: 320)
-        draw(DevicesView().environment(running), "08-devices", title: String(localized: "Devices"), size: size, in: directory)
+        draw(DevicesView().environment(running), "08-devices", title: String(localized: "Paired Devices"), size: size, in: directory)
         failed.devices.demo([])
-        draw(DevicesView().environment(failed), "09-devices-none", title: String(localized: "Devices"), size: size, in: directory)
+        draw(DevicesView().environment(failed), "09-devices-none", title: String(localized: "Paired Devices"), size: size, in: directory)
 
         draw(LoginItem.question(), "10-login-question", in: directory)
         draw(CommandLineTool.question(), "11-command-line-tool", in: directory)
@@ -129,10 +139,12 @@ enum Demo {
     }
 }
 
-/// The menu's items, one below the other.
-private struct MenuList: View {
+/// A menu's items, one below the other; a submenu shows as a pop-up button.
+private struct MenuList<Items: View>: View {
+    @ViewBuilder let items: Items
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) { MenuContent() }
+        VStack(alignment: .leading, spacing: 6) { items }
             .buttonStyle(.plain)
             .toggleStyle(.checkbox)
             .padding(12)

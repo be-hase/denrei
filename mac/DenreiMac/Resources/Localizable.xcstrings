@@ -2,6 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "%@ (%@)" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -29,6 +30,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@はシェルのPATHに含まれていません。ターミナルでdenreiを実行するには、シェルの設定ファイル（~/.zprofileなど）に次の行を追加してください：\n\nexport PATH=\"%2$@:$PATH\""
+          }
+        }
+      }
+    },
+    "%@ — %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@"
           }
         }
       }
@@ -72,6 +89,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングの待ち受け中"
+          }
+        }
+      }
+    },
+    "About denrei for Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macについて"
           }
         }
       }
@@ -133,6 +160,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デーモンをビルドしてから、アプリをもう一度ビルドしてください。詳しくはmac/README.mdを参照してください。"
+          }
+        }
+      }
+    },
+    "Can't scan? Open the pairing link on the device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み取れない場合は、デバイスでペアリングのリンクを開いてください。"
           }
         }
       }
@@ -258,6 +295,7 @@
       }
     },
     "Confirm" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -267,7 +305,18 @@
         }
       }
     },
+    "Copied" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コピーしました"
+          }
+        }
+      }
+    },
     "Copy" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -277,7 +326,44 @@
         }
       }
     },
+    "Copy Link" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リンクをコピー"
+          }
+        }
+      }
+    },
+    "Daemon %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモン%@"
+          }
+        }
+      }
+    },
+    "Daemon %@ · port %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daemon %1$@ · port %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモン%1$@ · ポート%2$@"
+          }
+        }
+      }
+    },
     "Devices" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -288,6 +374,7 @@
       }
     },
     "Devices…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -297,7 +384,18 @@
         }
       }
     },
+    "Do the same six words show on the device? Choose Words Match only if they all match." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスにも同じ6つの単語が表示されていますか？すべて一致する場合だけ「単語が一致」を選んでください。"
+          }
+        }
+      }
+    },
     "Do the same six words show on the device? Confirm only if they all match." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -317,6 +415,26 @@
         }
       }
     },
+    "Expires in %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "残り%@"
+          }
+        }
+      }
+    },
+    "Hub for Macs on This Network" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークのMacのハブになる"
+          }
+        }
+      }
+    },
     "In Privacy & Security > Local Network, turn on denrei for Mac" : {
       "localizations" : {
         "ja" : {
@@ -328,11 +446,22 @@
       }
     },
     "In the app on your iPhone or iPad, choose Pair a Mac and scan the code." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPhoneまたはiPadのアプリで「Macとペアリング」を選び、コードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "In the denrei app, tap + and scan this code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiアプリで「＋」をタップして、このコードを読み取ってください。"
           }
         }
       }
@@ -378,6 +507,7 @@
       }
     },
     "Internet path: connecting…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -388,6 +518,7 @@
       }
     },
     "Internet path: off (no gateway in this build)" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -398,6 +529,7 @@
       }
     },
     "Internet path: ready" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -408,6 +540,7 @@
       }
     },
     "Internet path: reconnecting…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -428,6 +561,7 @@
       }
     },
     "Internet path: unknown" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -468,6 +602,7 @@
       }
     },
     "Local network only: no internet path" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -478,6 +613,7 @@
       }
     },
     "Local network: off" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -488,6 +624,7 @@
       }
     },
     "Local network: on" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -498,6 +635,7 @@
       }
     },
     "Local network: on (port %@)" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -548,6 +686,7 @@
       }
     },
     "No answer: %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -558,11 +697,22 @@
       }
     },
     "No paired devices" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリング済みのデバイスなし"
+          }
+        }
+      }
+    },
+    "No sessions with remote control on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールがオンのセッションはありません"
           }
         }
       }
@@ -583,6 +733,126 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングできませんでした"
+          }
+        }
+      }
+    },
+    "On" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン"
+          }
+        }
+      }
+    },
+    "On · internet only" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · インターネット経由のみ"
+          }
+        }
+      }
+    },
+    "On · internet path connecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · インターネット経由の接続を準備中…"
+          }
+        }
+      }
+    },
+    "On · internet path reconnecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · インターネット経由の接続を再試行中…"
+          }
+        }
+      }
+    },
+    "On · local network and internet" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークとインターネット経由"
+          }
+        }
+      }
+    },
+    "On · local network off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークはオフ"
+          }
+        }
+      }
+    },
+    "On · local network off (no gateway in this build)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークはオフ（このビルドにはゲートウェイがありません）"
+          }
+        }
+      }
+    },
+    "On · local network off · internet path connecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークはオフ · インターネット経由の接続を準備中…"
+          }
+        }
+      }
+    },
+    "On · local network off · internet path reconnecting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークはオフ · インターネット経由の接続を再試行中…"
+          }
+        }
+      }
+    },
+    "On · local network only" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークのみ"
+          }
+        }
+      }
+    },
+    "On · local network only (no gateway in this build)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · ローカルネットワークのみ（このビルドにはゲートウェイがありません）"
+          }
+        }
+      }
+    },
+    "On · no answer: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン · 応答なし：%@"
           }
         }
       }
@@ -658,6 +928,7 @@
       }
     },
     "Or open this link on the device:" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -678,6 +949,7 @@
       }
     },
     "Pair a Device" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -688,11 +960,32 @@
       }
     },
     "Pair a Device…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスとペアリング…"
+          }
+        }
+      }
+    },
+    "Pair a New Device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいデバイスをペアリング"
+          }
+        }
+      }
+    },
+    "Pair a New Device…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいデバイスをペアリング…"
           }
         }
       }
@@ -717,7 +1010,28 @@
         }
       }
     },
+    "Paired Devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング済みのデバイス"
+          }
+        }
+      }
+    },
+    "Paired Devices…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング済みのデバイス…"
+          }
+        }
+      }
+    },
     "Paired devices: %lld" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -753,16 +1067,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更新"
-          }
-        }
-      }
-    },
-    "Hub for Macs on This Network" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このネットワークのMacのハブになる"
           }
         }
       }
@@ -828,6 +1132,7 @@
       }
     },
     "Scan this with the denrei app" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -837,12 +1142,53 @@
         }
       }
     },
+    "Scan with Your iPhone or iPad" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneまたはiPadで読み取る"
+          }
+        }
+      }
+    },
     "Sessions rc on" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "リモートコントロールがオンのセッション"
+          }
+        }
+      }
+    },
+    "Sessions with remote control on: %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールがオンのセッション：%lld"
+          }
+        }
+      }
+    },
+    "Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定"
+          }
+        }
+      }
+    },
+    "Show a New Code" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいコードを表示"
           }
         }
       }
@@ -857,7 +1203,18 @@
         }
       }
     },
+    "The QR code couldn't be made. Use Copy Link below." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QRコードを作成できませんでした。下の「リンクをコピー」を使ってください。"
+          }
+        }
+      }
+    },
     "The QR code couldn't be made. Use the link below." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -908,6 +1265,7 @@
       }
     },
     "The daemon keeps stopping: %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -993,6 +1351,16 @@
         }
       }
     },
+    "To see a session on the device, run /denrei:on in it (in Codex, $denrei:on)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションをデバイスに表示するには、そのセッションで /denrei:on（Codexでは $denrei:on）を実行します。"
+          }
+        }
+      }
+    },
     "Try Again" : {
       "localizations" : {
         "ja" : {
@@ -1054,11 +1422,28 @@
       }
     },
     "Valid for %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "有効期限まで%@"
+          }
+        }
+      }
+    },
+    "Version %@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %1$@ (%2$@)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バージョン%1$@（%2$@）"
           }
         }
       }
@@ -1093,6 +1478,16 @@
         }
       }
     },
+    "Words Match" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "単語が一致"
+          }
+        }
+      }
+    },
     "and %lld more" : {
       "localizations" : {
         "ja" : {
@@ -1104,11 +1499,22 @@
       }
     },
     "denrei %@ is running" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "denrei %@を実行中"
+          }
+        }
+      }
+    },
+    "denrei can't start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiを起動できません"
           }
         }
       }
@@ -1136,7 +1542,18 @@
         }
       }
     },
+    "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macはdenreiのデーモンを実行します。iPhoneやiPadからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
+          }
+        }
+      }
+    },
     "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1187,6 +1604,7 @@
       }
     },
     "denrei is running" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

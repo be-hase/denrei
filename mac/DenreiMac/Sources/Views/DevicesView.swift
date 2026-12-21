@@ -19,54 +19,22 @@ struct DevicesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Table(model.devices, selection: $selection) {
-                TableColumn("Name") { Text(PairingView.printable($0.name)) }
-                TableColumn("Model") { Text(PairingView.printable($0.model)) }
-                TableColumn("Added") { d in
-                    Text(d.addedAt?.formatted(date: .abbreviated, time: .shortened) ?? "—")
+            if model.devices.isEmpty, !model.loading {
+                ContentUnavailableView {
+                    Label("No Paired Devices", systemImage: "iphone")
+                } description: {
+                    Text("Pair your iPhone or iPad to control your sessions from it.")
+                } actions: {
+                    Button("Pair a New Device…") { pair() }
                 }
-                .width(min: 120, ideal: 170)
-                TableColumn("Last Seen") { d in
-                    if let seen = d.lastSeenAt {
-                        Text(seen, format: .relative(presentation: .named))
-                    } else {
-                        Text("Never connected").foregroundStyle(.secondary)
-                    }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                table
             }
-            .contextMenu(forSelectionType: Device.ID.self) { ids in
-                if let d = model.devices.first(where: { ids.contains($0.id) }) {
-                    Button("Rename…") { startRename(d) }
-                    Button("Revoke…", role: .destructive) { revoking = d }
-                }
+            if model.error != nil || !model.devices.isEmpty {
+                Divider()
+                footer
             }
-            .overlay {
-                if model.devices.isEmpty, !model.loading {
-                    ContentUnavailableView {
-                        Label("No Paired Devices", systemImage: "iphone")
-                    } description: {
-                        Text("Pair your iPhone or iPad to control your sessions from it.")
-                    } actions: {
-                        Button("Pair a Device…") {
-                            openWindow(id: WindowID.pair)
-                        }
-                    }
-                }
-            }
-            Divider()
-            HStack {
-                if let error = model.error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer()
-                Button("Rename…") { selected.map(startRename) }
-                    .disabled(selected == nil)
-                Button("Revoke…") { revoking = selected }
-                    .disabled(selected == nil)
-            }
-            .padding(10)
         }
         .frame(minWidth: 480, minHeight: 240)
         .toolbar {
@@ -98,6 +66,52 @@ struct DevicesView: View {
         } message: { _ in
             Text("It is disconnected at once and can't connect again. To use it again, pair it again.")
         }
+    }
+
+    private var table: some View {
+        Table(model.devices, selection: $selection) {
+            TableColumn("Name") { Text(PairingView.printable($0.name)) }
+            TableColumn("Model") { Text(PairingView.printable($0.model)) }
+            TableColumn("Added") { d in
+                Text(d.addedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
+            }
+            .width(min: 90, ideal: 120)
+            TableColumn("Last Seen") { d in
+                if let seen = d.lastSeenAt {
+                    Text(seen, format: .relative(presentation: .named))
+                } else {
+                    Text("Never connected").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .contextMenu(forSelectionType: Device.ID.self) { ids in
+            if let d = model.devices.first(where: { ids.contains($0.id) }) {
+                Button("Rename…") { startRename(d) }
+                Button("Revoke…", role: .destructive) { revoking = d }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else {
+                Button("Pair a New Device…") { pair() }
+            }
+            Spacer()
+            Button("Rename…") { selected.map(startRename) }
+                .disabled(selected == nil)
+            Button("Revoke…", role: .destructive) { revoking = selected }
+                .disabled(selected == nil)
+        }
+        .padding(10)
+    }
+
+    private func pair() {
+        openWindow(id: WindowID.pair)
     }
 
     private func startRename(_ d: Device) {

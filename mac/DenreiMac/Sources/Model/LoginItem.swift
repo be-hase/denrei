@@ -75,7 +75,7 @@ import ServiceManagement
         alert.messageText = String(localized: "Open denrei for Mac at login?")
         alert.informativeText = String(
             localized:
-                "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu.")
+                "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu, under Settings.")
         alert.addButton(withTitle: String(localized: "Open at Login"))
         alert.addButton(withTitle: String(localized: "Not Now"))
         return alert

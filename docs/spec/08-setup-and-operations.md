@@ -23,7 +23,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
 
    The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
-3. Choose **Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
+3. Choose **Settings > Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
 The app's questions open as ordinary windows, not as modal dialogs: a modal run loop would hold back what follows a question, such as starting the daemon, until it is answered.
@@ -49,11 +49,11 @@ The hooks run `denrei hook <event>` through a small launcher, because hooks may 
 ## 3. Install the iOS app and pair
 
 1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow local network access when it asks.
-2. On the Mac, choose **Pair a Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
+2. On the Mac, choose **Pair a New Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it **Copy Link**, which copies a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
 3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
 4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac, in either order: the device is paired only once both are confirmed, and the side that confirmed first waits for the other (up to 5 minutes from when the words appeared). **Cancel** on either side ends it on both. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
 
-The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again, and is told that the Mac removed it on its next attempt to connect, so the Mac goes from its list too. In the app, **Forget** removes a Mac on both sides: the app tells the Mac, which revokes the device as its device list does, at once when they are connected, or else through the gateway's relay, and on the local network once it finds the Mac there, until the Mac acknowledges it ([06-security](06-security.md#unpairing)). Meanwhile the list of Macs says "Removing from <Mac>…", with **Stop Trying**.
+The Mac app's **Paired Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again, and is told that the Mac removed it on its next attempt to connect, so the Mac goes from its list too. In the app, **Forget** removes a Mac on both sides: the app tells the Mac, which revokes the device as its device list does, at once when they are connected, or else through the gateway's relay, and on the local network once it finds the Mac there, until the Mac acknowledges it ([06-security](06-security.md#unpairing)). Meanwhile the list of Macs says "Removing from <Mac>…", with **Stop Trying**.
 
 ## Connecting
 
@@ -61,8 +61,8 @@ The Mac app's **Devices…** window (or `denrei devices`) lists the paired devic
 - **Over the internet.** Otherwise the app sends its offer to the Mac through the gateway's relay, where the Mac's daemon keeps a connection open, gets the Mac's answer back as the reply, and the two sides connect with WebRTC ([04-transport](04-transport.md#relay)). This usually takes a few seconds. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
 - **Coming back.** The app lets its connections go in the background and connects again when it comes back, over the internet usually within a few seconds ([07-ios-app](07-ios-app.md#lifecycle), [ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)). With no notifications, the app shows what changed (an approval, a question, a finished turn) when it is opened or while it is connected, and the widget shows the sessions that need you ([07-ios-app](07-ios-app.md#widget)).
 - The Mac must be awake, with the Mac app running.
-- **Local network only.** With `transport.internet = false` in the configuration, the daemon never reaches the internet: no internet path, no STUN lookups or port mapping, and no connection to the gateway. Devices then connect to it on the same network only (its Wi-Fi, or the iPhone's Personal Hotspot). This suits a Mac whose network or policy keeps it off outside services: the daemon talks only to devices on the local network. The Mac app's menu says "Local network only", and the app, from the Mac's next `welcome`, doesn't try the internet path for it and says on its connection card how to reach it. The change takes effect when the daemon restarts; devices follow it at their next connection on the local network. The Mac app still checks for updates, which doesn't involve the gateway ([ADR-0015](../adr/0015-local-network-only.md)).
-- **Through another Mac.** A local-only Mac can still be reached from away when another Mac of yours on the same network runs the internet path and acts as a hub: choose **Hub for Macs on This Network** in that Mac's menu (off by default; the daemon restarts). The iPhone learns the pairing of the two by itself: connect to both on their network once, and from then on, away from it, the app reaches the local-only Mac through the hub. The local-only Mac itself still never reaches the internet; the hub relays its channel, encrypted end to end, which takes its traffic past its own network's controls ([04-transport](04-transport.md#through-a-hub), [ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md)). A daemon on its own takes `transport.hub = true`.
+- **Local network only.** With `transport.internet = false` in the configuration, the daemon never reaches the internet: no internet path, no STUN lookups or port mapping, and no connection to the gateway. Devices then connect to it on the same network only (its Wi-Fi, or the iPhone's Personal Hotspot). This suits a Mac whose network or policy keeps it off outside services: the daemon talks only to devices on the local network. The Mac app's menu says "On · local network only", and the app, from the Mac's next `welcome`, doesn't try the internet path for it and says on its connection card how to reach it. The change takes effect when the daemon restarts; devices follow it at their next connection on the local network. The Mac app still checks for updates, which doesn't involve the gateway ([ADR-0015](../adr/0015-local-network-only.md)).
+- **Through another Mac.** A local-only Mac can still be reached from away when another Mac of yours on the same network runs the internet path and acts as a hub: choose **Settings > Hub for Macs on This Network** in that Mac's menu (off by default; the daemon restarts). The item shows only on a Mac that runs the internet path, or while it is on. The iPhone learns the pairing of the two by itself: connect to both on their network once, and from then on, away from it, the app reaches the local-only Mac through the hub. The local-only Mac itself still never reaches the internet; the hub relays its channel, encrypted end to end, which takes its traffic past its own network's controls ([04-transport](04-transport.md#through-a-hub), [ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md)). A daemon on its own takes `transport.hub = true`.
 
 ## Daily use
 
@@ -75,7 +75,7 @@ At the PC:
 
 The session appears on the phone. When you are back, press Esc to leave the wait, and type as usual. To disconnect, leave the wait first, then `/denrei:off` or `$denrei:off`. `/denrei:status` and `$denrei:status` say whether the session is connected.
 
-The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the internet path's state (its relay connection, and whether the latest answer had no address), and the sessions that are rc on.
+The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a plugin or a device to update, or an internet answer without an address. Then the sessions that are rc on, as a submenu with their count, so that the menu's height doesn't grow with them. **Settings** holds Open at Login, Check for Updates Automatically, the hub and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
 
 CLI:
 
@@ -200,7 +200,7 @@ The design also has `denrei doctor` check the Mac app, the gateway's `/v1/health
 | File | Contents |
 | --- | --- |
 | `~/Library/Logs/denrei/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
-| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. When the app starts the daemon and the file is over 5 MB, it moves to `daemon.stderr.log.1`. **Open Logs** in the menu opens this folder |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. When the app starts the daemon and the file is over 5 MB, it moves to `daemon.stderr.log.1`. **Open Logs** in the menu (under **About denrei for Mac**) opens this folder |
 | `~/Library/Logs/denrei/audit.jsonl` | The audit log ([06-security](06-security.md#audit-log)). This version doesn't write it yet |
 
 The level comes from `DENREI_LOG`, a `tracing` filter such as `debug` or `denrei_daemon=debug` (default `info`). `DENREI_HOME` moves the state, the config file and the logs under one directory, and `DENREI_CONTROL_SOCK` moves only the control socket; the Mac app passes both on to the daemon it starts ([mac/README.md](../../mac/README.md#running-unsigned-for-development)).
@@ -211,7 +211,7 @@ Start with `denrei doctor` and the menu bar.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a Device…** in the menu |
+| `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a New Device…** in the menu |
 | Pairing ends with "Cancelled on the iPhone.", "Cancelled on the Mac." or "The pairing timed out." | The other side cancelled, or the words weren't confirmed on both sides within 5 minutes. Nothing was stored on either side: start pairing again |
 | Pairing ends with "denrei for Mac on this Mac is too old for the device." or "denrei on the device is too old for this Mac." | The app and the Mac speak no protocol revision in common ([Other upgrades](#other-upgrades)). Update the side it names (denrei for Mac with **Check for Updates…**, the app from the App Store), then pair again |
 | A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else through the relay, and on the local network while the app is open, for up to 30 days. While the app's list says "Removing from <Mac>…", open the app with the Mac awake and its app running. If the Mac uses the local network only and never shows up on the same network, or after **Stop Trying**, the Mac doesn't hear of it: revoke the device in the Mac app |
@@ -219,8 +219,8 @@ Start with `denrei doctor` and the menu bar.
 | `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
 | "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
 | The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install denrei for Mac](#build-and-install-denrei-for-mac)) |
-| The menu says "Internet path: off (no gateway in this build)" | The app was built without a gateway (`DENREI_GATEWAY_URL_DEVELOPMENT` or `_PRODUCTION`, [Local settings](#local-settings)), and `relay.gateway` isn't set. Only the local path works |
-| The menu stays at "Internet path: connecting…" or "reconnecting…" | The daemon can't keep its relay connection. Check that `curl <gateway>/v1/healthz` answers `ok`, and see `denrei status`, which gives the last try's reason, and the daemon log ([Logs](#logs)) |
+| The menu says "On · local network only (no gateway in this build)" | The app was built without a gateway (`DENREI_GATEWAY_URL_DEVELOPMENT` or `_PRODUCTION`, [Local settings](#local-settings)), and `relay.gateway` isn't set. Only the local path works |
+| The menu stays at "On · internet path connecting…" or "reconnecting…" | The daemon can't keep its relay connection. Check that `curl <gateway>/v1/healthz` answers `ok`, and see `denrei status`, which gives the last try's reason, and the daemon log ([Logs](#logs)) |
 | `curl` to a new gateway fails with a TLS error | A new workers.dev subdomain can take a few minutes before its TLS certificate works. Wait and try again |
 | The menu says "Internet path: this Mac found no address for devices" | The daemon's latest answer had no address: its STUN lookups got no reply. On a Mac this is usually Local Network access: macOS asks once whether denrei for Mac may use the local network, and until it is allowed the daemon's UDP sends fail. Choose **Open Privacy & Security Settings…** in the menu, open **Local Network**, and turn denrei for Mac on. A build signed differently (a Debug build, say) counts as another app and is asked again. Otherwise a firewall blocks UDP |
 | The app can't reach the Mac over the internet | Both networks block direct connections, or the Mac didn't answer (asleep, offline, or its app not running: the relay then says the Mac is offline). The app tells a failed direct connection apart from a missing answer. Join the Mac to the iPhone's Personal Hotspot |
@@ -250,10 +250,10 @@ Start with `denrei doctor` and the menu bar.
 
 ### Updating denrei for Mac
 
-- **Checks.** denrei for Mac checks for updates once a day, without asking first, and **Check for Updates…** in its menu checks at once. **Check for Updates Automatically** in the menu turns the daily check off and on again. It fetches the appcast, `https://denrei.hsbrysk.dev/appcast.xml`, and downloads an update from GitHub Releases ([ADR-0013](../adr/0013-mac-distribution.md)). It sends no system profile.
+- **Checks.** denrei for Mac checks for updates once a day, without asking first, and **Check for Updates…** in its menu checks at once. **Settings > Check for Updates Automatically** in the menu turns the daily check off and on again. It fetches the appcast, `https://denrei.hsbrysk.dev/appcast.xml`, and downloads an update from GitHub Releases ([ADR-0013](../adr/0013-mac-distribution.md)). It sends no system profile.
 - **An update found.** The app shows it with its release notes: at once when the check was asked for or the app has just started, and otherwise as **Update to denrei for Mac <version>…** in its menu, so that no window opens over other work. The window offers to install it now, later or never, and to download and install later updates by themselves.
 - **Integrity.** The app installs only an update signed with the project's key, or one signed with Developer ID by the same team, which is how a new key reaches it ([06-security](06-security.md#updates-of-denrei-for-mac)).
-- **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place. **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
+- **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit denrei for Mac** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place. **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
 - **Running sessions** keep running while the daemon is replaced. Hooks that run meanwhile return at once, and the new daemon starts from the state in its database, as after any restart of the daemon ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)):
   - sessions stay rc on, and devices reconnect;
   - an approval waiting on a device goes back to the terminal, and queued instructions are dropped, with a notice to the device;
@@ -377,7 +377,7 @@ In `/Applications` the plugins find its daemon. It then starts as in [1](#1-inst
 
 - **Keys and pairing.** A Debug build signed by your team has a team identifier, so its daemon works as a release's does: it keeps the host keys in the login keychain, and takes pairing only from the app ([06-security](06-security.md#control-socket)).
 - **Debugger.** Unlike a release, a Debug build of the app carries `get-task-allow`, so a debugger running as you can attach to it.
-- **Internet path.** Once the daemon has proved its key to the gateway, the menu says "Internet path: ready".
+- **Internet path.** Once the daemon has proved its key to the gateway, the menu says "On · local network and internet".
 
 [mac/README.md](../../mac/README.md) describes the build in detail: Debug builds without a team, the bundled daemon's architectures, Release builds and the tests.
 
@@ -417,7 +417,7 @@ SIMCTL_CHILD_DENREI_PAIR_LINK='<pairing link>' xcrun simctl launch booted com.ex
 cd ..
 ```
 
-The link is the one shown below the QR code (by the Mac app's **Pair a Device…**, or by `denrei pair` with an unsigned daemon). The app takes it as a link opened from outside: it stops at the step that asks whether to pair, and goes on only after **Continue**.
+The link is the one **Copy Link** copies below the QR code (in the Mac app's **Pair a New Device…**, or by `denrei pair` with an unsigned daemon). The app takes it as a link opened from outside: it stops at the step that asks whether to pair, and goes on only after **Continue**.
 
 ### Trying it without the app
 
@@ -727,7 +727,7 @@ The EdDSA (Ed25519) key that signs every update. The app holds its public key (`
 
 ### Third-party notices
 
-Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **Acknowledgements…** window, the iOS app in **Settings > Acknowledgements**.
+Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **About denrei for Mac > Acknowledgements…** window, the iOS app in **Settings > Acknowledgements**.
 
 | File | What it covers |
 | --- | --- |

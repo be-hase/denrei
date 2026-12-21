@@ -24,7 +24,7 @@ struct DenreiMacApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("Pair a Device", id: WindowID.pair) {
+        Window("Pair a New Device", id: WindowID.pair) {
             PairingView()
                 .environment(delegate.model)
         }
@@ -32,7 +32,7 @@ struct DenreiMacApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
-        Window("Devices", id: WindowID.devices) {
+        Window("Paired Devices", id: WindowID.devices) {
             DevicesView()
                 .environment(delegate.model)
         }

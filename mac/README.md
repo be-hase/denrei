@@ -3,7 +3,7 @@
 The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon holds the protocol and the state, and the app
 
 - bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
-- offers on its first start to open at login (`SMAppService`), which its menu can change later;
+- offers on its first start to open at login (`SMAppService`), which its menu's Settings can change later;
 - gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
@@ -25,7 +25,7 @@ The app's questions and messages (opening at login on the first start, installin
 
 Official builds update themselves with [Sparkle](https://sparkle-project.org) 2 ([ADR-0013](../docs/adr/0013-mac-distribution.md), [DenreiMac/Sources/Model/Updater.swift](DenreiMac/Sources/Model/Updater.swift)).
 
-- **Which builds.** Only a build with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` (in `Config/Local.xcconfig`, empty by default) has `SUFeedURL` and `SUPublicEDKey` in its `Info.plist`, starts an updater, and shows **Check for Updates…** and **Check for Updates Automatically** in its menu. Other builds have neither.
+- **Which builds.** Only a build with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` (in `Config/Local.xcconfig`, empty by default) has `SUFeedURL` and `SUPublicEDKey` in its `Info.plist`, starts an updater, and shows **Check for Updates…** and **Settings > Check for Updates Automatically** in its menu. Other builds have neither.
 - **Checks.** Once a day by default, without asking first, and with no system profile. An update a scheduled check finds while the user is busy waits as **Update to denrei for Mac <version>…** in the menu, instead of opening a window over other work.
 - **Installing.** Sparkle quits the app to install, which stops the daemon as **Quit** does; the new app starts its own ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#updating-denrei-for-mac) says what happens to running sessions).
 - **Integrity.** An update must be signed with the project's EdDSA key, or come from the same Developer ID team, which is how a new key reaches the apps ([06-security](../docs/spec/06-security.md#updates-of-denrei-for-mac)).
@@ -112,7 +112,7 @@ xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build
 (cd ../ios/DenreiKit && swift test --filter LocalizationTests)
 ```
 
-A Debug build can draw its menu's items (as a list), windows and questions with made-up data into PNG files. It shows nothing on the desktop, starts no daemon and exits when done. Release builds leave this out.
+A Debug build can draw its menu's items and its submenus' (as lists), windows and questions with made-up data into PNG files. It shows nothing on the desktop, starts no daemon and exits when done. Release builds leave this out.
 
 ```sh
 DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei for Mac.app/Contents/MacOS/denrei for Mac" \
@@ -163,7 +163,7 @@ DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei for Mac.app/Con
    open "build/dd/Build/Products/Debug/denrei for Mac.app"
    ```
 
-Once the daemon has proved its key to the gateway, the menu shows "Internet path: ready". The gateway reaches the app as the Info.plist key `DenreiGatewayURL`, and the daemon as `denrei daemon --gateway`.
+Once the daemon has proved its key to the gateway, the menu shows "On · local network and internet". The gateway reaches the app as the Info.plist key `DenreiGatewayURL`, and the daemon as `denrei daemon --gateway`.
 
 ### Release builds
 
@@ -179,7 +179,7 @@ Release builds use `DENREI_GATEWAY_URL_PRODUCTION`.
 | Path | What |
 | --- | --- |
 | `~/Library/Application Support/denrei/control.sock` | The daemon's control socket |
-| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** opens this folder |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** (under **About denrei for Mac** in the menu) opens this folder |
 | `~/.local/bin/denrei` | The command-line tool, once installed: a link into the app |
 | `~/Library/Preferences/<bundle ID>.plist` | The app's preferences: whether it asked about opening at login, and Sparkle's (automatic checks, the last check) |
 | `~/Library/Caches/<bundle ID>/`, `~/Library/HTTPStorages/<bundle ID>/` | Sparkle's downloads while it installs an update, and the URL cache of its checks |

@@ -16,7 +16,7 @@ struct QRCodeView: View {
                 .background(.white, in: .rect(cornerRadius: 8))
                 .accessibilityLabel("Pairing QR code")
         } else {
-            Text("The QR code couldn't be made. Use the link below.")
+            Text("The QR code couldn't be made. Use Copy Link below.")
                 .foregroundStyle(.secondary)
         }
     }

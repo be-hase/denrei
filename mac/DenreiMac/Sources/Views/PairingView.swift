@@ -6,6 +6,7 @@ import SwiftUI
 struct PairingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
 
     private var model: PairingModel { app.pairing }
 
@@ -41,39 +42,30 @@ struct PairingView: View {
         case .done(let ok, let message):
             outcome(ok: ok, message: message)
         case .failed(let message):
-            outcome(ok: false, message: message)
+            outcome(ok: false, message: message, failed: true)
         }
     }
 
     private func waiting(link: String, expires: Date) -> some View {
         VStack(spacing: 14) {
-            Text("Scan this with the denrei app")
+            Text("Scan with Your iPhone or iPad")
                 .font(.title2.bold())
-            Text("In the app on your iPhone or iPad, choose Pair a Mac and scan the code.")
+            Text("In the denrei app, tap + and scan this code.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             QRCodeView(text: link)
                 .frame(width: 260, height: 260)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Or open this link on the device:")
+            // For a device that can't scan the screen: the same content as a link, to open on it.
+            HStack {
+                Text("Can't scan? Open the pairing link on the device.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                HStack(alignment: .top) {
-                    Text(link)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(link, forType: .string)
-                    }
-                }
+                Spacer(minLength: 8)
+                Button(copied ? "Copied" : "Copy Link") { copy(link) }
             }
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 if context.date < expires {
-                    Text("Valid for \(Text(timerInterval: context.date...expires, countsDown: true))")
+                    Text("Expires in \(Text(timerInterval: context.date...expires, countsDown: true))")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else {
@@ -121,14 +113,15 @@ struct PairingView: View {
             .padding(16)
             .frame(maxWidth: .infinity)
             .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
-            Text("Do the same six words show on the device? Confirm only if they all match.")
+            Text("Do the same six words show on the device? Choose Words Match only if they all match.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             HStack {
+                Spacer()
                 Button("Cancel", role: .cancel) { model.answer(false) }
                     .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Confirm") { model.answer(true) }
+                // No default shortcut: matching words is to be checked, not confirmed by habit.
+                Button("Words Match") { model.answer(true) }
                     .buttonStyle(.borderedProminent)
             }
         }
@@ -147,9 +140,9 @@ struct PairingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             HStack {
+                Spacer()
                 Button("Cancel", role: .cancel) { model.answer(false) }
                     .keyboardShortcut(.cancelAction)
-                Spacer()
             }
         }
         .frame(minHeight: 200)
@@ -163,7 +156,7 @@ struct PairingView: View {
         }
     }
 
-    private func outcome(ok: Bool, message: String) -> some View {
+    private func outcome(ok: Bool, message: String, failed: Bool = false) -> some View {
         VStack(spacing: 14) {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
                 .font(.system(size: 44))
@@ -174,12 +167,33 @@ struct PairingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
+            if ok {
+                Text("To see a session on the device, run /denrei:on in it (in Codex, $denrei:on).")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
-                Button(ok ? "Pair Another" : "Try Again") { model.start() }
+                // The daemon didn't answer: its log says why.
+                if failed {
+                    Button("Open Logs") { app.openLogs() }
+                }
                 Spacer()
+                // A pairing that ended without a device needs a new code; one the daemon
+                // couldn't open is tried again.
+                Button(ok ? "Pair Another" : failed ? "Try Again" : "Show a New Code") { model.start() }
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
+        }
+    }
+
+    private func copy(_ link: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link, forType: .string)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
         }
     }
 
