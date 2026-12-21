@@ -57,10 +57,12 @@ pub async fn run(
     let store = Store::open(&paths.db)?;
     let transport = cfg.transport.clone();
     let gateway = cfg.relay.gateway.clone();
+    let loc = launch::Locations::from_env();
     let bins = launch::Bins {
         claude: cfg.claude_bin.clone(),
         codex: cfg.codex_bin.clone(),
-        home: launch::Locations::from_env().home,
+        home: loc.home,
+        claude_config: loc.claude,
     };
     let mut engine = Engine::new(cfg, store)?;
     // Codex's model catalog, read when a device asks for it.

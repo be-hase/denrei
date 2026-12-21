@@ -924,6 +924,10 @@ fn a_claude_launch_binds_only_the_session_it_started() {
             short_id: Some("abcd1234".into())
         }]
     );
+    // What is stopped isn't that session's process: the session is never closed for it.
+    assert_eq!(e.launch_gone_check(&id), None);
+    e.launch_stopped(&id);
+    assert_eq!(e.launch_gone_check(&id), None);
     // Its check turn still can't use tools.
     let out = done(claude_hook(
         &mut e,
@@ -1056,14 +1060,18 @@ fn a_stop_not_done_is_done_again_after_a_restart() {
         (a, b)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    assert_eq!(
-        e.take_launch_actions(),
-        vec![Action::Stop {
-            id: pending_id.clone(),
-            agent: Agent::Claude,
-            short_id: Some("cccc3333".into())
-        }]
-    );
+    let actions = e.take_launch_actions();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    assert!(actions.contains(&Action::Stop {
+        id: pending_id.clone(),
+        agent: Agent::Claude,
+        short_id: Some("cccc3333".into())
+    }));
+    // The one stopped left its session open: it is checked.
+    assert!(actions.contains(&Action::ConfirmGone {
+        id: done_id.clone(),
+        short_id: "b3372839".into(),
+    }));
     assert!(!e.launches[&done_id].rec.stop_pending);
     e.launch_stopped(&pending_id);
     assert!(!e.launches[&pending_id].rec.stop_pending);
@@ -2276,4 +2284,170 @@ fn a_revoked_devices_launch_bound_before_confirming_never_gets_its_prompt() {
     assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
     assert_eq!(e.session(LSID).unwrap().queue, 0);
     assert!(e.session(LSID).unwrap().rc);
+}
+
+/// Ends launch `id` from a device.
+fn end_launch(e: &mut Engine, id: &str) {
+    let r = e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: None,
+            launch: Some(id.to_owned()),
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+}
+
+#[test]
+fn the_session_of_an_ended_launch_closes_once_its_process_is_gone() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "");
+    end_launch(&mut e, &id);
+    e.take_launch_actions();
+    // In the runner's place, before `claude stop`: a check begins.
+    let (token, uuid) = e.launch_gone_check(&id).unwrap();
+    assert_eq!(uuid, UUID);
+    // `claude stop` ran (the session had been retired: no SessionEnd comes).
+    e.launch_stopped(&id);
+    assert!(e.launch_claude_gone(&id, &token));
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
+    e.launch_claude_gone_settled(&id, &token);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    // Once closed, nothing more.
+    assert!(!e.launch_claude_gone(&id, &token));
+    assert_eq!(e.launch_gone_check(&id), None);
+}
+
+#[test]
+fn the_session_of_an_ended_launch_that_may_run_stays_open() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "");
+    end_launch(&mut e, &id);
+    e.take_launch_actions();
+    // Any hook of the session during the stop or the grace ends the check, a subagent's
+    // too: the session runs.
+    let (token, _) = e.launch_gone_check(&id).unwrap();
+    done(claude_hook(
+        &mut e,
+        UUID,
+        "SubagentStart",
+        json!({"agent_id": "a1", "agent_type": "Explore"}),
+    ));
+    e.launch_stopped(&id);
+    assert!(!e.launch_claude_gone(&id, &token));
+    e.launch_claude_gone_settled(&id, &token);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
+    // A hook after the stop too (continued at the Mac): no new check, and End asks for none.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    done(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": "hello", "prompt_id": "p9"}),
+    ));
+    assert_eq!(e.launch_gone_check(&id), None);
+    end_launch(&mut e, &id);
+    assert!(e.take_launch_actions().is_empty());
+}
+
+#[test]
+fn a_later_check_of_an_ended_launch_replaces_an_earlier_one_once_it_finds_the_same() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "");
+    end_launch(&mut e, &id);
+    e.take_launch_actions();
+    let (first, _) = e.launch_gone_check(&id).unwrap();
+    e.launch_stopped(&id);
+    assert!(e.launch_claude_gone(&id, &first));
+    // Ended again: another check, which hasn't found anything yet (its `claude agents`
+    // may time out): the first one's grace still closes the session.
+    end_launch(&mut e, &id);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::ConfirmGone { .. }]
+    ));
+    let (second, _) = e.launch_gone_check(&id).unwrap();
+    assert_ne!(first, second);
+    assert!(e.launch_gone_check_stands(&id, &first));
+    assert!(e.launch_gone_check_stands(&id, &second));
+    // The second finds the process gone too: it takes over, and the first's timer does
+    // nothing.
+    assert!(e.launch_claude_gone(&id, &second));
+    assert!(!e.launch_gone_check_stands(&id, &first));
+    e.launch_claude_gone_settled(&id, &first);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
+    e.launch_claude_gone_settled(&id, &second);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+}
+
+#[test]
+fn a_later_check_that_finds_nothing_leaves_the_earlier_one() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "");
+    end_launch(&mut e, &id);
+    e.take_launch_actions();
+    let (first, _) = e.launch_gone_check(&id).unwrap();
+    e.launch_stopped(&id);
+    assert!(e.launch_claude_gone(&id, &first));
+    let (second, _) = e.launch_gone_check(&id).unwrap();
+    // A check that only began isn't one that found the process gone.
+    e.launch_claude_gone_settled(&id, &second);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
+    e.launch_claude_gone_settled(&id, &first);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+}
+
+#[test]
+fn the_session_of_an_ended_launch_turned_rc_on_stays_open() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "");
+    end_launch(&mut e, &id);
+    e.take_launch_actions();
+    let (token, _) = e.launch_gone_check(&id).unwrap();
+    e.launch_stopped(&id);
+    assert!(e.launch_claude_gone(&id, &token));
+    // Turned rc on during the grace (its hook ends the check too): it is the user's again.
+    e.sessions.get_mut(LSID).unwrap().rec.rc = true;
+    e.launch_claude_gone_settled(&id, &token);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
+}
+
+#[test]
+fn after_a_restart_the_open_session_of_an_ended_launch_is_checked() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let id = bound_claude(&lab, &mut e, "");
+        end_launch(&mut e, &id);
+        // The stop was taken as done, its outcome not known (an older daemon, or it failed).
+        e.launch_stopped(&id);
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::ConfirmGone {
+            id: id.clone(),
+            short_id: "b3372839".into(),
+        }]
+    );
+    let (token, _) = e.launch_gone_check(&id).unwrap();
+    assert!(e.launch_claude_gone(&id, &token));
+    e.launch_claude_gone_settled(&id, &token);
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    // Ending it again asks for the same check (the session is closed now: nothing).
+    end_launch(&mut e, &id);
+    assert!(e.take_launch_actions().is_empty());
+    // Closed: nothing to check at the next start.
+    drop(e);
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert!(e.take_launch_actions().is_empty());
 }

@@ -18,7 +18,11 @@ ends it. Then it launches another Claude session, restarts the daemon while its 
 waits, and sends instructions to the session, which is unsynced: each is refused, and wakes it
 only when it is idle. While `claude agents` shows a turn running, or the transcript ends with
 a tool call and no result, nothing is stopped; once idle, it is stopped and resumed, the stopped
-process's `SessionEnd` doesn't close it, it binds back, and the next instruction arrives.
+process's `SessionEnd` doesn't close it, it binds back, and the next instruction arrives. Last,
+Claude Code retires the session while its `Stop` hook waits (the hook is killed, `claude stop`
+can't confirm the stop, and the service's roster names a supervisor that is gone): the next
+instruction is queued and wakes it, and is delivered. Retired again and ended, the session gets
+no `SessionEnd`, and the daemon closes it itself.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
@@ -31,6 +35,8 @@ import argparse
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -54,10 +60,15 @@ def record(**kw):
     with open(LOG, "a") as f:
         f.write(json.dumps(dict(agent=AGENT, **kw)) + "\n")
 
+HOOKS, RETIRED = [], []  # the hook process running; whether Claude Code retired the session
+
 def hook(event, data):
-    r = subprocess.run([DENREI, "hook", "--agent", AGENT, event], input=json.dumps(data),
-                       capture_output=True, text=True)
-    out = json.loads(r.stdout) if r.stdout.strip() else None
+    p = subprocess.Popen([DENREI, "hook", "--agent", AGENT, event], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    HOOKS[:] = [p]
+    stdout, _ = p.communicate(json.dumps(data))
+    HOOKS[:] = []
+    out = json.loads(stdout) if stdout.strip() else None
     record(hook=event, sid=data.get("session_id"), out=out)
     return out
 
@@ -92,6 +103,19 @@ def claude_session(sid, prompt, cwd, mode, resumed):
         os.remove(pid_file)
         sys.exit(0)
     signal.signal(signal.SIGTERM, ended)
+    # SIGUSR1: Claude Code retires the idle session (as it does after an hour): the hook that
+    # waits is killed, the process ends with no SessionEnd, `claude agents` still says
+    # blocked, and `claude stop` can't confirm the stop.
+    def retire(*_):
+        RETIRED.append(True)
+        for p in HOOKS:
+            p.kill()
+    signal.signal(signal.SIGUSR1, retire)
+    def retired():
+        open(os.path.join(STATE, sid[:8] + ".retired"), "w").close()
+        os.remove(pid_file)
+        record(retired=sid)
+        sys.exit(0)
     base = {"session_id": sid, "cwd": cwd, "permission_mode": mode,
             "transcript_path": os.path.join(STATE, sid + ".jsonl")}
     agent_state(sid, "working")
@@ -111,8 +135,9 @@ def claude_session(sid, prompt, cwd, mode, resumed):
             transcript(base, {"type": "system", "subtype": "stop_hook_summary"},
                        {"type": "system", "subtype": "turn_duration", "durationMs": 1000})
             agent_state(sid, "blocked")
-            signal.pause()
-            return
+            while not RETIRED:
+                signal.pause()
+            retired()
         record(delivered=out["reason"], sid=sid)
         transcript(base, {"type": "user", "message": {"role": "user", "content": out["reason"]}})
         said = "done"
@@ -140,6 +165,8 @@ elif AGENT == "claude" and a[:1] == ["--bg"]:
     record(argv=a, cwd=os.getcwd())
     resumed = "--resume" in a
     sid = a[a.index("--resume") + 1] if resumed else str(uuid.uuid4())
+    if os.path.exists(os.path.join(STATE, sid[:8] + ".retired")):
+        os.remove(os.path.join(STATE, sid[:8] + ".retired"))
     mode = a[a.index("--permission-mode") + 1] if "--permission-mode" in a else "default"
     print(f"backgrounded · {sid[:8]}")
     sys.stdout.flush()
@@ -157,6 +184,10 @@ elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
     print(json.dumps(listed))
 elif AGENT == "claude" and a[:1] == ["stop"]:
     record(argv=a)
+    if os.path.exists(os.path.join(STATE, a[1] + ".retired")):
+        print(f"couldn't confirm {a[1]} was stopped — the background service may be restarting. "
+              "Try again in a moment.", file=sys.stderr)
+        sys.exit(1)
     try:
         pid = int(open(os.path.join(STATE, a[1])).read())
     except (OSError, ValueError):
@@ -502,13 +533,48 @@ def main(work):
         got = wait_for(log, lambda r: r.get("delivered") == "[denrei] are you there now",
                        "the instruction after the wake")
         assert got["sid"] == sid, got
-        assert len(claude_runs("stop")) == 3 and len(claude_runs("agents")) == 3, records(log)
+        # One `claude agents` came after End's stop, to tell whether its session could close.
+        assert len(claude_runs("stop")) == 3 and len(claude_runs("agents")) == 4, records(log)
         send("/ls")
         until(lambda l: short in l and "rc=on" in l, "rc on after the wake", 10)
         print("after a restart of the daemon, an instruction woke the idle Claude session, "
               "which bound back and got the next one")
+
+        # Claude Code retires the idle session while its Stop hook waits, and its background
+        # service exits: `claude stop` fails, but the roster names a supervisor that is gone,
+        # so the session is resumed all the same.
+        time.sleep(1)  # its next Stop hook waits
+        os.kill(int(open(os.path.join(state, short)).read()), signal.SIGUSR1)
+        wait_for(log, lambda r: r.get("retired") == sid, "the session's retirement")
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        os.makedirs(os.path.join(claude_home, "daemon"), exist_ok=True)
+        with open(os.path.join(claude_home, "daemon", "roster.json"), "w") as f:
+            json.dump({"proto": 1, "supervisorPid": gone.pid, "updatedAt": 1, "workers": {}}, f)
+        send("anything new?")
+        until(lambda l: "queued; resuming the Claude session to deliver it if it is idle" in l,
+              "the instruction queued for the retired session", 10)
+        with deadline(30, "the second wake's resume"):
+            while len([r for r in claude_runs("--bg") if "--resume" in r["argv"]]) < 2:
+                time.sleep(0.1)
+        assert claude_runs("stop")[-1]["argv"] == ["stop", short], claude_runs("stop")
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] anything new?",
+                       "the instruction after the retired session was woken")
+        assert got["sid"] == sid, got
+        print("a Claude session its background service retired was woken, and got the instruction")
+        # Retired again, then ended: `claude stop` fails, no SessionEnd comes, and with the
+        # service gone the daemon closes the session itself after a grace period.
+        time.sleep(1)  # its next Stop hook waits
+        os.kill(int(open(os.path.join(state, short)).read()), signal.SIGUSR1)
+        with deadline(30, "the second retirement"):
+            while len([r for r in records(log) if r.get("retired") == sid]) < 2:
+                time.sleep(0.1)
         send(f"/end {woken_id}")
         until(lambda l: f"] launch {woken_id} " in l and " ended:" in l, "the woken launch's end")
+        with deadline(30, "the ended launch's session closed"):
+            while "closing the session of an ended launch" not in daemon.log_text():
+                time.sleep(0.2)
+        print("the session of a retired launch was closed once it was ended")
 
         send("/end abcdefgh")
         until(lambda l: "error (no_session)" in l, "an unknown launch refused")

@@ -664,6 +664,7 @@ mod tests {
             claude: None,
             codex: Some(bin),
             home: dir.path().to_owned(),
+            claude_config: dir.path().join("claude-config"),
         });
         assert_eq!(c.get().await.unwrap()[0].model, "gpt-a");
     }
@@ -684,6 +685,7 @@ mod tests {
             claude: None,
             codex: Some(missing),
             home: dir.path().to_owned(),
+            claude_config: dir.path().join("claude-config"),
         });
         assert!(c.get().await.is_none());
     }

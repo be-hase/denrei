@@ -73,6 +73,13 @@ pub(super) struct Launch {
     /// restart the session in vain. Until a `Stop` hook waits for an instruction and gets
     /// it (in memory).
     pub wake_fruitless: bool,
+    /// Claude Code: the latest check of whether this ended launch's process is gone, by its
+    /// token, until it has its evidence (in memory).
+    pub gone_check: Option<String>,
+    /// Claude Code: the check that found the process gone, by its token: the session, still
+    /// open, is closed after a grace period unless a hook of it comes first. A later check
+    /// replaces it only once that one has evidence of its own (in memory).
+    pub gone_proven: Option<String>,
 }
 
 /// A Claude Code session restarting: with new settings, or with its own to wake it.
@@ -183,6 +190,8 @@ fn new_launch(
         wake_left: false,
         wake_unproven: false,
         wake_fruitless: false,
+        gone_check: None,
+        gone_proven: None,
     }
 }
 
@@ -506,6 +515,10 @@ impl Engine {
                 }
                 _ => {}
             }
+            // Claude: the session of a launch that ended is still open, with no hook since:
+            // its process may be gone with no `SessionEnd` (Claude Code retired it). It is
+            // checked, and closed if nothing of it runs.
+            self.confirm_gone(id);
             let l = self.launches.get_mut(id).expect("listed");
             // Claude: nothing known to stop (ended before `--bg` answered).
             if l.rec.agent == Agent::Claude && l.rec.short_id.is_none() {
@@ -1316,6 +1329,11 @@ impl Engine {
                 self.stop_launch(&launch_id);
                 CommandResult::ok(id, Some(Text::stopping()))
             }
+            // Ended, its session still open: checked as after a restart of the daemon, and
+            // closed if nothing of it runs.
+            _ if self.confirm_gone(&launch_id) => {
+                CommandResult::ok(id, Some(Text::already_ended()))
+            }
             _ => CommandResult::ok(id, Some(Text::already_ended())),
         }
     }
@@ -1875,18 +1893,22 @@ impl Engine {
         }
     }
 
-    /// The wait of a `Stop` hook of launched session `sid` ended: the hook's process went
-    /// away (`gone`), or its time ran out. The first one after a wake whose process went
-    /// away with nothing delivered shows the session's hooks don't wait: it isn't woken
-    /// again for nothing.
-    pub(super) fn claude_stop_wait_ended(&mut self, sid: &str, gone: bool) {
+    /// The wait of a `Stop` hook of launched session `sid` ended with nothing delivered:
+    /// its process went away within a minute (`soon`), or later, or its time ran out. The
+    /// first one after a wake that went away soon shows the session's hooks may not wait:
+    /// it isn't woken again for nothing. One that waited longer shows they do (Claude Code
+    /// ends an idle background session's hook as it retires the session).
+    pub(super) fn claude_stop_wait_ended(&mut self, sid: &str, soon: bool) {
         if let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone())
             && let Some(l) = self.launches.get_mut(&id)
-            && std::mem::take(&mut l.wake_unproven)
-            && gone
         {
-            l.wake_fruitless = true;
-            tracing::warn!(sid, launch = %id, "after a wake, a Stop hook didn't wait; not waking it again");
+            if !soon {
+                l.wake_unproven = false;
+                l.wake_fruitless = false;
+            } else if std::mem::take(&mut l.wake_unproven) {
+                l.wake_fruitless = true;
+                tracing::warn!(sid, launch = %id, "after a wake, a Stop hook didn't wait; not waking it again");
+            }
         }
     }
 
@@ -2376,6 +2398,135 @@ impl Engine {
         }
     }
 
+    // ------------------------------------------------------------ ended sessions
+
+    /// The session of ended Claude launch `id`, and its UUID, while the session is still
+    /// open with rc off and is the one the launch confirmed (its id starts with the short id
+    /// `claude stop` takes), not another launch's (after a restart of the daemon it names
+    /// none), with no hook of it since the launch ended.
+    fn ended_own_session(&self, id: &str) -> Option<(String, String)> {
+        let l = self.launches.get(id)?;
+        if l.rec.agent != Agent::Claude
+            || matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound)
+        {
+            return None;
+        }
+        let sid = l.rec.session_id.clone()?;
+        let short = l.rec.short_id.as_deref()?;
+        if !claude_matches(&sid, short) {
+            return None;
+        }
+        let uuid = sid.strip_prefix("claude:").filter(|u| launch::is_uuid(u))?;
+        let s = self.sessions.get(&sid)?;
+        (s.rec.status == SessionStatus::Active
+            && !s.rec.rc
+            && s.launch.as_ref().is_none_or(|r| r.id == id)
+            && s.rec.last_active_at <= l.rec.updated_at)
+            .then(|| (sid.clone(), uuid.to_owned()))
+    }
+
+    /// Asks the runner to check whether anything of ended Claude launch `id`'s open session
+    /// may run (`ConfirmGone`): after a restart of the daemon, or an End of the ended
+    /// launch. Not while a stop of it is still to do (that one checks).
+    fn confirm_gone(&mut self, id: &str) -> bool {
+        if self.launches.get(id).is_none_or(|l| l.rec.stop_pending) {
+            return false;
+        }
+        let Some(short_id) = self.launches[id].rec.short_id.clone() else {
+            return false;
+        };
+        if self.ended_own_session(id).is_none() {
+            return false;
+        }
+        self.act(Action::ConfirmGone {
+            id: id.to_owned(),
+            short_id,
+        });
+        true
+    }
+
+    /// In one of the runner's places, right before a `claude stop` of ended Claude launch
+    /// `id`: whether its session could be closed if the process turns out gone. Returns a
+    /// new check's token and the session's UUID; any hook of the session from now on ends
+    /// the check (`cancel_gone`). An earlier check that found the process gone still stands
+    /// until this one finds it too.
+    pub fn launch_gone_check(&mut self, id: &str) -> Option<(String, String)> {
+        let (_, uuid) = self.ended_own_session(id)?;
+        let token = launch::new_id();
+        self.launches.get_mut(id)?.gone_check = Some(token.clone());
+        Some((token, uuid))
+    }
+
+    /// The session check `token` of launch `id` may close, while the check stands: no hook
+    /// of the session since it began, the session still open, rc off and the launch's, and
+    /// the check the latest one, or the one that found the process gone.
+    fn gone_check_sid(&self, id: &str, token: &str) -> Option<String> {
+        let l = self.launches.get(id)?;
+        if l.gone_check.as_deref() != Some(token) && l.gone_proven.as_deref() != Some(token) {
+            return None;
+        }
+        self.ended_own_session(id).map(|(sid, _)| sid)
+    }
+
+    /// Whether check `token` of launch `id` still stands.
+    pub fn launch_gone_check_stands(&self, id: &str, token: &str) -> bool {
+        self.gone_check_sid(id, token).is_some()
+    }
+
+    /// Check `token` found the process of launch `id` gone (`claude stop` exited 0, or failed
+    /// with the background service gone), and nothing of the session that may run: returns
+    /// whether the session waits `GONE_GRACE` to be closed (the check still stands; it
+    /// replaces an earlier one that found the same). Claude Code retires an idle background
+    /// session by itself, with no `SessionEnd`, and a `claude stop` of it then runs no hook
+    /// either.
+    pub fn launch_claude_gone(&mut self, id: &str, token: &str) -> bool {
+        if self.gone_check_sid(id, token).is_none() {
+            return false;
+        }
+        let Some(l) = self.launches.get_mut(id) else {
+            return false;
+        };
+        if l.gone_check.as_deref() == Some(token) {
+            l.gone_check = None;
+        }
+        l.gone_proven = Some(token.to_owned());
+        true
+    }
+
+    /// The grace of check `token` is over with no `SessionEnd` and no hook, and the runner
+    /// found nothing of the session that may run again: the session is closed as its
+    /// `SessionEnd` would.
+    pub fn launch_claude_gone_settled(&mut self, id: &str, token: &str) {
+        if self
+            .launches
+            .get(id)
+            .is_none_or(|l| l.gone_proven.as_deref() != Some(token))
+        {
+            return;
+        }
+        let Some(sid) = self.gone_check_sid(id, token) else {
+            return;
+        };
+        if let Some(l) = self.launches.get_mut(id) {
+            l.gone_check = None;
+            l.gone_proven = None;
+        }
+        tracing::info!(sid, launch = %id, "closing the session of an ended launch: its process is gone");
+        self.on_session_end(&sid);
+        self.commit();
+    }
+
+    /// A hook of session `sid` came: it may run again, and no check of an ended launch of it
+    /// closes it.
+    pub(super) fn cancel_gone(&mut self, sid: &str) {
+        for l in self.launches.values_mut() {
+            if l.rec.session_id.as_deref() == Some(sid) {
+                l.gone_check = None;
+                l.gone_proven = None;
+            }
+        }
+    }
+
     // ------------------------------------------------------------ restarts
 
     /// Whether restart `token` of launch `id` is still under way.
@@ -2694,5 +2845,23 @@ impl launch::Report for Reporter {
             return None;
         }
         e.launch_restart_timeout(id, token)
+    }
+    fn gone_check(&self, id: &str) -> Option<(String, String)> {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if e.stopped {
+            return None;
+        }
+        e.launch_gone_check(id)
+    }
+    fn gone_check_stands(&self, id: &str, token: &str) -> bool {
+        let e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !e.stopped && e.launch_gone_check_stands(id, token)
+    }
+    fn claude_gone(&self, id: &str, token: &str) -> bool {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !e.stopped && e.launch_claude_gone(id, token)
+    }
+    fn claude_gone_settled(&self, id: &str, token: &str) {
+        self.with(|e| e.launch_claude_gone_settled(id, token));
     }
 }

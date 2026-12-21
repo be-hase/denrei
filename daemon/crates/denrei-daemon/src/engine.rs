@@ -250,6 +250,8 @@ pub enum CloseReason {
 struct Waiter {
     id: u64,
     tx: mpsc::UnboundedSender<WaitSignal>,
+    /// When the wait began.
+    since: Instant,
     deadline: Instant,
     /// The instruction handed to this waiter and not yet acknowledged.
     delivering: Option<String>,
@@ -1893,8 +1895,10 @@ impl Engine {
             return HookReply::Done(None);
         };
         // Any hook of the session shows its process at work: a wake not yet let stop it no
-        // longer stands on what was checked.
+        // longer stands on what was checked, nor does a check that an ended launch's process
+        // is gone.
         self.withdraw_claude_wake(&sid);
+        self.cancel_gone(&sid);
         // The hook itself is current (the agent waits on it), but a diff computed while the
         // session moved on may describe a file another turn has changed: drop it.
         if diff.is_some() && diff_token != self.diff_token(&sid) {
@@ -3591,11 +3595,13 @@ impl Engine {
         self.release_waiter(sid);
         let id = self.next_id();
         let (tx, rx) = mpsc::unbounded_channel();
-        let deadline = Instant::now() + self.cfg.stop_wait;
+        let since = Instant::now();
+        let deadline = since + self.cfg.stop_wait;
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.waiter = Some(Waiter {
             id,
             tx,
+            since,
             deadline,
             delivering: None,
             turn: prompt_id(input),
@@ -3705,12 +3711,14 @@ impl Engine {
     }
 
     /// The `Stop` hook's wait ended: its time ran out, or (`gone`) the hook process went
-    /// away (it doesn't wait, or was ended).
+    /// away (it doesn't wait, or was ended: by the user at the Mac, or with its session).
     pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64, gone: bool) {
         if let Some(s) = self.sessions.get_mut(sid)
-            && s.waiter.take_if(|w| w.id == waiter).is_some()
+            && let Some(w) = s.waiter.take_if(|w| w.id == waiter)
         {
-            self.claude_stop_wait_ended(sid, gone);
+            // Gone within a minute: it may not wait at all. One that waited longer does.
+            let soon = gone && w.since.elapsed() < std::time::Duration::from_secs(60);
+            self.claude_stop_wait_ended(sid, soon);
             // A launched Codex session: what is queued now needs a wake.
             if self.maybe_wake(sid, false) {
                 self.commit();

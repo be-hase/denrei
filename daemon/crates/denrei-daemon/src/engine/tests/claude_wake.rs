@@ -1133,3 +1133,36 @@ fn a_stop_hook_whose_time_ran_out_shows_nothing_against_wakes() {
     assert!(lab_send(&mut e, LSID, "first").ok);
     wake_of(&mut e, &id);
 }
+
+#[test]
+fn a_session_claude_code_retired_while_its_stop_hook_waited_is_woken() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut e, id) = restarted(&lab, &dir.path().join("denrei.db"));
+    let token = refused_and_waking(&mut e, &id);
+    stopping(&mut e, &id, &token);
+    bound_back(&mut e, &id, &token);
+    let HookReply::StopWait(w) = claude_hook(
+        &mut e,
+        UUID,
+        "Stop",
+        json!({"last_assistant_message": "ready"}),
+    ) else {
+        panic!("expected a wait")
+    };
+    // An hour later Claude Code retires the idle session: the hook's process goes away.
+    if let Some(w) = e.sessions.get_mut(LSID).unwrap().waiter.as_mut() {
+        w.since -= std::time::Duration::from_secs(61 * 60);
+    }
+    e.stop_wait_ended(LSID, w.waiter, true);
+    assert!(!e.launches[&id].wake_fruitless && !e.launches[&id].wake_unproven);
+    e.take_launch_actions();
+    // Its hooks waited: the next instruction is queued and wakes it.
+    let r = lab_send(&mut e, LSID, "next");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.message.as_deref(),
+        Some("queued; resuming the Claude session to deliver it if it is idle")
+    );
+    wake_of(&mut e, &id);
+}

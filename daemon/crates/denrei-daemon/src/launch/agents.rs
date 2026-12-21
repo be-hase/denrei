@@ -100,6 +100,31 @@ pub fn parse(out: &[u8], uuid: &str) -> Activity {
     }
 }
 
+/// For session `uuid` (of an ended launch, or one a wake stops): whether output `out` of
+/// `claude agents --json --all` shows a process of it that may run. An interactive entry
+/// may (it is open in a terminal); so may a background one that is `working`, whatever
+/// else is known; so may any other background one that isn't `done` or `stopped`, unless
+/// the background service doesn't run (`service_gone`: one Claude Code retired still reads
+/// `blocked`); and so may an entry that names no session (it may be this one). A session
+/// not listed runs nothing. `None`: output that isn't a JSON array.
+pub fn may_run(out: &[u8], uuid: &str, service_gone: bool) -> Option<bool> {
+    let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(out) else {
+        return None;
+    };
+    Some(entries.iter().any(|e| {
+        let named = e.get("sessionId").and_then(Value::as_str);
+        if named.is_some_and(|id| !id.is_empty() && !id.eq_ignore_ascii_case(uuid)) {
+            return false;
+        }
+        match (field(e, "kind"), field(e, "state")) {
+            (Some("background"), Some("done" | "stopped")) => false,
+            (Some("background"), Some("working")) => true,
+            (Some("background"), _) => !service_gone,
+            _ => true,
+        }
+    }))
+}
+
 fn field<'a>(e: &'a Value, k: &str) -> Option<&'a str> {
     e.get(k).and_then(Value::as_str)
 }
@@ -347,6 +372,34 @@ mod tests {
                {{"id":"77777777","kind":"background","state":"working"}}]"#
         );
         assert_eq!(parse(running.as_bytes(), UUID), Activity::Busy);
+    }
+
+    #[test]
+    fn an_ended_session_may_run_only_if_something_of_it_is_listed_running() {
+        let entry = |kind: &str, field: &str, value: &str| {
+            format!(r#"[{{"kind":"{kind}","sessionId":"{UUID}","{field}":"{value}"}}]"#)
+        };
+        for (out, gone, runs) in [
+            (entry("background", "state", "done"), false, false),
+            (entry("background", "state", "stopped"), false, false),
+            (entry("background", "state", "working"), false, true),
+            (entry("background", "state", "blocked"), false, true),
+            // Retired with its service: it still reads blocked.
+            (entry("background", "state", "blocked"), true, false),
+            // A turn shown running wins over a supervisor that seems gone.
+            (entry("background", "state", "working"), true, true),
+            (entry("interactive", "status", "idle"), true, true),
+            ("[]".to_owned(), false, false),
+            // Other sessions, running or not, say nothing of it.
+            (sample("done"), false, false),
+        ] {
+            assert_eq!(
+                may_run(out.as_bytes(), UUID, gone),
+                Some(runs),
+                "{out} {gone}"
+            );
+        }
+        assert_eq!(may_run(b"oops", UUID, true), None);
     }
 
     /// The end of a transcript, in the shape Claude Code writes it (contents shortened):

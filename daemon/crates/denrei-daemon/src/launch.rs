@@ -641,6 +641,11 @@ pub enum Action {
     },
     /// Launch `id` is over: its timers end.
     Forget { id: String },
+    /// Claude Code: the session of ended launch `id` is still open (after a restart of the
+    /// daemon, or an End of the ended launch). If, in one of the runner's places, the engine
+    /// still sees no hook of it and `claude agents` shows nothing of it that may run, it is
+    /// stopped (again) in that place, and once that is known the engine may close it.
+    ConfirmGone { id: String, short_id: String },
 }
 
 /// A launch secret, kept out of `Debug` output.
@@ -686,6 +691,21 @@ pub trait Report: Send + Sync + 'static {
     fn exec_exited(&self, id: &str, reason: Option<Text>);
     /// What launch `id` started was stopped (or is gone).
     fn stopped(&self, id: &str);
+    /// Claude Code, in one of the runner's places right before a `claude stop` of ended
+    /// launch `id`: whether its session, still open, could be closed once the process is
+    /// known gone. Returns the check's token and the session's UUID; a hook of the session
+    /// from now on, or a later check, ends it.
+    fn gone_check(&self, id: &str) -> Option<(String, String)>;
+    /// Whether check `token` of launch `id` still stands (no hook of the session since it
+    /// began, and the session could still be closed).
+    fn gone_check_stands(&self, id: &str, token: &str) -> bool;
+    /// The stop of check `token` is done (`claude stop` exited 0, or failed) and
+    /// `claude agents` shows nothing of the session that may run: returns whether the check
+    /// still stands, so the engine waits `GONE_GRACE` to close the session.
+    fn claude_gone(&self, id: &str, token: &str) -> bool;
+    /// `GONE_GRACE` after `claude_gone`: if check `token` still stands (no `SessionEnd`
+    /// closed the session, and no hook came), the engine closes it.
+    fn claude_gone_settled(&self, id: &str, token: &str);
     fn bind_timeout(&self, id: &str);
     fn wake_failed(&self, id: &str, wake: &str, reason: Text);
     /// The wake's timeout: returns when to check again, if its turn may still be starting.
@@ -716,6 +736,8 @@ pub struct Bins {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
     pub home: PathBuf,
+    /// Claude Code's configuration directory (`Locations::claude`).
+    pub claude_config: PathBuf,
 }
 
 impl Bins {
@@ -816,6 +838,9 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// `claude stop` that exits otherwise than 0 is tried this many times, this far apart.
 const STOP_ATTEMPTS: u32 = 3;
 const STOP_RETRY: Duration = Duration::from_secs(5);
+/// How long after a Claude Code session's process is known gone its `SessionEnd` may still
+/// come; then the engine closes the session itself.
+const GONE_GRACE: Duration = Duration::from_secs(10);
 
 /// The runner: carries out actions off the engine lock, each in its own task, so a slow
 /// command doesn't hold up the others.
@@ -936,21 +961,53 @@ impl Runner {
                     // It exits 0 for a session it stopped or that had stopped; otherwise it is
                     // tried again a few times, then taken as a session that is gone. A
                     // command that didn't finish leaves the stop to an End or the next
-                    // restart.
+                    // restart. Each try takes one of the runner's places, asks the engine for
+                    // a check of whether the session could be closed (from then on any hook
+                    // of it ends the check), and stops in that place. Only a stop that exited
+                    // 0, or failed, after which `claude agents` (read in the same place, and
+                    // Claude Code's roster after it) shows nothing of the session that may
+                    // run, lets the engine close the session if no `SessionEnd` does.
                     for attempt in 1..=STOP_ATTEMPTS {
+                        let slot = match place().await {
+                            Ok(slot) => slot,
+                            Err(e) => {
+                                tracing::warn!(launch = %id, error = %e, "claude stop failed");
+                                self.report.stop_failed(
+                                    &id,
+                                    Text::claude_stop_failed(&Text::plain(e.to_string())),
+                                );
+                                return;
+                            }
+                        };
+                        let check = self.report.gone_check(&id);
                         let mut cmd = tokio::process::Command::new(&bin);
                         cmd.args(["stop", &short]);
-                        match run_command(cmd).await {
+                        let ran = run_unthrottled(cmd).await;
+                        let gone = match (&ran, &check) {
+                            (Ok((ok, _, _)), Some((_, uuid))) => {
+                                self.claude_may_run(&bin, uuid, !ok).await == Some(false)
+                            }
+                            _ => false,
+                        };
+                        drop(slot);
+                        match ran {
                             Ok((true, _, _)) => {
                                 tracing::info!(launch = %id, "claude stop ran");
                                 self.report.stopped(&id);
-                                return;
+                            }
+                            Ok((false, _, _)) if gone => {
+                                tracing::info!(launch = %id, "claude stop failed, but nothing of the session runs");
+                                self.report.stopped(&id);
                             }
                             Ok((false, _, err)) if attempt == STOP_ATTEMPTS => {
                                 tracing::warn!(launch = %id, error = %err.trim(), "claude stop failed; taking the session as gone");
                                 self.report.stopped(&id);
+                                return;
                             }
-                            Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
+                            Ok((false, _, _)) => {
+                                tokio::time::sleep(STOP_RETRY).await;
+                                continue;
+                            }
                             Err(e) => {
                                 tracing::warn!(launch = %id, error = %e, "claude stop failed");
                                 self.report.stop_failed(
@@ -960,6 +1017,10 @@ impl Runner {
                                 return;
                             }
                         }
+                        if let (true, Some((token, uuid))) = (gone, check) {
+                            self.claude_gone(&id, &token, &bin, &uuid);
+                        }
+                        return;
                     }
                 }
                 Agent::Codex => {
@@ -1008,6 +1069,7 @@ impl Runner {
                 .await
             }
             Action::WatchRestart { id, token } => self.watch_restart(&id, &token),
+            Action::ConfirmGone { id, short_id } => self.confirm_gone(&id, &short_id).await,
             Action::KillLeftovers { launches, then } => {
                 let results = kill_leftovers(&launches).await;
                 let mut failed = Vec::new();
@@ -1171,6 +1233,100 @@ impl Runner {
                 .report
                 .wake_failed(&id, &wake, Text::plain(format!("codex queue: {e}"))),
         }
+    }
+
+    /// The process of ended Claude launch `id` is known gone by check `token`: the engine is
+    /// told, and, if the check stands, told again after `GONE_GRACE`, once `claude agents`
+    /// (and the roster), read again in one of the runner's places, show nothing of session
+    /// `uuid` that may run: opening a session in a terminal at the Mac runs no hook until its
+    /// first prompt. Each check has its own timer; one a later check replaced does nothing.
+    fn claude_gone(&self, id: &str, token: &str, bin: &Path, uuid: &str) {
+        if !self.report.claude_gone(id, token) {
+            return;
+        }
+        let (runner, id, token, bin, uuid) = (
+            self.clone(),
+            id.to_owned(),
+            token.to_owned(),
+            bin.to_owned(),
+            uuid.to_owned(),
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(GONE_GRACE).await;
+            runner.settle_gone(&id, &token, &bin, &uuid).await;
+        });
+    }
+
+    /// The end of `GONE_GRACE` for check `token` of launch `id`: the engine closes the
+    /// session if the check stands and `claude agents` shows nothing of it that may run.
+    async fn settle_gone(&self, id: &str, token: &str, bin: &Path, uuid: &str) {
+        if !self.report.gone_check_stands(id, token) {
+            return;
+        }
+        let Ok(_slot) = place().await else {
+            return;
+        };
+        if self.claude_may_run(bin, uuid, false).await != Some(false) {
+            tracing::info!(launch = %id, "an ended launch's session may run again; left open");
+            return;
+        }
+        self.report.claude_gone_settled(id, token);
+    }
+
+    /// While holding one of the runner's places: whether anything of Claude Code session
+    /// `uuid` may run, from what `claude agents` says now and, after it, Claude Code's
+    /// roster (`agents::may_run`). After a `claude stop` that failed (`stop_failed`), only
+    /// a background service known gone shows that no background process of it runs: a
+    /// background entry `done` says only that its last turn ended. `None`: it can't be told.
+    async fn claude_may_run(&self, bin: &Path, uuid: &str, stop_failed: bool) -> Option<bool> {
+        let out = models::run_in_place(bin, &["agents", "--json", "--all"], agents::TIMEOUT)
+            .await
+            .ok()?;
+        let service_gone = claude_service_gone(&self.bins.claude_config);
+        if stop_failed && !service_gone {
+            return Some(true);
+        }
+        agents::may_run(&out, uuid, service_gone)
+    }
+
+    /// `ConfirmGone`: the session of an ended Claude launch is still open. All in one of the
+    /// runner's places: the engine checks again that the session could be closed (no hook of
+    /// it since the launch ended, rc off) and starts a check that any hook ends; nothing is
+    /// done if `claude agents` shows the session may run (open in a terminal, a turn running,
+    /// or a background entry while the background service runs) or can't be read; otherwise
+    /// it is stopped, as End did, and once that is known the engine may close it.
+    async fn confirm_gone(&self, id: &str, short: &str) {
+        let Some(bin) = self.bins.get(Agent::Claude) else {
+            return;
+        };
+        let Ok(slot) = place().await else {
+            return;
+        };
+        let Some((token, uuid)) = self.report.gone_check(id) else {
+            return;
+        };
+        if self.claude_may_run(&bin, &uuid, false).await != Some(false) {
+            tracing::info!(launch = %id, "an ended launch's session may still run; left open");
+            return;
+        }
+        // A hook while `claude agents` ran: the session runs.
+        if !self.report.gone_check_stands(id, &token) {
+            tracing::info!(launch = %id, "an ended launch's session ran again; left open");
+            return;
+        }
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.args(["stop", short]);
+        let stopped = match run_unthrottled(cmd).await {
+            Ok((true, _, _)) => true,
+            Ok((false, _, _)) => self.claude_may_run(&bin, &uuid, true).await == Some(false),
+            Err(_) => false,
+        };
+        drop(slot);
+        if !stopped {
+            tracing::info!(launch = %id, "an ended launch's session couldn't be stopped; left open");
+            return;
+        }
+        self.claude_gone(id, &token, &bin, &uuid);
     }
 
     /// The timer of restart `token` of launch `id`: its 2 minutes, then as long as the engine
@@ -1351,6 +1507,10 @@ impl Runner {
             cmd.args(["stop", short]);
             match run_unthrottled(cmd).await {
                 Ok((true, _, _)) => return Ok(()),
+                Ok((false, _, _)) if self.claude_may_run(bin, uuid, true).await == Some(false) => {
+                    tracing::info!(launch = %id, "claude stop failed, but nothing of the session runs");
+                    return Ok(());
+                }
                 Ok((false, out, err)) if attempt == STOP_ATTEMPTS => {
                     let why = last_line(&err)
                         .or_else(|| last_line(&out))
@@ -1561,6 +1721,75 @@ impl Runner {
         // Gone: nothing is left to stop.
         self.report.stopped(id);
     }
+}
+
+/// Whether Claude Code's background service is known not to run, so no background session
+/// does: its roster (`daemon/roster.json` in Claude Code's configuration directory
+/// `config`) names a supervisor process that no longer exists. Claude Code retires an
+/// idle background session by itself, and its supervisor then exits; `claude stop` of a
+/// session retired that way fails ("couldn't confirm ... was stopped"). A process with the
+/// supervisor's pid that started after the roster was last written (`updatedAt`) is another
+/// one that took the pid. A roster that can't be read, names no supervisor, or names one
+/// that runs (or can't be told: a process of another user, or, off macOS, any process with
+/// its pid) says nothing.
+fn claude_service_gone(config: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(config.join("daemon").join("roster.json"))
+    else {
+        return false;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut text = Vec::new();
+    if f.take(64 * 1024).read_to_end(&mut text).is_err() {
+        return false;
+    }
+    let Ok(roster) = serde_json::from_slice::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(pid) = roster
+        .get("supervisorPid")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|p| i32::try_from(p).ok())
+        .filter(|p| *p > 1)
+    else {
+        return false;
+    };
+    // Signal 0 only checks: no such process (not one this user may not signal).
+    let r = unsafe { libc::kill(pid, 0) };
+    if r != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    roster
+        .get("updatedAt")
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|at| started_after(pid, at))
+}
+
+/// Whether process `pid` started more than a second after `at` (milliseconds since the
+/// epoch). Only macOS gives the start time as a clock time here.
+#[cfg(target_os = "macos")]
+fn started_after(pid: i32, at: i64) -> bool {
+    let Some(start) = proc_info(pid) else {
+        return false;
+    };
+    let Some(secs) = start
+        .start
+        .split_once('.')
+        .and_then(|(s, _)| s.parse::<i64>().ok())
+    else {
+        return false;
+    };
+    secs.saturating_mul(1000) > at.saturating_add(1000)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn started_after(_: i32, _: i64) -> bool {
+    false
 }
 
 /// `claude stop <short id>`: it exits 0 for a session it stopped or that had stopped; another
@@ -2097,11 +2326,14 @@ mod tests {
     }
 
     /// Records what the runner reports; everything is still wanted, and a restart's stop
-    /// let run unless `refuse_stop`.
+    /// let run unless `refuse_stop`. A check of an ended launch's session is begun for
+    /// session `gone_uuid`, if set, and stands unless `gone_ended`.
     #[derive(Default)]
     struct Seen {
         log: Mutex<Vec<String>>,
         refuse_stop: std::sync::atomic::AtomicBool,
+        gone_uuid: Mutex<Option<String>>,
+        gone_ended: std::sync::atomic::AtomicBool,
     }
 
     impl Seen {
@@ -2132,6 +2364,21 @@ mod tests {
         }
         fn stopped(&self, _: &str) {
             self.push("stopped".into());
+        }
+        fn gone_check(&self, _: &str) -> Option<(String, String)> {
+            let uuid = self.gone_uuid.lock().unwrap().clone()?;
+            self.push("gone_check".into());
+            Some(("tttttttt".into(), uuid))
+        }
+        fn gone_check_stands(&self, _: &str, _: &str) -> bool {
+            !self.gone_ended.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn claude_gone(&self, _: &str, token: &str) -> bool {
+            self.push(format!("claude_gone {token}"));
+            false
+        }
+        fn claude_gone_settled(&self, _: &str, token: &str) {
+            self.push(format!("settled {token}"));
         }
         fn bind_timeout(&self, _: &str) {}
         fn wake_failed(&self, _: &str, _: &str, reason: Text) {
@@ -2200,6 +2447,7 @@ mod tests {
             claude,
             codex,
             home: dir.to_owned(),
+            claude_config: dir.join("claude-config"),
         };
         (Runner::new(bins, seen.clone()), seen)
     }
@@ -2400,6 +2648,252 @@ mod tests {
         r.act(wake(&new_secret())).await;
         assert_eq!(seen.all(), ["may_stop Some(Idle)"]);
         assert_eq!(runs(&log), [["agents", "--json", "--all"]]);
+    }
+
+    /// A pid no process has now: one of a child that exited.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// Claude Code's roster naming `supervisor`, written now.
+    fn roster(dir: &Path, supervisor: Option<u32>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        roster_at(dir, supervisor, now as i64);
+    }
+
+    fn roster_at(dir: &Path, supervisor: Option<u32>, updated_at: i64) {
+        let at = dir.join("claude-config").join("daemon");
+        std::fs::create_dir_all(&at).unwrap();
+        let pid = supervisor.map_or("null".to_owned(), |p| p.to_string());
+        std::fs::write(
+            at.join("roster.json"),
+            format!(
+                r#"{{"proto":1,"supervisorPid":{pid},"updatedAt":{updated_at},"workers":{{}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn only_a_supervisor_that_is_gone_says_the_service_isnt_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("claude-config");
+        // No roster, or one that names no supervisor: can't be told.
+        assert!(!claude_service_gone(&config));
+        roster(tmp.path(), None);
+        assert!(!claude_service_gone(&config));
+        // One that runs (this one).
+        roster(tmp.path(), Some(std::process::id()));
+        assert!(!claude_service_gone(&config));
+        roster(tmp.path(), Some(dead_pid()));
+        assert!(claude_service_gone(&config));
+        // A process that started after the roster was written took the supervisor's pid.
+        roster_at(tmp.path(), Some(std::process::id()), 1);
+        assert_eq!(claude_service_gone(&config), cfg!(target_os = "macos"));
+        std::fs::write(
+            config.join("daemon").join("roster.json"),
+            "{\"supervisorPid\":",
+        )
+        .unwrap();
+        assert!(!claude_service_gone(&config));
+    }
+
+    #[tokio::test]
+    async fn a_wake_of_a_session_claude_code_retired_resumes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        // `claude stop` of a session retired with its service fails, as Claude Code does.
+        let script = std::fs::read_to_string(&bin).unwrap().replace(
+            "exit 0\n",
+            "if [ \"$1\" = stop ]; then echo \"couldn't confirm $2 was stopped — the background service may be restarting. Try again in a moment.\" >&2; exit 1; fi\nexit 0\n",
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::write(dir.join("short"), "b3372839").unwrap();
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        // Retired, it still reads blocked.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(
+                r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"blocked"}}]"#
+            ),
+        )
+        .unwrap();
+        roster(&dir, Some(dead_pid()));
+        let (r, seen) = runner(&dir, Some(bin), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(new_secret()),
+            settings: LaunchSettings::default(),
+            wake: true,
+            transcript: None,
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            [
+                "may_stop Some(Blocked)",
+                "restart_stopped",
+                "restart_resumed"
+            ]
+        );
+        // After the failed stop, `claude agents` (and the roster) are read again in its place.
+        let all = runs(&log);
+        assert_eq!(all[1], ["stop", "b3372839"]);
+        assert_eq!(all[2], ["agents", "--json", "--all"]);
+        assert_eq!(all[3][..3], ["--bg", "--resume", uuid]);
+    }
+
+    #[tokio::test]
+    async fn the_session_of_an_ended_launch_is_stopped_only_if_nothing_of_it_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        let check = Action::ConfirmGone {
+            id: "abcdefgh".into(),
+            short_id: "b3372839".into(),
+        };
+        // The engine no longer sees a session to close (a hook came): nothing is run.
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        r.act(check.clone()).await;
+        assert!(seen.all().is_empty());
+        assert!(runs(&log).is_empty());
+        // Open in a terminal at the Mac: left alone.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(r#"[{{"pid":1,"kind":"interactive","sessionId":"{uuid}","status":"idle"}}]"#),
+        )
+        .unwrap();
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        r.act(check.clone()).await;
+        assert_eq!(seen.all(), ["gone_check"]);
+        assert_eq!(runs(&log), [["agents", "--json", "--all"]]);
+        // Over: stopped again, and the engine told.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(
+                r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"done"}}]"#
+            ),
+        )
+        .unwrap();
+        std::fs::remove_file(&log).unwrap();
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        r.act(check.clone()).await;
+        assert_eq!(seen.all(), ["gone_check", "claude_gone tttttttt"]);
+        assert_eq!(runs(&log)[1], ["stop", "b3372839"]);
+        // A hook while `claude agents` ran: no stop.
+        std::fs::remove_file(&log).unwrap();
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        seen.gone_ended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        r.act(check.clone()).await;
+        assert_eq!(seen.all(), ["gone_check"]);
+        assert_eq!(runs(&log), [["agents", "--json", "--all"]]);
+        // A stop at End: it exited 0, but the session is open in a terminal: not closed.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(r#"[{{"pid":1,"kind":"interactive","sessionId":"{uuid}","status":"idle"}}]"#),
+        )
+        .unwrap();
+        std::fs::remove_file(&log).unwrap();
+        let (r, seen) = runner(&dir, Some(bin), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        r.act(Action::Stop {
+            id: "abcdefgh".into(),
+            agent: Agent::Claude,
+            short_id: Some("b3372839".into()),
+        })
+        .await;
+        assert_eq!(seen.all(), ["gone_check", "stopped"]);
+        assert_eq!(
+            runs(&log),
+            [vec!["stop", "b3372839"], vec!["agents", "--json", "--all"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_shows_a_session_gone_only_with_its_service_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        let script = std::fs::read_to_string(&bin).unwrap().replace(
+            "exit 0\n",
+            "if [ \"$1\" = stop ]; then echo \"couldn't confirm $2 was stopped\" >&2; exit 1; fi\nexit 0\n",
+        );
+        std::fs::write(&bin, script).unwrap();
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        // `done` says only that its last turn ended: its worker may still run.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(
+                r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"done"}}]"#
+            ),
+        )
+        .unwrap();
+        let check = Action::ConfirmGone {
+            id: "abcdefgh".into(),
+            short_id: "b3372839".into(),
+        };
+        roster(&dir, Some(std::process::id()));
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        r.act(check.clone()).await;
+        assert_eq!(seen.all(), ["gone_check"]);
+        assert_eq!(runs(&log).len(), 3);
+        // With the supervisor gone, nothing of it runs.
+        roster(&dir, Some(dead_pid()));
+        let (r, seen) = runner(&dir, Some(bin), None);
+        *seen.gone_uuid.lock().unwrap() = Some(uuid.into());
+        r.act(check).await;
+        assert_eq!(seen.all(), ["gone_check", "claude_gone tttttttt"]);
+    }
+
+    #[tokio::test]
+    async fn a_session_open_again_at_the_end_of_its_grace_isnt_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        // Opened in a terminal at the Mac, which runs no hook until a prompt.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(r#"[{{"pid":1,"kind":"interactive","sessionId":"{uuid}","status":"idle"}}]"#),
+        )
+        .unwrap();
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        r.settle_gone("abcdefgh", "tttttttt", &bin, uuid).await;
+        assert!(seen.all().is_empty());
+        assert_eq!(runs(&log), [["agents", "--json", "--all"]]);
+        // Nothing of it listed running: closed.
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(
+                r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"stopped"}}]"#
+            ),
+        )
+        .unwrap();
+        r.settle_gone("abcdefgh", "tttttttt", &bin, uuid).await;
+        assert_eq!(seen.all(), ["settled tttttttt"]);
+        // A check a hook ended asks nothing.
+        std::fs::remove_file(&log).unwrap();
+        seen.gone_ended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        r.settle_gone("abcdefgh", "tttttttt", &bin, uuid).await;
+        assert!(runs(&log).is_empty());
     }
 
     #[tokio::test]
