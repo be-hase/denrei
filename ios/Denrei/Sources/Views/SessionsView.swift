@@ -133,12 +133,12 @@ struct SessionsView: View {
                     if !LaunchedListView.items(host).isEmpty {
                         Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
                     }
-                    Section(ConnectionText.full(host)) {
+                    Section(ConnectionText.full(host, closed: model.closed.contains(host.id))) {
                         ConnectionButton(host: host)
                         HubLinkToggle(host: host)
                     }
                 }
-                .accessibilityValue(ConnectionText.full(host))
+                .accessibilityValue(ConnectionText.full(host, closed: model.closed.contains(host.id)))
                 // Offline too when a launch is kept unanswered or its refusal unread.
                 Button("New Session", systemImage: "plus") { newSession = true }
                     .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch?.refusal == nil)

@@ -25,7 +25,7 @@ struct SessionView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(session.items) { item in
-                        TimelineRow(item: item, delivery: session.delivery(of: item)).id(item.id)
+                        TimelineRow(item: item, delivery: session.delivery(of: item), cwd: session.summary.cwd).id(item.id)
                     }
                     // This device's instructions on their way, then what the turn is doing.
                     ForEach(session.pending) { prompt in
@@ -269,6 +269,8 @@ extension SessionView {
 private struct TimelineRow: View {
     let item: TimelineItem
     let delivery: Delivery?
+    /// The session's directory, which its tools' paths are shown relative to.
+    let cwd: String
 
     var body: some View {
         switch item.kind {
@@ -277,7 +279,7 @@ private struct TimelineRow: View {
         case let .assistant(markdown, final):
             MarkdownView(markdown, secondary: !final)
         case .tool(let tool):
-            ToolRow(tool: tool)
+            ToolRow(tool: tool, cwd: cwd)
         case let .notice(text, level):
             Text(text)
                 .font(.caption)
@@ -318,14 +320,17 @@ private struct UserBubble: View {
                         .padding(10)
                         .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
                 }
+                // Where it came from only when typed at the Mac: nearly all are a device's,
+                // and the app doesn't tell this device's from another's.
+                let fromMac = origin == .pc
                 caption {
                     if images > 0 {
                         Label("With images", systemImage: "photo").labelStyle(.titleAndIcon)
-                        if !large { Text(verbatim: "·").accessibilityHidden(true) }
+                        if !large, fromMac || delivery != nil { Text(verbatim: "·").accessibilityHidden(true) }
                     }
-                    Text(origin == .device ? "This device" : "Mac")
+                    if fromMac { Text("Mac") }
                     if let delivery {
-                        if !large { Text(verbatim: "·").accessibilityHidden(true) }
+                        if !large, fromMac { Text(verbatim: "·").accessibilityHidden(true) }
                         Label(delivery.text, systemImage: delivery.symbol)
                             .labelStyle(.titleAndIcon)
                             .foregroundStyle(delivery.style)
@@ -391,7 +396,7 @@ struct ActivityRow: View {
             .accessibilityElement(children: .ignore)
             // The state, not the dots; the time only to the minute, so nothing is read out
             // every second.
-            .accessibilityLabel(activity.text)
+            .accessibilityLabel(activity.spoken)
             .accessibilityValue(seconds.map(TurnActivity.spokenElapsed) ?? "")
         }
     }
@@ -492,6 +497,7 @@ struct ThinkingDots: View {
 
 private struct ToolRow: View {
     let tool: TimelineItem.Tool
+    let cwd: String
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -507,7 +513,7 @@ private struct ToolRow: View {
                     status
                     parts {
                         Text(tool.name).bold().lineLimit(expanded ? nil : 1)
-                        Text(tool.about).foregroundStyle(.secondary)
+                        Text(tool.about(under: cwd)).foregroundStyle(.secondary)
                             // Both ends of a path say something.
                             .lineLimit(expanded ? nil : large ? 2 : 1).truncationMode(.middle)
                         if let diff = tool.diff {
@@ -568,6 +574,31 @@ extension TimelineItem.Tool {
         let rest = summary.dropFirst(name.count)
         guard let next = rest.first else { return "" }
         return rest.hasPrefix(": ") ? String(rest.dropFirst(2)) : next == " " ? String(rest.dropFirst()) : summary
+    }
+
+    /// `about`, shortened for a tool whose summary is a file's path (Read, Edit…): relative
+    /// to `cwd` when the file is under it ("src/cart.ts"), since the session's screen names
+    /// its directory. Other summaries (a search pattern, a command) stay as they are, as do
+    /// VoiceOver and the expanded input.
+    func about(under cwd: String) -> String {
+        guard Self.pathTools.contains(name) else { return about }
+        return Self.relative(about, under: cwd) ?? about
+    }
+
+    /// The tools whose summary is their name, then the file's path (`tool_summary` on the Mac).
+    static let pathTools: Set<String> = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]
+
+    /// `path` relative to `cwd`, when it is cleanly under it: no empty, `.` or `..` part after
+    /// it. Nil otherwise, and under `/`, where every path is (relative, it would only lose its
+    /// leading slash).
+    static func relative(_ path: String, under cwd: String) -> String? {
+        var base = cwd
+        while base.count > 1, base.hasSuffix("/") { base.removeLast() }
+        guard base.hasPrefix("/"), base != "/", path.hasPrefix(base + "/") else { return nil }
+        let rest = String(path.dropFirst(base.count + 1))
+        let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        return rest
     }
 
     /// What VoiceOver reads for the row: what it is about, and the whole command when the

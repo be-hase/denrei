@@ -195,14 +195,16 @@ private struct HostRow: View {
 /// whole.
 struct StateLabel: View {
     let host: HostConnection
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(ConnectionText.title(host))
-            if let detail = ConnectionText.detail(host) {
+            if let detail = ConnectionText.detail(host, closed: model.closed.contains(host.id)) {
                 // One line, but for which side to update: that is the user's to do, cut short
                 // it wouldn't say it.
-                Text(detail).lineLimit(host.outdated != nil ? 2 : 1)
+                let update = host.outdated.map { host.update($0) }
+                Text(detail).lineLimit(detail == update ? 2 : 1)
             }
         }
     }

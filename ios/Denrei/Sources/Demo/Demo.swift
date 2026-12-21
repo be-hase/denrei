@@ -192,8 +192,9 @@ enum Demo: String {
                 "final": false, "markdown": say("I'll run the login tests first.", "まずログインのテストを実行します。"),
             ]),
             event("claude:login", "approval.requested", minutes: 1, [
-                "n": 9, "tool": "Bash", "summary": "Bash: Run the login tests",
-                "input": ["command": "swift test --filter LoginTests --parallel 2>&1 | tail -n 40", "description": "Run the login tests"],
+                "n": 9, "tool": "Bash", "summary": say("Bash: Run the login tests", "Bash: ログインのテストを実行"),
+                "input": ["command": "swift test --filter LoginTests --parallel 2>&1 | tail -n 40",
+                          "description": say("Run the login tests", "ログインのテストを実行")],
                 "command": "swift test --filter LoginTests --parallel 2>&1 | tail -n 40", "cwd": "/Users/me/src/my-app",
                 "options": ["allow", "allow_session", "deny"], "wait_until": now + 540_000, "displayable": true,
                 "digest": "d1",
@@ -220,7 +221,8 @@ enum Demo: String {
                 "final": false, "markdown": say("Adding the endpoint and its tests.", "エンドポイントとテストを追加しています。"),
             ]),
             event("claude:api", "tool.started", minutes: 1, [
-                "tool_use_id": "t2", "name": "Bash", "summary": "Bash: Run all tests", "input": ["command": "cargo test --workspace", "description": "Run all tests"],
+                "tool_use_id": "t2", "name": "Bash", "summary": say("Bash: Run all tests", "Bash: すべてのテストを実行"),
+                "input": ["command": "cargo test --workspace", "description": say("Run all tests", "すべてのテストを実行")],
             ]),
         ]
         // A finished turn: Markdown, tool rows and a diff.

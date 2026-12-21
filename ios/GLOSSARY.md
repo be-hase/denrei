@@ -36,7 +36,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Effort | エフォート | Its levels: None なし, Minimal 最小限, Low 低い, Medium 中程度, High 高い, Extra High 非常に高い, Max 最大, Ultra ウルトラ, Persistent 持続; a level the app has no name for stays as the Mac gave it. The model's own default: 中程度（モデルのデフォルト） |
 | Permission mode | 権限モード | Claude Code's modes: Manual 手動, Accept Edits 編集を許可, Auto 自動, Plan プラン, Don't Ask 確認しない |
 | Default (a setting) | デフォルト | |
-| This device | このデバイス | Where an instruction came from: any paired device, not only the one showing it |
+| This device | このデバイス | The iPhone or iPad the app runs on |
 | Daemon | デーモン | |
 | rc on | rc on | As typed; its sentence form is リモートコントロール |
 | Worktree | ワークツリー | |
@@ -55,5 +55,5 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.
 - "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/denrei:on`) stay as they are.
-- Text from an agent, paths, commands and code are shown as they came. What goes to the log, error codes and the protocol stay English.
+- Text from an agent, paths, commands and code are shown as they came. One exception: a tool row's and the status row's summary show a file's path relative to the session's directory ([07-ios-app](../docs/spec/07-ios-app.md#session)). What goes to the log, error codes and the protocol stay English.
 - An error has two texts: `description` for the log, in English, and `userText` for the screen.

@@ -111,6 +111,34 @@ struct UnifiedDiffTests {
         #expect(tool.spokenState == "Failed")
     }
 
+    @Test func pathsUnderTheSessionsDirectoryAreShownRelativeToIt() {
+        let cwd = "/Users/me/src/shop"
+        let relative = { (path: String) in TimelineItem.Tool.relative(path, under: cwd) }
+        #expect(relative("/Users/me/src/shop/src/cart.ts") == "src/cart.ts")
+        #expect(TimelineItem.Tool.relative("/Users/me/src/shop/a", under: "/Users/me/src/shop/") == "a")
+        // Only a clean path under it: not one that only starts the same, leaves it again, or
+        // names the directory itself.
+        #expect(relative("/Users/me/src/shopping/x") == nil)
+        #expect(relative("/Users/me/src/shop//src/a") == nil)
+        #expect(relative("/Users/me/src/shop/../other/a") == nil)
+        #expect(relative("/Users/me/src/shop/./a") == nil)
+        #expect(relative("/Users/me/src/shop/") == nil)
+        #expect(relative("/Users/me/src/shop") == nil)
+        #expect(relative("/etc/hosts") == nil)
+        // Under the root, a path stays whole.
+        #expect(TimelineItem.Tool.relative("/x/y", under: "/") == nil)
+
+        var tool = TimelineItem.Tool(name: "Edit", summary: "Edit /Users/me/src/shop/src/cart.ts", input: .null, ok: true)
+        #expect(tool.about(under: cwd) == "src/cart.ts")
+        // VoiceOver keeps the whole path.
+        #expect(tool.spoken == "Edit: /Users/me/src/shop/src/cart.ts")
+        // A search pattern stays as it is, even when it reads as a path.
+        tool = TimelineItem.Tool(name: "Grep", summary: "Grep /Users/me/src/shop/src", input: .null, ok: true)
+        #expect(tool.about(under: cwd) == "/Users/me/src/shop/src")
+        tool = TimelineItem.Tool(name: "Bash", summary: "Bash: cat /Users/me/src/shop/a", input: .null, ok: true)
+        #expect(tool.about(under: cwd) == "cat /Users/me/src/shop/a")
+    }
+
     /// The app has its Japanese, and English plurals.
     @Test func theAppHasItsJapanese() throws {
         let path = try #require(Bundle.main.path(forResource: "ja", ofType: "lproj"))

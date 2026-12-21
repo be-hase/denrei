@@ -120,19 +120,26 @@ enum ConnectionText {
         }
     }
 
-    static func detail(_ host: HostConnection) -> String? {
+    /// `closed`: the user closed the connection (`AppModel.closed`).
+    static func detail(_ host: HostConnection, closed: Bool) -> String? {
         // Which side to update, also while it tries again.
         if let side = host.outdated, host.state != .online, host.state != .offline { return host.update(side) }
         switch host.state {
         case .connecting: return host.note
         case .failed(let why): return why
-        case .online, .offline: return nil
+        case .offline:
+            // Why it isn't connected, when that isn't a failed try: the user's doing, or a
+            // Mac reached on its own network only.
+            if closed { return String(localized: "You closed the connection") }
+            if host.host.localOnly { return String(localized: "Local network only") }
+            return nil
+        case .online: return nil
         }
     }
 
     /// Both, for a menu's header or an accessibility value.
-    static func full(_ host: HostConnection) -> String {
-        guard let detail = detail(host) else { return title(host) }
+    static func full(_ host: HostConnection, closed: Bool) -> String {
+        guard let detail = detail(host, closed: closed) else { return title(host) }
         let title = title(host)
         return String(localized: "\(title): \(detail)", comment: "A Mac's connection state, then what goes with it")
     }

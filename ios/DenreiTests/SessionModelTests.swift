@@ -210,7 +210,7 @@ struct SessionModelTests {
         #expect(model.turnSince == Date(timeIntervalSince1970: 1_765_700_000))
         // A tool runs: its name and what it is about, as its row says.
         try model.apply(event(2, at: 1_765_700_001_000, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: npm test","input":{"command":"npm test"}"#), live: true)
-        #expect(model.activity == .tool(name: "Bash", about: "npm test"))
+        #expect(model.activity == .tool(name: "Bash", about: "npm test", whole: "npm test"))
         #expect(model.activity?.text == "Running Bash: npm test")
         // An approval is open.
         try model.apply(event(3, at: 1_765_700_002_000, #""kind":"turn.updated","state":"awaiting_approval","gen":3,"origin":"device""#), live: true)

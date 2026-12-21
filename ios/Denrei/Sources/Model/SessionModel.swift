@@ -95,19 +95,29 @@ struct PendingPrompt: Identifiable, Equatable {
 /// What the session's running turn is doing, for the row at the end of its timeline.
 enum TurnActivity: Equatable {
     case thinking
-    /// The tool that started last and hasn't finished: its name, and what it is about.
-    case tool(name: String, about: String)
+    /// The tool that started last and hasn't finished: its name, and what it is about, as
+    /// shown (a path relative to the session's directory) and whole, for VoiceOver.
+    case tool(name: String, about: String, whole: String)
     case approval
     case stopping
 
     var text: String {
         switch self {
         case .thinking: String(localized: "Thinking…")
-        case let .tool(name, about):
-            about.isEmpty ? String(localized: "Running \(name)") : String(localized: "Running \(name): \(about)")
+        case let .tool(name, about, _): Self.running(name, about)
         case .approval: String(localized: "Waiting for your approval")
         case .stopping: String(localized: "Stopping…")
         }
+    }
+
+    /// What VoiceOver reads: the same, with the tool's path whole.
+    var spoken: String {
+        if case let .tool(name, _, whole) = self { return Self.running(name, whole) }
+        return text
+    }
+
+    private static func running(_ name: String, _ about: String) -> String {
+        about.isEmpty ? String(localized: "Running \(name)") : String(localized: "Running \(name): \(about)")
     }
 
     /// The time since the turn started, to the second: "12 s", "3 min 4 s", "1 h 5 min".
@@ -299,8 +309,8 @@ final class SessionModel: Identifiable {
         case .stopping: return .stopping
         case .running:
             if let tool = running.last {
-                let about = TimelineItem.Tool(id: tool.id, name: tool.name, summary: tool.summary, input: .null).about
-                return .tool(name: tool.name, about: about)
+                let item = TimelineItem.Tool(id: tool.id, name: tool.name, summary: tool.summary, input: .null)
+                return .tool(name: tool.name, about: item.about(under: summary.cwd), whole: item.about)
             }
             return .thinking
         default: return nil
