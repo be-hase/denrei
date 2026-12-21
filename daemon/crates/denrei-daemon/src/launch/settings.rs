@@ -1,5 +1,5 @@
 //! The settings a device chooses for a launched session (docs/spec/02-agent-adapters.md#settings):
-//! model, effort and, for Claude Code, the permission mode. They end up on the agent's
+//! model, effort and permission mode. They end up on the agent's
 //! command line, so each value is checked against a fixed list (a model against a narrow
 //! set of characters) and passed as its own argument after its flag.
 
@@ -16,9 +16,22 @@ pub const CODEX_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 /// `claude --permission-mode`, without the one denrei refuses.
-pub const CLAUDE_MODES: &[&str] = &["manual", "acceptEdits", "auto", "plan", "dontAsk"];
+pub const CLAUDE_MODES: &[&str] = &["manual", "acceptEdits", "plan", "auto", "dontAsk"];
 /// The mode that runs tools without asking: taken only with `attach.allow_unsafe_modes`.
 pub const UNSAFE_MODE: &str = "bypassPermissions";
+/// Codex's permission modes, in Claude Code's names: `manual` asks the device for each
+/// approval, `auto` has Codex's own reviewer decide (`--approve-for-me`), `plan` is Codex's
+/// plan mode, asking the device as `manual` does. Full access is never one.
+pub const CODEX_MODES: &[&str] = &["manual", "plan", "auto"];
+
+/// The permission modes `agent` takes, in the order to offer them (`launch.models`): the
+/// order of Claude Code's and Codex's own apps, approvals asked first.
+pub fn modes(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Claude => CLAUDE_MODES,
+        Agent::Codex => CODEX_MODES,
+    }
+}
 
 /// Whether `m` can be a model name: 1 to 64 letters, digits and `.-_:[]`, not starting
 /// with `-` (so it can never read as a flag).
@@ -71,7 +84,8 @@ pub fn check(
     }
     match (&s.mode, agent) {
         (None, _) => Ok(()),
-        (Some(_), Agent::Codex) => Err(Text::codex_no_mode()),
+        (Some(m), Agent::Codex) if CODEX_MODES.contains(&m.as_str()) => Ok(()),
+        (Some(_), Agent::Codex) => Err(Text::bad_mode()),
         (Some(m), Agent::Claude) if m == UNSAFE_MODE => {
             if allow_unsafe {
                 Ok(())
@@ -99,9 +113,53 @@ pub fn claude_args(s: &LaunchSettings) -> Vec<String> {
     v
 }
 
+/// The flags of a checked permission mode for `codex exec` (a launch): `auto` is
+/// `--approve-for-me` (on-request approvals that Codex's reviewer decides, in the
+/// `workspace-write` sandbox, which it can't be combined with `-s`); `manual` and `plan`
+/// ask for approval, of the user (here the device). Plan mode itself is set on the thread
+/// by the first wake (`codex::apply_mode`): `exec` has no flag for it.
+pub fn codex_mode_args(s: &LaunchSettings) -> Vec<String> {
+    match s.mode.as_deref() {
+        Some("auto") => vec!["--approve-for-me".to_owned()],
+        Some("manual" | "plan") => [
+            "-c",
+            "approval_policy=\"on-request\"",
+            "-c",
+            "approvals_reviewer=\"user\"",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// The settings a launch's agent runs with at its start: those chosen, but for Codex
+/// `manual` in place of `plan`, which no flag of `codex exec` sets.
+pub fn launched_with(agent: Agent, chosen: &LaunchSettings) -> LaunchSettings {
+    let mut s = chosen.clone();
+    if agent == Agent::Codex && s.mode.as_deref() == Some("plan") {
+        s.mode = Some("manual".into());
+    }
+    s
+}
+
+/// Whether `codex exec` gets `-s workspace-write`, given the `sandbox_mode` of Codex's
+/// `config.toml` (`Some("")`: set, but not to a string). Never with `--approve-for-me`,
+/// which sets that sandbox itself. A mode the device chose keeps a sandbox: the flag goes
+/// unless the config already sets one (`read-only`, `workspace-write`). With no mode, only
+/// a config that sets none gets it, so the session doesn't end up read-only.
+pub fn codex_sandbox_flag(s: &LaunchSettings, configured: Option<&str>) -> bool {
+    match s.mode.as_deref() {
+        Some("auto") => false,
+        Some(_) => !matches!(configured, Some("read-only" | "workspace-write")),
+        None => configured.is_none(),
+    }
+}
+
 /// The flags of checked settings, for `codex exec` and `codex exec resume`. The effort is
 /// one of a fixed list or of the catalog, of characters that need no escaping, written as
-/// a TOML string.
+/// a TOML string. (`exec resume --remote` takes no other override: the permission mode
+/// goes to the thread another way, `codex::apply_mode`.)
 pub fn codex_args(s: &LaunchSettings) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(m) = &s.model {
@@ -224,21 +282,34 @@ mod tests {
                 "{bad:?}"
             );
         }
-        // bypassPermissions only where unsafe modes are allowed; Codex has no mode here.
+        // bypassPermissions only where unsafe modes are allowed, and never for Codex, which
+        // takes its own three.
         let bypass = s(None, None, Some(UNSAFE_MODE));
         assert_eq!(
             check(Agent::Claude, &bypass, false, &[]),
             Err(Text::unsafe_mode_refused())
         );
         assert_eq!(check(Agent::Claude, &bypass, true, &[]), Ok(()));
-        assert_eq!(
-            check(Agent::Codex, &bypass, true, &[]),
-            Err(Text::codex_no_mode())
-        );
-        assert_eq!(
-            check(Agent::Codex, &s(None, None, Some("plan")), false, &[]),
-            Err(Text::codex_no_mode())
-        );
+        for m in CODEX_MODES {
+            assert_eq!(
+                check(Agent::Codex, &s(None, None, Some(m)), false, &[]),
+                Ok(())
+            );
+        }
+        for bad in [
+            UNSAFE_MODE,
+            "acceptEdits",
+            "dontAsk",
+            "danger-full-access",
+            "never",
+            "",
+        ] {
+            assert_eq!(
+                check(Agent::Codex, &s(None, None, Some(bad)), true, &[]),
+                Err(Text::bad_mode()),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -311,5 +382,36 @@ mod tests {
             codex_args(&s(Some("gpt-5.2"), Some("xhigh"), None)),
             ["-m", "gpt-5.2", "-c", "model_reasoning_effort=\"xhigh\""]
         );
+        // The mode goes to `exec` only, and never into `codex_args`.
+        assert!(codex_args(&s(None, None, Some("auto"))).is_empty());
+        assert_eq!(
+            codex_mode_args(&s(None, None, Some("auto"))),
+            ["--approve-for-me"]
+        );
+        for m in ["manual", "plan"] {
+            assert_eq!(
+                codex_mode_args(&s(None, None, Some(m))),
+                [
+                    "-c",
+                    "approval_policy=\"on-request\"",
+                    "-c",
+                    "approvals_reviewer=\"user\""
+                ]
+            );
+        }
+        assert!(codex_mode_args(&LaunchSettings::default()).is_empty());
+        let flag = |mode, configured| codex_sandbox_flag(&s(None, None, mode), configured);
+        assert!(!flag(Some("auto"), None));
+        assert!(!flag(Some("auto"), Some("danger-full-access")));
+        for m in ["manual", "plan"] {
+            assert!(flag(Some(m), None));
+            assert!(flag(Some(m), Some("danger-full-access")));
+            assert!(flag(Some(m), Some("")));
+            assert!(!flag(Some(m), Some("read-only")));
+            assert!(!flag(Some(m), Some("workspace-write")));
+        }
+        assert!(flag(None, None));
+        assert!(!flag(None, Some("danger-full-access")));
+        assert!(!flag(None, Some("read-only")));
     }
 }

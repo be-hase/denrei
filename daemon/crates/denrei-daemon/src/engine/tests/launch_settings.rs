@@ -123,13 +123,11 @@ fn launch_settings_are_checked_and_passed() {
         let r = start_with(&lab, &mut e, Agent::Claude, &bad);
         assert_eq!(r.code.as_deref(), Some("bad_setting"), "{bad:?}");
     }
-    let r = start_with(
-        &lab,
-        &mut e,
-        Agent::Codex,
-        &chosen(None, None, Some("plan")),
-    );
-    assert_eq!(r.code.as_deref(), Some("bad_setting"));
+    // Codex takes its own modes only.
+    for bad in ["acceptEdits", "bypassPermissions", "dontAsk"] {
+        let r = start_with(&lab, &mut e, Agent::Codex, &chosen(None, None, Some(bad)));
+        assert_eq!(r.code.as_deref(), Some("bad_setting"), "{bad}");
+    }
     assert!(e.take_launch_actions().is_empty());
     // The session says what it runs with once bound.
     e.launch_started(&id, Some("b3372839".into()), None);
@@ -824,12 +822,12 @@ fn codex_settings_apply_from_the_next_wake() {
     let mut e = lab.engine(Config::default());
     let (id, mut w) = waiting_codex(&lab, &mut e, &rollout);
     let mut events = e.subscribe();
-    let new = chosen(Some("gpt-5.2-codex"), Some("high"), None);
-    // Codex has no mode here.
+    let new = chosen(Some("gpt-5.2-codex"), Some("high"), Some("plan"));
+    // Not a mode Codex takes.
     let r = change(
         &mut e,
         CSID,
-        &chosen(Some("gpt-5.2-codex"), None, Some("plan")),
+        &chosen(Some("gpt-5.2-codex"), None, Some("acceptEdits")),
     );
     assert_eq!(r.code.as_deref(), Some("bad_setting"));
     let r = change(&mut e, CSID, &new);
@@ -842,17 +840,22 @@ fn codex_settings_apply_from_the_next_wake() {
     );
     // The waiting `Stop` is let go, so the next instruction starts a turn.
     assert!(matches!(w.rx.try_recv(), Ok(WaitSignal::Release)));
-    // Codex can't be taken back to its default model.
-    let r = change(&mut e, CSID, &chosen(None, Some("high"), None));
-    assert_eq!(
-        (r.code.as_deref(), r.message.as_deref()),
-        (
-            Some("bad_setting"),
-            Some(
-                "Codex can't take a running session back to its default model or effort; choose one"
+    // Codex can't be taken back to its default model, nor its default mode.
+    for back in [
+        chosen(None, Some("high"), Some("plan")),
+        chosen(Some("gpt-5.2-codex"), Some("high"), None),
+    ] {
+        let r = change(&mut e, CSID, &back);
+        assert_eq!(
+            (r.code.as_deref(), r.message.as_deref()),
+            (
+                Some("bad_setting"),
+                Some(
+                    "Codex can't take a running session back to its default model, effort or permission mode; choose one"
+                )
             )
-        )
-    );
+        );
+    }
     // The next instruction's wake carries the settings, as an exec of the launch.
     assert!(lab_send(&mut e, CSID, "second").ok);
     let wake = match &e.take_launch_actions()[..] {
@@ -871,7 +874,7 @@ fn codex_settings_apply_from_the_next_wake() {
         Some("unchanged")
     );
     assert_eq!(
-        change(&mut e, CSID, &chosen(Some("x"), Some("high"), None))
+        change(&mut e, CSID, &chosen(Some("x"), Some("high"), Some("plan")))
             .code
             .as_deref(),
         Some("busy")
@@ -982,6 +985,35 @@ fn a_codex_settings_wake_that_fails_keeps_the_settings_it_had() {
 }
 
 #[test]
+fn a_mode_the_thread_took_stays_when_the_wake_then_fails() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = waiting_codex(&lab, &mut e, &rollout);
+    let new = chosen(Some("gpt-5.2-codex"), None, Some("plan"));
+    assert!(change(&mut e, CSID, &new).ok);
+    assert!(lab_send(&mut e, CSID, "second").ok);
+    let Action::Wake { wake, settings, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    assert_eq!(settings, Some(new.clone()));
+    // `thread/settings/update` succeeded, then the exec failed: the thread has them.
+    e.launch_settings_taken(&id, &wake);
+    let mut events = e.subscribe();
+    e.launch_exec_exited(&id, Some(Text::plain("error: no turn")));
+    let evs = drain(&mut events);
+    assert!(notices(&evs, "launch.settings_failed").is_empty());
+    assert_eq!(notices(&evs, "launch.wake_failed").len(), 1);
+    assert_eq!(e.session(CSID).unwrap().launch.unwrap().settings, new);
+    assert!(!e.launches[&id].rec.settings_pending);
+    // A plain wake delivers what is queued.
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { settings: None, .. }]
+    ));
+}
+
+#[test]
 fn a_settings_wake_that_ran_no_turn_leaves_a_turn_from_the_mac_alone() {
     let lab = Lab::new();
     let rollout = lab_rollout(&lab);
@@ -1087,4 +1119,181 @@ fn a_codex_launch_with_settings_gives_them_to_its_first_wake() {
     let wake = e.launches[&id].settings_wake.clone().unwrap();
     e.launch_wake_failed(&id, &wake, Text::plain("withdrawn"));
     assert!(!e.launches[&id].exec_running && !e.launches[&id].rec.stop_pending);
+}
+
+/// Wake `wake`'s check turn `turn` takes the queued instruction at its `Stop`, then ends
+/// with its `Stop` waiting.
+fn deliver_and_wait(e: &mut Engine, rollout: &str, wake: &str, turn: &str) {
+    done(codex_hook(
+        e,
+        rollout,
+        "UserPromptSubmit",
+        json!({"prompt": wake_prompt(wake), "turn_id": turn}),
+    ));
+    let HookReply::Deliver(d) = codex_hook(
+        e,
+        rollout,
+        "Stop",
+        json!({"turn_id": turn, "stop_hook_active": false}),
+    ) else {
+        panic!("expected the instruction")
+    };
+    e.confirm_delivery(&d).unwrap();
+    let _ = codex_hook(
+        e,
+        rollout,
+        "Stop",
+        json!({"turn_id": turn, "stop_hook_active": true}),
+    );
+}
+
+#[test]
+fn a_plan_launch_runs_manual_until_a_wake_takes_plan() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let plan = chosen(None, None, Some("plan"));
+    let id = launch_id(&start_with(&lab, &mut e, Agent::Codex, &plan));
+    e.take_launch_actions();
+    assert_eq!(
+        e.launches[&id].rec.prev_settings.mode.as_deref(),
+        Some("manual")
+    );
+    e.launch_started(&id, None, Some(fake_exec(4242)));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"stop_hook_active": false}),
+    ));
+    e.launch_exec_exited(&id, None);
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    // Codex refuses the update: it runs `manual`, and the launch says so.
+    e.launch_mode_sending(&id, &wake);
+    assert!(e.launches[&id].rec.mode_unknown);
+    e.launch_mode_not_taken(&id, &wake);
+    assert!(!e.launches[&id].rec.mode_unknown);
+    e.launch_wake_failed(
+        &id,
+        &wake,
+        Text::plain("thread/settings/update: method not found"),
+    );
+    let shown = e.session(CSID).unwrap().launch.unwrap().settings;
+    assert_eq!(shown.mode.as_deref(), Some("manual"));
+    // The plain wake after it delivers the launch's prompt; its turn ends, and its `Stop`
+    // waits.
+    let Action::Wake {
+        wake,
+        settings: None,
+        ..
+    } = e.take_launch_actions().remove(0)
+    else {
+        panic!("expected a plain wake")
+    };
+    deliver_and_wait(
+        &mut e,
+        &rollout,
+        &wake,
+        "01a2787b-0000-7000-8000-000000000001",
+    );
+    // Plan again is a change, not "unchanged".
+    let r = change(&mut e, CSID, &plan);
+    assert!(
+        r.ok && r.message.as_deref() != Some(Text::unchanged().english()),
+        "{r:?}"
+    );
+    assert!(lab_send(&mut e, CSID, "next").ok);
+    let Action::Wake { wake, settings, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    assert_eq!(settings, Some(plan.clone()));
+    // Its answer is lost: the mode is unknown, approvals go to the device, and the same
+    // settings again are sent again.
+    e.launch_mode_sending(&id, &wake);
+    e.launch_wake_failed(&id, &wake, Text::command_slow());
+    assert!(e.launches[&id].rec.mode_unknown);
+    // The plain wake delivers "next"; its turn ends, and its `Stop` waits.
+    let Action::Wake {
+        wake,
+        settings: None,
+        ..
+    } = e.take_launch_actions().remove(0)
+    else {
+        panic!("expected a plain wake")
+    };
+    deliver_and_wait(
+        &mut e,
+        &rollout,
+        &wake,
+        "01a2787b-0000-7000-8000-000000000002",
+    );
+    let shown = e.session(CSID).unwrap().launch.unwrap().settings;
+    let r = change(&mut e, CSID, &shown);
+    assert!(
+        r.ok && r.message.as_deref() != Some(Text::unchanged().english()),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn codex_in_auto_leaves_approvals_to_its_reviewer() {
+    // By the mode Codex took (`prev_settings`), not one still to apply, and only while
+    // known.
+    for (shown, taken, unknown, asks) in [
+        (Some("auto"), Some("auto"), false, false),
+        (Some("manual"), Some("manual"), false, true),
+        (None, None, false, true),
+        (Some("auto"), Some("manual"), false, true),
+        (Some("manual"), Some("auto"), false, false),
+        (Some("auto"), Some("auto"), true, true),
+    ] {
+        let mode = (shown, taken, unknown);
+        let lab = Lab::new();
+        let rollout = lab_rollout(&lab);
+        let mut e = lab.engine(Config::default());
+        let id = resident_codex(&lab, &mut e, &rollout);
+        let rec = &mut e.launches.get_mut(&id).unwrap().rec;
+        rec.settings.mode = shown.map(str::to_owned);
+        rec.prev_settings.mode = taken.map(str::to_owned);
+        rec.mode_unknown = unknown;
+        assert!(lab_send(&mut e, CSID, "first").ok);
+        let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+            panic!("expected a wake")
+        };
+        let turn = "01a27877-0000-7000-8000-000000000001";
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": wake_prompt(&wake), "turn_id": turn}),
+        ));
+        let HookReply::Deliver(d) = codex_hook(
+            &mut e,
+            &rollout,
+            "Stop",
+            json!({"turn_id": turn, "stop_hook_active": false}),
+        ) else {
+            panic!("expected the instruction")
+        };
+        e.confirm_delivery(&d).unwrap();
+        let reply = codex_hook(
+            &mut e,
+            &rollout,
+            "PermissionRequest",
+            json!({"turn_id": turn, "tool_name": "Bash",
+                "tool_input": {"command": "curl -sI https://example.com"}}),
+        );
+        assert_eq!(matches!(reply, HookReply::PermWait(_)), asks, "{mode:?}");
+        if !asks {
+            assert!(matches!(reply, HookReply::Done(None)));
+        }
+    }
 }

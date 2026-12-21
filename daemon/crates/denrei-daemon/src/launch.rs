@@ -393,8 +393,8 @@ pub struct Reads {
     pub candidates: Option<Vec<Candidate>>,
     /// `launch.start`: the named path, resolved, if it is a directory.
     pub resolved: Option<Result<String, String>>,
-    /// Codex: whether `config.toml` sets `sandbox_mode`.
-    pub sandbox_set: bool,
+    /// Codex: the `sandbox_mode` `config.toml` sets (`""`: set, but not to a string).
+    pub sandbox_mode: Option<String>,
     /// `launch.start`: the repository's Git directory for the resolved path.
     pub git_dir: Option<PathBuf>,
     /// `launch.candidates`: the page asked for, made off the lock too (`None` inside: not a
@@ -525,15 +525,18 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
     let candidates = Some(history(agent, loc));
     let resolved = path.map(resolve_dir);
     // Only a start needs Codex's config.
-    let sandbox_set = agent == Agent::Codex
-        && path.is_some()
-        && open_regular(&loc.codex.join("config.toml"))
-            .and_then(|f| {
-                let mut text = String::new();
-                f.take(1 << 20).read_to_string(&mut text).ok()?;
-                text.parse::<toml::Table>().ok()
-            })
-            .is_some_and(|t| t.contains_key("sandbox_mode"));
+    let sandbox_mode = (agent == Agent::Codex && path.is_some())
+        .then(|| open_regular(&loc.codex.join("config.toml")))
+        .flatten()
+        .and_then(|f| {
+            let mut text = String::new();
+            f.take(1 << 20).read_to_string(&mut text).ok()?;
+            text.parse::<toml::Table>().ok()
+        })
+        .and_then(|t| {
+            t.get("sandbox_mode")
+                .map(|v| v.as_str().unwrap_or_default().to_owned())
+        });
     let git_dir = resolved
         .as_ref()
         .and_then(|r| r.as_deref().ok())
@@ -542,7 +545,7 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         agent,
         candidates,
         resolved,
-        sandbox_set,
+        sandbox_mode,
         git_dir,
         page: None,
     }
@@ -749,6 +752,15 @@ pub trait Report: Send + Sync + 'static {
     fn claude_gone_settled(&self, id: &str, token: &str);
     fn bind_timeout(&self, id: &str);
     fn wake_failed(&self, id: &str, wake: &str, reason: Text);
+    /// Codex: settings wake `wake` of launch `id` set the permission mode, model and effort
+    /// on the thread, before its `exec`: should that fail, the thread keeps them.
+    fn settings_taken(&self, id: &str, wake: &str);
+    /// Codex: settings wake `wake` of launch `id` is about to send the thread its permission
+    /// mode. Until `settings_taken` or `mode_not_taken`, the mode Codex runs is unknown.
+    fn mode_sending(&self, id: &str, wake: &str);
+    /// Codex: the mode of settings wake `wake` wasn't taken (Codex refused it, or it was
+    /// never sent).
+    fn mode_not_taken(&self, id: &str, wake: &str);
     /// The wake's timeout: returns when to check again, if its turn may still be starting.
     fn wake_timeout(&self, id: &str, wake: &str) -> Option<Duration>;
     /// What launch `id` started couldn't be stopped (it is still to do).
@@ -998,6 +1010,7 @@ impl Runner {
                             cmd.args(["-s", "workspace-write"]);
                         }
                         cmd.args(settings::codex_args(&settings))
+                            .args(settings::codex_mode_args(&settings))
                             .arg("-C")
                             .arg(&cwd)
                             .arg(launch_prompt(&secret.0));
@@ -1294,10 +1307,38 @@ impl Runner {
         // New settings: the wake's turn runs through `exec resume` on the local app-server,
         // whose explicit model and effort the thread keeps for its later turns. The `exec`
         // exits once that turn ends (its `Stop` returns at once, as in the exec phase).
-        if let Some(settings) = settings {
+        if let Some(settings) = &settings {
             if !is_uuid(&thread) {
                 self.report.wake_failed(&id, &wake, Text::thread_not_uuid());
                 return;
+            }
+            // A permission mode goes to the thread on the local app-server first: `exec
+            // resume --remote` takes no override but the model and effort.
+            if settings.mode.is_some() {
+                let report = self.report.clone();
+                let (lid, w) = (id.clone(), wake.clone());
+                let cancel = move || !report.wake_wanted(&lid, &w);
+                let report = self.report.clone();
+                let (lid, w) = (id.clone(), wake.clone());
+                let on_send = move || report.mode_sending(&lid, &w);
+                let applied =
+                    codex::apply_mode(&bin, &cwd, &thread, settings, &cancel, &on_send).await;
+                if let Err(f) = applied {
+                    if !f.maybe_applied {
+                        self.report.mode_not_taken(&id, &wake);
+                    }
+                    if !self.report.wake_wanted(&id, &wake) {
+                        withdrawn(self);
+                        return;
+                    }
+                    self.report.wake_failed(&id, &wake, f.why);
+                    return;
+                }
+                self.report.settings_taken(&id, &wake);
+                if !self.report.wake_wanted(&id, &wake) {
+                    withdrawn(self);
+                    return;
+                }
             }
             let mut exec = tokio::process::Command::new(&bin);
             exec.args([
@@ -1307,7 +1348,7 @@ impl Runner {
                 "unix://",
                 "--skip-git-repo-check",
             ])
-            .args(settings::codex_args(&settings))
+            .args(settings::codex_args(settings))
             .arg(&thread)
             .arg(wake_prompt(&wake));
             self.run_exec(&id, "", exec, &cwd, Some(&wake)).await;
@@ -2391,14 +2432,17 @@ mod tests {
 
         let r = read(Agent::Codex, Some(plain.to_str().unwrap()), &loc);
         assert_eq!(r.resolved, Some(Ok(plain.to_str().unwrap().to_owned())));
-        assert!(!r.sandbox_set);
+        assert_eq!(r.sandbox_mode, None);
         write(
             &loc.codex.join("config.toml"),
             "sandbox_mode = \"read-only\"\n",
         );
-        assert!(read(Agent::Codex, Some(plain.to_str().unwrap()), &loc).sandbox_set);
+        assert_eq!(
+            read(Agent::Codex, Some(plain.to_str().unwrap()), &loc).sandbox_mode,
+            Some("read-only".to_owned())
+        );
         // Listing candidates doesn't read the config.
-        assert!(!read(Agent::Codex, None, &loc).sandbox_set);
+        assert_eq!(read(Agent::Codex, None, &loc).sandbox_mode, None);
         assert!(
             read(Agent::Codex, Some("/no/such/dir"), &loc)
                 .resolved
@@ -2602,6 +2646,15 @@ mod tests {
         fn bind_timeout(&self, _: &str) {}
         fn wake_failed(&self, _: &str, _: &str, reason: Text) {
             self.push(format!("wake_failed {reason}"));
+        }
+        fn settings_taken(&self, _: &str, _: &str) {
+            self.push("settings_taken".into());
+        }
+        fn mode_sending(&self, _: &str, _: &str) {
+            self.push("mode_sending".into());
+        }
+        fn mode_not_taken(&self, _: &str, _: &str) {
+            self.push("mode_not_taken".into());
         }
         fn wake_timeout(&self, _: &str, _: &str) -> Option<Duration> {
             None
@@ -3473,5 +3526,52 @@ mod tests {
         );
         // A wake's exec isn't stored as the launch's.
         assert_eq!(seen.all(), ["exec_exited None", "stopped"]);
+    }
+
+    #[tokio::test]
+    async fn codex_gets_its_permission_mode_at_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "codex");
+        let cwd = dir.to_str().unwrap().to_owned();
+        for (mode, flags) in [
+            // `--approve-for-me` sets its own sandbox: no `-s` with it.
+            ("auto", vec!["--approve-for-me"]),
+            (
+                "manual",
+                vec![
+                    "-s",
+                    "workspace-write",
+                    "-c",
+                    "approval_policy=\"on-request\"",
+                    "-c",
+                    "approvals_reviewer=\"user\"",
+                ],
+            ),
+        ] {
+            let (r, _seen) = runner(&dir, None, Some(bin.clone()));
+            let secret = new_secret();
+            let settings = LaunchSettings {
+                mode: Some(mode.into()),
+                ..LaunchSettings::default()
+            };
+            r.act(Action::Start {
+                id: "abcdefgh".into(),
+                secret: Secret(secret.clone()),
+                agent: Agent::Codex,
+                cwd: cwd.clone(),
+                worktree: false,
+                // A config's full access doesn't keep a chosen mode from its sandbox.
+                sandbox_flag: settings::codex_sandbox_flag(&settings, Some("danger-full-access")),
+                settings,
+            })
+            .await;
+            let prompt = launch_prompt(&secret);
+            let mut want = vec!["exec", "--skip-git-repo-check"];
+            want.extend(flags);
+            want.extend(["-C", cwd.as_str(), prompt.as_str()]);
+            assert_eq!(runs(&log), [want], "{mode}");
+            std::fs::remove_file(&log).unwrap();
+        }
     }
 }

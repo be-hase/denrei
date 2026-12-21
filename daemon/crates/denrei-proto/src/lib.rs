@@ -397,7 +397,8 @@ pub struct LaunchSettings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Claude Code's permission mode.
+    /// The permission mode: one of `LaunchModels::permission_modes` for the agent, in Claude
+    /// Code's names (Codex takes `manual`, `auto` and `plan`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
@@ -432,10 +433,15 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The `data` of a `launch.models` result: the models, in the catalog's order.
+/// The `data` of a `launch.models` result: the models, in the catalog's order, and the
+/// permission modes the agent takes (`mode` of `launch.start` and `launch.settings`), in the
+/// order to offer them. An older daemon sends no `permission_modes`: then Claude Code takes
+/// its own five and Codex none.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LaunchModels {
     pub models: Vec<AgentModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_modes: Vec<String>,
 }
 
 /// A slash command a session offers (`commands.list`, docs/spec/05-protocol.md#commands-list).

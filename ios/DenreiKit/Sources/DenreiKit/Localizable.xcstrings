@@ -257,12 +257,12 @@
         }
       }
     },
-    "Codex can't take a running session back to its default model or effort; choose one" : {
+    "Codex can't take a running session back to its default model, effort or permission mode; choose one" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexでは、実行中のセッションのモデルやエフォートをデフォルトに戻せません。いずれかを選んでください"
+            "value" : "Codexでは、実行中のセッションのモデル、エフォート、権限モードをデフォルトに戻せません。いずれかを選んでください"
           }
         }
       }

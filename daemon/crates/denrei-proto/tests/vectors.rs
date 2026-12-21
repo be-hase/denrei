@@ -1008,6 +1008,13 @@ fn message_vectors() -> Value {
             effort: Some("xhigh".into()),
             mode: None,
         }),
+        // A Codex session's permission mode.
+        "launch_settings_codex_mode": cmd(CommandOp::LaunchSettings {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            model: Some("gpt-5.2-codex".into()),
+            effort: None,
+            mode: Some("auto".into()),
+        }),
         "launch_models": cmd(CommandOp::LaunchModels {
             agent: Agent::Codex,
         }),
@@ -1043,6 +1050,7 @@ fn message_vectors() -> Value {
                         default: false,
                     },
                 ],
+            permission_modes: ["manual", "plan", "auto"].map(String::from).to_vec(),
         }),
         // Claude Code's list, as the daemon has it.
         "launch_models_claude_result": models_result(LaunchModels {
@@ -1055,6 +1063,9 @@ fn message_vectors() -> Value {
                     .to_vec(),
                 default: false,
             }],
+            permission_modes: ["manual", "acceptEdits", "plan", "auto", "dontAsk"]
+                .map(String::from)
+                .to_vec(),
         }),
         // Claude Code's own list, with the model its `default` entry resolves to marked.
         "launch_models_claude_default_result": models_result(LaunchModels {
@@ -1074,6 +1085,7 @@ fn message_vectors() -> Value {
                     default: false,
                 },
             ],
+            permission_modes: vec![],
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),

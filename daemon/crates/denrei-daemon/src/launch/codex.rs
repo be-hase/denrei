@@ -384,6 +384,35 @@ async fn compact_in_time(
         }
         Err(e) => return Err(Text::app_server_failed(&Text::plain(e.to_string()))),
     }
+    let mut c = Compaction::new(thread);
+    over_proxy(bin, cwd, &mut c, cancel).await
+}
+
+/// An exchange with Codex's local app-server: its first message, then what it does next
+/// after each message of the server's.
+pub trait Exchange {
+    fn start(&self) -> String;
+    fn on(&mut self, v: &Value) -> Next;
+}
+
+impl Exchange for Compaction<'_> {
+    fn start(&self) -> String {
+        Compaction::start(self)
+    }
+    fn on(&mut self, v: &Value) -> Next {
+        Compaction::on(self, v)
+    }
+}
+
+/// Runs exchange `c` with Codex's local app-server over its control socket (`codex
+/// app-server proxy` in `cwd`, a WebSocket), which the caller has made sure runs. `cancel`
+/// is asked every `CANCEL_POLL` and before anything more is sent.
+async fn over_proxy<E: Exchange>(
+    bin: &Path,
+    cwd: &str,
+    c: &mut E,
+    cancel: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<(), Text> {
     let mut proxy = tokio::process::Command::new(bin);
     proxy
         .args(["app-server", "proxy"])
@@ -396,22 +425,21 @@ async fn compact_in_time(
     let (Some(out), Some(input)) = (child.stdout.take(), child.stdin.take()) else {
         return Err(Text::it_failed());
     };
-    let result = talk(out, input, thread, cancel).await;
+    let result = talk(out, input, c, cancel).await;
     let _ = child.kill().await;
     result
 }
 
-async fn talk(
+async fn talk<E: Exchange>(
     out: tokio::process::ChildStdout,
     input: tokio::process::ChildStdin,
-    thread: &str,
+    c: &mut E,
     cancel: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), Text> {
     let (mut ws, _) =
         tokio_tungstenite::client_async("ws://localhost/", tokio::io::join(out, input))
             .await
             .map_err(|e| Text::plain(format!("codex app-server proxy: {e}")))?;
-    let mut c = Compaction::new(thread);
     ws.send(Message::text(c.start()))
         .await
         .map_err(|e| Text::plain(e.to_string()))?;
@@ -451,6 +479,209 @@ async fn talk(
             }
         }
     }
+}
+
+/// How long setting a thread's permission mode has, once Codex's local app-server runs.
+pub const MODE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The JSON-RPC exchange that sets a thread's permission mode on Codex's local app-server,
+/// for its later turns: `initialize` (with Codex's experimental API, which
+/// `thread/settings/update` is part of), `thread/resume` without its turns (for the model
+/// and effort the thread has, and whether it is idle), then, once the thread is idle,
+/// `thread/settings/update` with the approval policy, who reviews approvals, and the
+/// collaboration mode (`plan` or `default`, with the model and effort the thread is to
+/// run).
+pub struct ModeUpdate<'a> {
+    thread: &'a str,
+    settings: &'a denrei_proto::LaunchSettings,
+    /// Called right before `thread/settings/update` is sent.
+    on_send: &'a (dyn Fn() + Send + Sync),
+    /// `thread/resume` found a turn still ending: the model and effort to send once the
+    /// thread is idle.
+    waiting: Option<(String, Option<String>)>,
+    /// `thread/settings/update` was sent, and Codex answered it with no error (yet).
+    sent: bool,
+}
+
+/// Why a mode wasn't set, and whether Codex may have set it all the same (the update was
+/// sent, and its answer never came).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModeFailure {
+    pub why: Text,
+    pub maybe_applied: bool,
+}
+
+impl<'a> ModeUpdate<'a> {
+    pub fn new(
+        thread: &'a str,
+        settings: &'a denrei_proto::LaunchSettings,
+        on_send: &'a (dyn Fn() + Send + Sync),
+    ) -> Self {
+        Self {
+            thread,
+            settings,
+            on_send,
+            waiting: None,
+            sent: false,
+        }
+    }
+
+    /// The `thread/settings/update` of mode `mode` (`manual`, `auto`, `plan`), for a thread
+    /// that runs `model` with `effort`.
+    pub fn update(&self, model: &str, effort: Option<&str>) -> Value {
+        let mode = self.settings.mode.as_deref();
+        let reviewer = if mode == Some("auto") {
+            "auto_review"
+        } else {
+            "user"
+        };
+        let kind = if mode == Some("plan") {
+            "plan"
+        } else {
+            "default"
+        };
+        let mut p = json!({
+            "threadId": self.thread,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": reviewer,
+            "collaborationMode": {"mode": kind, "settings": {
+                "model": model, "reasoning_effort": effort, "developer_instructions": null}},
+        });
+        if let Some(m) = &self.settings.model {
+            p["model"] = json!(m);
+        }
+        if let Some(e) = &self.settings.effort {
+            p["effort"] = json!(e);
+        }
+        p
+    }
+
+    fn send(&mut self, model: &str, effort: Option<&str>) -> Next {
+        self.waiting = None;
+        (self.on_send)();
+        self.sent = true;
+        Next::Send(vec![request(
+            2,
+            "thread/settings/update",
+            self.update(model, effort),
+        )])
+    }
+
+    /// Whether Codex may have taken the update: sent, with no error back.
+    pub fn maybe_applied(&self) -> bool {
+        self.sent
+    }
+}
+
+impl Exchange for ModeUpdate<'_> {
+    fn start(&self) -> String {
+        request(
+            0,
+            "initialize",
+            json!({"clientInfo": client(), "capabilities": {"experimentalApi": true}}),
+        )
+    }
+
+    fn on(&mut self, v: &Value) -> Next {
+        if let (Some(id), Some(_)) = (v.get("id"), v.get("method")) {
+            return Next::Send(vec![
+                json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32601, "message": "denrei answers no requests"}})
+                .to_string(),
+            ]);
+        }
+        let Some(id) = v.get("id").and_then(Value::as_u64) else {
+            if v.pointer("/params/threadId").and_then(Value::as_str) == Some(self.thread)
+                && v.get("method").and_then(Value::as_str) == Some("thread/status/changed")
+                && !thread_active(v.pointer("/params/status"))
+                && let Some((model, effort)) = self.waiting.take()
+            {
+                return self.send(&model, effort.as_deref());
+            }
+            return Next::Send(Vec::new());
+        };
+        if let Some(e) = v.get("error") {
+            let step = ["initialize", "thread/resume", "thread/settings/update"]
+                .get(id as usize)
+                .copied()
+                .unwrap_or("codex");
+            // An error answer to the update: Codex didn't take it.
+            if id == 2 {
+                self.sent = false;
+            }
+            return Next::Done(Err(rpc_error(step, e)));
+        }
+        match id {
+            0 => Next::Send(vec![
+                json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
+                request(
+                    1,
+                    "thread/resume",
+                    json!({"threadId": self.thread, "excludeTurns": true}),
+                ),
+            ]),
+            1 => {
+                let r = &v["result"];
+                let model = self
+                    .settings
+                    .model
+                    .as_deref()
+                    .or_else(|| r.get("model").and_then(Value::as_str));
+                let Some(model) = model.map(str::to_owned) else {
+                    return Next::Done(Err(Text::plain("thread/resume: no model")));
+                };
+                let effort = self
+                    .settings
+                    .effort
+                    .as_deref()
+                    .or_else(|| r.get("reasoningEffort").and_then(Value::as_str))
+                    .map(str::to_owned);
+                // A turn still ending (the one a released `Stop` hook held) would run on
+                // with what it had: the update waits for it.
+                if thread_active(r.pointer("/thread/status")) {
+                    self.waiting = Some((model, effort));
+                    return Next::Send(Vec::new());
+                }
+                self.send(&model, effort.as_deref())
+            }
+            2 => Next::Done(Ok(())),
+            _ => Next::Send(Vec::new()),
+        }
+    }
+}
+
+/// Sets the permission mode of `settings` (one of `settings::CODEX_MODES`) on Codex thread
+/// `thread` for its later turns, on Codex's local app-server, which the caller has made
+/// sure runs: `codex exec resume --remote` takes no override but the model and effort, and
+/// no flag of Codex's sets plan mode. `cancel`: the settings wake was withdrawn. `on_send`
+/// is called right before the update is sent.
+pub async fn apply_mode(
+    bin: &Path,
+    cwd: &str,
+    thread: &str,
+    settings: &denrei_proto::LaunchSettings,
+    cancel: &(dyn Fn() -> bool + Send + Sync),
+    on_send: &(dyn Fn() + Send + Sync),
+) -> Result<(), ModeFailure> {
+    let not_sent = |why| ModeFailure {
+        why,
+        maybe_applied: false,
+    };
+    if !super::is_uuid(thread) {
+        return Err(not_sent(Text::thread_not_uuid()));
+    }
+    if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
+        return Err(not_sent(Text::session_moved()));
+    }
+    let mut c = ModeUpdate::new(thread, settings, on_send);
+    let r = match tokio::time::timeout(MODE_TIMEOUT, over_proxy(bin, cwd, &mut c, cancel)).await {
+        Ok(r) => r,
+        Err(_) => Err(Text::command_slow()),
+    };
+    r.map_err(|why| ModeFailure {
+        why,
+        maybe_applied: c.maybe_applied(),
+    })
 }
 
 #[cfg(test)]

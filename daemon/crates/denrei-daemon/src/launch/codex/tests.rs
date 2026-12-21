@@ -201,3 +201,72 @@ done
         Err(Text::session_moved())
     );
 }
+
+#[test]
+fn a_mode_goes_to_the_thread_with_its_model() {
+    let settings = denrei_proto::LaunchSettings {
+        model: None,
+        effort: Some("high".into()),
+        mode: Some("plan".into()),
+    };
+    let sends = std::sync::atomic::AtomicUsize::new(0);
+    let on_send = || {
+        sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    let mut c = ModeUpdate::new(T, &settings, &on_send);
+    let first: Value = serde_json::from_str(&c.start()).unwrap();
+    assert_eq!(first["method"], "initialize");
+    assert_eq!(first["params"]["capabilities"]["experimentalApi"], true);
+    let next = sent(c.on(&json!({"id": 0, "result": {}})));
+    assert_eq!(next[0]["method"], "initialized");
+    assert_eq!(next[1]["method"], "thread/resume");
+    assert_eq!(next[1]["params"]["excludeTurns"], true);
+    // A turn still ending: the update waits until the thread is idle.
+    assert!(
+        sent(c.on(
+            &json!({"id": 1, "result": {"model": "gpt-a", "reasoningEffort": "low",
+        "thread": {"id": T, "status": {"type": "active", "activeFlags": []}}}})
+        ))
+        .is_empty()
+    );
+    assert!(!c.maybe_applied());
+    assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // The model the thread runs, the effort chosen.
+    let next = sent(c.on(&json!({"method": "thread/status/changed",
+        "params": {"threadId": T, "status": {"type": "idle"}}})));
+    assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(c.maybe_applied());
+    assert_eq!(next[0]["method"], "thread/settings/update");
+    assert_eq!(
+        next[0]["params"],
+        json!({"threadId": T, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+            "effort": "high",
+            "collaborationMode": {"mode": "plan", "settings": {
+                "model": "gpt-a", "reasoning_effort": "high", "developer_instructions": null}}})
+    );
+    assert_eq!(c.on(&json!({"id": 2, "result": {}})), Next::Done(Ok(())));
+    // `auto`: Codex's reviewer, the default collaboration mode, the model chosen.
+    let settings = denrei_proto::LaunchSettings {
+        model: Some("gpt-b".into()),
+        effort: None,
+        mode: Some("auto".into()),
+    };
+    let c = ModeUpdate::new(T, &settings, &on_send);
+    let p = c.update("gpt-b", None);
+    assert_eq!(p["approvalsReviewer"], "auto_review");
+    assert_eq!(p["collaborationMode"]["mode"], "default");
+    assert_eq!(p["model"], "gpt-b");
+    // An older Codex without the method says so: it took nothing.
+    let mut c = ModeUpdate::new(T, &settings, &on_send);
+    sent(c.on(&json!({"id": 0, "result": {}})));
+    let next = sent(c.on(
+        &json!({"id": 1, "result": {"model": "gpt-a", "thread": {"status": {"type": "idle"}}}}),
+    ));
+    assert_eq!(next[0]["method"], "thread/settings/update");
+    assert!(c.maybe_applied());
+    assert_eq!(
+        c.on(&json!({"id": 2, "error": {"code": -32601, "message": "method not found"}})),
+        Next::Done(Err(Text::plain("thread/settings/update: method not found")))
+    );
+    assert!(!c.maybe_applied());
+}

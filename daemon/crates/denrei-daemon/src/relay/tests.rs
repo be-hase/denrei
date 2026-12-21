@@ -663,7 +663,9 @@ async fn a_channel_gets_codexs_models() {
             }
         }
     };
-    assert_eq!(ask(1, "codex").await, LaunchModels::default());
+    let none = ask(1, "codex").await;
+    assert!(none.models.is_empty());
+    assert_eq!(none.permission_modes, ["manual", "plan", "auto"]);
     let model = AgentModel {
         model: "gpt-a".into(),
         name: "GPT-A".into(),
@@ -676,7 +678,12 @@ async fn a_channel_gets_codexs_models() {
             model.clone(),
         ])));
     assert_eq!(ask(2, "codex").await.models, std::slice::from_ref(&model));
-    let claude = ask(3, "claude").await.models;
+    let claude = ask(3, "claude").await;
+    assert_eq!(
+        claude.permission_modes,
+        ["manual", "acceptEdits", "plan", "auto", "dontAsk"]
+    );
+    let claude = claude.models;
     assert_eq!(claude, crate::launch::models::claude_builtin());
     assert_eq!(claude[0].model, "claude-opus-5-5");
     assert_eq!(claude[0].name, "Opus 5.5");

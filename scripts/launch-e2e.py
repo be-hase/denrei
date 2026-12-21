@@ -386,11 +386,17 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             break
         method = m.get("method")
         if method == "initialize":
+            caps = m["params"].get("capabilities") or {}
+            record(experimental=bool(caps.get("experimentalApi")))
             send({"id": m["id"], "result": {"userAgent": "fake"}})
         elif method == "thread/resume":
             record(resume=m["params"])
-            send({"id": m["id"], "result": {"thread": {"id": m["params"]["threadId"],
+            send({"id": m["id"], "result": {"model": "gpt-test", "reasoningEffort": "low",
+                                            "thread": {"id": m["params"]["threadId"],
                                                        "status": {"type": "idle"}}}})
+        elif method == "thread/settings/update":
+            record(settings_update=m["params"])
+            send({"id": m["id"], "result": {}})
         elif method == "thread/compact/start":
             thread = m["params"]["threadId"]
             record(compact=thread)
@@ -696,6 +702,7 @@ def main(work):
         send("/models codex")
         until(lambda l: l.strip() == "gpt-test (GPT-Test): low* medium", "the first model", 10)
         until(lambda l: l.strip() == "gpt-test-2 (GPT-Test-2): low high* persistent", "the second model", 10)
+        until(lambda l: l.strip() == "permission modes: manual plan auto", "Codex's permission modes", 10)
         listed = [r for r in records(log) if r.get("argv") == ["debug", "models"]]
         assert len(listed) == 1 and listed[0]["cwd"] == "/", listed
         print("the Codex models came from its catalog")
@@ -708,9 +715,10 @@ def main(work):
         init = [r for r in records(log) if r.get("argv", [None])[0] == "-p"][-1]
         assert init["cwd"] == "/" and "--input-format" in init["argv"], init
         print("Claude Code's models came from its answer to initialize")
-        # New settings: the next wake is a turn of `codex exec resume --remote` with them,
-        # then `codex queue` delivers the instruction.
-        send("/settings model=gpt-test-2 effort=persistent")
+        # New settings: the next wake sets the permission mode on the thread through the
+        # local app-server, then runs a turn of `codex exec resume --remote` with the model
+        # and effort; then `codex queue` delivers the instruction.
+        send("/settings model=gpt-test-2 effort=persistent mode=plan")
         until(lambda l: l.strip() == "ok: applies from the next turn", "the Codex launch.settings result", 10)
         send("run the tests")
         resumed = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"],
@@ -719,6 +727,13 @@ def main(work):
         assert a[:-2] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
                           "-m", "gpt-test-2", "-c", 'model_reasoning_effort="persistent"'], a
         assert a[-1].startswith("[denrei-wake "), a
+        update = [r for r in records(log) if "settings_update" in r][-1]["settings_update"]
+        assert update == {"threadId": session.split(":", 1)[1], "approvalPolicy": "on-request",
+                          "approvalsReviewer": "user", "model": "gpt-test-2", "effort": "persistent",
+                          "collaborationMode": {"mode": "plan", "settings": {
+                              "model": "gpt-test-2", "reasoning_effort": "persistent",
+                              "developer_instructions": None}}}, update
+        assert [r for r in records(log) if "experimental" in r][-1]["experimental"] is True
         got = wait_for(log, lambda r: r.get("delivered") == "[denrei] run the tests",
                        "the instruction after the settings wake")
         assert got["agent"] == "codex", got

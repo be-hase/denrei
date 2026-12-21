@@ -233,13 +233,21 @@ pub const CLAUDE_BUILTINS: &[Builtin] = &[
 const DIFF_DESCRIPTION: &str = "Show the uncommitted changes in the session's repository";
 
 /// Codex's built-ins devices are offered. The daemon runs `compact`, `review` and `diff`;
-/// `model` and `new` are the device's own (settings, a new session).
+/// `model`, `plan` and `new` are the device's own (settings, a new session).
 pub const CODEX_BUILTINS: &[Builtin] = &[
     builtin(
         "model",
         Run::Settings,
         true,
         "Choose what model and reasoning effort to use",
+        None,
+    ),
+    // The device sets the permission mode `plan`, Codex's plan mode (`launch.settings`).
+    builtin(
+        "plan",
+        Run::Settings,
+        true,
+        "Switch to plan mode: Codex plans before it changes anything",
         None,
     ),
     builtin(

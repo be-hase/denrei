@@ -358,6 +358,11 @@ import Testing
                 session: "codex:019b2c4d-0000-7000-8000-000000000002",
                 settings: LaunchSettings(model: "gpt-5.2-codex", effort: "xhigh")),
             "launch_settings")
+        try expectCommand(
+            .launchSettings(
+                session: "codex:019b2c4d-0000-7000-8000-000000000002",
+                settings: LaunchSettings(model: "gpt-5.2-codex", mode: "auto")),
+            "launch_settings_codex_mode")
     }
 
     @Test func launchModels() throws {
@@ -371,11 +376,14 @@ import Testing
             AgentModel(model: "gpt-5.2", name: "GPT-5.2", efforts: ["low", "high"]),
             AgentModel(model: "gpt-5.2-mini", name: "GPT-5.2-Mini", efforts: []),
         ])
+        #expect(LaunchSettings.permissionModes(data: result.data, agent: .codex) == ["manual", "plan", "auto"])
         guard case .result(let claude) = try ServerMessage(json: message("launch_models_claude_result"))
         else { Issue.record("launch_models_claude_result isn't a result"); return }
         #expect(AgentModel.list(data: claude.data) == [
             AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"]),
         ])
+        #expect(LaunchSettings.permissionModes(data: claude.data, agent: .claude)
+            == ["manual", "acceptEdits", "plan", "auto", "dontAsk"])
         guard case .result(let marked) = try ServerMessage(json: message("launch_models_claude_default_result"))
         else { Issue.record("launch_models_claude_default_result isn't a result"); return }
         let models = AgentModel.list(data: marked.data)
@@ -384,6 +392,12 @@ import Testing
             AgentModel(model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low"]),
         ])
         #expect(AgentModel.defaultModel(in: models)?.model == "claude-opus-5-5")
+        // Without the list (an older Mac): Claude Code's own, none for Codex.
+        #expect(LaunchSettings.permissionModes(data: marked.data, agent: .claude) == LaunchSettings.modes(.claude))
+        #expect(LaunchSettings.permissionModes(data: marked.data, agent: .codex).isEmpty)
+        #expect(LaunchSettings.permissionModes(
+            data: .object(["permission_modes": .array([.string("auto"), .string("bypassPermissions"), .string("--x"), .string("auto")])]),
+            agent: .codex) == ["auto"])
     }
 
     @Test func slashCommands() throws {

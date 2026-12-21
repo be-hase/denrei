@@ -577,7 +577,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `bad_mode` | not a permission mode denrei offers |
 | `codex_no_mode` | Codex sessions have no permission mode here |
 | `unsafe_mode_refused` | denrei doesn't run sessions that bypass permission prompts |
-| `codex_no_default` | Codex can't take a running session back to its default model or effort; choose one |
+| `codex_no_default` | Codex can't take a running session back to its default model, effort or permission mode; choose one |
 | `busy_turn` | a turn is running; change the settings when it is idle |
 | `busy_delivery` | an instruction is being delivered; try again in a moment |
 | `busy_restart` | the session is already changing its settings |
@@ -834,38 +834,41 @@ A launch's `state`:
 
 ```json
 {"models": [{"model": "gpt-5.2-codex", "name": "GPT-5.2-Codex", "default_effort": "medium",
-             "efforts": ["low", "medium", "high", "xhigh", "persistent"]}]}
+             "efforts": ["low", "medium", "high", "xhigh", "persistent"]}],
+ "permission_modes": ["manual", "plan", "auto"]}
 ```
 
 - `model` is what `launch.start` and `launch.settings` take as `model`, and `name` is how to show it.
 - `efforts` are the effort levels the model takes (empty when the catalog lists none), and `default_effort`, one of them, is the one it runs with when none is chosen. Codex's own configuration on the Mac may still choose another model or effort for a session that leaves them out.
 - `default: true` marks the model the agent runs when none is chosen, when its catalog says which: Claude Code's own list marks the model its `default` entry resolves to ([02-agent-adapters](02-agent-adapters.md#models)), with no default effort known. At most one model has it; left out, it is `false`, and with no model marked the default is unknown.
 - For Codex, its own catalog as the daemon last read it; when it has never been read, `models` is an empty list, and a read that fails keeps the models read before. For Claude Code, the models it lists itself, as the daemon last read them; when they can't be read, the daemon's own list; and the config's list in place of both when it has one ([02-agent-adapters](02-agent-adapters.md#models)). With no models, the app offers Default and Other… only.
+- `permission_modes` are the permission modes the agent takes as `mode` ([Settings of a launched session](#settings-of-a-launched-session)), in the order to offer them, which is the agents' own apps' order: for Claude Code `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`; for Codex `manual`, `plan`, `auto`. A device shows them in this order. `bypassPermissions` is never listed. An older daemon leaves the field out; the app then offers Claude Code's five and none for Codex.
 - The answer may wait for the catalog to be read again: `codex debug models` has 10 seconds (Claude Code's, 15), its wait for a runner place included, and a request that comes during a read waits for that read. Commands sent after it on the channel wait for its answer, as for the other commands.
 
 #### Settings of a launched session
 
-`model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and (Claude Code only) permission mode. Each one left out is the agent's own default. The values denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
+`model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and permission mode. Each one left out is the agent's own default. The values denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
 
 - Claude Code effort: `low`, `medium`, `high`, `xhigh`, `max`.
-- Claude Code mode: `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`.
+- Claude Code mode: `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`.
+- Codex mode: `manual` (ask the device), `plan` (ask the device, and Codex plans first), `auto` (Codex's automatic review decides). The names are Claude Code's.
 - Codex effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or a level Codex's catalog, as the daemon last read it, has for the model (for a `model` left out, its first model's levels; [Models](#models)); one not on the fixed list reads the catalog first if it hasn't been read yet. A level of the catalog is also 1 to 32 lowercase ASCII letters, digits, `-` and `_`, not starting with `-`.
 - Model: 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`.
 
-A value outside these, an empty one, or a `mode` for Codex is refused (`bad_setting`, with `message` saying which). So is `bypassPermissions`, unless the daemon's config allows unsafe modes ([06-security](06-security.md#unsafe-modes)).
+A value outside these, or an empty one, is refused (`bad_setting`, with `message` saying which). So is `bypassPermissions`: always for Codex, and for Claude Code unless the daemon's config allows unsafe modes ([06-security](06-security.md#unsafe-modes)).
 
 **Changing them.** `launch.settings` names the session (`s`) and gives the full new set:
 
 - A session not launched from a device, or whose launch isn't bound to it any more, is refused (`not_launched`).
 - The session must be rc on and synced, and the command fresh, as for an instruction (`rc_off`, `unsynced`, `stale`).
 - It must be idle: no turn, approval or stop under way, no instruction being delivered, no wake in flight, no restart under way and no stop of its process still to do. Otherwise it is refused (`busy`, with `message` saying what it waits for).
-- A Codex session that has a model or effort can't go back to the default for it (`bad_setting`).
+- A Codex session that has a model, effort or permission mode can't go back to the default for it (`bad_setting`).
 - The same settings again answer ok with `message` "unchanged".
 
 The answer doesn't wait for the change:
 
 - **Claude Code** answers ok with "restarting". The session's `launch` shows `restarting: true` until its process, restarted with the new settings, is bound back, and its `settings` then change. Meanwhile `prompt.send` is accepted and queued, with `message` "queued; it will be delivered once the session has restarted". Devices then get a `launch.settings_changed` notice, or a `launch.settings_failed` one: the session kept running with its previous settings, or it was stopped and set rc off, and the notice says how to continue it at the Mac.
-- **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice. If Codex can't switch at its next turn, a `launch.settings_failed` notice says so and `settings` go back to what Codex runs with.
+- **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice. If Codex can't switch at its next turn, a `launch.settings_failed` notice says so and `settings` go back to what Codex runs with. Settings the thread took before its turn failed stay, with a `launch.wake_failed` notice instead. A Codex launch in `plan` runs `manual` until a wake has set plan mode on its thread, and shows `manual` if that fails.
 
 Launch commands are a paired device's. From a local client they are refused (`not_allowed`) unless the daemon's config allows it for development (`[launch] dev_local_clients`, [02](02-agent-adapters.md#limits)).
 

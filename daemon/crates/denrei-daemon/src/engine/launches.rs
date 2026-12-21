@@ -51,6 +51,9 @@ pub(super) struct Launch {
     pub codex_compact: Option<String>,
     /// Codex: the turn (`turn_gen`) the settings wake started, once its marker came.
     pub settings_turn: Option<i64>,
+    /// Codex: `rec.mode_unknown` from before the settings wake's mode was sent, put back
+    /// if Codex didn't take it.
+    pub mode_unknown_was: Option<bool>,
     /// Claude Code: a restart withdrawn (rc off) before its `claude --bg --resume` was
     /// known to have run: what it resumes is stopped once it reports. `rec.stop_pending`
     /// keeps that across a restart of the daemon; `withdrawn_stop` says only this set it.
@@ -204,6 +207,7 @@ fn new_launch(
         git_dir: None,
         restart: None,
         settings_wake: None,
+        mode_unknown_was: None,
         codex_compact: None,
         settings_turn: None,
         withdrawn: None,
@@ -887,8 +891,10 @@ impl Engine {
             // Codex: `exec` runs with them in its own app-server; the first wake gives them
             // to the thread on the local one too.
             settings_pending: agent == Agent::Codex && !chosen.is_default(),
-            // What Codex runs with should its first switch fail: `exec` was given them.
-            prev_settings: chosen.clone(),
+            // What Codex runs with should its first switch fail: `exec` was given them, and
+            // `manual`'s flags for `plan`, which only a wake sets.
+            prev_settings: launch::settings::launched_with(agent, &chosen),
+            mode_unknown: false,
             settings: chosen.clone(),
             restarting: false,
             waking: false,
@@ -911,7 +917,8 @@ impl Engine {
             agent,
             cwd,
             worktree,
-            sandbox_flag: agent == Agent::Codex && !reads.sandbox_set,
+            sandbox_flag: agent == Agent::Codex
+                && launch::settings::codex_sandbox_flag(&chosen, reads.sandbox_mode.as_deref()),
             settings: chosen,
         });
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
@@ -942,7 +949,8 @@ impl Engine {
         }
         if agent == Agent::Codex
             && ((new.model.is_none() && l.rec.settings.model.is_some())
-                || (new.effort.is_none() && l.rec.settings.effort.is_some()))
+                || (new.effort.is_none() && l.rec.settings.effort.is_some())
+                || (new.mode.is_none() && l.rec.settings.mode.is_some()))
         {
             return err(id, "bad_setting", Text::codex_no_default());
         }
@@ -951,7 +959,8 @@ impl Engine {
             return r;
         }
         let l = &self.launches[&lid];
-        if new == l.rec.settings && l.restart.is_none() {
+        // A mode Codex may not have taken is sent again.
+        if new == l.rec.settings && l.restart.is_none() && !l.rec.mode_unknown {
             return CommandResult::ok(id, Some(Text::unchanged()));
         }
         if let Some(why) = self.launch_busy(&lid, sid, Text::busy_turn()) {
@@ -1061,6 +1070,18 @@ impl Engine {
     pub fn codex_compact_wanted(&self, id: &str, token: &str) -> bool {
         self.launches.get(id).is_some_and(|l| {
             l.rec.state == LaunchState::Bound && l.codex_compact.as_deref() == Some(token)
+        })
+    }
+
+    /// Session `sid` was launched with the permission mode `auto`, Codex's own reviewer
+    /// deciding its approvals.
+    /// Decided by the mode Codex runs (taken last), not by one still to apply; a mode
+    /// whose update may or may not have been taken leaves approvals to the device.
+    pub(super) fn codex_auto_review(&self, sid: &str) -> bool {
+        self.launch_of(sid).is_some_and(|l| {
+            l.rec.agent == Agent::Codex
+                && !l.rec.mode_unknown
+                && l.rec.prev_settings.mode.as_deref() == Some("auto")
         })
     }
 
@@ -2205,10 +2226,24 @@ impl Engine {
 
     /// Codex didn't switch to the settings (`why`): the launch shows the ones it had, and
     /// later wakes don't try again.
+    /// Settings the thread already took stay: only the wake failed.
     fn settings_wake_failed(&mut self, id: &str, sid: &str, why: &Text) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
+        if !l.rec.settings_pending {
+            tracing::warn!(sid, %why, "a settings wake's turn didn't run");
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "launch.wake_failed",
+                    Text::wake_failed(why),
+                    Some(id.to_owned()),
+                ),
+            );
+            return;
+        }
         l.rec.settings = l.rec.prev_settings.clone();
         l.rec.settings_pending = false;
         tracing::warn!(sid, %why, "Codex didn't switch to the new settings");
@@ -2555,6 +2590,51 @@ impl Engine {
 
     pub fn launch_bind_timeout(&mut self, id: &str) {
         self.fail_launch(id, Text::not_confirmed(), true);
+        self.commit();
+    }
+
+    /// Codex: settings wake `wake` set the launch's settings on the thread. They are the
+    /// thread's from now on, whether or not the wake's turn runs.
+    pub fn launch_settings_taken(&mut self, id: &str, wake: &str) {
+        if let Some(l) = self.launches.get_mut(id)
+            && l.settings_wake.as_deref() == Some(wake)
+            && l.rec.settings_pending
+        {
+            l.rec.settings_pending = false;
+            l.rec.prev_settings = l.rec.settings.clone();
+            l.rec.mode_unknown = false;
+            l.mode_unknown_was = None;
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        }
+        self.commit();
+    }
+
+    /// Codex: settings wake `wake` sends its mode to the thread now. Until Codex answers,
+    /// the mode it runs is unknown, if it is to change (stored first, so a restart of the
+    /// daemon meanwhile knows).
+    pub fn launch_mode_sending(&mut self, id: &str, wake: &str) {
+        if let Some(l) = self.launches.get_mut(id)
+            && l.settings_wake.as_deref() == Some(wake)
+        {
+            l.mode_unknown_was = Some(l.rec.mode_unknown);
+            if l.rec.settings.mode != l.rec.prev_settings.mode && !l.rec.mode_unknown {
+                l.rec.mode_unknown = true;
+                self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+            }
+        }
+        self.commit();
+    }
+
+    /// Codex: the mode of settings wake `wake` wasn't taken: what was known before stands.
+    pub fn launch_mode_not_taken(&mut self, id: &str, wake: &str) {
+        if let Some(l) = self.launches.get_mut(id)
+            && l.settings_wake.as_deref() == Some(wake)
+            && let Some(was) = l.mode_unknown_was.take()
+            && was != l.rec.mode_unknown
+        {
+            l.rec.mode_unknown = was;
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        }
         self.commit();
     }
 
@@ -3194,6 +3274,15 @@ impl launch::Report for Reporter {
     }
     fn wake_failed(&self, id: &str, wake: &str, reason: Text) {
         self.with(|e| e.launch_wake_failed(id, wake, reason));
+    }
+    fn settings_taken(&self, id: &str, wake: &str) {
+        self.with(|e| e.launch_settings_taken(id, wake));
+    }
+    fn mode_sending(&self, id: &str, wake: &str) {
+        self.with(|e| e.launch_mode_sending(id, wake));
+    }
+    fn mode_not_taken(&self, id: &str, wake: &str) {
+        self.with(|e| e.launch_mode_not_taken(id, wake));
     }
     fn wake_timeout(&self, id: &str, wake: &str) -> Option<std::time::Duration> {
         let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,12 +1,12 @@
 import Foundation
 
-/// The settings a launched session runs with: the agent's model, effort and, for Claude Code,
-/// its permission mode. Each one left out is the agent's own default
+/// The settings a launched session runs with: the agent's model, effort and permission mode.
+/// Each one left out is the agent's own default
 /// (docs/spec/05-protocol.md#settings-of-a-launched-session).
 public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
     public var model: String?
     public var effort: String?
-    /// Claude Code's permission mode.
+    /// The permission mode, in Claude Code's names (Codex takes `manual`, `auto` and `plan`).
     public var mode: String?
 
     public init(model: String? = nil, effort: String? = nil, mode: String? = nil) {
@@ -50,9 +50,26 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
         agent == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
     }
 
-    /// The permission modes offered (Claude Code only). bypassPermissions never is.
+    /// The permission modes offered when the Mac doesn't list them (an older Mac): Claude
+    /// Code's five, none for Codex. bypassPermissions never is.
     public static func modes(_ agent: Agent) -> [String] {
-        agent == .claude ? ["manual", "acceptEdits", "auto", "plan", "dontAsk"] : []
+        agent == .claude ? ["manual", "acceptEdits", "plan", "auto", "dontAsk"] : []
+    }
+
+    /// The permission modes the agent takes, from a `launch.models` result's `data`
+    /// (`permission_modes`), in its order; without the list (an older Mac), `modes(agent)`.
+    /// bypassPermissions is never offered, nor a name that isn't 1 to 32 ASCII letters.
+    public static func permissionModes(data: JSONValue?, agent: Agent) -> [String] {
+        guard case .object(let fields)? = data, case .array(let list)? = fields["permission_modes"] else {
+            return modes(agent)
+        }
+        var out: [String] = []
+        for case .string(let m) in list
+        where m != "bypassPermissions" && !m.isEmpty && m.utf8.count <= 32
+            && m.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.letters.contains($0) }) && !out.contains(m) {
+            out.append(m)
+        }
+        return out
     }
 }
 

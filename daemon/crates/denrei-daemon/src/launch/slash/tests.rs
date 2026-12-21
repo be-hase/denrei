@@ -223,6 +223,7 @@ fn what_a_session_offers_devices() {
         codex,
         [
             s("model", "none", Some("launched_only")),
+            s("plan", "none", Some("launched_only")),
             s("compact", "none", Some("launched_only")),
             s("review", "daemon", None),
             s("diff", "daemon", None),

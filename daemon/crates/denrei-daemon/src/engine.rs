@@ -3218,6 +3218,11 @@ impl Engine {
         self.hook_seen(sid);
         self.resync_running(sid, input);
         let agent = self.sessions[sid].rec.agent;
+        // A Codex session launched in `auto`: Codex's own reviewer decides, as
+        // `--approve-for-me` asks (the hook answers nothing, so Codex goes on to it).
+        if agent == Agent::Codex && self.codex_auto_review(sid) {
+            return HookReply::Done(None);
+        }
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
         let agent_id = s_str(input, "agent_id").map(str::to_owned);

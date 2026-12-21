@@ -474,7 +474,8 @@ public struct MacText: Hashable, Sendable {
         case "unsafe_mode_refused":
             LocalizedStringResource("denrei doesn't run sessions that bypass permission prompts", bundle: kit)
         case "codex_no_default":
-            LocalizedStringResource("Codex can't take a running session back to its default model or effort; choose one", bundle: kit)
+            LocalizedStringResource(
+                "Codex can't take a running session back to its default model, effort or permission mode; choose one", bundle: kit)
         case "busy_turn":
             LocalizedStringResource("a turn is running; change the settings when it is idle", bundle: kit)
         case "busy_delivery":

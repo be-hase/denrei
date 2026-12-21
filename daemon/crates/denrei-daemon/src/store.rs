@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0023_launch_wakes.sql"),
     include_str!("../migrations/0024_prompt_commands.sql"),
     include_str!("../migrations/0025_restart_stops.sql"),
+    include_str!("../migrations/0026_launch_mode_unknown.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -215,9 +216,13 @@ pub struct LaunchRec {
     pub waking: bool,
     /// Codex: the next wake switches the thread to `settings`.
     pub settings_pending: bool,
-    /// Codex: the settings the thread had before the latest change, put back when the
-    /// switch to `settings` fails.
+    /// Codex: the settings the thread runs with, as Codex took them last (at launch, its
+    /// flags: `plan` is `manual` until a wake sets it); put back when the switch to
+    /// `settings` fails.
     pub prev_settings: denrei_proto::LaunchSettings,
+    /// Codex: a permission mode was sent to the thread and its answer never came, so the
+    /// mode it runs may not be `prev_settings`'.
+    pub mode_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -385,9 +390,9 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking, restart_reason, restart_stopping)
+                           waking, restart_reason, restart_stopping, mode_unknown)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -399,7 +404,8 @@ impl Store {
                            settings_pending = excluded.settings_pending, prev_model = excluded.prev_model,
                            prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode,
                            waking = excluded.waking, restart_reason = excluded.restart_reason,
-                           restart_stopping = excluded.restart_stopping",
+                           restart_stopping = excluded.restart_stopping,
+                           mode_unknown = excluded.mode_unknown",
                         params![
                             l.id,
                             l.device_id,
@@ -437,7 +443,8 @@ impl Store {
                                 .map(serde_json::Value::to_string),
                             l.waking,
                             l.restart_reason,
-                            l.restart_stopping
+                            l.restart_stopping,
+                            l.mode_unknown
                         ],
                     )?;
                 }
@@ -607,7 +614,7 @@ impl Store {
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
-                    restart_reason, restart_stopping
+                    restart_reason, restart_stopping, mode_unknown
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -659,6 +666,7 @@ impl Store {
                     effort: r.get(28)?,
                     mode: r.get(29)?,
                 },
+                mode_unknown: r.get(34)?,
             })
         })?;
         rows.collect()

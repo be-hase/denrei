@@ -1919,7 +1919,13 @@ async fn offlock_command(
                         .unwrap_or_else(crate::launch::models::claude_builtin),
                 },
             };
-            let data = denrei_proto::LaunchModels { models };
+            let data = denrei_proto::LaunchModels {
+                models,
+                permission_modes: crate::launch::settings::modes(*agent)
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect(),
+            };
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();
             r

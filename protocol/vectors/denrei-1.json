@@ -485,6 +485,13 @@
             "model": "claude-opus-5-5",
             "name": "Opus 5.5"
           }
+        ],
+        "permission_modes": [
+          "manual",
+          "acceptEdits",
+          "plan",
+          "auto",
+          "dontAsk"
         ]
       },
       "id": "7",
@@ -520,6 +527,11 @@
             "model": "gpt-5.2-mini",
             "name": "GPT-5.2-Mini"
           }
+        ],
+        "permission_modes": [
+          "manual",
+          "plan",
+          "auto"
         ]
       },
       "id": "7",
@@ -530,6 +542,16 @@
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "effort": "xhigh",
       "id": "7",
+      "model": "gpt-5.2-codex",
+      "op": "launch.settings",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_settings_codex_mode": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "mode": "auto",
       "model": "gpt-5.2-codex",
       "op": "launch.settings",
       "s": "codex:019b2c4d-0000-7000-8000-000000000002",
@@ -1896,7 +1918,7 @@
       "detail": {
         "code": "codex_no_default"
       },
-      "english": "Codex can't take a running session back to its default model or effort; choose one"
+      "english": "Codex can't take a running session back to its default model, effort or permission mode; choose one"
     },
     {
       "detail": {

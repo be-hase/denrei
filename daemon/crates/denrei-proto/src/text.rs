@@ -165,7 +165,7 @@ fixed! {
     bad_mode = "not a permission mode denrei offers";
     codex_no_mode = "Codex sessions have no permission mode here";
     unsafe_mode_refused = "denrei doesn't run sessions that bypass permission prompts";
-    codex_no_default = "Codex can't take a running session back to its default model or effort; choose one";
+    codex_no_default = "Codex can't take a running session back to its default model, effort or permission mode; choose one";
     busy_turn = "a turn is running; change the settings when it is idle";
     busy_delivery = "an instruction is being delivered; try again in a moment";
     busy_restart = "the session is already changing its settings";

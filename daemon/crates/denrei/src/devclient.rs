@@ -865,6 +865,16 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
         if list.is_empty() {
             println!("  (no models)");
         }
+        let modes: Vec<&str> = data
+            .get("permission_modes")
+            .and_then(|m| m.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str())
+            .collect();
+        if !modes.is_empty() {
+            println!("  permission modes: {}", modes.join(" "));
+        }
     }
     if let Some(list) = data.get("commands").and_then(|c| c.as_array()) {
         for c in list {
