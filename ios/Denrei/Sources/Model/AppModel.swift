@@ -140,6 +140,16 @@ final class AppModel: UnpairHosts {
         return HubLink.hub(for: target, among: hosts.map(\.host))
     }
 
+    /// What the device knows of each Mac that could link `target` to a hub, for the log.
+    private func noHubBecause(for target: PairedHost) -> String {
+        if target.hubLinkOff { return "the link is off" }
+        let mine = HubLink.addresses(of: target)
+        let others = hosts.map(\.host).filter { $0.id != target.id }.map { h in
+            "\(h.id.text.prefix(6)) hub \(h.hub) local-only \(h.localOnly) [\(HubLink.addresses(of: h).joined(separator: " "))]"
+        }
+        return "this Mac [\(mine.joined(separator: " "))]; " + others.joined(separator: "; ")
+    }
+
     // MARK: Foreground and background
 
     func becameActive() {
@@ -473,6 +483,10 @@ final class AppModel: UnpairHosts {
         connection.hub = { [weak self, weak connection] in
             guard let self, let connection else { return nil }
             return hub(for: connection)
+        }
+        connection.noHubBecause = { [weak self, weak connection] in
+            guard let self, let connection else { return "" }
+            return noHubBecause(for: connection.host)
         }
         // The discovery key changes when the Mac revokes another device: keep the latest.
         connection.hostChanged = { [weak self] in self?.save() ?? false }

@@ -180,6 +180,8 @@ final class HostConnection: Identifiable {
     /// The hub the internet path goes through, as the other paired Macs stand now
     /// (`HubLink.hub(for:among:device:)`): none for a Mac that isn't local-only.
     var hub: (() -> PairedHost?)?
+    /// For the log: why no hub fits this Mac, with what the device knows of each Mac.
+    var noHubBecause: (() -> String)?
     /// Every interface of the network is cellular, so no Mac can be found on it: the internet
     /// path starts at once instead of after `ChannelSession.internetAfter`.
     var noLocalNetwork = false
@@ -622,6 +624,13 @@ final class HostConnection: Identifiable {
         let kept = self.kept
         let hub = internet == nil ? nil : self.hub?()
         triedHub = hub?.name
+        if host.localOnly, internet != nil {
+            if let hub, let to = HubLink.forward(to: host, via: hub) {
+                Log.shared.add("host \(id.prefix(6)): hub \(hub.id.text.prefix(6)) selected, forward \(to)")
+            } else {
+                Log.shared.add("host \(id.prefix(6)): no hub (\(noHubBecause?() ?? "unknown"))")
+            }
+        }
         // Asked again before each offer: the user may turn the link off, or forget the hub.
         let linked: HubLink.Check? = hub.map { hub in
             { @MainActor [weak self] in self?.hub?()?.id == hub.id }
@@ -866,7 +875,10 @@ final class HostConnection: Identifiable {
             if host.update(hub: w.host.hub) { changed = true }
             if changed { storeDetails() }
             // The Mac's own addresses, which link it to a hub: a cache, as the last address.
-            if host.update(addresses: w.host.addrs) { storeCache() }
+            if host.update(addresses: w.host.addrs) {
+                Log.shared.add("host \(id.prefix(6)): addresses \(host.addresses.joined(separator: " "))")
+                storeCache()
+            }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? SessionModel(summary: s)

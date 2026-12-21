@@ -430,11 +430,12 @@ import os
 
     /// The daemon an earlier run of the app started and didn't get to stop: the very
     /// process that run recorded (PID and start time), orphaned (its parent is launchd),
-    /// and still running the bundled binary. A daemon started through the installed
-    /// command-line tool runs the same binary but is none of the others.
+    /// and still running a daemon bundled in the app. That may be an earlier copy of the app:
+    /// an update moves the old one away while its daemon still runs. A daemon started
+    /// through the installed command-line tool is never recorded, so it is none of these.
     private func isLeftOver(_ id: ProcessIdentity) -> Bool {
-        id.isRunning && id.parent == 1
-            && id.executable?.path == helper.resolvingSymlinksInPath().path
+        guard id.isRunning, id.parent == 1, let path = id.executable?.path else { return false }
+        return path == helper.resolvingSymlinksInPath().path || path.hasSuffix("/Contents/Helpers/denrei")
     }
 
     /// Stops the left-over daemons, if there are any. Returns whether there were.

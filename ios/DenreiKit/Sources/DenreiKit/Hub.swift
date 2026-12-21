@@ -35,7 +35,7 @@ public enum HubLink {
         return nil
     }
 
-    static func addresses(of host: PairedHost) -> [String] {
+    public static func addresses(of host: PairedHost) -> [String] {
         if !host.addresses.isEmpty { return host.addresses }
         return host.lastAddress.map { [$0] } ?? []
     }

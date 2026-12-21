@@ -137,7 +137,7 @@ DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei for Mac.app/Con
 `-DenreiAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM, SIGINT (Ctrl-C) or SIGHUP as from its menu, stopping the daemon.
 
 - **A daemon started elsewhere.** If a daemon already answers on the socket, for example `denrei daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own.
-- **A daemon the app left running** (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled.
+- **A daemon the app left running** (the app was killed, or an update replaced the app while its daemon ran) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, which it checks again before every signal, and by its binary, one in an app's `Contents/Helpers` wherever that app now is. So a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled. One whose binary is gone with its app, so that macOS no longer gives its path, is taken for a daemon started elsewhere until it ends.
 
 ## Signing and the gateway
 
