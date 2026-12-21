@@ -119,6 +119,8 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
   -AppleLanguages "(ja)" -AppleLocale ja_JP
 ```
 
+`DENREI_DEMO_DARK=1` draws them in dark mode. The demo runs the app's binary, so build it into another derived data directory than the copy you run: rebuilding a running app in place replaces its daemon under it, and the daemon then refuses the running app, whose code no longer matches the bundle on disk.
+
 ## Running unsigned, for development
 
 The Debug configuration needs no entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Without `DENREI_GATEWAY_URL_DEVELOPMENT` (below) it gives its daemon no gateway, and only the local path works unless the daemon's `relay.gateway` names one.
