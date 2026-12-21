@@ -344,6 +344,15 @@ import Testing
         ])
         #expect(AgentModel.list(data: nil).isEmpty)
         #expect(AgentModel.list(data: .object(["models": .string("x")])).isEmpty)
+        // The default mark: only the first model marked keeps it; anything but true is none.
+        let marked = AgentModel.list(data: .object(["models": .array([
+            .object(["model": .string("a"), "default": .string("yes")]),
+            .object(["model": .string("b"), "default": .bool(true)]),
+            .object(["model": .string("c"), "default": .bool(true)]),
+        ])]))
+        #expect(marked.map(\.isDefault) == [false, true, false])
+        #expect(AgentModel.defaultModel(in: marked)?.model == "b")
+        #expect(AgentModel.defaultModel(in: []) == nil)
         #expect(try json(Command(.launchModels(agent: .codex), id: "1", commandID: "c", sentAt: Date(timeIntervalSince1970: 5)))
             as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "launch.models",
                                 "agent": "codex"] as NSDictionary)

@@ -838,10 +838,13 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
                     }
                 })
                 .collect();
+            // The model the agent runs when none is chosen, when its catalog says.
+            let default = m.get("default").and_then(|d| d.as_bool()) == Some(true);
             println!(
-                "  {} ({}): {}",
+                "  {} ({}){}: {}",
                 text("model"),
                 text("name"),
+                if default { " default" } else { "" },
                 efforts.join(" ")
             );
         }

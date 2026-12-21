@@ -1558,6 +1558,16 @@
         }
       }
     },
+    "it was stopped outside denrei" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei の外で停止されました"
+          }
+        }
+      }
+    },
     "its codex exec couldn't be recognized" : {
       "localizations" : {
         "ja" : {

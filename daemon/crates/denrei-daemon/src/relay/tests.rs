@@ -669,6 +669,7 @@ async fn a_channel_gets_codexs_models() {
         name: "GPT-A".into(),
         default_effort: Some("low".into()),
         efforts: vec!["low".into(), "persistent".into()],
+        default: false,
     };
     fx.e()
         .set_codex_models(Arc::new(crate::launch::models::Catalog::with_models(vec![

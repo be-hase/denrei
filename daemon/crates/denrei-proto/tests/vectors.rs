@@ -1026,18 +1026,21 @@ fn message_vectors() -> Value {
                             "xhigh".into(),
                             "persistent".into(),
                         ],
+                        default: false,
                     },
                     AgentModel {
                         model: "gpt-5.2".into(),
                         name: "GPT-5.2".into(),
                         default_effort: None,
                         efforts: vec!["low".into(), "high".into()],
+                        default: false,
                     },
                     AgentModel {
                         model: "gpt-5.2-mini".into(),
                         name: "GPT-5.2-Mini".into(),
                         default_effort: None,
                         efforts: vec![],
+                        default: false,
                     },
                 ],
         }),
@@ -1050,7 +1053,27 @@ fn message_vectors() -> Value {
                 efforts: ["low", "medium", "high", "xhigh", "max"]
                     .map(String::from)
                     .to_vec(),
+                default: false,
             }],
+        }),
+        // Claude Code's own list, with the model its `default` entry resolves to marked.
+        "launch_models_claude_default_result": models_result(LaunchModels {
+            models: vec![
+                AgentModel {
+                    model: "claude-opus-5-5".into(),
+                    name: "Opus 5.5".into(),
+                    default_effort: None,
+                    efforts: vec!["low".into(), "high".into()],
+                    default: true,
+                },
+                AgentModel {
+                    model: "claude-sonnet-5-5".into(),
+                    name: "Sonnet 5.5".into(),
+                    default_effort: None,
+                    efforts: vec!["low".into()],
+                    default: false,
+                },
+            ],
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),

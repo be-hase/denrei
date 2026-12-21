@@ -376,6 +376,14 @@ import Testing
         #expect(AgentModel.list(data: claude.data) == [
             AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"]),
         ])
+        guard case .result(let marked) = try ServerMessage(json: message("launch_models_claude_default_result"))
+        else { Issue.record("launch_models_claude_default_result isn't a result"); return }
+        let models = AgentModel.list(data: marked.data)
+        #expect(models == [
+            AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "high"], isDefault: true),
+            AgentModel(model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low"]),
+        ])
+        #expect(AgentModel.defaultModel(in: models)?.model == "claude-opus-5-5")
     }
 
     @Test func slashCommands() throws {
@@ -417,8 +425,8 @@ import Testing
         #expect(ran.ok && ran.message?.userText == "compacting")
         guard case .event(let output) = try ServerMessage(json: message("command_output"))
         else { Issue.record("command_output isn't an event"); return }
-        guard case .unknown = output.body else { Issue.record("command.output has a body"); return }
-        #expect(output.commandOutput == CommandOutput(
+        guard case .commandOutput(let said) = output.body else { Issue.record("command.output has no body"); return }
+        #expect(said == CommandOutput(
             commandID: "0193b2c4-0000-7000-8000-000000000002", name: "context",
             text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"))
         #expect(output.command == nil)

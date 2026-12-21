@@ -397,7 +397,9 @@ impl RelayService {
             Ok(ClientMessage::Cmd(cmd)) if self.same_enrollment(&self.engine(), device) => {
                 // Only for a command of a revision this daemon speaks.
                 if matches!(fit, Ok(denrei_proto::Fit::Speaks(_))) {
-                    crate::control::command_reads(&self.0.engine, cmd, received, None).await;
+                    let sender = (device.name.as_str(), Some(device.id.as_str()));
+                    crate::control::command_reads(&self.0.engine, cmd, received, None, sender)
+                        .await;
                 }
                 crate::control::base_check(&self.0.engine, cmd).await
             }

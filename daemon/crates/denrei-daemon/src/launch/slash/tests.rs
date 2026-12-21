@@ -363,6 +363,49 @@ fn command_files_are_read_only_inside_their_directory() {
 }
 
 #[test]
+fn a_link_on_the_way_isnt_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let only_me = "---\ndisable-model-invocation: true\n---\n";
+    // The project's `.claude` is a link to a directory elsewhere.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("commands")).unwrap();
+    std::fs::write(elsewhere.join("commands/x.md"), only_me).unwrap();
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, project.join(".claude")).unwrap();
+    let config = dir.join("config");
+    let (file, root) = claude_file(&project, &config, "x", "project").unwrap();
+    assert_eq!(root, project);
+    assert_eq!(front_matter(&file, &root), None);
+    // Nor one part of the way, inside the project's `.claude`.
+    std::fs::remove_file(project.join(".claude")).unwrap();
+    std::fs::create_dir_all(project.join(".claude/commands")).unwrap();
+    let sub = project.join(".claude/commands/sub");
+    std::os::unix::fs::symlink(elsewhere.join("commands"), &sub).unwrap();
+    assert!(sub.join("x.md").is_file());
+    assert_eq!(front_matter(&sub.join("x.md"), &project), None);
+    // A real file there is read.
+    std::fs::write(project.join(".claude/commands/z.md"), only_me).unwrap();
+    let (file, root) = claude_file(&project, &config, "z", "project").unwrap();
+    assert!(front_matter(&file, &root).unwrap().disable_model_invocation);
+    // Nor anything outside the root, by its path.
+    assert!(open_under(&project, &elsewhere.join("commands/x.md")).is_none());
+}
+
+#[test]
+fn a_pipe_for_the_plugin_list_isnt_waited_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(config.join("plugins")).unwrap();
+    let fifo = config.join("plugins/installed_plugins.json");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: mkfifo only reads the path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(plugin_dirs(&config, "tools").is_empty());
+}
+
+#[test]
 fn claudes_models() {
     let got = parse_claude_models(&answer()).unwrap();
     let names: Vec<(&str, &str)> = got
@@ -381,7 +424,52 @@ fn claudes_models() {
     // Only the levels denrei passes.
     assert_eq!(got[1].efforts, ["low", "max"]);
     assert!(got[2].efforts.is_empty() && got.iter().all(|m| m.default_effort.is_none()));
+    // The `default` entry marks the model it resolves to, and isn't listed itself.
+    let marked: Vec<&str> = got
+        .iter()
+        .filter(|m| m.default)
+        .map(|m| m.model.as_str())
+        .collect();
+    assert_eq!(marked, ["claude-opus-5-5"]);
     assert_eq!(parse_claude_models(&json!({"commands": []})), None);
+}
+
+#[test]
+fn the_default_entry_marks_the_model_it_resolves_to() {
+    let entry = |value: &str, resolved: &str| json!({"value": value, "resolvedModel": resolved, "displayName": value});
+    // Resolved to a model left out (overflow), or to none: no model is marked.
+    let mut overflow = entry("claude-opus-4-8", "claude-opus-4-8");
+    overflow["overflow"] = json!(true);
+    for models in [
+        json!([
+            entry("default", "claude-opus-4-8"),
+            entry("opus", "claude-opus-5-5"),
+            overflow
+        ]),
+        json!([{"value": "default"}, entry("opus", "claude-opus-5-5")]),
+    ] {
+        let got = parse_claude_models(&json!({ "models": models })).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].default);
+    }
+    // After the model it resolves to: still marked, once.
+    let got = parse_claude_models(&json!({"models": [
+        entry("opus", "claude-opus-5-5"),
+        entry("sonnet", "claude-sonnet-5-5"),
+        entry("default", "claude-sonnet-5-5"),
+        entry("default", "claude-opus-5-5"),
+    ]}))
+    .unwrap();
+    let marked: Vec<bool> = got.iter().map(|m| m.default).collect();
+    assert_eq!(marked, [false, true]);
+    // A default past as many models as are kept still marks one of them.
+    let mut many: Vec<Value> = (0..crate::launch::models::MAX_MODELS + 3)
+        .map(|i| entry(&format!("m{i}"), &format!("claude-m{i}")))
+        .collect();
+    many.push(entry("default", "claude-m1"));
+    let got = parse_claude_models(&json!({ "models": many })).unwrap();
+    assert_eq!(got.len(), crate::launch::models::MAX_MODELS);
+    assert!(got[1].default && got.iter().filter(|m| m.default).count() == 1);
 }
 
 #[test]
@@ -442,7 +530,7 @@ async fn claude_answers_initialize_and_is_ended() {
         ),
     );
     let started = std::time::Instant::now();
-    let got = claude_initialize(&bin, &dir).await.unwrap();
+    let got = claude_initialize(&bin, &dir, None).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(got["commands"][0]["name"], "hello");
     let seen = std::fs::read_to_string(&args).unwrap();
@@ -458,7 +546,7 @@ async fn claude_answers_initialize_and_is_ended() {
     // One that exits without answering.
     let bin = fake(&dir, "echo 'Not logged in' >&2; exit 1");
     assert_eq!(
-        claude_initialize(&bin, &dir).await.unwrap_err(),
+        claude_initialize(&bin, &dir, None).await.unwrap_err(),
         "claude didn't answer initialize"
     );
 }
@@ -538,12 +626,13 @@ async fn what_a_command_left_running_is_killed() {
         &dir,
         &format!("sleep 30 & echo $! > '{}'; wait", pid.display()),
     );
+    // Long enough for the script to start its child on a busy machine.
     let got = run_lines(
         &bin,
         &[],
         &dir,
         Vec::new(),
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         None,
         None,
         |_| Flow::Next,
@@ -599,6 +688,64 @@ async fn what_holds_the_error_output_after_the_command_exits_is_killed() {
 }
 
 #[tokio::test]
+async fn a_command_that_closes_its_outputs_before_it_exits_isnt_killed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    // It says what it has to, closes its outputs, and exits a moment later.
+    let bin = fake(
+        &dir,
+        "echo '{\"type\":\"result\"}'; exec >&- 2>&-; sleep 1; exit 0",
+    );
+    let mut seen = 0;
+    let ran = run_lines(
+        &bin,
+        &[],
+        &dir,
+        Vec::new(),
+        Duration::from_secs(20),
+        None,
+        None,
+        |_| {
+            seen += 1;
+            Flow::Next
+        },
+    )
+    .await
+    .unwrap();
+    assert!(ran.ok, "{:?}", ran.err);
+    assert_eq!(seen, 1);
+}
+
+#[tokio::test]
+async fn a_line_written_in_parts_is_read_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    // Half a line, then the rest after more than one tick of the cancel check.
+    let bin = fake(
+        &dir,
+        "printf '{\"type\":'; sleep 1.2; printf '\"result\"}\\n'; sleep 0.6; echo '{\"n\":2}'",
+    );
+    let never = || false;
+    let mut got = Vec::new();
+    run_lines(
+        &bin,
+        &[],
+        &dir,
+        Vec::new(),
+        Duration::from_secs(20),
+        None,
+        Some(&never),
+        |v| {
+            got.push(v);
+            Flow::Next
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(got, [json!({"type": "result"}), json!({"n": 2})]);
+}
+
+#[tokio::test]
 async fn a_cancelled_command_is_ended_and_reaped() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
@@ -648,7 +795,7 @@ async fn codex_skills_over_app_server() {
             l = log.display()
         ),
     );
-    let got = codex_skills(&bin, "/w/repo").await.unwrap();
+    let got = codex_skills(&bin, "/w/repo", None).await.unwrap();
     assert_eq!(parse_codex(&got).unwrap()[0].name, "cgreet");
     let seen = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = seen.lines().collect();
@@ -666,7 +813,7 @@ async fn codex_skills_over_app_server() {
         "read a; echo '{\"id\":0,\"error\":{\"message\":\"no\"}}'",
     );
     assert!(
-        codex_skills(&bin, "/w")
+        codex_skills(&bin, "/w", None)
             .await
             .unwrap_err()
             .starts_with("initialize: ")
@@ -678,12 +825,45 @@ async fn codex_skills_over_app_server() {
 fn counted(answers: Vec<Result<Vec<Item>, String>>) -> (Lists, Arc<AtomicUsize>) {
     let n = Arc::new(AtomicUsize::new(0));
     let (count, answers) = (n.clone(), Arc::new(answers));
-    let l = Lists::with_fetch(Arc::new(move |_, _| {
+    let l = Lists::with_fetch(Arc::new(move |_, _, _| {
         let i = count.fetch_add(1, Ordering::SeqCst);
         let answer = answers[i.min(answers.len() - 1)].clone();
         Box::pin(async move { answer })
     }));
     (l, n)
+}
+
+#[tokio::test]
+async fn a_read_no_longer_wanted_reads_nothing_and_keeps_nothing() {
+    let (l, reads) = counted(vec![Ok(vec![custom("a", "user", false)])]);
+    let no: Wanted = Arc::new(|| false);
+    assert_eq!(
+        l.get(Agent::Claude, "/w", Some(no)).await.unwrap_err(),
+        WITHDRAWN
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    // Withdrawn while it runs: nothing kept, not even as a failure.
+    let withdrawn = Lists::with_fetch(Arc::new(|_, _, _| {
+        Box::pin(async { Err(WITHDRAWN.to_owned()) })
+    }));
+    assert!(withdrawn.get(Agent::Claude, "/w", None).await.is_err());
+    assert!(withdrawn.cached(Agent::Claude, "/w").is_none());
+    assert!(!withdrawn.fresh(&(Agent::Claude, "/w".to_owned())));
+    // Withdrawn as the helper gave its last answer: what it said isn't kept.
+    let (late, _) = counted(vec![Ok(vec![custom("a", "user", false)])]);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let once: Wanted = {
+        let asked = asked.clone();
+        Arc::new(move || asked.fetch_add(1, Ordering::SeqCst) == 0)
+    };
+    assert_eq!(
+        late.get(Agent::Claude, "/w", Some(once)).await.unwrap_err(),
+        WITHDRAWN
+    );
+    assert!(late.cached(Agent::Claude, "/w").is_none());
+    // Wanted: read.
+    assert!(l.get(Agent::Claude, "/w", None).await.is_ok());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -692,35 +872,38 @@ async fn lists_are_cached_by_agent_and_directory() {
     let b = vec![custom("b", "user", false)];
     let (l, reads) = counted(vec![Ok(a.clone()), Err("boom".into()), Ok(b.clone())]);
     assert!(l.cached(Agent::Claude, "/w").is_none());
-    assert_eq!(l.get(Agent::Claude, "/w").await.unwrap().items, a);
-    assert_eq!(l.get(Agent::Claude, "/w").await.unwrap().items, a);
+    assert_eq!(l.get(Agent::Claude, "/w", None).await.unwrap().items, a);
+    assert_eq!(l.get(Agent::Claude, "/w", None).await.unwrap().items, a);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     // Another directory, or agent, is read for itself; a failure there is an error, tried
     // again only after RETRY.
-    assert_eq!(l.get(Agent::Claude, "/v").await.unwrap_err(), "boom");
+    assert_eq!(l.get(Agent::Claude, "/v", None).await.unwrap_err(), "boom");
     assert!(l.cached(Agent::Codex, "/w").is_none());
     tokio::time::advance(RETRY - Duration::from_secs(1)).await;
-    assert_eq!(l.get(Agent::Claude, "/v").await.unwrap_err(), "it failed");
+    assert_eq!(
+        l.get(Agent::Claude, "/v", None).await.unwrap_err(),
+        "it failed"
+    );
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     tokio::time::advance(Duration::from_secs(2)).await;
-    assert_eq!(l.get(Agent::Claude, "/v").await.unwrap().items, b);
+    assert_eq!(l.get(Agent::Claude, "/v", None).await.unwrap().items, b);
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     // Old: read again.
     tokio::time::advance(FRESH).await;
-    assert_eq!(l.get(Agent::Claude, "/w").await.unwrap().items, b);
+    assert_eq!(l.get(Agent::Claude, "/w", None).await.unwrap().items, b);
     assert_eq!(reads.load(Ordering::SeqCst), 4);
     // A failed read keeps what was read before.
     let (l, _) = counted(vec![Ok(a.clone()), Err("boom".into())]);
-    l.get(Agent::Claude, "/w").await.unwrap();
+    l.get(Agent::Claude, "/w", None).await.unwrap();
     tokio::time::advance(FRESH).await;
-    assert_eq!(l.get(Agent::Claude, "/w").await.unwrap().items, a);
+    assert_eq!(l.get(Agent::Claude, "/w", None).await.unwrap().items, a);
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_cache_is_bounded() {
     let (l, _) = counted(vec![Ok(vec![])]);
     for i in 0..MAX_CACHED + 5 {
-        l.get(Agent::Claude, &format!("/d{i}")).await.unwrap();
+        l.get(Agent::Claude, &format!("/d{i}"), None).await.unwrap();
         tokio::time::advance(Duration::from_millis(1)).await;
     }
     assert_eq!(l.state().len(), MAX_CACHED);

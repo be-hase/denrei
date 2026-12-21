@@ -31,8 +31,11 @@ const TAIL: u64 = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activity {
     /// No turn runs: each entry of the session is a background one that is done or
-    /// stopped, or `blocked` after a turn its transcript shows ended.
+    /// stopped (one at least done), or `blocked` after a turn its transcript shows ended.
     Idle,
+    /// Each entry of the session is a background one that is `stopped`: its process was
+    /// stopped (by `claude stop`, denrei's or another's).
+    Stopped,
     /// An entry is `blocked`, and the transcript doesn't show that the turn ended: it may
     /// wait at a permission prompt or a question at the Mac.
     Blocked,
@@ -75,11 +78,13 @@ pub fn parse(out: &[u8], uuid: &str) -> Activity {
     let mut busy = false;
     let mut at_mac = false;
     let mut blocked = false;
+    let mut done = false;
     let mut unknown = unnamed;
     for e in mine {
         match (field(e, "kind"), field(e, "state"), field(e, "status")) {
             (Some("background"), Some("working"), _) => busy = true,
-            (Some("background"), Some("done" | "stopped"), _) => {}
+            (Some("background"), Some("done"), _) => done = true,
+            (Some("background"), Some("stopped"), _) => {}
             (Some("background"), Some("blocked"), _) => blocked = true,
             (Some("interactive"), _, Some("busy")) => busy = true,
             (Some("interactive"), _, _) => at_mac = true,
@@ -98,8 +103,10 @@ pub fn parse(out: &[u8], uuid: &str) -> Activity {
         Activity::Unknown(why)
     } else if blocked {
         Activity::Blocked
-    } else {
+    } else if done {
         Activity::Idle
+    } else {
+        Activity::Stopped
     }
 }
 
@@ -296,13 +303,15 @@ mod tests {
     #[test]
     fn a_background_session_is_idle_once_its_turn_is_over() {
         assert_eq!(parse(sample("blocked").as_bytes(), UUID), Activity::Blocked);
-        for state in ["done", "stopped"] {
-            assert_eq!(
-                parse(sample(state).as_bytes(), UUID),
-                Activity::Idle,
-                "{state}"
-            );
-        }
+        assert_eq!(parse(sample("done").as_bytes(), UUID), Activity::Idle);
+        // Its process was stopped: told apart, since who stopped it matters.
+        assert_eq!(parse(sample("stopped").as_bytes(), UUID), Activity::Stopped);
+        // A process stopped and another whose turn is over: idle.
+        let both = format!(
+            r#"[{{"id":"6957dcd3","kind":"background","sessionId":"{UUID}","state":"stopped"}},
+               {{"id":"6957dcd3","kind":"background","sessionId":"{UUID}","state":"done"}}]"#
+        );
+        assert_eq!(parse(both.as_bytes(), UUID), Activity::Idle);
         // The id is compared whatever its case.
         assert_eq!(
             parse(sample("done").as_bytes(), &UUID.to_uppercase()),

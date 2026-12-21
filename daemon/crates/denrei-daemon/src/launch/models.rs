@@ -58,6 +58,7 @@ pub fn claude_model(id: &str, name: &str) -> AgentModel {
             .iter()
             .map(|e| e.to_string())
             .collect(),
+        default: false,
     }
 }
 
@@ -161,6 +162,7 @@ pub fn parse(out: &[u8]) -> Option<Vec<AgentModel>> {
                 name,
                 default_effort,
                 efforts,
+                default: false,
             },
         ));
     }
@@ -224,7 +226,8 @@ impl Catalog {
                     let bin = bins
                         .get(Agent::Claude)
                         .ok_or_else(|| "the claude command wasn't found".to_owned())?;
-                    let answer = super::slash::claude_initialize(&bin, Path::new("/")).await?;
+                    let answer =
+                        super::slash::claude_initialize(&bin, Path::new("/"), None).await?;
                     serde_json::to_vec(&answer).map_err(|e| e.to_string())
                 })
             }),
@@ -495,6 +498,7 @@ mod tests {
                     "high".into(),
                     "persistent".into()
                 ],
+                default: false,
             }
         );
         assert_eq!(got[1].efforts, ["low", "medium", "high"]);

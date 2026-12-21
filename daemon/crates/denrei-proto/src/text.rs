@@ -259,6 +259,7 @@ fixed! {
     claude_state_unknown = "denrei couldn't tell whether it is idle";
     claude_may_be_asking = "it may be waiting at the Mac for a permission or an answer";
     claude_background_running = "a background task it started is still running";
+    claude_stopped_elsewhere = "it was stopped outside denrei";
     it_failed = "it failed";
     command_slow = "it didn't finish in time";
     nothing_said = "it said nothing";

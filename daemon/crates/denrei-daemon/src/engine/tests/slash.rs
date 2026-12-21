@@ -184,16 +184,16 @@ fn a_command_needs_a_list_read_recently() {
     };
     let now = now_ms();
     assert_eq!(
-        e.command_list_wanted(&send(now), now, Some(0)),
+        e.command_list_wanted(&send(now), now, Some(0), ("phone", None)),
         Some((Agent::Claude, "/tmp".to_owned()))
     );
     // One that won't be taken reads nothing: stale, on a channel or sealed.
     assert_eq!(
-        e.command_list_wanted(&send(now - 3_600_000), now, Some(0)),
+        e.command_list_wanted(&send(now - 3_600_000), now, Some(0), ("phone", None)),
         None
     );
     assert_eq!(
-        e.command_list_wanted(&send(now - 3_600_000), now, None),
+        e.command_list_wanted(&send(now - 3_600_000), now, None, ("phone", None)),
         None
     );
     // Nor one for a session that isn't connected.
@@ -201,7 +201,62 @@ fn a_command_needs_a_list_read_recently() {
     if let CommandOp::PromptSend { s, .. } = &mut off.op {
         *s = "claude:gone".into();
     }
-    assert_eq!(e.command_list_wanted(&off, now, Some(0)), None);
+    assert_eq!(
+        e.command_list_wanted(&off, now, Some(0), ("phone", None)),
+        None
+    );
+    // Nor a reply that wouldn't be taken: an epoch gone by, or an event the session hasn't.
+    let reply = |epoch: i64, seq: i64| {
+        let mut c = send(now);
+        if let CommandOp::PromptSend {
+            epoch: e,
+            after_seq,
+            ..
+        } = &mut c.op
+        {
+            *e = Some(epoch);
+            *after_seq = Some(seq);
+        }
+        c
+    };
+    let (epoch, last) = {
+        let s = &e.sessions[SID].rec;
+        (s.rc_epoch, s.last_seq)
+    };
+    assert!(
+        e.command_list_wanted(&reply(epoch, last), now, Some(0), ("phone", None))
+            .is_some()
+    );
+    for c in [
+        reply(epoch + 1, last),
+        reply(epoch, last + 5),
+        reply(epoch, 0),
+    ] {
+        assert_eq!(
+            e.command_list_wanted(&c, now, Some(0), ("phone", None)),
+            None
+        );
+    }
+    // Asked again once the read may start: no longer once its device is revoked, or rc is
+    // off.
+    assert!(
+        e.command_list_admissible(&send(now), now, Some(0), ("phone", None))
+            .is_some()
+    );
+    assert!(
+        e.command_list_admissible(&send(now), now, Some(0), ("tablet", Some("tablet")))
+            .is_some()
+    );
+    e.revoked_devices.insert("tablet".into());
+    assert_eq!(
+        e.command_list_admissible(&send(now), now, Some(0), ("tablet", Some("tablet"))),
+        None
+    );
+    e.command("phone", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+    assert_eq!(
+        e.command_list_admissible(&send(now), now, Some(0), ("phone", None)),
+        None
+    );
 }
 
 #[test]
@@ -573,4 +628,118 @@ fn a_compaction_cut_by_a_restart_of_the_daemon_says_so() {
         "{texts:?}"
     );
     assert!(!e.session(LSID).unwrap().rc);
+
+    // One whose stop wasn't let run yet: the session runs on, connected, and the
+    // compaction is told as failed.
+    let db = dir.path().join("second.db");
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let (id, _w) = idle_claude(&lab, &mut e);
+        compact(&mut e, &id, None);
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    e.set_launch_locations(lab.locations());
+    assert!(
+        !e.take_launch_actions()
+            .iter()
+            .any(|a| matches!(a, Action::Stop { .. }))
+    );
+    assert!(e.session(LSID).unwrap().rc);
+    let failed = e
+        .events_page(LSID, 0)
+        .into_iter()
+        .filter(|ev| matches!(&ev.body, EventBody::Notice { code, .. } if code == "command.failed"))
+        .count();
+    assert_eq!(failed, 1);
+}
+
+#[test]
+fn a_session_that_ends_before_the_compactions_stop_withdraws_it() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_claude(&lab, &mut e);
+    let token = compact(&mut e, &id, None);
+    // Claude Code ended it (at the Mac) while the compaction waited for its place.
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "SessionEnd",
+            json!({"reason": "other"})
+        )),
+        None
+    );
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    assert!(!e.launch_restart_wanted(&id, &token));
+    assert!(!e.launch_restart_may_stop(&id, &token, Some(Activity::Idle)));
+
+    // While its own `claude stop` runs, the end is that stop's; between a try that failed
+    // and the next one, it is the session's own, and withdraws the compaction.
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_claude(&lab, &mut e);
+    let token = compact(&mut e, &id, None);
+    let end = |e: &mut Engine| {
+        done(claude_hook(
+            e,
+            UUID,
+            "SessionEnd",
+            json!({"reason": "other"}),
+        ));
+    };
+    assert!(e.launch_restart_may_stop(&id, &token, Some(Activity::Parked)));
+    end(&mut e);
+    assert!(e.launch_restart_wanted(&id, &token));
+    assert_ne!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    e.launch_restart_stop_retried(&id, &token);
+    end(&mut e);
+    assert!(!e.launch_restart_wanted(&id, &token));
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+}
+
+#[test]
+fn a_session_stopped_outside_denrei_isnt_compacted() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_claude(&lab, &mut e);
+    let mut events = e.subscribe();
+    let token = compact(&mut e, &id, None);
+    assert!(!e.launch_restart_may_stop(&id, &token, Some(Activity::Stopped)));
+    assert_eq!(
+        notices(&drain(&mut events), "command.failed"),
+        ["/compact failed (it was stopped outside denrei)."]
+    );
+    assert!(e.session(LSID).unwrap().rc);
+    // Found stopped after a try of the compaction's own `claude stop` failed: no stop of
+    // its stopped the process, so it isn't resumed either.
+    let token = compact(&mut e, &id, None);
+    assert!(e.launch_restart_may_stop(&id, &token, Some(Activity::Parked)));
+    e.launch_restart_stop_retried(&id, &token);
+    assert!(!e.launch_restart_may_stop(&id, &token, Some(Activity::Stopped)));
+    assert!(!e.launch_restart_wanted(&id, &token));
+    assert!(e.session(LSID).unwrap().rc);
+}
+
+#[test]
+fn an_end_taken_for_a_stop_that_failed_closes_the_session() {
+    // The compaction's `claude stop` fails; while it is checked whether anything still
+    // runs, the session is stopped at the Mac. Its end was taken for the stop's, and the
+    // next try finds it stopped: the compaction fails, and the session ends as it did.
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_claude(&lab, &mut e);
+    let token = compact(&mut e, &id, None);
+    assert!(e.launch_restart_may_stop(&id, &token, Some(Activity::Parked)));
+    done(claude_hook(
+        &mut e,
+        UUID,
+        "SessionEnd",
+        json!({"reason": "other"}),
+    ));
+    assert_ne!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    e.launch_restart_stop_retried(&id, &token);
+    assert!(!e.launch_restart_may_stop(&id, &token, Some(Activity::Stopped)));
+    assert!(!e.launch_restart_wanted(&id, &token));
+    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
 }

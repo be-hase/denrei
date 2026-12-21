@@ -2028,6 +2028,7 @@ impl Engine {
             // exit (reported by the runner) hands it over to wakes. A Claude Code session
             // restarting with new settings ends as its process is stopped, and goes on.
             "SessionEnd" if self.exec_phase(&sid) || self.end_of_restarted(&sid) => {
+                self.hold_end(&sid);
                 HookReply::Done(None)
             }
             "SessionEnd" => {

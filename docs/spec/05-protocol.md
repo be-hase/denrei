@@ -683,6 +683,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_state_unknown` | denrei couldn't tell whether it is idle |
 | `claude_may_be_asking` | it may be waiting at the Mac for a permission or an answer |
 | `claude_background_running` | a background task it started is still running |
+| `claude_stopped_elsewhere` | it was stopped outside denrei |
 | `it_failed` | it failed |
 | `command_slow` | it didn't finish in time |
 | `nothing_said` | it said nothing |
@@ -835,6 +836,7 @@ A launch's `state`:
 
 - `model` is what `launch.start` and `launch.settings` take as `model`, and `name` is how to show it.
 - `efforts` are the effort levels the model takes (empty when the catalog lists none), and `default_effort`, one of them, is the one it runs with when none is chosen. Codex's own configuration on the Mac may still choose another model or effort for a session that leaves them out.
+- `default: true` marks the model the agent runs when none is chosen, when its catalog says which: Claude Code's own list marks the model its `default` entry resolves to ([02-agent-adapters](02-agent-adapters.md#models)), with no default effort known. At most one model has it; left out, it is `false`, and with no model marked the default is unknown.
 - For Codex, its own catalog as the daemon last read it; when it has never been read, `models` is an empty list, and a read that fails keeps the models read before. For Claude Code, the models it lists itself, as the daemon last read them; when they can't be read, the daemon's own list; and the config's list in place of both when it has one ([02-agent-adapters](02-agent-adapters.md#models)). With no models, the app offers Default and Other… only.
 - The answer may wait for the catalog to be read again: `codex debug models` has 10 seconds (Claude Code's, 15), its wait for a runner place included, and a request that comes during a read waits for that read. Commands sent after it on the channel wait for its answer, as for the other commands.
 

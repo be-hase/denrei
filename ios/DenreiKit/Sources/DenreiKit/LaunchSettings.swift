@@ -68,12 +68,17 @@ public struct AgentModel: Sendable, Equatable, Hashable {
     public var defaultEffort: String?
     /// The effort levels it takes, in the catalog's order.
     public var efforts: [String]
+    /// Whether the agent runs this model when none is chosen, as far as its catalog says
+    /// (`default`). At most one model of a list has it.
+    public var isDefault: Bool
 
-    public init(model: String, name: String, defaultEffort: String? = nil, efforts: [String] = []) {
+    public init(model: String, name: String, defaultEffort: String? = nil, efforts: [String] = [],
+                isDefault: Bool = false) {
         self.model = model
         self.name = name
         self.defaultEffort = defaultEffort
         self.efforts = efforts
+        self.isDefault = isDefault
     }
 
     /// From an entry of `data.models`: nil without a model name the Mac takes. Effort levels
@@ -95,16 +100,25 @@ public struct AgentModel: Sendable, Equatable, Hashable {
         }
         self.efforts = efforts
         if case .string(let d)? = fields["default_effort"], efforts.contains(d) { defaultEffort = d }
+        if case .bool(true)? = fields["default"] { isDefault = true } else { isDefault = false }
     }
 
     /// The models of a `launch.models` result's `data`, in its order; an entry that can't be
-    /// read, or names a model already listed, is skipped.
+    /// read, or names a model already listed, is skipped. Only the first model marked as the
+    /// default keeps the mark.
     public static func list(data: JSONValue?) -> [AgentModel] {
         guard case .object(let fields)? = data, case .array(let entries)? = fields["models"] else { return [] }
         var out: [AgentModel] = []
         for entry in entries {
-            if let m = AgentModel(json: entry), !out.contains(where: { $0.model == m.model }) { out.append(m) }
+            guard var m = AgentModel(json: entry), !out.contains(where: { $0.model == m.model }) else { continue }
+            if m.isDefault && out.contains(where: \.isDefault) { m.isDefault = false }
+            out.append(m)
         }
         return out
+    }
+
+    /// The model of `models` the agent runs when none is chosen, if its catalog says.
+    public static func defaultModel(in models: [AgentModel]) -> AgentModel? {
+        models.first(where: \.isDefault)
     }
 }

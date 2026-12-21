@@ -422,6 +422,14 @@ pub struct AgentModel {
     /// The effort levels it takes, in the catalog's order (none: the catalog lists none).
     #[serde(default)]
     pub efforts: Vec<String>,
+    /// The model the agent runs when none is chosen, as far as its catalog says. At most one
+    /// model of a list has it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The `data` of a `launch.models` result: the models, in the catalog's order.

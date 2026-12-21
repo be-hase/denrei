@@ -434,15 +434,24 @@ pub fn parse_claude(
 
 /// Claude Code's models in its `initialize` answer (`response.response.models`), for
 /// `launch.models`: each one's full model id (`resolvedModel`), its name, and the effort
-/// levels it takes among those denrei passes. Its default (`default`) and older models it
-/// lists apart (`overflow`) are left out. `None`: no list of models.
+/// levels it takes among those denrei passes. Its `default` entry isn't a model of its own:
+/// the model it resolves to is marked as the default. Older models it lists apart
+/// (`overflow`) are left out. `None`: no list of models.
 pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
     let list = answer.get("models")?.as_array()?;
     let mut out: Vec<AgentModel> = Vec::new();
+    let mut default = None;
     for m in list {
         let text = |k: &str| m.get(k).and_then(Value::as_str);
         let Some(value) = text("value") else { continue };
-        if value == "default" || m.get("overflow").and_then(Value::as_bool) == Some(true) {
+        if value == "default" {
+            default = default.or(text("resolvedModel"));
+            continue;
+        }
+        // Past the cap, only the default is looked for.
+        if out.len() >= super::models::MAX_MODELS
+            || m.get("overflow").and_then(Value::as_bool) == Some(true)
+        {
             continue;
         }
         let model = text("resolvedModel").unwrap_or(value);
@@ -467,10 +476,11 @@ pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
             name,
             default_effort: None,
             efforts,
+            default: false,
         });
-        if out.len() >= super::models::MAX_MODELS {
-            break;
-        }
+    }
+    if let Some(m) = default.and_then(|d| out.iter_mut().find(|m| m.model == d)) {
+        m.default = true;
     }
     Some(out)
 }
@@ -530,31 +540,63 @@ pub struct FrontMatter {
     pub disable_model_invocation: bool,
 }
 
-/// The front matter of the Markdown file at `path`, if it has one and is a regular file
-/// inside `root` once links are followed. Opened without blocking and without following a
-/// link at its end, so a pipe or a link swapped in can't hold the read or lead elsewhere;
-/// at most `MAX_FRONT_MATTER` bytes are read.
+/// The front matter of the Markdown file at `path` under directory `root`, if it has one
+/// and is a regular file there (`open_under`); at most `MAX_FRONT_MATTER` bytes are read.
 pub fn front_matter(path: &Path, root: &Path) -> Option<FrontMatter> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let (real, root) = (
-        std::fs::canonicalize(path).ok()?,
-        std::fs::canonicalize(root).ok()?,
-    );
-    if !real.starts_with(&root) {
-        return None;
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&real)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = open_under(root, path)?;
     let mut bytes = Vec::new();
     file.take(MAX_FRONT_MATTER).read_to_end(&mut bytes).ok()?;
     parse_front_matter(&String::from_utf8_lossy(&bytes))
+}
+
+/// Opens the regular file at `path` for reading, which must lie under directory `root`:
+/// `root` is opened as it is, and each part of `path` after it, from the directory before
+/// it, without following a link. So no link on the way, nor one swapped in meanwhile, leads
+/// out of `root`. Opened without blocking, so a pipe in its place can't hold the read.
+pub fn open_under(root: &Path, path: &Path) -> Option<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let parts = path
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| match c {
+            Component::Normal(p) => CString::new(p.as_bytes()).ok(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let (last, dirs) = parts.split_last()?;
+    let open = |dir: Option<&OwnedFd>, name: &std::ffi::CStr, flags: libc::c_int| {
+        let flags = flags | libc::O_CLOEXEC | libc::O_NOCTTY;
+        // SAFETY: `name` is a C string; the descriptor returned is owned here.
+        let fd = unsafe {
+            match dir {
+                Some(d) => libc::openat(d.as_raw_fd(), name.as_ptr(), flags),
+                None => libc::open(name.as_ptr(), flags),
+            }
+        };
+        // SAFETY: a descriptor just opened, owned by nothing else.
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let root = CString::new(root.as_os_str().as_bytes()).ok()?;
+    let mut dir = open(None, &root, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    for p in dirs {
+        dir = open(
+            Some(&dir),
+            p,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        )?;
+    }
+    let fd = open(
+        Some(&dir),
+        last,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW,
+    )?;
+    let file = std::fs::File::from(fd);
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 /// The front matter at the start of `text` (between a first line `---` and the next line
@@ -640,7 +682,8 @@ pub fn parse_front_matter(text: &str) -> Option<FrontMatter> {
 }
 
 /// Where Claude Code's command or skill `name` of `source` is, for a session in `cwd`, and
-/// the directory it must be inside: `.claude/commands/<a>/<b>.md` (for `a:b`) or
+/// the directory it must be inside (the project directory that holds the `.claude`, Claude
+/// Code's configuration directory, the plugin's): `.claude/commands/<a>/<b>.md` (for `a:b`) or
 /// `.claude/skills/<name>/SKILL.md` of the project (`cwd` or a directory above it), of the
 /// user (`claude_config`), or of the plugin (its `installPath`). Synced skills aren't
 /// looked up.
@@ -650,7 +693,7 @@ pub fn claude_file(
     name: &str,
     source: &str,
 ) -> Option<(PathBuf, PathBuf)> {
-    let in_dir = |base: &Path, name: &str| -> Option<(PathBuf, PathBuf)> {
+    let in_dir = |root: &Path, base: &Path, name: &str| -> Option<(PathBuf, PathBuf)> {
         let parts: Vec<&str> = name.split(':').collect();
         if parts
             .iter()
@@ -666,22 +709,22 @@ pub fn claude_file(
         // `.md` after the whole name: `v1.2` is `v1.2.md`.
         command.push(format!("{last}.md"));
         if command.is_file() {
-            return Some((command, base.to_owned()));
+            return Some((command, root.to_owned()));
         }
         let skill = base.join("skills").join(name).join("SKILL.md");
-        (parts.len() == 1 && skill.is_file()).then(|| (skill, base.to_owned()))
+        (parts.len() == 1 && skill.is_file()).then(|| (skill, root.to_owned()))
     };
     match source {
         "project" => cwd
             .ancestors()
-            .find_map(|d| in_dir(&d.join(".claude"), name)),
-        "user" => in_dir(claude_config, name),
+            .find_map(|d| in_dir(d, &d.join(".claude"), name)),
+        "user" => in_dir(claude_config, claude_config, name),
         s => {
             let plugin = s.strip_prefix("plugin:")?;
             let rest = name.strip_prefix(plugin)?.strip_prefix(':')?;
             plugin_dirs(claude_config, plugin)
                 .iter()
-                .find_map(|d| in_dir(d, rest))
+                .find_map(|d| in_dir(d, d, rest))
         }
     }
 }
@@ -690,7 +733,8 @@ pub fn claude_file(
 fn plugin_dirs(claude_config: &Path, plugin: &str) -> Vec<PathBuf> {
     use std::io::Read;
     let path = claude_config.join("plugins").join("installed_plugins.json");
-    let Ok(file) = std::fs::File::open(path) else {
+    // A regular file only, opened without blocking: a pipe in its place can't hold the read.
+    let Some(file) = path.to_str().and_then(crate::util::open_regular) else {
         return Vec::new();
     };
     let mut text = String::new();
@@ -712,9 +756,16 @@ fn plugin_dirs(claude_config: &Path, plugin: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Reads the list of `agent`'s commands in a directory.
+/// Whether the read a request asked for is still wanted: asked once it may start, after
+/// its waits, and while the agent runs.
+pub type Wanted = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// What a read no longer wanted ends with. It isn't a failure: nothing is kept of it.
+pub const WITHDRAWN: &str = "withdrawn";
+
+/// Reads the list of `agent`'s commands in a directory, while `Wanted` says so.
 pub type ListFetch = Arc<
-    dyn Fn(Agent, String) -> Pin<Box<dyn Future<Output = Result<Vec<Item>, String>> + Send>>
+    dyn Fn(Agent, String, Wanted) -> Pin<Box<dyn Future<Output = Result<Vec<Item>, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -741,9 +792,9 @@ impl Lists {
     /// The lists the agents' commands `bins` names give.
     pub fn new(bins: Bins) -> Self {
         let bins = Arc::new(bins);
-        Self::with_fetch(Arc::new(move |agent, cwd| {
+        Self::with_fetch(Arc::new(move |agent, cwd, wanted| {
             let bins = bins.clone();
-            Box::pin(async move { read_list(&bins, agent, &cwd).await })
+            Box::pin(async move { read_list(&bins, agent, &cwd, wanted).await })
         }))
     }
 
@@ -757,7 +808,7 @@ impl Lists {
 
     /// No lists ever.
     pub fn none() -> Self {
-        Self::with_fetch(Arc::new(|_, _| {
+        Self::with_fetch(Arc::new(|_, _, _| {
             Box::pin(async { Err("no list".to_owned()) })
         }))
     }
@@ -810,9 +861,16 @@ impl Lists {
 
     /// The list, read again first if it is older than `FRESH` (or failed more than `RETRY`
     /// ago), within `LOOKUP_TIMEOUT` in all. A failed read keeps the list read before, if
-    /// any.
-    pub async fn get(&self, agent: Agent, cwd: &str) -> Result<Arc<Listed>, String> {
-        match tokio::time::timeout(LOOKUP_TIMEOUT, self.get_unbounded(agent, cwd)).await {
+    /// any. `wanted` (none: always) is asked again once the read may start, and while it
+    /// runs: a read no longer wanted ends (`WITHDRAWN`), and changes nothing kept.
+    pub async fn get(
+        &self,
+        agent: Agent,
+        cwd: &str,
+        wanted: Option<Wanted>,
+    ) -> Result<Arc<Listed>, String> {
+        let wanted = wanted.unwrap_or_else(|| Arc::new(|| true));
+        match tokio::time::timeout(LOOKUP_TIMEOUT, self.get_unbounded(agent, cwd, wanted)).await {
             Ok(r) => r,
             Err(_) => self
                 .cached(agent, cwd)
@@ -820,7 +878,12 @@ impl Lists {
         }
     }
 
-    async fn get_unbounded(&self, agent: Agent, cwd: &str) -> Result<Arc<Listed>, String> {
+    async fn get_unbounded(
+        &self,
+        agent: Agent,
+        cwd: &str,
+        wanted: Wanted,
+    ) -> Result<Arc<Listed>, String> {
         let key = (agent, cwd.to_owned());
         if self.fresh(&key) {
             return self
@@ -833,7 +896,14 @@ impl Lists {
                 .cached(agent, cwd)
                 .ok_or_else(|| "it failed".to_owned());
         }
-        let read = (self.fetch)(agent, cwd.to_owned()).await;
+        if !wanted() {
+            return Err(WITHDRAWN.to_owned());
+        }
+        let read = (self.fetch)(agent, cwd.to_owned(), wanted.clone()).await;
+        // Checked again once the helper answered: the request may have gone meanwhile.
+        if read.as_ref().is_err_and(|e| e == WITHDRAWN) || !wanted() {
+            return Err(WITHDRAWN.to_owned());
+        }
         let mut st = self.state();
         if st.len() >= MAX_CACHED && !st.contains_key(&key) {
             // The one read longest ago makes room.
@@ -872,8 +942,14 @@ impl Lists {
 
 /// Reads `agent`'s commands for a session in `cwd`, within `LIST_TIMEOUT` in all. The
 /// directory is checked before the agent runs and again once its list is read.
-async fn read_list(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec<Item>, String> {
-    let items = tokio::time::timeout(LIST_TIMEOUT, read_list_unbounded(bins, agent, cwd))
+async fn read_list(
+    bins: &Bins,
+    agent: Agent,
+    cwd: &str,
+    wanted: Wanted,
+) -> Result<Vec<Item>, String> {
+    let read = read_list_unbounded(bins, agent, cwd, wanted);
+    let items = tokio::time::timeout(LIST_TIMEOUT, read)
         .await
         .unwrap_or_else(|_| Err("it took too long".to_owned()))?;
     if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
@@ -882,7 +958,13 @@ async fn read_list(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec<Item>, St
     Ok(items)
 }
 
-async fn read_list_unbounded(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec<Item>, String> {
+async fn read_list_unbounded(
+    bins: &Bins,
+    agent: Agent,
+    cwd: &str,
+    wanted: Wanted,
+) -> Result<Vec<Item>, String> {
+    let unwanted = move || !wanted();
     let bin = bins
         .get(agent)
         .ok_or_else(|| format!("the {} command wasn't found", agent.as_str()))?;
@@ -893,7 +975,7 @@ async fn read_list_unbounded(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec
     }
     match agent {
         Agent::Claude => {
-            let answer = claude_initialize(&bin, Path::new(cwd)).await?;
+            let answer = claude_initialize(&bin, Path::new(cwd), Some(&unwanted)).await?;
             let (cwd, config) = (PathBuf::from(cwd), bins.claude_config.clone());
             tokio::task::spawn_blocking(move || {
                 parse_claude(&answer, |name, source| {
@@ -906,7 +988,7 @@ async fn read_list_unbounded(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec
             .ok_or_else(|| "not a list of commands".to_owned())
         }
         Agent::Codex => {
-            let result = codex_skills(&bin, cwd).await?;
+            let result = codex_skills(&bin, cwd, Some(&unwanted)).await?;
             parse_codex(&result).ok_or_else(|| "not a list of skills".to_owned())
         }
     }
@@ -914,7 +996,12 @@ async fn read_list_unbounded(bins: &Bins, agent: Agent, cwd: &str) -> Result<Vec
 
 /// Claude Code's answer to `initialize` (`response.response`), from `claude -p` in `cwd`:
 /// no model is called, no session is written, no hook fires and no MCP server starts.
-pub async fn claude_initialize(bin: &Path, cwd: &Path) -> Result<Value, String> {
+/// `cancel` ends it (`WITHDRAWN`) before it starts or while it runs.
+pub async fn claude_initialize(
+    bin: &Path,
+    cwd: &Path,
+    cancel: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> Result<Value, String> {
     let args: Vec<String> = [
         "-p",
         "--no-session-persistence",
@@ -938,7 +1025,7 @@ pub async fn claude_initialize(bin: &Path, cwd: &Path) -> Result<Value, String> 
         vec![request.to_string()],
         LIST_TIMEOUT,
         Some(&READ_SLOTS),
-        None,
+        cancel,
         |v| {
             let r = v.get("response");
             if v.get("type").and_then(Value::as_str) == Some("control_response")
@@ -955,7 +1042,11 @@ pub async fn claude_initialize(bin: &Path, cwd: &Path) -> Result<Value, String> 
 }
 
 /// Codex's `skills/list` result for `cwd`, over a `codex app-server` of its own.
-pub async fn codex_skills(bin: &Path, cwd: &str) -> Result<Value, String> {
+pub async fn codex_skills(
+    bin: &Path,
+    cwd: &str,
+    cancel: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> Result<Value, String> {
     let client = json!({"name": "denrei", "version": env!("CARGO_PKG_VERSION")});
     let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"clientInfo": client, "capabilities": null}});
@@ -968,7 +1059,7 @@ pub async fn codex_skills(bin: &Path, cwd: &str) -> Result<Value, String> {
         vec![init.to_string()],
         LIST_TIMEOUT,
         Some(&READ_SLOTS),
-        None,
+        cancel,
         |v| match v.get("id").and_then(Value::as_u64) {
             Some(0) => {
                 if let Some(e) = v.get("error") {
@@ -1209,7 +1300,7 @@ pub async fn run_lines(
         None => None,
     };
     if cancel.is_some_and(|c| c()) {
-        return Err("withdrawn".to_owned());
+        return Err(WITHDRAWN.to_owned());
     }
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
@@ -1254,9 +1345,9 @@ pub async fn run_lines(
     if let Some(out) = child.stdout.take() {
         let mut out = tokio::io::BufReader::new(out);
         let mut poll = tokio::time::interval(CANCEL_POLL);
-        let mut line = Vec::new();
+        // What is read of a line stays in it across a tick of `poll`.
+        let mut line = Line::default();
         loop {
-            line.clear();
             let read = tokio::select! {
                 r = read_line(&mut out, &mut line) => r,
                 () = tokio::time::sleep_until(deadline) => {
@@ -1265,17 +1356,18 @@ pub async fn run_lines(
                 }
                 _ = poll.tick() => {
                     if cancel.is_some_and(|c| c()) {
-                        ended = Some("withdrawn");
+                        ended = Some(WITHDRAWN);
                         break;
                     }
                     continue;
                 }
             };
+            let text = std::mem::take(&mut line).text;
             match read {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+            let Ok(v) = serde_json::from_slice::<Value>(&text) else {
                 continue;
             };
             match on_line(v) {
@@ -1310,12 +1402,35 @@ pub async fn run_lines(
                 }
                 _ = poll.tick() => {
                     if cancel.is_some_and(|c| c()) {
-                        ended = Some("withdrawn");
+                        ended = Some(WITHDRAWN);
                         err_reader = Some(reader);
                         break;
                     }
                 }
             }
+        }
+    }
+    // Its outputs closed by themselves: it is given `EXIT_GRACE` to exit by itself too, as
+    // it is about to. Seen without reaping it, so its group can still be named.
+    if ended.is_none()
+        && !done
+        && let Some(pid) = group.0
+    {
+        let by = deadline.min(Instant::now() + EXIT_GRACE);
+        let mut poll = tokio::time::interval(EXIT_POLL);
+        loop {
+            if exited(pid) {
+                break;
+            }
+            if Instant::now() >= by {
+                ended = Some("it took too long");
+                break;
+            }
+            if cancel.is_some_and(|c| c()) {
+                ended = Some(WITHDRAWN);
+                break;
+            }
+            poll.tick().await;
         }
     }
     // The group goes, whatever is left of it, while its leader (exited or not) is unreaped
@@ -1349,14 +1464,49 @@ pub async fn run_lines(
     })
 }
 
-/// Reads a line into `buf` (without its end): its length read, 0 at the end. A line longer
-/// than `MAX_LINE` is read to its end but comes back empty.
+/// How long a command whose outputs closed has to exit by itself.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+const EXIT_POLL: Duration = Duration::from_millis(20);
+
+/// Whether child `pid`, not yet reaped, has exited. It is left to be reaped.
+fn exited(pid: i32) -> bool {
+    // SAFETY: a zeroed siginfo_t is a valid value for waitid to fill.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: with WNOWAIT, waitid only reads the child's state; it stays waitable.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let pid_seen = info.si_pid;
+    // SAFETY: waitid filled the fields of a child's state, or left them zero.
+    #[cfg(not(target_os = "macos"))]
+    let pid_seen = unsafe { info.si_pid() };
+    r == 0 && pid_seen != 0
+}
+
+/// A line being read: what `read_line` has read of it so far, kept when a read of it is
+/// cancelled.
+#[derive(Default)]
+struct Line {
+    text: Vec<u8>,
+    /// Longer than `MAX_LINE`: `text` stays empty.
+    long: bool,
+    read: usize,
+}
+
+/// Reads the rest of a line into `line` (without its end): the line's length read, 0 at
+/// the end of the output. A line longer than `MAX_LINE` is read to its end but comes back
+/// empty. Cancelled, it loses nothing: what it read stays in `line`, and a next call goes
+/// on with it.
 async fn read_line(
     r: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    buf: &mut Vec<u8>,
+    line: &mut Line,
 ) -> std::io::Result<usize> {
-    let mut read = 0;
-    let mut long = false;
     loop {
         let chunk = r.fill_buf().await?;
         if chunk.is_empty() {
@@ -1366,20 +1516,20 @@ async fn read_line(
             Some(i) => (&chunk[..i], Some(i + 1)),
             None => (chunk, None),
         };
-        if !long && buf.len() + part.len() <= MAX_LINE {
-            buf.extend_from_slice(part);
+        if !line.long && line.text.len() + part.len() <= MAX_LINE {
+            line.text.extend_from_slice(part);
         } else {
-            long = true;
-            buf.clear();
+            line.long = true;
+            line.text.clear();
         }
         let used = end.unwrap_or(chunk.len());
-        read += used;
+        line.read += used;
         r.consume(used);
         if end.is_some() {
             break;
         }
     }
-    Ok(read)
+    Ok(line.read)
 }
 
 #[cfg(test)]

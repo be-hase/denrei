@@ -603,7 +603,8 @@ def main(work):
         assert len(listed) == 1 and listed[0]["cwd"] == "/", listed
         print("the Codex models came from its catalog")
         send("/models claude")
-        until(lambda l: l.strip() == "claude-opus-5-5 (Opus 5.5): low medium high xhigh max",
+        # Its `default` entry marks the model it resolves to.
+        until(lambda l: l.strip() == "claude-opus-5-5 (Opus 5.5) default: low medium high xhigh max",
               "Claude Code's first model", 10)
         line = until(lambda l: l.strip().startswith("claude-"), "Claude Code's second model", 10)
         assert line.strip() == "claude-sonnet-5-5 (Sonnet 5.5): low medium high", line

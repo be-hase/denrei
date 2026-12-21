@@ -45,23 +45,50 @@ impl Engine {
 
     /// The session's directory and agent, for reading its commands before an instruction
     /// with `command` is checked against them. `None`: nothing to read (a list read less
-    /// than `FRESH` ago is there), or the instruction won't be taken anyway: it ran already,
-    /// its session isn't connected and synced, or it is stale. `received` is when it came;
-    /// `offset` the channel's clock offset, `None` for a sealed command (its own window).
+    /// than `FRESH` ago is there), or the instruction won't be taken anyway
+    /// (`command_list_admissible`).
     pub fn command_list_wanted(
         &self,
         cmd: &Command,
         received: i64,
         offset: Option<i64>,
+        sender: (&str, Option<&str>),
+    ) -> Option<(Agent, String)> {
+        let (agent, cwd) = self.command_list_admissible(cmd, received, offset, sender)?;
+        self.command_lists
+            .usable(agent, &cwd)
+            .is_none()
+            .then_some((agent, cwd))
+    }
+
+    /// The session's agent and directory, if instruction `cmd` (with `command`) would be
+    /// taken were its command checked: its session connected, synced and not provisional,
+    /// and the instruction fresh, no replay, and admissible as sent (`epoch` and
+    /// `after_seq`, a stop from the same sender, its images). `received` is when it came;
+    /// `offset` the channel's clock offset, `None` for a sealed command (its own window);
+    /// `sender` the device's name and id. Asked again once a read of the list may start.
+    pub fn command_list_admissible(
+        &self,
+        cmd: &Command,
+        received: i64,
+        offset: Option<i64>,
+        (device, device_id): (&str, Option<&str>),
     ) -> Option<(Agent, String)> {
         let CommandOp::PromptSend {
             s: sid,
             command: Some(_),
+            epoch,
+            after_seq,
+            attachments,
             ..
         } = &cmd.op
         else {
             return None;
         };
+        // A device revoked since it sent the instruction: dispatch would refuse it.
+        if device_id.is_some_and(|id| self.device_revoked(id)) {
+            return None;
+        }
         let s = self.sessions.get(sid)?;
         if s.rec.status != SessionStatus::Active || !s.rec.rc || !s.rec.synced || s.provisional {
             return None;
@@ -84,10 +111,17 @@ impl Engine {
         if sent < s.rec.rc_epoch_at || self.stored_result(&cmd.command_id).is_some() {
             return None;
         }
-        self.command_lists
-            .usable(s.rec.agent, &s.rec.cwd)
-            .is_none()
-            .then(|| (s.rec.agent, s.rec.cwd.clone()))
+        let owner = Self::owner_of(device, device_id);
+        if self
+            .prompt_admissible(device, device_id, cmd, sid, *epoch, *after_seq)
+            .is_err()
+            || self
+                .check_attachments(&cmd.command_id, &owner, attachments, Some(sid))
+                .is_err()
+        {
+            return None;
+        }
+        Some((s.rec.agent, s.rec.cwd.clone()))
     }
 
     /// What an instruction with command `c` delivers to session `sid`: `/name args` or

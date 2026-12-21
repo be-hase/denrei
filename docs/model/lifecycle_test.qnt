@@ -459,6 +459,14 @@ module lifecycle_test {
 
   run restartSessionEndTest = restartStoppedTest.then(localSessionEnd("s2").fail())
 
+  // Before its stop ran, the session's SessionEnd is its own end: the session
+  // closes, and the restart is withdrawn.
+  run restartSessionEndBeforeStopTest =
+    restartQueuedTest
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed and L1.restart == NoRestart
+              and reachRestartWithdrawn)
+
   run claudeRestartTest =
     restartStoppedTest
       .then(launchRebind(1))
@@ -533,13 +541,24 @@ module lifecycle_test {
       .then(localSessionEnd("s2"))
       .expect(ok and sess(st, "s2").status == Closed)
 
-  // A daemon restart during a restart: rc off.
+  // A daemon restart during a restart whose stop ran: rc off.
   run daemonRestartDuringRestartTest =
     claudeIdleTest
       .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
       .then(receiveChannel("d1"))
+      .then(restartStopped(1))
       .then(restart)
       .expect(ok and L1.restart == NoRestart and not(sess(st, "s2").rc))
+
+  // One before its stop ran: nothing was stopped, and the session runs on
+  // with rc on (unsynced, as after any daemon restart).
+  run daemonRestartBeforeRestartStopTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .then(restart)
+      .expect(ok and L1.restart == NoRestart and sess(st, "s2").rc
+              and not(sess(st, "s2").synced) and reachRestartKept)
 
   // ------------------------------------------------------- Claude wakes
 

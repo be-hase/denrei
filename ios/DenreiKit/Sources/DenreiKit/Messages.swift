@@ -937,8 +937,6 @@ public struct Event: Decodable, Sendable {
     /// `message.user`: the slash command a device's instruction named (`prompt.send`
     /// `command`); its `text` is what the agent got.
     public var command: PromptCommand?
-    /// `command.output`: what a command the daemon ran said. Its `body` is `.unknown`.
-    public var commandOutput: CommandOutput?
 
     public enum Body: Sendable {
         case sessionUpdated(SessionSummary)
@@ -960,6 +958,8 @@ public struct Event: Decodable, Sendable {
         case promptState(commandID: String, state: PromptState, reason: MacText?, position: Int?)
         /// `launch`: the launch a `launch.*` notice is about.
         case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil)
+        /// What a command the daemon ran said (`/context`, `/usage`).
+        case commandOutput(CommandOutput)
         /// A kind this version doesn't know, or one whose required fields are missing.
         case unknown
     }
@@ -1016,15 +1016,7 @@ public struct Event: Decodable, Sendable {
         at = c.get("at", 0)
         kind = try c.req("kind")
         body = (try? Self.body(kind, c, decoder)) ?? .unknown
-        switch kind {
-        case "message.user":
-            command = PromptCommand(json: c.opt("command"))
-        case "command.output":
-            if let name: String = c.opt("name"), let text: String = c.opt("text") {
-                commandOutput = CommandOutput(commandID: c.opt("command_id"), name: name, text: text)
-            }
-        default: break
-        }
+        if kind == "message.user" { command = PromptCommand(json: c.opt("command")) }
     }
 
     private static func body(_ kind: String, _ c: KeyedDecodingContainer<JSONKey>, _ decoder: any Decoder) throws -> Body {
@@ -1075,6 +1067,8 @@ public struct Event: Decodable, Sendable {
             return .notice(
                 level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
                 launch: c.opt("launch"))
+        case "command.output":
+            return .commandOutput(CommandOutput(commandID: c.opt("command_id"), name: try c.req("name"), text: try c.req("text")))
         default:
             return .unknown
         }

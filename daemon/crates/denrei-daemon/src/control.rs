@@ -540,22 +540,33 @@ async fn catalog_reads(engine: &SharedEngine, cmd: &denrei_proto::Command) {
 /// read less than `slash::FRESH` ago: one sent without such a list reads it first, off the
 /// engine lock, unless it won't be taken anyway (`Engine::command_list_wanted`). The read
 /// is bounded (`slash::LOOKUP_TIMEOUT`); a list that can't be read refuses the command.
+/// Whether the command would be taken is asked again once the read may start, and while
+/// it runs. `sender` is the device's name and id (none for a local client).
 pub async fn command_reads(
     engine: &SharedEngine,
     cmd: &denrei_proto::Command,
     received: i64,
     offset: Option<i64>,
+    sender: (&str, Option<&str>),
 ) {
     let (lists, wanted) = {
         let e = lock(engine);
         (
             e.command_lists(),
-            e.command_list_wanted(cmd, received, offset),
+            e.command_list_wanted(cmd, received, offset, sender),
         )
     };
-    if let Some((agent, cwd)) = wanted {
-        let _ = lists.get(agent, &cwd).await;
-    }
+    let Some((agent, cwd)) = wanted else {
+        return;
+    };
+    let (engine, cmd) = (engine.clone(), cmd.clone());
+    let (name, id) = (sender.0.to_owned(), sender.1.map(str::to_owned));
+    let still: crate::launch::slash::Wanted = Arc::new(move || {
+        lock(&engine)
+            .command_list_admissible(&cmd, received, offset, (&name, id.as_deref()))
+            .is_some()
+    });
+    let _ = lists.get(agent, &cwd, Some(still)).await;
 }
 
 /// What a launch command needs from the agents' history, read off the engine lock and
@@ -1925,7 +1936,7 @@ async fn offlock_command(
                     return r;
                 }
             };
-            match lists.get(agent, &cwd).await {
+            match lists.get(agent, &cwd, None).await {
                 Ok(listed) => {
                     let data = denrei_proto::CommandsList {
                         commands: crate::launch::slash::offer(agent, &listed.items, launched),
@@ -2192,6 +2203,7 @@ fn prepare(
     (received, clock_offset): (i64, i64),
 ) -> impl std::future::Future<Output = Prepared> + Send + 'static {
     let (engine, cmd, local) = (engine.clone(), cmd.clone(), client.paired_id.is_none());
+    let (name, paired_id) = (client.name.clone(), client.paired_id.clone());
     let offlock = is_offlock_command(&cmd.op)
         && !too_long(&cmd.command_id)
         && !cmd.id.as_deref().is_some_and(too_long);
@@ -2217,7 +2229,8 @@ fn prepare(
             None
         } else {
             catalog_reads(&engine, &cmd).await;
-            command_reads(&engine, &cmd, received, Some(clock_offset)).await;
+            let sender = (name.as_str(), paired_id.as_deref());
+            command_reads(&engine, &cmd, received, Some(clock_offset), sender).await;
             launch_reads(&engine, &cmd).await
         };
         Prepared::Reads { check, launch }

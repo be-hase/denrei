@@ -190,7 +190,7 @@ fn a_claude_session_restarts_with_new_settings_and_binds_back() {
     );
     assert!(matches!(e.stop_poll(LSID, w.waiter), StopPoll::Wait));
     // The old process stops: its end doesn't close the session.
-    assert!(e.launch_restart_wanted(&id, &token));
+    assert!(e.launch_restart_may_stop(&id, &token, None));
     e.launch_restart_stopped(&id, &token);
     e.stop_wait_ended(LSID, w.waiter, true);
     assert_eq!(
@@ -502,6 +502,7 @@ fn rc_off_during_a_restart_stops_what_it_resumes() {
     let mut e = lab.engine(Config::default());
     let (id, _w) = idle_claude(&lab, &mut e);
     let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
+    assert!(e.launch_restart_may_stop(&id, &token, None));
     e.launch_restart_stopped(&id, &token);
     off(&mut e);
     assert!(!e.launch_restart_wanted(&id, &token));
@@ -517,11 +518,29 @@ fn rc_off_during_a_restart_stops_what_it_resumes() {
     assert!(!e.launches[&id].rec.stop_pending);
     assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
 
+    // Before its stop was let run, or between a failed stop and its next try: nothing of
+    // the restart runs, and nothing is left to stop (a restart of the daemon included).
+    for failed_try in [false, true] {
+        let lab = Lab::new();
+        let mut e = lab.engine(Config::default());
+        let (id, _w) = idle_claude(&lab, &mut e);
+        let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
+        if failed_try {
+            assert!(e.launch_restart_may_stop(&id, &token, None));
+            e.launch_restart_stop_retried(&id, &token);
+        }
+        off(&mut e);
+        assert!(!e.launches[&id].rec.stop_pending && !e.launches[&id].rec.restarting);
+        assert!(!e.launch_restart_may_stop(&id, &token, None));
+        assert!(e.take_launch_actions().is_empty());
+    }
+
     // A withdrawn restart that resumed nothing leaves nothing to stop.
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let (id, _w) = idle_claude(&lab, &mut e);
     let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
+    assert!(e.launch_restart_may_stop(&id, &token, None));
     off(&mut e);
     assert!(e.launches[&id].rec.stop_pending);
     e.launch_restart_failed(
@@ -550,6 +569,17 @@ fn rc_off_during_a_restart_stops_what_it_resumes() {
 
 #[test]
 fn a_daemon_restart_during_a_restart_stops_it_and_turns_rc_off() {
+    daemon_restart_during_a_restart(true);
+}
+
+#[test]
+fn a_daemon_restart_before_a_restart_stopped_anything_leaves_the_session_running() {
+    daemon_restart_during_a_restart(false);
+}
+
+/// The daemon restarts while a launch restarts with new settings: once its stop was let
+/// run (`stop_let_run`), or before.
+fn daemon_restart_during_a_restart(stop_let_run: bool) {
     let lab = Lab::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");
@@ -584,11 +614,39 @@ fn a_daemon_restart_during_a_restart_stops_it_and_turns_rc_off() {
             panic!("expected a wait")
         };
         e.take_launch_actions();
-        restart(&mut e, &id, &chosen(Some("sonnet"), None, None));
+        let token = restart(&mut e, &id, &chosen(Some("sonnet"), None, None));
+        if stop_let_run {
+            assert!(e.launch_restart_may_stop(&id, &token, None));
+        }
         id
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     let actions = e.take_launch_actions();
+    if !stop_let_run {
+        // Its stop never ran: the session runs as it did, connected, with its settings, and
+        // devices are told the change didn't happen.
+        assert!(!actions.iter().any(|a| matches!(a, Action::Stop { .. })));
+        let s = e.session(LSID).unwrap();
+        assert!(s.rc);
+        let l = s.launch.unwrap();
+        assert!(!l.restarting && l.settings == before);
+        let texts: Vec<String> = e
+            .events_page(LSID, 0)
+            .into_iter()
+            .filter_map(|ev| match ev.body {
+                EventBody::Notice { code, text, .. } if code == "launch.settings_failed" => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(
+            texts[0].contains("the denrei daemon restarted"),
+            "{texts:?}"
+        );
+        return;
+    }
     assert!(actions.contains(&Action::Stop {
         id: id.clone(),
         agent: Agent::Claude,
@@ -684,6 +742,7 @@ fn catalog_model(model: &str, efforts: &[&str]) -> denrei_proto::AgentModel {
         name: model.to_uppercase(),
         default_effort: None,
         efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        default: false,
     }
 }
 

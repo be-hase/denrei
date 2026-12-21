@@ -652,6 +652,7 @@ public struct MacText: Hashable, Sendable {
         case "it_failed": LocalizedStringResource("it failed", bundle: kit)
         case "claude_background_running":
             LocalizedStringResource("a background task it started is still running", bundle: kit)
+        case "claude_stopped_elsewhere": LocalizedStringResource("it was stopped outside denrei", bundle: kit)
         case "command_slow": LocalizedStringResource("it didn't finish in time", bundle: kit)
         case "nothing_said": LocalizedStringResource("it said nothing", bundle: kit)
         // Pairing (cont.).

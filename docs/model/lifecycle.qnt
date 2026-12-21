@@ -209,8 +209,9 @@ module lifecycle {
     stopsApplied: str -> Set[(str, int, bool, int, Set[int], int, bool, int)],
     nextRestart: int,
     // How each Claude restart ended: "rebound", "kept" (it failed before the
-    // stop: the old process runs on), "failed" (past the stop, or the daemon
-    // restarted: rc off) or "withdrawn" (rc off, rc on again or End). Absent
+    // stop, or the daemon restarted before it: the old process runs on),
+    // "failed" (past the stop, or the daemon restarted past it: rc off) or
+    // "withdrawn" (rc off, rc on again, End or the session's end). Absent
     // while it is in flight.
     restartEnds: int -> str,
     deliveredDuringRestart: Set[int], // instructions delivered while their session's launch restarted
@@ -337,11 +338,12 @@ module lifecycle {
   }
 
   // A SessionEnd of session s is the one of its process stopped for a restart:
-  // while restarting, until the check turn after the rebind ends, and after a
-  // daemon restart during a wake whose stop ran, until the session re-syncs.
+  // while restarting once its stop ran (before that, the session really ended),
+  // until the check turn after the rebind ends, and after a daemon restart
+  // during a wake whose stop ran, until the session re-syncs.
   pure def endOfRestarted(st: State, s: str): bool = {
     val l = launchOf(st, s)
-    l > 0 and (st.launches.get(l).restart != NoRestart
+    l > 0 and (st.launches.get(l).restart == AfterStop
                or (st.launches.get(l).rebound and sess(st, s).checkTurn)
                or (st.launches.get(l).wakeLeft and not(sess(st, s).synced)))
   }
@@ -1031,8 +1033,9 @@ module lifecycle {
   }
 
   // localSessionEnd: SessionEnd closes the session and sets rc off. The turn
-  // counts as ended and pending approvals expire. While the session's launch
-  // restarts, and until the check turn after its rebind ends, a SessionEnd is
+  // counts as ended and pending approvals expire (a restart whose stop hadn't
+  // run is withdrawn). While the session's launch restarts past its stop, and
+  // until the check turn after its rebind ends, a SessionEnd is
   // the stopped process's and closes nothing; nor does one of a Codex settings
   // wake's `exec`; nor, after a daemon restart during a wake whose stop ran,
   // one before the session re-syncs.
@@ -1433,6 +1436,10 @@ module lifecycle {
                  and sess(acc, L.session).checkTurn) {
         // Bound back, its check turn not over: still stored as waking.
         { ...acc, launches: acc.launches.set(l, { ...L, wakeLeft: true, leftId: L.restartId }) }
+      } else if (L.state == Bound and L.restart == BeforeStop) {
+        // Its stop never ran (that it ran is stored): the session runs on.
+        { ...acc, launches: acc.launches.set(l, { ...L, restart: NoRestart }),
+                  restartEnds: acc.restartEnds.put(L.restartId, "kept") }
       } else if (L.state == Bound and L.restart != NoRestart and sess(acc, L.session).status == Active) {
         val a1 = doRcOff(acc, L.session)
         { ...a1, restartEnds: a1.restartEnds.put(L.restartId, "failed") }

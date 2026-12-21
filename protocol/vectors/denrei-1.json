@@ -422,6 +422,32 @@
       "sent_at": 1765700000123,
       "t": "cmd"
     },
+    "launch_models_claude_default_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "models": [
+          {
+            "default": true,
+            "efforts": [
+              "low",
+              "high"
+            ],
+            "model": "claude-opus-5-5",
+            "name": "Opus 5.5"
+          },
+          {
+            "efforts": [
+              "low"
+            ],
+            "model": "claude-sonnet-5-5",
+            "name": "Sonnet 5.5"
+          }
+        ]
+      },
+      "id": "7",
+      "ok": true,
+      "t": "result"
+    },
     "launch_models_claude_result": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "data": {
@@ -2359,6 +2385,12 @@
         "code": "claude_background_running"
       },
       "english": "a background task it started is still running"
+    },
+    {
+      "detail": {
+        "code": "claude_stopped_elsewhere"
+      },
+      "english": "it was stopped outside denrei"
     },
     {
       "detail": {

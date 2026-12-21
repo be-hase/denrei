@@ -98,6 +98,13 @@ pub(super) struct Restart {
     pub(super) wake: bool,
     /// The engine let `claude stop` run (`restart_may_stop`).
     pub(super) stopping: bool,
+    /// A `claude stop` of this restart runs, or ran and stopped the process: the session's
+    /// end is that stop's. A stop that failed, to be tried again, clears it.
+    pub(super) own_stop: bool,
+    /// A `SessionEnd` came while `own_stop` held, and was taken for that stop's. If the
+    /// restart then fails without having stopped the process, it was the session's real
+    /// end, and is handled as one.
+    pub(super) end_held: bool,
     /// The session's turn generation when it began: a turn since stops it.
     pub(super) turn_gen: i64,
     /// `/compact` (`session.command`), with its instructions: between the stop and the
@@ -505,12 +512,15 @@ impl Engine {
                     }
                 }
                 LaunchState::Bound => {
-                    // A restart with new settings can't be finished across this one: what it
-                    // resumed (if anything) is stopped, and the session goes rc off.
-                    let restarted = rec.restarting;
+                    // A restart (new settings, `/compact`) can't be finished across this one.
+                    // Once its stop was let run, what it resumed (if anything) is stopped,
+                    // and the session goes rc off; before that, the session runs as it did.
+                    let restarted = rec.restarting && rec.restart_stopping;
+                    let not_stopped = rec.restarting && !rec.restart_stopping;
                     let compacting = rec.restart_reason.as_deref() == Some("compact");
                     l.rec.restarting = false;
                     l.rec.restart_reason = None;
+                    l.rec.restart_stopping = false;
                     if restarted {
                         l.rec.stop_pending = rec.short_id.is_some();
                     }
@@ -546,6 +556,18 @@ impl Engine {
                             Text::restart_failed()
                         };
                         self.rc_off(sid, Origin::Pc, why);
+                    }
+                    if not_stopped && let Some(sid) = &rec.session_id {
+                        let why = Text::daemon_restarted();
+                        let (code, text) = if compacting {
+                            ("command.failed", Text::command_failed("compact", &why))
+                        } else {
+                            ("launch.settings_failed", Text::claude_settings_kept(&why))
+                        };
+                        self.emit(
+                            sid,
+                            EventBody::notice(NoticeLevel::Warn, code, text, Some(id.clone())),
+                        );
                     }
                 }
                 // Ended, with what it started still to stop: an End of its session tries
@@ -659,11 +681,13 @@ impl Engine {
         };
         l.rec.restarting = false;
         l.rec.restart_reason = None;
+        l.rec.restart_stopping = false;
         // What the restart resumed (or still may) isn't the device's to drive any more: it
-        // is stopped, now or once the runner reports it.
+        // is stopped, now or once the runner reports it. Before its own stop ran, nothing
+        // of it runs: the process is left as it is, and the runner's next step is refused.
         if r.resumed {
             self.stop_launch(&id);
-        } else {
+        } else if r.own_stop {
             l.withdrawn = Some(r.token);
             l.withdrawn_stop = !l.rec.stop_pending;
             l.rec.stop_pending = true;
@@ -858,6 +882,7 @@ impl Engine {
             restarting: false,
             waking: false,
             restart_reason: None,
+            restart_stopping: false,
             created_at: now,
             updated_at: now,
         };
@@ -1055,6 +1080,8 @@ impl Engine {
             resumed: false,
             wake,
             stopping: false,
+            own_stop: false,
+            end_held: false,
             turn_gen,
             compact: compact.clone(),
             compacting: false,
@@ -1086,16 +1113,37 @@ impl Engine {
     }
 
     /// Whether a `SessionEnd` of launched session `sid` is the one of its process stopped
-    /// for a restart: while restarting, until the check turn after it is bound back ends
+    /// for a restart: while the restart's own `claude stop` runs or after it stopped the
+    /// process (before that, or between a failed stop and its next try, the session really
+    /// ended, which withdraws the restart), until the check turn after it is bound back ends
     /// (`claude stop` may return before the stopped process's last hook), and after a wake
     /// a restart of the daemon came in the middle of, until the session re-syncs.
     pub(super) fn end_of_restarted(&self, sid: &str) -> bool {
         let s = self.sessions.get(sid);
         self.launch_of(sid).is_some_and(|l| {
-            l.restart.is_some()
+            l.restart.as_ref().is_some_and(|r| r.own_stop)
                 || (l.wake_left && s.is_some_and(|s| !s.rec.synced))
                 || (l.rebound && s.is_some_and(|s| s.rec.check_turn))
         })
+    }
+
+    /// Remembers that a `SessionEnd` of launched session `sid` was taken for its restart's
+    /// own stop (`end_of_restarted` with `own_stop`), so a restart that fails without having
+    /// stopped the process handles it as the session's end.
+    pub(super) fn hold_end(&mut self, sid: &str) {
+        let Some(id) = self
+            .sessions
+            .get(sid)
+            .and_then(|s| s.launch.as_ref())
+            .map(|r| r.id.clone())
+        else {
+            return;
+        };
+        if let Some(r) = self.launches.get_mut(&id).and_then(|l| l.restart.as_mut())
+            && r.own_stop
+        {
+            r.end_held = true;
+        }
     }
 
     /// What continues launch `lid`'s Claude session at the Mac.
@@ -1160,10 +1208,12 @@ impl Engine {
             return;
         }
         let r = l.restart.take();
+        let end_held = r.as_ref().is_some_and(|r| r.end_held);
         let wake = r.as_ref().is_some_and(|r| r.wake);
         let compact = r.as_ref().is_some_and(|r| r.compact.is_some());
         l.rec.restarting = false;
         l.rec.restart_reason = None;
+        l.rec.restart_stopping = false;
         // A wake left by a restart of the daemon still stands: what it resumed may bind back.
         l.rec.waking = l.wake_left;
         let sid = l.rec.session_id.clone().unwrap_or_default();
@@ -1185,6 +1235,11 @@ impl Engine {
             // What was queued meanwhile goes to the `Stop` hook still waiting.
             if let Some(w) = self.sessions.get(&sid).and_then(|s| s.waiter.as_ref()) {
                 let _ = w.tx.send(WaitSignal::Wake);
+            }
+            // The end taken for a stop of this restart's that then failed: the process
+            // ended by itself, or was stopped at the Mac.
+            if end_held && !resumed {
+                self.on_session_end(&sid);
             }
             return;
         }
@@ -1254,6 +1309,7 @@ impl Engine {
         }
         l.rec.restarting = false;
         l.rec.restart_reason = None;
+        l.rec.restart_stopping = false;
         // A wake stays stored until its check turn ends (`claude_resynced`): a restart of the
         // daemon before then still takes the stopped process's `SessionEnd` as such.
         l.rec.waking = wake && l.rec.waking;
@@ -2625,6 +2681,17 @@ impl Engine {
         })
     }
 
+    /// A `claude stop` of restart `token` of launch `id` failed and is tried again: until
+    /// the next try is let run, the session's end isn't that stop's.
+    pub fn launch_restart_stop_retried(&mut self, id: &str, token: &str) {
+        if !self.launch_restart_wanted(id, token) {
+            return;
+        }
+        if let Some(r) = self.launches.get_mut(id).and_then(|l| l.restart.as_mut()) {
+            r.own_stop = false;
+        }
+    }
+
     pub fn launch_restart_stopped(&mut self, id: &str, token: &str) {
         if self.launch_restart_wanted(id, token) {
             tracing::info!(launch = %id, "the session's process stopped for its restart");
@@ -2778,7 +2845,9 @@ impl Engine {
                 return false;
             }
             match activity {
-                Some(Activity::Idle) => {
+                // Stopped: what a restart of the daemon left, or Claude Code retired; the
+                // wake resumes it.
+                Some(Activity::Idle | Activity::Stopped) => {
                     settings::check(Agent::Claude, &settings, self.cfg.allow_unsafe_modes, &[])
                         .err()
                 }
@@ -2808,6 +2877,10 @@ impl Engine {
                 match activity {
                     Some(Activity::Idle) => None,
                     Some(Activity::Parked) if s.waiter.is_some() => None,
+                    // Not by a stop of this restart's (none of them stopped the process,
+                    // or it wouldn't be checked again): outside denrei. That one isn't
+                    // resumed.
+                    Some(Activity::Stopped) => Some(Text::claude_stopped_elsewhere()),
                     Some(Activity::Busy | Activity::Parked) => Some(Text::claude_turn_running()),
                     Some(Activity::Blocked) => Some(Text::claude_may_be_asking()),
                     Some(Activity::AtMac) => Some(Text::claude_open_at_mac()),
@@ -2839,13 +2912,18 @@ impl Engine {
         let l = self.launches.get_mut(id).expect("wanted");
         if let Some(r) = l.restart.as_mut() {
             r.stopping = true;
+            r.own_stop = true;
         }
         // Stored with the new secret: a restart of the daemon from now on keeps the session
-        // connected, and lets what is resumed bind back.
+        // connected, and lets what is resumed bind back. For new settings or `/compact`, it
+        // stops what may have been resumed and sets the session rc off; before this, it
+        // leaves the session running.
         if wake {
             l.rec.waking = true;
-            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        } else {
+            l.rec.restart_stopping = true;
         }
+        self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
         tracing::info!(sid, launch = %id, wake, "stopping a Claude session's process to restart it");
         true
     }
@@ -2952,6 +3030,7 @@ impl Engine {
         let compact = r.as_ref().is_some_and(|r| r.compact.is_some());
         l.rec.restarting = false;
         l.rec.restart_reason = None;
+        l.rec.restart_stopping = false;
         l.rec.waking = false;
         l.withdrawn = Some(token.to_owned());
         l.withdrawn_stop = !l.rec.stop_pending;
@@ -3030,6 +3109,9 @@ impl launch::Report for Reporter {
     }
     fn restart_stopped(&self, id: &str, token: &str) {
         self.with(|e| e.launch_restart_stopped(id, token));
+    }
+    fn restart_stop_retried(&self, id: &str, token: &str) {
+        self.with(|e| e.launch_restart_stop_retried(id, token));
     }
     fn restart_resumed(&self, id: &str, token: &str) {
         self.with(|e| e.launch_restart_resumed(id, token));

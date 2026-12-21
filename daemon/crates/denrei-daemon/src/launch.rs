@@ -503,6 +503,21 @@ pub fn resolve_dir(p: &str) -> Result<String, String> {
     }
 }
 
+/// What a directory is, beyond its path: its device and inode.
+pub type DirId = (u64, u64);
+
+/// The identity of directory `cwd` while it is still there under that path as it is (no
+/// link on the way). A restart checks that it is the same right before each step, so a
+/// directory replaced under the same path is told too.
+pub fn dir_identity(cwd: &str) -> Option<DirId> {
+    use std::os::unix::fs::MetadataExt;
+    if resolve_dir(cwd).as_deref() != Ok(cwd) {
+        return None;
+    }
+    let m = std::fs::metadata(cwd).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
 /// Reads what `launch.candidates` or `launch.start` (for `path`) needs. Blocking.
 pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
     let candidates = Some(history(agent, loc));
@@ -733,6 +748,8 @@ pub trait Report: Send + Sync + 'static {
     fn restart_may_stop(&self, id: &str, token: &str, activity: Option<agents::Activity>) -> bool;
     /// The restart's `claude stop` stopped the session's process.
     fn restart_stopped(&self, id: &str, token: &str);
+    /// A `claude stop` of the restart failed, and is tried again.
+    fn restart_stop_retried(&self, id: &str, token: &str);
     /// `claude --bg --resume` resumed the session under its own id.
     fn restart_resumed(&self, id: &str, token: &str);
     /// The restart failed: `stopped` says whether the session's process was stopped
@@ -1425,12 +1442,14 @@ impl Runner {
             return;
         };
         // The session is resumed where its project is: a directory changed before the stop
-        // leaves it running as it is.
-        if resolve_dir(cwd).as_deref() != Ok(cwd) {
+        // leaves it running as it is. The directory is the one seen now, checked again right
+        // before each step.
+        let Some(dir) = dir_identity(cwd) else {
             self.report
                 .restart_failed(id, token, Text::session_moved(), false, false);
             return;
-        }
+        };
+        let moved = || dir_identity(cwd) != Some(dir);
         // `/compact`: its place is taken before the stop, so the compaction never waits for
         // one while the session is stopped.
         let compact_slot = match compact {
@@ -1448,7 +1467,16 @@ impl Runner {
         // `claude --bg --resume` of a session that still runs starts a copy: it is stopped
         // first. A stop that fails or isn't let run leaves the session as it was.
         match self
-            .stop_for_restart(&bin, id, token, short, uuid, check, compact.is_some())
+            .stop_for_restart(
+                &bin,
+                id,
+                token,
+                short,
+                uuid,
+                check,
+                compact.is_some(),
+                &moved,
+            )
             .await
         {
             Ok(()) => {}
@@ -1462,7 +1490,7 @@ impl Runner {
         tracing::info!(launch = %id, "claude stop ran for a restart");
         self.report.restart_stopped(id, token);
         // The directory checked is the one resumed in (its project holds the session).
-        if resolve_dir(cwd).as_deref() != Ok(cwd) {
+        if moved() {
             self.report
                 .restart_failed(id, token, Text::session_moved(), true, false);
             return;
@@ -1476,7 +1504,7 @@ impl Runner {
                 withdrawn(self, true);
                 return;
             }
-            if resolve_dir(cwd).as_deref() != Ok(cwd) {
+            if moved() {
                 self.report
                     .restart_failed(id, token, Text::session_moved(), true, false);
                 return;
@@ -1485,11 +1513,6 @@ impl Runner {
             let result = slash::claude_compact(&bin, uuid, cwd, settings, args, &cancel).await;
             drop(compact_slot);
             self.report.restart_compacted(id, token, result);
-            if resolve_dir(cwd).as_deref() != Ok(cwd) {
-                self.report
-                    .restart_failed(id, token, Text::session_moved(), true, false);
-                return;
-            }
         }
         // A place first, then whether the restart is still wanted, right before the resume
         // starts: one withdrawn meanwhile (rc off, its timeout) resumes nothing, so what
@@ -1510,6 +1533,12 @@ impl Runner {
         if !self.report.restart_wanted(id, token) {
             drop(slot);
             withdrawn(self, true);
+            return;
+        }
+        if moved() {
+            drop(slot);
+            self.report
+                .restart_failed(id, token, Text::session_moved(), true, false);
             return;
         }
         let mut cmd = tokio::process::Command::new(&bin);
@@ -1587,8 +1616,9 @@ impl Runner {
     /// times. Each try takes one of the runner's places, then (for a wake or a compaction,
     /// `check`) reads what `claude agents` says now, then asks the engine whether the process may still be
     /// stopped, and runs `claude stop` in the same place: nothing waits between the check
-    /// and the stop but the check itself. `Err(None)`: the engine said no (and ended the
-    /// restart); `Err(Some(why))`: the stop failed.
+    /// and the stop but the check itself, and that the session's directory hasn't `moved`.
+    /// `Err(None)`: the engine said no (and ended the restart); `Err(Some(why))`: the stop
+    /// failed, or wasn't run.
     #[allow(clippy::too_many_arguments)]
     async fn stop_for_restart(
         &self,
@@ -1599,6 +1629,7 @@ impl Runner {
         uuid: &str,
         check: Option<Option<&str>>,
         compact: bool,
+        moved: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), Option<Text>> {
         let failed =
             |e: &dyn std::fmt::Display| Some(Text::claude_stop_failed(&Text::plain(e.to_string())));
@@ -1613,6 +1644,9 @@ impl Runner {
                 Some(transcript) => Some(agents::read(bin, uuid, transcript.map(Path::new)).await),
                 None => None,
             };
+            if moved() {
+                return Err(Some(Text::session_moved()));
+            }
             if !self.report.restart_may_stop(id, token, activity) {
                 return Err(None);
             }
@@ -1631,7 +1665,7 @@ impl Runner {
                         .unwrap_or_else(Text::it_failed);
                     return Err(Some(Text::claude_stop_failed(&why)));
                 }
-                Ok((false, _, _)) => {}
+                Ok((false, _, _)) => self.report.restart_stop_retried(id, token),
                 Err(e) => return Err(failed(&e)),
             }
             drop(slot);
@@ -2507,6 +2541,9 @@ mod tests {
         fn restart_stopped(&self, _: &str, _: &str) {
             self.push("restart_stopped".into());
         }
+        fn restart_stop_retried(&self, _: &str, _: &str) {
+            self.push("stop_retried".into());
+        }
         fn restart_resumed(&self, _: &str, _: &str) {
             self.push("restart_resumed".into());
         }
@@ -2844,6 +2881,84 @@ mod tests {
             ]
         );
         assert_eq!(runs(&log)[2].last().unwrap(), "/compact");
+    }
+
+    #[tokio::test]
+    async fn a_directory_replaced_under_the_same_path_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let proj = dir.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        let log = dir.join("log");
+        // `claude agents` (read right before the stop) or `claude stop` puts another
+        // directory in its place, as file `swap_at` says.
+        let bin = dir.join("claude");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{log}'\n\
+                 if [ \"$1\" = \"$(cat '{dir}/swap_at')\" ]; then mv '{proj}' '{proj}.old'; mkdir '{proj}'; fi\n\
+                 if [ \"$1\" = agents ]; then echo '[{{\"id\":\"b3372839\",\"kind\":\"background\",\"sessionId\":\"{uuid}\",\"state\":\"done\"}}]'; fi\n\
+                 if [ \"$1\" = --bg ]; then echo 'backgrounded · b3372839'; fi\nexit 0\n",
+                log = log.display(),
+                dir = dir.display(),
+                proj = proj.display(),
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let restart = |wake: bool| Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: proj.to_str().unwrap().into(),
+            secret: Secret(new_secret()),
+            settings: LaunchSettings::default(),
+            wake,
+            transcript: None,
+            compact: None,
+        };
+        // Replaced by the time of the stop: nothing is stopped.
+        std::fs::write(dir.join("swap_at"), "agents").unwrap();
+        let (r, seen) = runner(&dir, Some(bin.clone()), None);
+        r.act(restart(true)).await;
+        assert_eq!(
+            seen.all(),
+            ["restart_failed the session's directory changed false false"]
+        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "agents\n");
+        // Replaced as it stops: nothing is resumed there.
+        std::fs::remove_dir_all(dir.join("proj.old")).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(dir.join("swap_at"), "stop").unwrap();
+        let (r, seen) = runner(&dir, Some(bin), None);
+        r.act(restart(false)).await;
+        assert_eq!(
+            seen.all(),
+            [
+                "may_stop None",
+                "restart_stopped",
+                "restart_failed the session's directory changed true false"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "stop\n");
+    }
+
+    #[test]
+    fn a_directory_is_known_by_more_than_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let first = dir_identity(path).unwrap();
+        assert_eq!(dir_identity(path), Some(first));
+        std::fs::rename(&dir, dir.with_extension("old")).unwrap();
+        assert_eq!(dir_identity(path), None);
+        std::fs::create_dir(&dir).unwrap();
+        assert_ne!(dir_identity(path), Some(first));
     }
 
     fn bin_of(dir: &Path) -> PathBuf {

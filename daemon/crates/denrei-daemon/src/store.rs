@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_relay.sql"),
     include_str!("../migrations/0023_launch_wakes.sql"),
     include_str!("../migrations/0024_prompt_commands.sql"),
+    include_str!("../migrations/0025_restart_stops.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -208,6 +209,8 @@ pub struct LaunchRec {
     pub restarting: bool,
     /// While `restarting`, why: `settings` or `compact`.
     pub restart_reason: Option<String>,
+    /// While `restarting`: its stop was let run (the session's process may be stopped).
+    pub restart_stopping: bool,
     /// Claude Code: a wake stopped (or is stopping) its session's process to resume it.
     pub waking: bool,
     /// Codex: the next wake switches the thread to `settings`.
@@ -382,9 +385,9 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking, restart_reason)
+                           waking, restart_reason, restart_stopping)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -395,7 +398,8 @@ impl Store {
                            mode = excluded.mode, restarting = excluded.restarting,
                            settings_pending = excluded.settings_pending, prev_model = excluded.prev_model,
                            prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode,
-                           waking = excluded.waking, restart_reason = excluded.restart_reason",
+                           waking = excluded.waking, restart_reason = excluded.restart_reason,
+                           restart_stopping = excluded.restart_stopping",
                         params![
                             l.id,
                             l.device_id,
@@ -432,7 +436,8 @@ impl Store {
                                 .and_then(|r| r.detail())
                                 .map(serde_json::Value::to_string),
                             l.waking,
-                            l.restart_reason
+                            l.restart_reason,
+                            l.restart_stopping
                         ],
                     )?;
                 }
@@ -602,7 +607,7 @@ impl Store {
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
-                    restart_reason
+                    restart_reason, restart_stopping
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -647,6 +652,7 @@ impl Store {
                 restarting: r.get(25)?,
                 waking: r.get(31)?,
                 restart_reason: r.get(32)?,
+                restart_stopping: r.get(33)?,
                 settings_pending: r.get(26)?,
                 prev_settings: denrei_proto::LaunchSettings {
                     model: r.get(27)?,
@@ -1307,6 +1313,35 @@ mod tests {
         assert!(tables.iter().any(|t| t == "sealed_results"));
         assert_eq!(store.meta("push_token").unwrap(), None);
         assert_eq!(store.meta("kept").unwrap().as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn a_restart_stored_before_its_stop_was_recorded_counts_as_let_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("denrei.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..24] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 24).unwrap();
+            conn.execute_batch(
+                "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd,
+                   worktree, prompt, sent_at, state, created_at, updated_at, restarting)
+                 VALUES ('a', 'd', 'p', 'c1', 'claude', '/x', '/x', 0, '', 1, 'bound', 1, 1, 1),
+                        ('b', 'd', 'p', 'c2', 'claude', '/x', '/x', 0, '', 1, 'bound', 1, 1, 0);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let mut got: Vec<(String, bool)> = store
+            .load_launches()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.id, l.restart_stopping))
+            .collect();
+        got.sort();
+        assert_eq!(got, [("a".to_owned(), true), ("b".to_owned(), false)]);
     }
 
     /// A database a newer denrei migrated (the Mac app was downgraded) isn't opened, and is
