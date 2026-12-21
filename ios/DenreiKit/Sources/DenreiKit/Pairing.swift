@@ -159,6 +159,10 @@ public struct PairedHost: Codable, Sendable {
     public internal(set) var discoveryEpoch: UInt64
     /// Where the host was last reached (`ip:port`), tried when no tag answers.
     public var lastAddress: String?
+    /// The host's own addresses on its local path (`ip:port`, `[ip]:port`), as its latest
+    /// `welcome` gave them (`update(addresses:)`): what links it to a hub
+    /// (docs/spec/04-transport.md#through-a-hub). Kept with `lastAddress`.
+    public var addresses: [String] = []
     /// The host's grant for this device on the relay (sender: the device key), the one that
     /// lasts longest of those received (`update(grant:device:)`).
     public internal(set) var grant: Signed?
@@ -265,20 +269,32 @@ public struct PairedHost: Codable, Sendable {
 
     /// This host paired again as `new`, keeping what the stored copy knows unless the
     /// answer (which may have been delayed) has something newer, by the usual rules: the
-    /// discovery key unless the answer's epoch is higher, and the last address when the
-    /// answer has none. The answer's grant is the new enrollment's.
+    /// discovery key unless the answer's epoch is higher, and the last address and the
+    /// addresses when the answer has none. The answer's grant is the new enrollment's.
     public func pairedAgain(as new: PairedHost) -> PairedHost {
         var merged = new
         if discoveryKey != nil, discoveryEpoch >= new.discoveryEpoch {
             merged.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
         }
         if new.lastAddress == nil { merged.lastAddress = lastAddress }
+        if new.addresses.isEmpty { merged.addresses = addresses }
         // The user's own choice outlasts a new pairing.
         merged.hubLinkOff = hubLinkOff
         // Whether the Mac is local only, the pairing answer doesn't say: the new pairing may
         // be one over the internet, so it isn't carried over, and the next `welcome` says.
         return merged
     }
+
+    /// Keeps the addresses a `welcome` gives, at most 8, those that are plain literals with a
+    /// port (`HubLink.forward`). True if they changed.
+    public mutating func update(addresses new: [String]) -> Bool {
+        let kept = Array(new.filter { HubLink.forward($0) != nil }.prefix(Self.maxAddresses))
+        guard kept != addresses else { return false }
+        addresses = kept
+        return true
+    }
+
+    static let maxAddresses = 8
 
     /// Keeps the address the host was just reached at. True if it changed.
     public mutating func update(reachedAt address: String?) -> Bool {
@@ -293,6 +309,7 @@ public struct PairedHost: Codable, Sendable {
         case discoveryKey = "discovery_key"
         case discoveryEpoch = "discovery_epoch"
         case lastAddress = "last_address"
+        case addresses
         case grant
         case enrollment
         case localOnly = "local_only"
@@ -310,6 +327,7 @@ public struct PairedHost: Codable, Sendable {
         // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
         discoveryEpoch = discoveryKey == nil ? 0 : try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
         lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
+        addresses = (try? c.decodeIfPresent([String].self, forKey: .addresses)) ?? []
         grant = try? c.decodeIfPresent(Signed.self, forKey: .grant)
         enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
         localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
@@ -333,6 +351,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
         if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
         try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
+        if !addresses.isEmpty { try c.encode(addresses, forKey: .addresses) }
         try c.encodeIfPresent(grant, forKey: .grant)
         try c.encodeIfPresent(enrollment, forKey: .enrollment)
         if localOnly { try c.encode(true, forKey: .localOnly) }

@@ -205,11 +205,11 @@ extension ChannelSession {
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         // The offer is a sealed message, which names the enrollment: a host stored without
         // one is reached on the local network until a `welcome` gives it. Through a hub, the
-        // offer is the hub's, and goes to the host's last address.
+        // offer is the hub's, and goes to the host's address on the hub's network.
         let signaled = hub ?? host
         let reachable = internet != nil && signaled.usableGrant(device: keys.signer.publicKey) != nil
             && signaled.enrollment != nil
-            && (hub == nil || host.lastAddress.flatMap(HubLink.forward) != nil)
+            && (hub.map { HubLink.forward(to: host, via: $0) != nil } ?? true)
         let canBrowse = host.discoveryKey != nil || fallback != nil
         let internetPath: (@Sendable () async throws(ConnectionError) -> Established)? = if let internet, reachable {
             { () throws(ConnectionError) -> Established in

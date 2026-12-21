@@ -8,19 +8,36 @@ public enum HubLink {
     /// offer.
     public typealias Check = @Sendable () async -> Bool
 
-    /// The hub to reach `target` through, among `hosts`: none unless `target` is local-only,
-    /// the user hasn't turned the link off, and its last address can be forwarded to. A hub
-    /// is a host whose latest `welcome` said `host.hub`, that isn't local-only itself, and
-    /// whose last address is in the same prefix as the target's (a /24 for IPv4, a /64 for
-    /// IPv6). The first such host in `hosts` wins. Whether the device can send it an offer
-    /// (its grant and enrollment) doesn't choose the hub: the attempt needs them, as for any
-    /// Mac.
+    /// The hub to reach `target` through, among `hosts`: none unless `target` is local-only
+    /// and the user hasn't turned the link off. A hub is a host whose latest `welcome` said
+    /// `host.hub`, that isn't local-only itself, and that has an address in the same prefix
+    /// (a /24 for IPv4, a /64 for IPv6) as one of the target's that can be forwarded to
+    /// (`forward(to:via:)`). The first such host in `hosts` wins. Whether the device can send
+    /// it an offer (its grant and enrollment) doesn't choose the hub: the attempt needs them,
+    /// as for any Mac.
     public static func hub(for target: PairedHost, among hosts: [PairedHost]) -> PairedHost? {
-        guard target.localOnly, !target.hubLinkOff, let address = target.lastAddress, forward(address) != nil
-        else { return nil }
+        guard target.localOnly, !target.hubLinkOff else { return nil }
         return hosts.first { h in
-            h.id != target.id && h.hub && !h.localOnly && h.lastAddress.map { samePrefix($0, address) } == true
+            h.id != target.id && h.hub && !h.localOnly && forward(to: target, via: h) != nil
         }
+    }
+
+    /// The address `hub` forwards to for `target`, as `rtc.offer`'s `forward`: the first of
+    /// the target's addresses, in its order, that can be forwarded to and is in the same
+    /// prefix as one of the hub's. A host's addresses are its own, from its latest `welcome`
+    /// (`PairedHost.addresses`), or its last address when it sent none.
+    public static func forward(to target: PairedHost, via hub: PairedHost) -> String? {
+        let theirs = addresses(of: hub)
+        for t in addresses(of: target) {
+            guard let f = forward(t) else { continue }
+            if theirs.contains(where: { samePrefix($0, t) }) { return f }
+        }
+        return nil
+    }
+
+    static func addresses(of host: PairedHost) -> [String] {
+        if !host.addresses.isEmpty { return host.addresses }
+        return host.lastAddress.map { [$0] } ?? []
     }
 
     /// `address` (`ip:port` or `[ip]:port`) as `rtc.offer`'s `forward`: a plain literal with no

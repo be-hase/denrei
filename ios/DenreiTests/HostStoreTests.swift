@@ -51,7 +51,7 @@ struct HostStoreTests {
         get throws {
             let text = try String(contentsOf: url, encoding: .utf8)
             return text.contains("discovery_key") || text.contains("discovery_epoch") || text.contains("last_address")
-                || text.contains("grant")
+                || text.contains("addresses") || text.contains("grant")
         }
     }
 
@@ -82,6 +82,24 @@ struct HostStoreTests {
         store.save([mac])
         #expect(try !fileHoldsALocator)
         #expect(try #require(store.load().first).grant == grant)
+    }
+
+    /// A Mac's own addresses locate it as its last address does: in the Keychain, with a
+    /// revision, and in the file only when the Keychain refuses them.
+    @Test func theAddressesAreKeptWithTheLocator() throws {
+        var mac = host(key: 1)
+        _ = mac.update(addresses: ["192.168.1.20:7300", "[fd00::20]:7300"])
+        store.save([mac])
+        #expect(try !fileHoldsALocator)
+        #expect(try #require(store.load().first).addresses == mac.addresses)
+
+        _ = mac.update(addresses: ["192.168.1.21:7300"])
+        secrets.refusingWrites = true
+        store.save([mac])
+        #expect(try fileHoldsALocator, "kept in the file rather than lost")
+        secrets.refusingWrites = false
+        #expect(try #require(store.load().first).addresses == ["192.168.1.21:7300"], "the newer copy wins")
+        #expect(try !fileHoldsALocator)
     }
 
     @Test func aLocatorWithoutAnEpochReadsAsEpoch0() throws {

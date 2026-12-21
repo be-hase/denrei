@@ -583,6 +583,8 @@ pub struct Engine {
     relay_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
     /// The Mac is a hub, with its internet path running: its `welcome` says so.
     hub: bool,
+    /// The local path's port, while it listens: `welcome` lists the Mac's addresses with it.
+    local_port: Option<u16>,
     /// Bumped when a turn whose transcript is read between hooks starts while none was
     /// (`tails_wanted`).
     tail_changes: tokio::sync::watch::Sender<u64>,
@@ -979,6 +981,7 @@ impl Engine {
             channel_next: 0,
             relay_keys: None,
             hub: false,
+            local_port: None,
             store_failed: false,
             stopped: false,
             tail_changes: tokio::sync::watch::Sender::new(0),
@@ -5060,6 +5063,10 @@ impl Engine {
                 enrollment: None,
                 internet: (!self.cfg.transport.internet).then_some(false),
                 hub: self.hub.then_some(true),
+                addrs: self
+                    .local_port
+                    .map(crate::local::lan::own_addresses)
+                    .unwrap_or_default(),
             },
             clock: now_ms(),
             sessions,
@@ -5128,6 +5135,11 @@ impl Engine {
     /// The internet path runs and the Mac is a hub (docs/spec/04-transport.md#through-a-hub).
     pub fn set_hub(&mut self, on: bool) {
         self.hub = on;
+    }
+
+    /// The local path listens on `port`.
+    pub fn set_local_port(&mut self, port: u16) {
+        self.local_port = Some(port);
     }
 
     /// A new grant for paired device `device_id`, while the relay runs.

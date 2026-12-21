@@ -18,8 +18,8 @@ struct KeychainStore: SecretStore {
 }
 
 /// The paired hosts. The file in Application Support holds what isn't sensitive (ids,
-/// public keys, names). What finds and reaches a host, its discovery key, last address and
-/// its grant for this device on the relay, stays in a Keychain item per host that never
+/// public keys, names). What finds and reaches a host, its discovery key, last address, own
+/// addresses and its grant for this device on the relay, stays in a Keychain item per host that never
 /// leaves this device: not synced, and not restored onto another device from a backup. Both
 /// are readable after the first unlock, so the app can use them in the background. The file
 /// is in the App Group container.
@@ -54,13 +54,15 @@ struct HostStore {
 
     private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
 
-    /// What finds and reaches a host: its discovery key (with its epoch) and last address,
-    /// and its grant for this device on the relay. With its revision.
+    /// What finds and reaches a host: its discovery key (with its epoch), last address and own
+    /// addresses, and its grant for this device on the relay. With its revision.
     private struct Locator: Codable {
         var discoveryKey: Data?
         /// 0 for a copy from before epochs were kept.
         var discoveryEpoch: UInt64
         var lastAddress: String?
+        /// Empty for a copy from before addresses were kept.
+        var addresses: [String]
         var grant: Signed?
         /// Raised with every change. Copies from before revisions count as 0.
         var revision: UInt64
@@ -69,6 +71,7 @@ struct HostStore {
             case discoveryKey = "discovery_key"
             case discoveryEpoch = "discovery_epoch"
             case lastAddress = "last_address"
+            case addresses
             case grant
             case revision
         }
@@ -77,6 +80,7 @@ struct HostStore {
             discoveryKey = host.discoveryKey
             discoveryEpoch = host.discoveryEpoch
             lastAddress = host.lastAddress
+            addresses = host.addresses
             grant = host.grant
             self.revision = revision
         }
@@ -86,6 +90,7 @@ struct HostStore {
             discoveryKey = try c.decodeIfPresent(Data.self, forKey: .discoveryKey)
             discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
             lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
+            addresses = (try? c.decodeIfPresent([String].self, forKey: .addresses)) ?? []
             grant = try? c.decodeIfPresent(Signed.self, forKey: .grant)
             revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
         }
@@ -95,34 +100,38 @@ struct HostStore {
             try c.encodeIfPresent(discoveryKey, forKey: .discoveryKey)
             if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
             try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
+            if !addresses.isEmpty { try c.encode(addresses, forKey: .addresses) }
             try c.encodeIfPresent(grant, forKey: .grant)
             try c.encode(revision, forKey: .revision)
         }
 
-        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && grant == nil }
+        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && addresses.isEmpty && grant == nil }
 
         func sameAs(_ other: Locator) -> Bool {
             discoveryKey == other.discoveryKey && discoveryEpoch == other.discoveryEpoch
-                && lastAddress == other.lastAddress && grant == other.grant
+                && lastAddress == other.lastAddress && addresses == other.addresses && grant == other.grant
         }
 
         func apply(to host: inout PairedHost) {
             host.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
             host.lastAddress = lastAddress
+            host.addresses = addresses
             host.restore(grant: grant)
         }
 
         static func strip(_ host: inout PairedHost) {
-            Locator(discoveryKey: nil, discoveryEpoch: 0, lastAddress: nil, grant: nil, revision: 0)
+            Locator(discoveryKey: nil, discoveryEpoch: 0, lastAddress: nil, addresses: [], grant: nil, revision: 0)
                 .apply(to: &host)
         }
 
         init(
-            discoveryKey: Data?, discoveryEpoch: UInt64, lastAddress: String?, grant: Signed?, revision: UInt64
+            discoveryKey: Data?, discoveryEpoch: UInt64, lastAddress: String?, addresses: [String], grant: Signed?,
+            revision: UInt64
         ) {
             self.discoveryKey = discoveryKey
             self.discoveryEpoch = discoveryEpoch
             self.lastAddress = lastAddress
+            self.addresses = addresses
             self.grant = grant
             self.revision = revision
         }

@@ -220,7 +220,7 @@ public final class InternetPath: Sendable {
         }
         var forward: String?
         if hub != nil {
-            guard let address = host.lastAddress.flatMap(HubLink.forward) else {
+            guard let hub, let address = HubLink.forward(to: host, via: hub) else {
                 throw .hubUnreachable(hub: signaled.name, mac: host.name)
             }
             forward = address

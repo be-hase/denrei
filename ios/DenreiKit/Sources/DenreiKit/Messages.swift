@@ -745,6 +745,9 @@ public struct Welcome: Decodable, Sendable {
         /// True when the Mac relays channels to other Macs on its network
         /// (`PairedHost.update(hub:)`). Absent: false.
         public var hub: Bool
+        /// The Mac's own addresses on its local path (`ip:port`, `[ip]:port`), which the
+        /// device links Macs by (`PairedHost.update(addresses:)`). Absent: none.
+        public var addrs: [String]
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -756,6 +759,8 @@ public struct Welcome: Decodable, Sendable {
             enrollment = c.opt("enrollment")
             internet = c.get("internet", true)
             hub = c.get("hub", false)
+            // One that isn't a string is skipped.
+            addrs = (c.opt("addrs") as [Lenient<String>]?)?.compactMap(\.value) ?? []
         }
     }
 

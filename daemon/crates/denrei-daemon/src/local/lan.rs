@@ -167,6 +167,46 @@ pub fn interface_nets() -> Vec<Net> {
     out
 }
 
+/// At most this many addresses in `welcome`.
+const MAX_OWN: usize = 8;
+
+/// The Mac's own addresses that a device on its network could reach the local path at, with
+/// `port`, as `welcome` lists them: IPv4 first, without loopback, link-local or multicast
+/// addresses, at most [`MAX_OWN`].
+pub fn own_addresses(port: u16) -> Vec<String> {
+    listed(&interface_nets(), port)
+}
+
+fn listed(nets: &[Net], port: u16) -> Vec<String> {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for n in nets {
+        match n.own() {
+            IpAddr::V4(a)
+                if !(a.is_loopback()
+                    || a.is_link_local()
+                    || a.is_unspecified()
+                    || a.is_multicast()) =>
+            {
+                v4.push(format!("{a}:{port}"))
+            }
+            IpAddr::V6(a)
+                if !(a.is_loopback()
+                    || a.is_unicast_link_local()
+                    || a.is_unspecified()
+                    || a.is_multicast()) =>
+            {
+                v6.push(format!("[{a}]:{port}"))
+            }
+            _ => {}
+        }
+    }
+    v4.extend(v6);
+    v4.dedup();
+    v4.truncate(MAX_OWN);
+    v4
+}
+
 /// The index of the interface that has address `own`, if one that is up has it.
 pub fn interface_index(own: IpAddr) -> Option<u32> {
     let mut found = None;
@@ -388,6 +428,21 @@ mod tests {
             Net::V4 { mask, .. } => *mask != 0,
             Net::V6 { mask, .. } => *mask != 0,
         }));
+    }
+
+    #[test]
+    fn welcome_lists_the_addresses_a_device_on_the_network_could_reach() {
+        let nets = [
+            v6("2001:db8:1:2::7", 64),
+            net("127.0.0.1", "255.0.0.0"),
+            v6("fe80::1", 64),
+            net("192.168.1.7", "255.255.255.0"),
+            net("169.254.3.4", "255.255.0.0"),
+        ];
+        assert_eq!(
+            listed(&nets, 63335),
+            vec!["192.168.1.7:63335", "[2001:db8:1:2::7]:63335"]
+        );
     }
 
     #[test]

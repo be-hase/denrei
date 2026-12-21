@@ -92,6 +92,69 @@ import Testing
         #expect(HubLink.hub(for: both, among: [both]) == nil)
     }
 
+    func with(_ host: PairedHost, addresses: [String]) -> PairedHost {
+        var h = host
+        _ = h.update(addresses: addresses)
+        return h
+    }
+
+    /// The Macs' own addresses link them, also when the last address the device reached
+    /// either at is link-local (as Bonjour gives it).
+    @Test func theMacsOwnAddressesLinkThem() throws {
+        let linkLocal = "[fe80::1c2b:3a4d:5e6f:7081%en0]:63335"
+        let target = with(
+            try host("work", at: linkLocal, localOnly: true),
+            addresses: ["10.0.0.5:7300", "192.168.1.20:7300", "[fd00:1:2:3::20]:7300"])
+        let hub = with(try host("home", at: linkLocal, hub: true), addresses: ["192.168.1.3:7300"])
+        #expect(HubLink.hub(for: target, among: [hub])?.id == hub.id)
+        // The first of the target's own that the hub shares a prefix with.
+        #expect(HubLink.forward(to: target, via: hub) == "192.168.1.20:7300")
+
+        // IPv6 matches IPv6 only.
+        let v6Hub = with(try host("v6", at: linkLocal, hub: true), addresses: ["[fd00:1:2:3::3]:7300"])
+        #expect(HubLink.forward(to: target, via: v6Hub) == "[fd00:1:2:3::20]:7300")
+        let elsewhere = with(try host("far", at: linkLocal, hub: true), addresses: ["[fd00:9::3]:7300", "172.16.0.3:1"])
+        #expect(HubLink.hub(for: target, among: [elsewhere]) == nil)
+
+        // Link-local last addresses alone link nothing.
+        let bare = try host("work", at: linkLocal, localOnly: true)
+        #expect(HubLink.hub(for: bare, among: [try host("home", at: linkLocal, hub: true)]) == nil)
+    }
+
+    @Test func withoutOwnAddressesTheLastAddressCounts() throws {
+        let target = try host("work", at: "192.168.1.20:7300", localOnly: true)
+        let hub = with(try host("home", at: "[fe80::1%en0]:1", hub: true), addresses: ["192.168.1.3:7300"])
+        #expect(HubLink.forward(to: target, via: hub) == "192.168.1.20:7300")
+        // Once the target sends its own, they count instead.
+        let moved = with(target, addresses: ["10.1.0.20:7300"])
+        #expect(HubLink.forward(to: moved, via: hub) == nil)
+    }
+
+    @Test func addressesFromAWelcomeAreKept() throws {
+        let w = try JSONDecoder().decode(Welcome.self, from: Data(#"""
+            {"t":"welcome","host":{"name":"m","version":"1","addrs":["192.168.1.3:7300",7,"[fd00::3]:7300","mac.local:1"]},"clock":1,"sessions":[]}
+            """#.utf8))
+        #expect(w.host.addrs == ["192.168.1.3:7300", "[fd00::3]:7300", "mac.local:1"])
+        let none = try JSONDecoder().decode(Welcome.self, from: Data(#"{"t":"welcome","host":{"name":"m","version":"1"},"clock":1,"sessions":[]}"#.utf8))
+        #expect(none.host.addrs.isEmpty)
+
+        var h = try host("home", at: nil, hub: true)
+        let changed = h.update(addresses: w.host.addrs)
+        #expect(changed)
+        #expect(h.addresses == ["192.168.1.3:7300", "[fd00::3]:7300"], "only literals with a port")
+        let again1 = h.update(addresses: w.host.addrs)
+        #expect(!again1)
+        _ = h.update(addresses: (1...10).map { "192.168.1.\($0):7300" })
+        #expect(h.addresses.count == 8)
+
+        let back = try JSONDecoder().decode(PairedHost.self, from: try JSONEncoder().encode(h))
+        #expect(back.addresses == h.addresses)
+        // Paired again: kept unless the answer has its own.
+        let again = PairedHost(
+            key: h.key, name: h.name, boxKey: h.boxKey, discoveryKey: nil, lastAddress: nil, grant: h.grant, enrollment: 2)
+        #expect(h.pairedAgain(as: again).addresses == h.addresses)
+    }
+
     @Test func theLinkSwitchAndTheHubFlagAreKept() throws {
         var h = try host("home", at: "192.168.1.3:7300", hub: true)
         h.hubLinkOff = true
@@ -99,7 +162,7 @@ import Testing
         #expect(back.hub && back.hubLinkOff)
         let plain = try host("plain", at: nil)
         let json = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
-        #expect(!json.contains("hub"), "false is left out")
+        #expect(!json.contains("hub") && !json.contains("addresses"), "false and none are left out")
         let again = try JSONDecoder().decode(PairedHost.self, from: Data(json.utf8))
         #expect(!again.hub && !again.hubLinkOff)
     }
@@ -361,7 +424,9 @@ import Testing
         let (rtc, relay) = (FakeRtc(ice: ice), relay())
         relay.reply(.answer)
         let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac(at: "192.0.2.20:7300"))
+        var hub = try hub()
+        _ = hub.update(addresses: ["192.0.2.3:7300"])
+        let mac = mac(at: "192.0.2.20:7300")
         async let reconnection = ChannelSession.reconnect(
             to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello(), internet: path, kept: nil,
             browsing: .milliseconds(200), internetAfter: .zero)

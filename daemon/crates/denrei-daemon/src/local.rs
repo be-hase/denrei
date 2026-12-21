@@ -121,10 +121,12 @@ pub fn start(ctx: Arc<LinkCtx>, port: u16) -> anyhow::Result<LocalHandle> {
         _ => bind(port).with_context(|| format!("cannot listen on TCP port {port}"))?,
     };
     let port = listener.local_addr()?.port();
-    ctx.engine
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .set_last_local_port(port);
+    {
+        // Before the first connection: its `welcome` lists the addresses with the port.
+        let mut e = ctx.engine.lock().unwrap_or_else(|e| e.into_inner());
+        e.set_last_local_port(port);
+        e.set_local_port(port);
+    }
     let inner = Arc::new(Inner {
         port,
         next_id: AtomicU64::new(0),

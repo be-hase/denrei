@@ -865,6 +865,8 @@ final class HostConnection: Identifiable {
             // A hub relays channels to the local-only Macs on its network.
             if host.update(hub: w.host.hub) { changed = true }
             if changed { storeDetails() }
+            // The Mac's own addresses, which link it to a hub: a cache, as the last address.
+            if host.update(addresses: w.host.addrs) { storeCache() }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? SessionModel(summary: s)

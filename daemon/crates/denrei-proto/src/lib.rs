@@ -247,6 +247,10 @@ pub struct HostInfo {
     /// (docs/spec/04-transport.md#through-a-hub). Absent: false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub: Option<bool>,
+    /// The Mac's own addresses on its local path, `ip:port` (IPv4 first), which the device
+    /// links it to a hub by (docs/spec/04-transport.md#through-a-hub). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
