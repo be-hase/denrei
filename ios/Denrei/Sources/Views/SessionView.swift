@@ -57,6 +57,11 @@ struct SessionView: View {
                 .padding()
             }
             .defaultScrollAnchor(.bottom)
+            // The keyboard goes with a drag down the timeline, or a tap on it.
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            })
             // The lazy rows' heights are only guessed at first, which at large text sizes can
             // leave the end short of the bottom: once they are laid out, go to the end.
             .task {
