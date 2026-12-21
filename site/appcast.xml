@@ -7,6 +7,27 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.1.4</title>
+      <pubDate>Mon, 21 Dec 2026 23:37:12 GMT</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.1.4</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **A shorter menu.** The menu has one status line and puts sessions with remote control on in a submenu, so it stays short however many sessions run. Settings and About have submenus of their own, and anything that needs you, such as Local Network access, shows at the top with a warning on the menu bar icon.
+- **Pairing and paired devices.** Pair a New Device… shows the code with a Copy Link button and says what to run in a session once pairing is done. Paired Devices… shows an empty state when no device is paired.
+- **A daemon an update left running is stopped.** After denrei for Mac updated itself, the old copy's daemon could keep running and the new app took it for one started elsewhere. It is now stopped and replaced.
+- **Claude Code sessions launched from a device take instructions again after the daemon restarts, or after Claude Code retires them.** An instruction for an idle session that no hook is waiting in resumes the session and delivers it, instead of being refused or left in the queue. A session running a turn or waiting for an answer at the Mac is left alone, and the device says why.
+- **Ended sessions close.** The session of a launch that ended, whose process is gone without saying so, is closed instead of staying disconnected in the list.
+- **Slash commands from a device.** A device lists a session's own commands and skills and runs them, along with built-ins: /compact, /context, /usage, /diff, /btw, /model, /effort, /plan and /clear for Claude Code, and /compact, /review, /diff, /model and /plan for Codex. Some change the session and work only in one launched from a device.
+- **Permission modes for Codex.** A Codex session launched from a device can ask for approval on the device, plan first, or let Codex's reviewer decide, always in a sandbox; the mode can be changed later, from the next turn.
+- **The default model is named.** A device shows the name of the model a session uses by default.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.4/denrei-mac-0.1.4.zip" length="16241333" type="application/octet-stream" sparkle:edSignature="D8Vzuaznm+wyI1Eo/eIglb3lLursv6Sd2IGjg6Wgkt8OR8hqEo6MpvxYg8MpajUlvN6ZF+8g0UIZBXxC1szEBw=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.1.3</title>
       <pubDate>Mon, 21 Dec 2026 03:39:32 GMT</pubDate>
       <sparkle:version>4</sparkle:version>
