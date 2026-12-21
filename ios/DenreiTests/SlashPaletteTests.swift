@@ -121,6 +121,19 @@ struct SessionCommandsTests {
         #expect(markdown == "**46k** tokens")
     }
 
+    @Test func theRunningLineGoesWhenTheCommandAnswers() throws {
+        let session = try model()
+        session.runningNotice("context")
+        session.runningNotice("usage")
+        #expect(session.items.count == 2)
+        try session.apply(event(2, #""kind":"command.output","command_id":"c1","name":"context","text":"46k""#), live: true)
+        #expect(session.items.count == 2, "the /context line went, its output came")
+        #expect(session.items.first?.id.hasPrefix("running-usage-") == true)
+        try session.apply(event(3, #""kind":"notice","level":"warn","code":"command.failed","text":"/usage failed.""#), live: true)
+        #expect(session.items.count == 2, "the /usage line went, the failure came")
+        #expect(!session.items.contains { $0.id.hasPrefix("running-") })
+    }
+
     @Test func aRetryOfTheSameCommandIsTheSameAttempt() throws {
         let session = try model()
         let command = PromptCommand(name: "hello", args: "Carol")

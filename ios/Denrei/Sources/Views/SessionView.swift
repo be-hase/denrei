@@ -261,7 +261,7 @@ struct SessionView: View {
         case .daemon:
             session.draft = ""
             // What it says comes as its own row; until then, a line says it runs.
-            session.localNotice(String(localized: "Running \("/" + command.name)"))
+            session.runningNotice(command.name)
             run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true)
         case .newSession:
             renewing = command

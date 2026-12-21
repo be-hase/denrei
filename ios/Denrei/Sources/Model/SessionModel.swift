@@ -479,6 +479,12 @@ final class SessionModel: Identifiable {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }
 
+    /// The line that says command `name` (`/context`, `/usage`) runs, until what it says
+    /// comes, or it fails.
+    func runningNotice(_ name: String) {
+        append(TimelineItem(id: "running-\(name)-\(UUID())", at: .now, kind: .notice(text: String(localized: "Running \("/" + name)"), level: .info)))
+    }
+
     /// Applies one event; events at or below the cursor were applied already. History (the
     /// replay before `caught_up`) adds to the timeline; only `live` events change the
     /// session's state, which the welcome gave.
@@ -633,7 +639,9 @@ final class SessionModel: Identifiable {
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, _, text, _):
+        case let .notice(level, code, text, _):
+            // A command that failed says so itself.
+            if code == "command.failed" { items.removeAll { $0.id.hasPrefix("running-") } }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
             append(TimelineItem(id: id, at: at, kind: .notice(text: text.userText, level: level)))
             if let code = text.code, NoticeCard.codes.contains(code), let detail = text.detail {
@@ -643,6 +651,7 @@ final class SessionModel: Identifiable {
                 }
             }
         case .commandOutput(let output):
+            items.removeAll { $0.id.hasPrefix("running-\(output.name)-") }
             append(TimelineItem(id: id, at: at, kind: .output(name: output.name, markdown: output.text)))
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
