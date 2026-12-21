@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="home">
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
   <div class="wrap">
@@ -29,88 +29,309 @@
 </header>
 
 <main id="main" class="wrap">
+  <svg class="defs" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="d-phone" viewBox="0 0 36 64">
+        <rect class="d-dev" x="1.5" y="1.5" width="33" height="61" rx="8"/>
+        <rect class="d-ink" x="12" y="6" width="12" height="3.5" rx="1.75"/>
+      </symbol>
+      <symbol id="d-mac" viewBox="0 0 76 52">
+        <rect class="d-dev" x="10" y="1.5" width="56" height="38" rx="4"/>
+        <path class="d-dev" d="M2 44.5h72l-3.5 6h-65z"/>
+      </symbol>
+      <symbol id="d-lock" viewBox="0 0 26 26">
+        <circle class="d-lock-bg" cx="13" cy="13" r="11.5"/>
+        <rect class="d-lock" x="8" y="12" width="10" height="7.5" rx="1.6"/>
+        <path class="d-lock-shackle" d="M10 12.5V10a3 3 0 0 1 6 0v2.5"/>
+      </symbol>
+    </defs>
+  </svg>
+
   <section class="hero">
-    <img src="assets/icon.svg" alt="" width="112" height="112">
-    <h1>denrei</h1>
-    <p class="lead">Remote control for Claude Code and Codex, from your iPhone. Your iPhone talks to your own Mac directly: no server carries your conversations, and there is no account to create.</p>
+    <div>
+      <img class="hero-icon" src="assets/icon.svg" alt="" width="72" height="72">
+      <h1>denrei</h1>
+      <p class="tagline">Remote control for Claude Code and Codex, from your iPhone.</p>
+      <p class="lead">Follow and steer the sessions on your own Mac while you are away from your desk. The conversation stays between your own devices, encrypted end to end: no server carries it, and there is no account to create.</p>
+      <p class="actions">
+        <a class="button primary" href="#start">Get started</a>
+        <a class="button" href="#how">How it works</a>
+      </p>
+      <ul class="facts" role="list">
+        <li>End-to-end encrypted</li>
+        <li>No account</li>
+        <li>Open source</li>
+      </ul>
+    </div>
+    <figure class="hero-shot">
+      <img class="phone" src="assets/screens/iphone-approval-command-en.webp" width="600" height="1305" alt="The denrei app showing a Claude Code session named Login screen. The agent asks to run a test command, with the buttons Deny, Allow for this session and Allow.">
+    </figure>
   </section>
 
   <div class="note">
     <p><strong>denrei is in early release.</strong> denrei for Mac is out, on GitHub Releases and Homebrew. The iOS app is coming soon on the App Store; until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
   </div>
 
-  <h2 id="what">What it does</h2>
-  <p>Start a Claude Code or Codex session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From the denrei app you can then:</p>
-  <ul class="cards">
-    <li><strong>Follow along</strong><span>See the agent's replies, the tools it runs and the diffs it makes, as they happen.</span></li>
-    <li><strong>Approve or deny</strong><span>Answer tool calls in the app, with Face ID first if you like. A request asked while you are away waits until you answer it or are back at the Mac.</span></li>
-    <li><strong>Send instructions</strong><span>Type the next instruction, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
-    <li><strong>Stay in the loop</strong><span>The app usually connects again within seconds when you come back to it, and a widget shows the sessions that wait for you.</span></li>
-    <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app.</span></li>
-    <li><strong>Start new sessions</strong><span>Launch Claude Code or Codex in one of your recent project directories, with the model, effort and (for Claude Code) permission mode you choose.</span></li>
-  </ul>
-  <p>Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.</p>
+  <section aria-labelledby="what">
+    <h2 id="what">What it does</h2>
+    <p class="section-lead">Start a Claude Code or Codex session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From the denrei app you can then:</p>
+    <ul class="cards" role="list">
+      <li><strong>Follow along</strong><span>See the agent's replies, the tools it runs and the diffs it makes, as they happen.</span></li>
+      <li><strong>Approve or deny</strong><span>Answer tool calls in the app while the request is open, with Face ID first if you like. A request asked while you are away waits for you; in a turn started at the Mac, using the Mac's keyboard or mouse takes it back there.</span></li>
+      <li><strong>Send instructions</strong><span>Type the next instruction, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
+      <li><strong>Stay in the loop</strong><span>The app usually connects again within seconds when you come back to it, and a widget shows the last known number of sessions that need you.</span></li>
+      <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app.</span></li>
+      <li><strong>Start new sessions</strong><span>Launch Claude Code or Codex in one of your recent project directories, with the model, effort and (for Claude Code) permission mode you choose.</span></li>
+    </ul>
+    <p>Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.</p>
+  </section>
 
-  <h2 id="how">How it works</h2>
-  <ol class="steps">
-    <li>Pair your iPhone with your Mac once: scan the QR code that denrei for Mac shows, check that the same six words appear on both, and confirm.</li>
-    <li>In a session, type <code>/denrei:on</code> (Claude Code) or <code>$denrei:on</code> (Codex). The session appears on your iPhone.</li>
-    <li>When the agent finishes a turn, it waits for your next instruction from the phone. When it asks for permission, the request waits for your answer. denrei hooks into the sessions you already run; the agents' own permission systems stay in force.</li>
-  </ol>
-
-  <h3>Direct and end-to-end encrypted</h3>
-  <ul>
-    <li><strong>On the same network</strong> (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app finds the Mac with Bonjour and connects to it directly. No internet access is needed.</li>
-    <li><strong>Across the internet</strong>, the two sides try to connect directly with a WebRTC data channel. The Mac stays connected to the denrei gateway, which relays only the sealed messages that set the connection up. The conversation itself is never relayed: when both networks block direct connections, join the Mac to your iPhone's Personal Hotspot instead. A Mac can also be set to the local network only, with no connection to the gateway at all; another of your Macs on its network can then act as a hub, through which your iPhone reaches it from away, still encrypted end to end.</li>
-    <li>The conversation goes directly between your iPhone and your Mac, over a channel that is end-to-end encrypted with keys only your devices hold. It never goes through the gateway or any other server.</li>
-    <li>What the gateway relays is encrypted end to end for the receiving side and opened only there. The gateway sees when a Mac is connected, the keys and IP addresses of the two sides, and the times and sizes of the messages; it stores none of it. denrei sends no notifications. <a href="privacy/">Privacy Policy</a></li>
-  </ul>
-
-  <h3>The pieces</h3>
-  <ul>
-    <li><strong>The denrei iOS app</strong>, with its widget and share extensions.</li>
-    <li><strong>denrei for Mac</strong>, a menu bar app that runs the denrei daemon, pairs your devices and shows the status.</li>
-    <li><strong>Plugins for Claude Code and Codex</strong>, which connect a session to the daemon.</li>
-    <li><strong>A gateway</strong>, a small Cloudflare Worker that relays the sealed messages that set up a connection over the internet. It holds no accounts and stores no messages.</li>
-  </ul>
-
-  <h2 id="requirements">What you need</h2>
-  <ul>
-    <li>An iPhone or iPad with iOS or iPadOS 26 or later.</li>
-    <li>A Mac with macOS 26 or later (Apple silicon or Intel), running denrei for Mac.</li>
-    <li>Claude Code and/or Codex on the Mac, installed and signed in.</li>
-  </ul>
-  <p>With the official builds, nothing else is needed: no developer account, no cloud account, and no denrei account.</p>
-
-  <h2 id="get">Get it</h2>
-  <div class="get">
-    <div>
-      <span class="badge">Coming soon</span>
-      <h3>iPhone and iPad</h3>
-      <p>The denrei app is coming soon on the App Store.</p>
+  <section aria-labelledby="look">
+    <h2 id="look">What it looks like</h2>
+    <p class="section-lead">An app for iPhone and iPad, and a menu bar app for the Mac.</p>
+    <ul class="shots" role="list" tabindex="0" aria-label="Screens of the iPhone app">
+      <li><figure>
+        <img class="phone" src="assets/screens/iphone-hosts-en.webp" width="600" height="1305" loading="lazy" alt="The list of Macs in the denrei app: Studio Mac, connected on the local network with two sessions that need an answer; Mac mini, connected over the internet; Office Mac, not connected.">
+        <figcaption><strong>Your Macs</strong>Each paired Mac, how it is connected, and how many sessions need you.</figcaption>
+      </figure></li>
+      <li><figure>
+        <img class="phone" src="assets/screens/iphone-sessions-en.webp" width="600" height="1305" loading="lazy" alt="The sessions of Studio Mac, in the groups Needs you, Running, Waiting for you and Disconnected. Each row shows the agent, where it runs and its latest reply.">
+        <figcaption><strong>Sessions</strong>What needs you first, then what runs and what waits for an instruction.</figcaption>
+      </figure></li>
+      <li><figure>
+        <img class="phone" src="assets/screens/iphone-session-tools-diff-en.webp" width="600" height="1305" loading="lazy" alt="A session in the denrei app: an instruction, the tools the agent ran with the diff of an edit opened, and the agent's reply with a list, code and a table.">
+        <figcaption><strong>A session</strong>Replies as formatted text, tool calls, and diffs you can open.</figcaption>
+      </figure></li>
+      <li><figure>
+        <img class="phone" src="assets/screens/iphone-composer-image-en.webp" width="600" height="1305" loading="lazy" alt="The composer of a session, with a screenshot attached and an instruction typed below it.">
+        <figcaption><strong>Instructions</strong>Typed or dictated, with images when words aren't enough.</figcaption>
+      </figure></li>
+    </ul>
+    <div class="mac-shots">
+      <figure>
+        <picture>
+          <source srcset="assets/screens/mac-menu-en-dark.webp" media="(prefers-color-scheme: dark)">
+          <img class="window" src="assets/screens/mac-menu-en-light.webp" width="660" height="444" loading="lazy" alt="The menu of denrei for Mac. It says “On · local network and internet” and “Sessions with remote control on: 3”, followed by the items Pair a New Device…, Paired Devices…, Settings, About denrei for Mac, Check for Updates… and Quit denrei for Mac.">
+        </picture>
+        <figcaption><strong>denrei for Mac</strong>Lives in the menu bar. It runs the denrei daemon, shows the status, and pairs your devices.</figcaption>
+      </figure>
+      <figure>
+        <picture>
+          <source srcset="assets/screens/mac-devices-en-dark.webp" media="(prefers-color-scheme: dark)">
+          <img class="window" src="assets/screens/mac-devices-en-light.webp" width="1240" height="808" loading="lazy" alt="The Paired Devices window of denrei for Mac. It lists My iPhone and My iPad with their model, the date they were added and when they last connected, with the buttons Pair a New Device…, Rename… and Revoke….">
+        </picture>
+        <figcaption><strong>Paired devices</strong>The devices that can reach this Mac. Revoke one, and it can't connect any more.</figcaption>
+      </figure>
     </div>
-    <div>
-      <h3>denrei for Mac</h3>
-      <p>A notarized app that keeps itself up to date. Install it with Homebrew:</p>
+  </section>
+
+  <section aria-labelledby="how">
+    <h2 id="how">How it works</h2>
+    <p class="section-lead">denrei hooks into the sessions you already run, and starts the agent's own command when you launch one from the phone. The agents run on your Mac; denrei shows no terminal or screen.</p>
+
+    <ol class="flow" role="list" aria-label="The pieces, from the agent to your iPhone">
+      <li class="box"><span class="where">On your Mac</span><strong>Claude Code or Codex</strong><span>Your session, with the denrei plugin. Its hooks report each prompt, tool call and reply.</span></li>
+      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M1 7h38M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>hooks</li>
+      <li class="box mid"><span class="where">On your Mac</span><strong>denrei for Mac</strong><span>Runs the denrei daemon. It keeps each session's history and talks to your paired devices.</span></li>
+      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M3 7h36M8 2L2 7l6 5M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>encrypted</li>
+      <li class="box"><span class="where">In your hand</span><strong>The denrei app</strong><span>Shows the session, and sends your instructions, approvals and stops.</span></li>
+    </ol>
+
+    <ol class="numbered" role="list">
+      <li>In a session, type <code>/denrei:on</code> (Claude Code) or <code>$denrei:on</code> (Codex). The session appears on your iPhone. denrei mirrors only the sessions with remote control on, and the ones you launch from the phone.</li>
+      <li>When the agent finishes a turn, it waits for your next instruction from the phone, for up to 7 days unless you set another limit. The agent continues with it.</li>
+      <li>When the agent asks for permission, the request waits for your answer, with the same limit. The agents' own permission rules still apply.</li>
+    </ol>
+
+    <h3 class="sub" id="paths">Three ways to reach your Mac</h3>
+    <p class="prose">The app picks the path each time it connects. On every path, the conversation is encrypted end to end with keys that only your iPhone and your Mac hold. The Mac must be awake, with denrei for Mac running.</p>
+    <ul class="legend" role="list">
+      <li><svg viewBox="0 0 42 12" aria-hidden="true"><path class="d-chan" d="M3 6h36"/></svg>The conversation, end-to-end encrypted</li>
+      <li><svg viewBox="0 0 42 12" aria-hidden="true"><path class="d-setup" d="M2 6h38"/></svg>Sealed messages, relayed by the gateway</li>
+    </ul>
+
+    <div class="paths">
+      <article class="path">
+        <figure>
+          <svg class="d" viewBox="0 0 360 190" role="img" aria-labelledby="d1-t" aria-describedby="d1-d">
+            <title id="d1-t">On the same network</title>
+            <desc id="d1-d">An iPhone and a Mac inside one network, joined by a direct, encrypted connection. Nothing else takes part.</desc>
+            <rect class="d-net" x="8" y="8" width="344" height="174" rx="16"/>
+            <text class="t-strong" x="24" y="33">Same network</text>
+            <text class="t-small" x="24" y="49">Wi-Fi or Personal Hotspot</text>
+            <path class="d-chan" d="M96 100H246"/>
+            <use href="#d-lock" x="158" y="87" width="26" height="26"/>
+            <text class="t-accent" x="171" y="78" text-anchor="middle">direct</text>
+            <text class="t-small" x="171" y="130" text-anchor="middle">found with Bonjour</text>
+            <use href="#d-phone" x="52" y="68" width="36" height="64"/>
+            <text class="t-strong" x="70" y="154" text-anchor="middle">iPhone</text>
+            <use href="#d-mac" x="244" y="78" width="76" height="52"/>
+            <text class="t-strong" x="282" y="154" text-anchor="middle">Mac</text>
+          </svg>
+        </figure>
+        <div>
+          <h4><span class="num">1</span>On the same network</h4>
+          <p>The app finds the Mac with Bonjour and connects to it directly, usually within a second on a network that lets its devices reach each other.</p>
+          <ul>
+            <li>Works on a shared Wi-Fi, and when the Mac joins your iPhone's Personal Hotspot.</li>
+            <li>Needs no internet access, and no server at all.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="path">
+        <figure>
+          <svg class="d" viewBox="0 0 360 250" role="img" aria-labelledby="d2-t" aria-describedby="d2-d">
+            <title id="d2-t">Across the internet</title>
+            <desc id="d2-d">An iPhone and a Mac on different networks. Sealed messages, such as the ones that set up the connection, go from the iPhone through the denrei gateway to the Mac and back. The conversation goes on a separate, direct connection between the iPhone and the Mac, and does not pass through the gateway.</desc>
+            <path class="d-setup" d="M70 142L132 62"/>
+            <path class="d-setup" d="M228 62L282 148"/>
+            <rect class="d-gw" x="105" y="14" width="150" height="48" rx="12"/>
+            <text class="t-strong" x="180" y="35" text-anchor="middle">denrei gateway</text>
+            <text class="t-small" x="180" y="51" text-anchor="middle">Cloudflare Worker</text>
+            <text class="t-small" x="180" y="92" text-anchor="middle">relays a few</text>
+            <text class="t-small" x="180" y="106" text-anchor="middle">sealed messages</text>
+            <path class="d-chan" d="M96 180H246"/>
+            <use href="#d-lock" x="158" y="167" width="26" height="26"/>
+            <text class="t-accent" x="171" y="158" text-anchor="middle">direct</text>
+            <text class="t-small" x="171" y="210" text-anchor="middle">WebRTC data channel</text>
+            <use href="#d-phone" x="52" y="148" width="36" height="64"/>
+            <text class="t-strong" x="70" y="234" text-anchor="middle">iPhone</text>
+            <use href="#d-mac" x="244" y="158" width="76" height="52"/>
+            <text class="t-strong" x="282" y="234" text-anchor="middle">Mac</text>
+          </svg>
+        </figure>
+        <div>
+          <h4><span class="num">2</span>Across the internet</h4>
+          <p>The Mac keeps a connection open to the denrei gateway. The gateway relays a few sealed messages, such as the ones that set a connection up or unpair a device. The iPhone and the Mac then connect directly, with a WebRTC data channel.</p>
+          <ul>
+            <li>The session's channel never goes through the gateway or any other server.</li>
+            <li>When both networks block direct connections, it doesn't connect, and the app says so. Join the Mac to your iPhone's Personal Hotspot instead.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="path">
+        <figure>
+          <svg class="d" viewBox="0 0 360 290" role="img" aria-labelledby="d3-t" aria-describedby="d3-d">
+            <title id="d3-t">Through a hub</title>
+            <desc id="d3-d">Two Macs on the same network: a hub, and a Mac set to the local network only, which has no connection to the gateway. The iPhone, away, sets up a connection to the hub through the gateway and connects to the hub over the internet. The hub forwards the encrypted conversation, unread, to the local-only Mac. The encryption is between the iPhone and the local-only Mac.</desc>
+            <rect class="d-net" x="8" y="136" width="344" height="146" rx="16"/>
+            <text class="t-strong" x="344" y="124" text-anchor="end">Same network</text>
+            <path class="d-setup" d="M96 46H186"/>
+            <path class="d-setup" d="M208 68L101 165"/>
+            <rect class="d-gw" x="190" y="20" width="150" height="48" rx="12"/>
+            <text class="t-strong" x="265" y="41" text-anchor="middle">denrei gateway</text>
+            <text class="t-small" x="265" y="57" text-anchor="middle">sealed messages only</text>
+            <path class="d-chan" d="M70 84V166"/>
+            <path class="d-chan" d="M112 196H246"/>
+            <use href="#d-lock" x="166" y="183" width="26" height="26"/>
+            <text class="t-accent" x="179" y="178" text-anchor="middle">forwarded unread</text>
+            <use href="#d-phone" x="52" y="14" width="36" height="64"/>
+            <text class="t-strong" x="100" y="26">iPhone</text>
+            <use href="#d-mac" x="32" y="170" width="76" height="52"/>
+            <text class="t-strong" x="70" y="244" text-anchor="middle">Hub</text>
+            <text class="t-small" x="70" y="260" text-anchor="middle">another Mac of yours</text>
+            <use href="#d-mac" x="244" y="170" width="76" height="52"/>
+            <text class="t-strong" x="282" y="244" text-anchor="middle">Local-only Mac</text>
+            <text class="t-small" x="282" y="260" text-anchor="middle">no gateway connection</text>
+          </svg>
+        </figure>
+        <div>
+          <h4><span class="num">3</span>Through a hub</h4>
+          <p>A Mac can be set to the local network only, with <code>transport.internet = false</code> in its daemon's configuration: the daemon then never connects to the gateway (<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#connecting">details</a>). Another of your Macs on the same network, one that runs the internet path, can act as a hub and let your iPhone reach it from away.</p>
+          <ul>
+            <li>The hub forwards the encrypted channel over the local network and never reads it: the encryption stays between your iPhone and the Mac you reach.</li>
+            <li>To set it up, pair your iPhone with both Macs, and turn the hub on in that Mac's menu: <strong>Settings &gt; Hub for Macs on This Network</strong>. It is off by default.</li>
+            <li>Connect to each Mac once on their shared network. The app learns their addresses there, and links the two by itself.</li>
+          </ul>
+        </div>
+      </article>
+    </div>
+
+    <h3 class="sub" id="gateway">What the gateway sees</h3>
+    <p class="prose">The gateway is a small Cloudflare Worker. It forwards each sealed message at once. What it relays is encrypted for the receiving side and opened only there.</p>
+    <div class="sees">
+      <div class="yes">
+        <h4>It sees</h4>
+        <ul role="list">
+          <li>When a Mac is connected to it, and from which IP address.</li>
+          <li>The public signing keys of the Mac and the device, and the Mac's grant that lets the device send to it.</li>
+          <li>The IP address, the time and the size of each request.</li>
+        </ul>
+        <p class="foot">It keeps no message bodies and no request logs. In memory only, it holds rate-limit counters for about a minute and recent request ids for about two minutes.</p>
+      </div>
+      <div class="no">
+        <h4>It never sees</h4>
+        <ul role="list">
+          <li>Your conversation: the session's channel doesn't pass through it.</li>
+          <li>The content of the messages it relays: it can't open them.</li>
+          <li>An account, a name or an email address: there are none.</li>
+        </ul>
+        <p class="foot">denrei sends no notifications.</p>
+      </div>
+    </div>
+    <p class="prose">The details are in the <a href="privacy/">Privacy Policy</a>.</p>
+  </section>
+
+  <section aria-labelledby="start">
+    <h2 id="start">Get started</h2>
+    <p class="section-lead">You need a Mac with macOS 26 or later, an iPhone or iPad with iOS or iPadOS 26 or later, and Claude Code or Codex on the Mac, installed and signed in.</p>
+    <ol class="setup" role="list">
+      <li>
+        <h3>Install denrei for Mac</h3>
+        <p>A notarized menu bar app that keeps itself up to date. Install it with Homebrew:</p>
 <pre><code>brew install --cask be-hase/tap/denrei</code></pre>
-      <p>or download it from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>.</p>
-    </div>
-    <div>
-      <h3>Build it yourself</h3>
-      <p>Everything builds from the repository. You need an Apple Developer Program membership and a Cloudflare account: <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">the guide</a>.</p>
-    </div>
-  </div>
-
-  <h3>The plugins</h3>
-  <p>Install them from the repository's marketplace:</p>
+        <p>or download it from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a> and move it to Applications. Open it, and allow access to the local network when macOS asks. It stays in the menu bar.</p>
+      </li>
+      <li>
+        <h3>Install the plugin</h3>
+        <p>For Claude Code:</p>
 <pre><code>claude plugin marketplace add be-hase/denrei
-claude plugin install denrei@denrei
-
-codex plugin marketplace add be-hase/denrei
+claude plugin install denrei@denrei</code></pre>
+        <p>For Codex:</p>
+<pre><code>codex plugin marketplace add be-hase/denrei
 codex plugin add denrei@denrei</code></pre>
-  <p>Codex runs a plugin's hooks only once you trust them: at the next start of its TUI, or with <code>/hooks</code>.</p>
+        <p>Codex runs a plugin's hooks only once you trust them: at the next start of its TUI or with <code>/hooks</code>, and in the desktop app's hook review screen.</p>
+      </li>
+      <li>
+        <h3>Pair your iPhone <span class="badge">App coming soon</span></h3>
+        <p>The denrei app is coming soon on the App Store. Until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>, which needs an Apple Developer Program membership and a Cloudflare account.</p>
+        <p>On the Mac, choose <strong>Pair a New Device…</strong> in the menu. In the app, choose <strong>Pair a Mac</strong> and scan the QR code. Compare the six words on the two screens: if they are the same, tap <strong>Words match</strong> on the iPhone and click <strong>Words Match</strong> on the Mac. You do this once for each device. On the same network, both the app and denrei for Mac need access to the local network.</p>
+        <div class="pair-shots">
+          <figure>
+            <picture>
+              <source srcset="assets/screens/mac-pairing-words-en-dark.webp" media="(prefers-color-scheme: dark)">
+              <img class="window" src="assets/screens/mac-pairing-words-en-light.webp" width="840" height="670" loading="lazy" alt="The Mac's pairing window with the six words orbit, velvet, maple, canyon, lantern, thimble.">
+            </picture>
+          </figure>
+          <figure>
+            <img class="crop" src="assets/screens/iphone-pairing-words-en.webp" width="600" height="573" loading="lazy" alt="The iPhone's pairing screen with the same six words and the button Words match.">
+          </figure>
+        </div>
+      </li>
+      <li>
+        <h3>Turn on remote control in a session</h3>
+        <p>In the session you want to take with you, type:</p>
+<pre><code>/denrei:on     # Claude Code
+$denrei:on     # Codex, in the terminal</code></pre>
+        <p>In the Codex desktop app, choose the plugin's <code>on</code> skill instead. The session appears in the app. Back at your desk, press Esc in the terminal (the stop button in the Codex desktop app) to leave the wait, and type as usual. <code>/denrei:off</code> or <code>$denrei:off</code> turns remote control off.</p>
+      </li>
+    </ol>
+  </section>
 
-  <p>The source, the design specification and the issue tracker are on <a href="https://github.com/be-hase/denrei">GitHub</a>. denrei is open source, under the MIT or Apache 2.0 license.</p>
+  <section aria-labelledby="trust">
+    <h2 id="trust">Built to be checked</h2>
+    <ul class="cards" role="list">
+      <li><strong>End-to-end encrypted</strong><span>The channel between your iPhone and your Mac uses keys that only the two hold. The iPhone's signing key stays in its Secure Enclave.</span></li>
+      <li><strong>No account</strong><span>Pairing is between your devices. Nobody signs up, and the gateway keeps no accounts and no messages.</span></li>
+      <li><strong>The agents stay in charge of permissions</strong><span>denrei doesn't loosen Claude Code's or Codex's permission systems. It only lets you answer from the phone.</span></li>
+      <li><strong>Open source</strong><span>Everything is in one repository, under the MIT or Apache 2.0 license: the apps, the daemon, the plugins and the gateway.</span></li>
+      <li><strong>Specified</strong><span>The design specification, the decision records and formal models of the protocol are in the repository too.</span></li>
+      <li><strong>Yours to run</strong><span>You can build the apps and deploy your own gateway instead of using the project's.</span></li>
+    </ul>
+    <p>The source, the specification and the issue tracker are on <a href="https://github.com/be-hase/denrei">GitHub</a>. Questions and problems: <a href="support/">Support</a>.</p>
+  </section>
 </main>
 
 <footer class="site-footer">

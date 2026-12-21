@@ -35,7 +35,7 @@
   <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, the denrei plugins for Claude Code and Codex, and the gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
   <div class="note">
-    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only the encrypted messages that set up a connection over the internet, and keeps nothing but rate-limit counters that last about a minute. denrei sends no notifications. We don't sell data, and don't share it for advertising or tracking.</p>
+    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted messages, such as the ones that set up a connection over the internet, never the conversation. It keeps no messages and no request logs: only rate-limit counters that last about a minute, and recent message ids for about two minutes, both in memory. denrei sends no notifications. We don't sell data, and don't share it for advertising or tracking.</p>
   </div>
 
   <ol class="toc">
@@ -56,7 +56,7 @@
 
   <h2 id="collect">What we collect</h2>
   <p>denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form.</p>
-  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and keeps only short-lived rate-limit counters.</p>
+  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and holds only short-lived rate-limit counters and recent message ids, in memory.</p>
   <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the denrei app lists two data types: <strong>Device ID</strong> (the device's public key) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The address is counted under an HMAC (a keyed hash) of it, never under the address itself; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
@@ -111,7 +111,7 @@
   <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted messages, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
 
   <h2 id="updates">Update checks on the Mac</h2>
-  <p>While it runs, denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
+  <p>While it runs, denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Settings &gt; Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
   <ul>
     <li>To check, the app downloads the list of releases, <code>https://denrei.hsbrysk.dev/appcast.xml</code>, from this website on GitHub Pages. When you install an update, or when it finds one if you let it download and install updates by itself, it downloads the update from GitHub Releases.</li>
     <li>Like any web request, these give GitHub your IP address. Besides the usual HTTP headers, such as the formats and compression the app accepts, their headers name the app and its version (such as <code>denrei for Mac/1.0 Sparkle/2.11.0</code>) and your preferred languages. The app adds no identifier of its own, and no system profile: Sparkle's optional report of the Mac's model, processor and macOS version is turned off.</li>
@@ -141,12 +141,12 @@
   <h3>Choices</h3>
   <ul>
     <li>Remote control is off for a session at the Mac until you turn it on, and you can turn it off at any time. A session you launch from a device is under remote control from the start.</li>
-    <li>A Mac can be set to the local network only, in denrei for Mac. It then never connects to the gateway. Devices reach it on the same network, or from away through another of your Macs on that network that you made a hub: the hub passes the connection on without being able to read it, and so sees when it runs, how much it carries, and the local-only Mac's address.</li>
+    <li>A Mac can be set to the local network only, in denrei's configuration file. It then never connects to the gateway. Devices reach it on the same network, or from away through another of your Macs on that network that you made a hub: the hub passes the connection on without being able to read it, and so sees when it runs, how much it carries, and the local-only Mac's address.</li>
   </ul>
   <h3>Removing a device's access</h3>
   <ul>
     <li><strong>Forget</strong> in the app removes a Mac from the iPhone and asks the Mac to remove the device too: at once when they are connected, or else through the gateway, or when the app finds the Mac on the local network. If the Mac never hears of it, remove the device on the Mac.</li>
-    <li>On the Mac, the Devices window (or <code>denrei devices revoke &lt;device&gt;</code>) removes a device. It is disconnected at once, and the Mac keeps a record of it so it can't connect again without pairing again.</li>
+    <li>On the Mac, the Paired Devices window (or <code>denrei devices revoke &lt;device&gt;</code>) removes a device. It is disconnected at once, and the Mac keeps a record of it so it can't connect again without pairing again.</li>
   </ul>
   <h3>Deleting data</h3>
   <ul>
