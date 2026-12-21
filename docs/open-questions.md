@@ -21,6 +21,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
+| [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Open |
 
 ## Questions
 
@@ -160,7 +161,7 @@ How often does the internet path connect with STUN only, from cellular networks 
 
 - **Impact:** whether remote access works for most owners without Personal Hotspot.
 - **How to check:** measure on real networks, M6.
-- **Status: Open.** Port mapping with PCP and NAT-PMP is built and on by default ([04-transport](spec/04-transport.md#port-mapping)); UPnP IGD isn't used. One real iPhone has connected to a Mac this way. How often each kind of network connects, how often a mapping is granted, and how much it adds, are still to measure.
+- **Status: Open.** Port mapping with PCP and NAT-PMP is built and on by default ([04-transport](spec/04-transport.md#port-mapping)); UPnP IGD isn't used. On 2026-12-21 an iPhone on cellular connected to a Mac on home Wi-Fi (IPv4 only, the Mac's server-reflexive candidate alone) in 2 to 4.5 s from the offer reaching the Mac, over the relay, five times out of five. A Mac whose daemon may not use the local network answers with no candidate, and then rarely connects ([04-transport](spec/04-transport.md#the-hosts-connection)). How often each kind of network connects, how often a mapping is granted, and how much it adds, are still to measure.
 
 ### Q16. Bonjour on Personal Hotspot and home Wi-Fi
 
@@ -177,6 +178,14 @@ When should the Codex plugin register `SubagentStart` and `SubagentStop`, so tha
 - **Impact:** whether a Codex session shows its subagents; whether a daemon too old for these hooks misreads them.
 - **How to check:** once a denrei for Mac that handles them has been released for a while.
 - **Status: Open.** The daemon handles them ([02-agent-adapters](spec/02-agent-adapters.md#subagents-and-background-tasks)), but the plugin doesn't register them. The plugin installs from this repository and updates apart from denrei for Mac, and a daemon without that handling reads a subagent's hook, which names the subagent's own turn, as a new turn started at the PC. Codex also asks to trust each new hook. Claude Code's plugin registers them: there a daemon without that handling treats them like a subagent's tool calls.
+
+### Q18. Staying connected in the background
+
+Is the continued processing task that keeps the Macs connected in the background ([ADR-0014](adr/0014-staying-connected-in-the-background.md), [07-ios-app](spec/07-ios-app.md)) still worth what it costs, now that signaling goes through the relay?
+
+- **Impact:** iOS shows the task as a large banner the user has to swipe away, and it keeps the radio and the app running. Without it, the app lets the connections go in the background and connects again when it comes back.
+- **How to check:** the time to connect again when the app comes back, over the internet path, and over the hub that relays another Mac's connections, once that is built.
+- **Status: Open.** On 2026-12-21, with the task stopped, the app came back to a Mac over cellular and the channel was open again within 5 s (2 to 4.5 s from the offer reaching the Mac). If the hub keeps it as quick, the task can go.
 
 ## Checked behavior
 
