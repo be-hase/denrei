@@ -200,7 +200,9 @@ struct StateLabel: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(ConnectionText.title(host))
             if let detail = ConnectionText.detail(host) {
-                Text(detail).lineLimit(1)
+                // One line, but for which side to update: that is the user's to do, cut short
+                // it wouldn't say it.
+                Text(detail).lineLimit(host.outdated != nil ? 2 : 1)
             }
         }
     }

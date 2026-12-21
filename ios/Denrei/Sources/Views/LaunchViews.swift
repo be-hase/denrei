@@ -175,12 +175,15 @@ struct NewSessionView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if launching {
                         ProgressView()
+                    } else if (selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
+                                || !images.sendable
+                                || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)) {
+                        // Plain: a disabled prominent glass button looks the same as an enabled one.
+                        Button("Launch") {}
+                            .disabled(true)
                     } else {
                         Button("Launch") { launch() }
                             .buttonStyle(.glassProminent)
-                            .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
-                                      || !images.sendable
-                                      || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)))
                     }
                 }
             }

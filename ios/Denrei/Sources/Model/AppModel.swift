@@ -108,6 +108,13 @@ final class AppModel: UnpairHosts {
     #if DEBUG
     /// Shows `hosts` in place of the paired ones, which stay as stored (Demo.swift).
     func demo(_ hosts: [HostConnection]) { self.hosts = hosts }
+
+    /// Also which Macs the user connected to or closed, and the unpairings still to tell.
+    func demo(kept: Set<String>, closed: Set<String>, unpairing: [PendingUnpairing]) {
+        self.kept = kept
+        self.closed = closed
+        self.unpairing = unpairing
+    }
     #endif
 
     private func loadKeys() {

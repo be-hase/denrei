@@ -195,7 +195,77 @@ final class Screens: XCTestCase {
         try check(app, "11-settings")
     }
 
+    /// The Macs in each state of their connection (the `connections` demo), their sessions'
+    /// screens while not connected, the row's swipe and menu, and the "…" menu.
+    @MainActor func test20Connections() throws {
+        var app = launch("connections")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        sleep(1)
+        try check(app, "20-hosts-states")
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        try check(app, "20b-hosts-states-end")
+        app.swipeDown(velocity: .slow)
+        sleep(1)
+        app.staticTexts["Mac mini"].swipeRight()
+        sleep(1)
+        try check(app, "21-hosts-swipe-leading")
+        app.staticTexts["Mac mini"].swipeLeft()
+        sleep(1)
+        app.staticTexts["Lab Mac"].press(forDuration: 1.2)
+        sleep(1)
+        try check(app, "21b-hosts-context-menu")
+
+        for (mac, name) in [
+            ("MacBook Air", "22-sessions-connecting"), ("iMac", "22b-sessions-looking"),
+            ("Office Mac", "22c-sessions-failed"), ("Home Mac", "22d-sessions-local-only"),
+            ("Old iMac", "22e-sessions-outdated"), ("Lab Mac", "22f-sessions-through-hub"),
+        ] {
+            app = launch("connections")
+            openMac(app, mac)
+            sleep(1)
+            try check(app, name)
+        }
+        // The "…" menu of a Mac reached through a hub.
+        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
+        sleep(1)
+        try check(app, "23-sessions-menu")
+
+        // Closed by the user, from that menu.
+        app = launch("connections")
+        openMac(app, "Mac Pro")
+        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
+        sleep(1)
+        app.buttons[japanese ? "切断" : "Close Connection"].firstMatch.tap()
+        sleep(1)
+        try check(app, "22g-sessions-closed")
+    }
+
+    @MainActor func test24NoMac() throws {
+        let app = launch("empty")
+        XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
+        sleep(1)
+        try check(app, "24-hosts-empty")
+    }
+
+    @MainActor func test25SettingsEnd() throws {
+        let app = launch("sessions")
+        app.navigationBars.buttons[japanese ? "設定" : "Settings"].firstMatch.tap()
+        sleep(1)
+        for _ in 0..<3 { app.swipeUp(velocity: .slow) }
+        sleep(1)
+        try check(app, "25-settings-about")
+    }
+
     // MARK: Steps
+
+    @MainActor private func openMac(_ app: XCUIApplication, _ mac: String) {
+        let row = app.staticTexts[mac].firstMatch
+        XCTAssert(row.waitForExistence(timeout: 20))
+        for _ in 0..<6 where !row.isHittable { app.swipeUp(velocity: .slow) }
+        row.tap()
+        XCTAssert(app.navigationBars[mac].waitForExistence(timeout: 10))
+    }
 
     @MainActor private func launch(_ demo: String) -> XCUIApplication {
         let app = XCUIApplication()

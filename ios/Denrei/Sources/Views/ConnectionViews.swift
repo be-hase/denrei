@@ -29,7 +29,9 @@ struct HostIcon: View {
                     .font(.system(size: 9))
                     .foregroundStyle(host.state.tint)
                     .symbolEffect(.pulse, isActive: host.state == .connecting)
-                    .background(Circle().fill(Color(.systemBackground)).padding(-2))
+                    // The row's own background, so the ring reads as a gap, not as an outline
+                    // (in dark mode the list's rows aren't black).
+                    .background(Circle().fill(Color(.secondarySystemGroupedBackground)).padding(-2))
                     .offset(x: 4, y: 3)
             }
             .accessibilityHidden(true)
@@ -210,18 +212,21 @@ struct ConnectionCard: View {
     @ViewBuilder private var buttons: some View {
         HStack {
             switch host.state {
+            // Text only on a prominent button: a filled symbol takes the button's own colour
+            // and shows as a gap. Close Connection is grey, as in the Mac's row.
             case .failed where model.connects(host):
-                Button("Try Now", systemImage: "arrow.clockwise") { model.connect(host.id) }
+                Button("Try Now") { model.connect(host.id) }
                     .buttonStyle(.borderedProminent)
                 Button("Close Connection") { model.closeConnection(host.id) }
                     .buttonStyle(.bordered)
+                    .tint(.gray)
             case .connecting where model.connects(host):
                 Button("Close Connection") { model.closeConnection(host.id) }
                     .buttonStyle(.bordered)
+                    .tint(.gray)
             case .online:
                 EmptyView()
             default:
-                // Text only: the filled symbol takes the button's own colour and shows as a gap.
                 Button("Connect") { model.connect(host.id) }
                     .buttonStyle(.borderedProminent)
             }

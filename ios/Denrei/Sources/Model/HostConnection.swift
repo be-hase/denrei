@@ -272,11 +272,12 @@ final class HostConnection: Identifiable {
         settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
     }
 
-    /// Sessions in display order: most recent first within each section.
+    /// Sessions in display order: most recent first within each section, then by id, so
+    /// that sessions with the same time (none seen yet, say) keep their places.
     func sessions(in section: SessionSection) -> [SessionModel] {
         sessions.values
             .filter { $0.summary.section == section }
-            .sorted { $0.lastActivity > $1.lastActivity }
+            .sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
     }
 
     var needsAttention: Int {
@@ -1528,6 +1529,33 @@ extension HostConnection {
         for message in messages { handle(message) }
         self.path = path
         if let failed { state = .failed(explain(failed)) }
+    }
+
+    /// Shows a try under way for `seconds`, as far as `progress` (none: still looking for the
+    /// Mac), through `hub` when given (Demo.swift).
+    func demo(connecting progress: InternetProgress?, for seconds: TimeInterval, hub: String? = nil) {
+        state = .connecting
+        connectingSince = .now - seconds
+        self.progress = progress
+        triedHub = hub
+    }
+
+    /// Shows a failed try because `side` is too old (Demo.swift).
+    func demo(outdated side: ConnectionError.Outdated) {
+        outdated = side
+        state = .failed(update(side))
+    }
+
+    /// Shows the channel running through `hub` (Demo.swift).
+    func demo(throughHub hub: String) {
+        path = .internet("relay")
+        throughHub = hub
+    }
+
+    /// Shows the Mac not connected, with what its `welcome`s said kept (Demo.swift).
+    func demoOffline() {
+        state = .offline
+        path = nil
     }
 }
 #endif

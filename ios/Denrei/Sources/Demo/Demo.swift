@@ -18,6 +18,10 @@ enum Demo: String {
     case voice
     /// The running session thinking, with an instruction from here queued.
     case thinking
+    /// A Mac in each state of its connection, and one being removed from.
+    case connections
+    /// No Mac paired.
+    case empty
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -40,6 +44,11 @@ enum Demo: String {
     static func fill(_ model: AppModel) {
         guard let demo = current else { return }
         let keys = DeviceKeys(signer: P256.Signing.PrivateKey(), box: P256.KeyAgreement.PrivateKey())
+        switch demo {
+        case .empty: return
+        case .connections: return connections(model, keys)
+        default: break
+        }
         let studio = host("Studio Mac", keys)
         studio.demo(studioMessages(), path: .local)
         studio.demoAnswer = answer
@@ -65,9 +74,52 @@ enum Demo: String {
                 json(["t": "event", "s": "claude:api", "seq": 501, "at": now - 10_000, "kind": "prompt.state",
                       "command_id": queued.commandID, "state": "queued", "position": 1]),
             ])
-        case .sessions, .pairing, .voice:
+        case .sessions, .pairing, .voice, .connections, .empty:
             break
         }
+    }
+
+    /// Studio Mac on the local network, a hub; Mac mini over the internet; Lab Mac (local
+    /// network only) through Studio Mac; MacBook Air connecting, waiting for its answer; iMac
+    /// still looked for; Office Mac failed; Mac Pro closed by the user; Home Mac (local network
+    /// only, its hub link off) away; Old iMac to update; and an old MacBook being told of its
+    /// unpairing.
+    @MainActor
+    private static func connections(_ model: AppModel, _ keys: DeviceKeys) {
+        let few = [
+            summary("claude:a", "claude", "my-app", label: say("Login screen", "ログイン画面")),
+            summary("codex:b", "codex", "notes", surface: "desktop"),
+        ]
+        let studio = host("Studio Mac", keys)
+        studio.demo([welcome("Studio Mac", few, ["hub": true, "addrs": ["192.168.1.10:7300"]])], path: .local)
+        let mini = host("Mac mini", keys)
+        mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
+        let lab = host("Lab Mac", keys)
+        lab.demo([welcome("Lab Mac", few, ["internet": false, "addrs": ["192.168.1.30:7300"]])])
+        lab.demo(throughHub: "Studio Mac")
+        let air = host("MacBook Air", keys)
+        air.demo([welcome("MacBook Air", few)])
+        air.demo(connecting: .noAnswerYet, for: 24)
+        let imac = host("iMac", keys)
+        imac.demo([welcome("iMac", few)])
+        imac.demo(connecting: nil, for: 3)
+        let office = host("Office Mac", keys)
+        office.demo([welcome("Office Mac", few)])
+        office.demo(failed: ConnectionError.noAnswer)
+        let pro = host("Mac Pro", keys)
+        pro.demo([welcome("Mac Pro", few)])
+        pro.demoOffline()
+        let home = host("Home Mac", keys)
+        home.demo([welcome("Home Mac", few, ["internet": false, "addrs": ["10.0.0.5:7300"]])])
+        home.demoOffline()
+        let old = host("Old iMac", keys)
+        old.demo([welcome("Old iMac", [])])
+        old.demo(outdated: .mac(name: "Old iMac"))
+        let hosts = [studio, mini, lab, air, imac, office, pro, home, old]
+        model.demo(hosts)
+        model.demo(
+            kept: Set([mini, lab, air, imac, office, old].map(\.id)), closed: [pro.id],
+            unpairing: [PendingUnpairing(id: "demo-unpairing", name: "MacBook Pro")])
     }
 
     // MARK: The Macs
@@ -99,8 +151,10 @@ enum Demo: String {
         return s
     }
 
-    private static func welcome(_ name: String, _ sessions: [[String: Any]]) -> Data {
-        json(["t": "welcome", "clock": now, "host": ["name": name, "version": "0.1.0"], "sessions": sessions])
+    private static func welcome(_ name: String, _ sessions: [[String: Any]], _ more: [String: Any] = [:]) -> Data {
+        var host: [String: Any] = ["name": name, "version": "0.1.0"]
+        host.merge(more) { a, _ in a }
+        return json(["t": "welcome", "clock": now, "host": host, "sessions": sessions])
     }
 
     private static func studioMessages() -> [Data] {
