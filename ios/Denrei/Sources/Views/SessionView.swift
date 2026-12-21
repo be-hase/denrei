@@ -10,6 +10,8 @@ struct SessionView: View {
     @State private var openOnMac = false
     @State private var confirmingEnd = false
     @State private var showingSettings = false
+    /// The composer's mode button's sheet.
+    @State private var showingModes = false
     @State private var showingRunning = false
     /// `/compact` chosen, with its instructions, until it is confirmed.
     @State private var compacting: String?
@@ -100,6 +102,7 @@ struct SessionView: View {
                 }
                 Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
                          handsFree: handsFree, openSettings: { showingSettings = true },
+                         openModes: { showingModes = true },
                          stop: { run(.turnStop(session: session.id)) }, perform: perform)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
@@ -178,6 +181,9 @@ struct SessionView: View {
         .sheet(isPresented: $showingSettings) {
             LaunchSettingsSheet(host: host, session: session)
         }
+        .sheet(isPresented: $showingModes) {
+            ModeSheet(host: host, session: session, apply: apply(mode:))
+        }
         .sheet(isPresented: $showingRunning) {
             RunningSheet(session: session)
         }
@@ -185,6 +191,7 @@ struct SessionView: View {
             // Nothing stays above the lock screen.
             if locked {
                 showingSettings = false
+                showingModes = false
                 showingRunning = false
                 openOnMac = false
                 confirmingEnd = false
@@ -277,7 +284,11 @@ struct SessionView: View {
                 .confirmationDialog("Switch to Plan mode?", isPresented: $planning, titleVisibility: .visible) {
                     Button("Switch to Plan Mode", action: plan)
                 } message: {
-                    Text("Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything.")
+                    if agent == .codex {
+                        Text("Codex is in Plan mode from its next turn, with the same model and effort. It proposes a plan before it changes anything.")
+                    } else {
+                        Text("Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything.")
+                    }
                 }
                 .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                     TextField("Label", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
@@ -373,16 +384,22 @@ struct SessionView: View {
 
     /// `/plan`: the settings it runs with, in Plan mode, as Settings… would apply them.
     private func plan() {
-        let current = session.summary.launchSettings
-        let settings = LaunchSettings(model: current.model, effort: current.effort, mode: "plan")
         Task {
             do {
-                let message = try await host.change(settings: settings, of: session.id)
-                if let message { session.localNotice(message.userText) }
+                try await apply(mode: "plan")
             } catch {
                 self.error = LaunchRefusal.text(error, for: .settings)
             }
         }
+    }
+
+    /// Changes the session's permission mode, with its model and effort as they are, as
+    /// Settings…'s Apply would; what the Mac says happens next is a notice.
+    private func apply(mode: String?) async throws {
+        let current = session.summary.launchSettings
+        let settings = LaunchSettings(model: current.model, effort: current.effort, mode: mode)
+        let message = try await host.change(settings: settings, of: session.id)
+        if let message { session.localNotice(message.userText) }
     }
 
     /// Ends this session, then launches a new one in its directory with its settings; the

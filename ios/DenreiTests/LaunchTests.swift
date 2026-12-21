@@ -460,9 +460,10 @@ struct LaunchTests {
         #expect(codex.changed)
         codex.effort = nil
         #expect(codex.settings == nil)
+        // Codex's approval mode is sent too.
         codex.mode = "plan"
         codex.effort = "low"
-        #expect(codex.settings?.mode == nil)
+        #expect(codex.settings?.mode == "plan")
         // A Codex session still on its defaults may stay there, or set one.
         let fresh = SettingsDraft(agent: .codex, current: LaunchSettings())
         #expect(fresh.modelDefaultOffered && fresh.effortDefaultOffered && !fresh.changed)

@@ -251,6 +251,29 @@ final class Screens: XCTestCase {
         }
     }
 
+    /// The composer's mode button and its sheet: Claude Code's modes, then Codex's, in a
+    /// session launched in its auto-review mode.
+    @MainActor func test30Modes() throws {
+        var app = launch("sessions")
+        open(app, "shop")
+        let mode = app.buttons[japanese ? "権限モード" : "Permission Mode"].firstMatch
+        XCTAssert(mode.waitForExistence(timeout: 10))
+        mode.tap()
+        XCTAssert(app.navigationBars[japanese ? "モードを選択" : "Choose Mode"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "30-mode-sheet-claude")
+        app = launch("modes")
+        open(app, "blog")
+        let codexMode = app.buttons[japanese ? "権限モード" : "Permission Mode"].firstMatch
+        XCTAssert(codexMode.waitForExistence(timeout: 10))
+        sleep(1)
+        try check(app, "30b-composer-codex-mode")
+        codexMode.tap()
+        XCTAssert(app.navigationBars[japanese ? "モードを選択" : "Choose Mode"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "30c-mode-sheet-codex")
+    }
+
     /// The composer's field, by its placeholder: idle, or with a turn running.
     @MainActor private func composerField(_ app: XCUIApplication) -> XCUIElement {
         let placeholders = japanese ? ["指示を入力", "キューに追加する指示"] : ["Type an instruction", "Instruction to queue"]

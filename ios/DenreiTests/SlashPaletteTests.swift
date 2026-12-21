@@ -270,3 +270,50 @@ struct AppCommandsTests {
         #expect(SessionExport.fileName(title: "a/b: c", at: Date(timeIntervalSince1970: 0)).hasPrefix("a-b- c 1970-01-01"))
     }
 }
+
+/// The permission modes offered, and how they are read from `launch.models`.
+struct PermissionModesTests {
+    @Test func theFixedListsUntilTheMacListsThem() {
+        #expect(PermissionModes.offered(.claude, listed: nil) == ["manual", "acceptEdits", "plan", "auto", "dontAsk"])
+        #expect(PermissionModes.offered(.codex, listed: nil).isEmpty)
+        #expect(PermissionModes.offered(.codex, listed: ["plan", "auto", "manual", "auto", "bypassPermissions", "x"])
+            == ["plan", "auto", "manual", "x"], "the Mac's order, once each")
+    }
+
+    @Test func codexPlanFromThePalette() {
+        let plan = SlashCommand(name: "plan", kind: "builtin", run: .settings)
+        #expect(SlashPalette.about(plan, agent: .codex) == String(localized: "Switch to Plan mode from the next turn"))
+        #expect(SlashPalette.about(plan) == String(localized: "Switch to Plan mode; Claude Code restarts"))
+    }
+
+    @Test func namesByAgent() {
+        #expect(PermissionModes.name("manual", agent: .claude) == String(localized: "Ask", comment: "Claude Code's manual permission mode"))
+        #expect(PermissionModes.name("auto", agent: .codex) == String(localized: "Auto-review", comment: "Codex's auto approval mode"))
+        #expect(PermissionModes.name("x", agent: .codex) == "x")
+        #expect(PermissionModes.defaultOffered(.codex, current: "auto", running: true) == false)
+        #expect(PermissionModes.defaultOffered(.codex, current: "auto", running: false))
+        #expect(PermissionModes.defaultOffered(.claude, current: "plan", running: true))
+    }
+
+    @Test func anOlderMacOffersNoCodexModes() {
+        let older: JSONValue = .object(["models": .array([])])
+        #expect(PermissionModes.offered(.codex, listed: LaunchSettings.permissionModes(data: older, agent: .codex)).isEmpty)
+        #expect(PermissionModes.offered(.claude, listed: LaunchSettings.permissionModes(data: older, agent: .claude)).count == 5)
+        let listed: JSONValue = .object(["permission_modes": .array([.string("manual"), .string("plan"), .string("auto")])])
+        #expect(PermissionModes.offered(.codex, listed: LaunchSettings.permissionModes(data: listed, agent: .codex))
+            == ["manual", "plan", "auto"])
+        let draft = SettingsDraft(agent: .codex, settings: LaunchSettings(), catalog: [])
+        #expect(draft.modes.isEmpty)
+    }
+
+    @Test func codexSendsItsMode() {
+        var draft = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-5.2-codex", effort: "medium", mode: "auto"),
+                                  catalog: [AgentModel(model: "gpt-5.2-codex", name: "GPT-5.2-Codex", efforts: ["medium"])],
+                                  modes: ["manual", "plan", "auto"])
+        #expect(draft.modes == ["manual", "plan", "auto"])
+        #expect(draft.settings?.mode == "auto")
+        draft.mode = "manual"
+        #expect(draft.settings?.mode == "manual")
+        #expect(draft.summary.contains(String(localized: "Ask for Approval", comment: "Codex's manual approval mode")))
+    }
+}

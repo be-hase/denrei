@@ -699,7 +699,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "編集を許可"
+            "value" : "編集を承認"
           }
         }
       }
@@ -865,6 +865,16 @@
         }
       }
     },
+    "Always asks before editing files outside the project or using the internet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部ファイルの編集やインターネットの利用は、常に確認します。"
+          }
+        }
+      }
+    },
     "An approval is waiting. Settings can be changed once it is answered and the turn has ended." : {
       "localizations" : {
         "ja" : {
@@ -977,12 +987,44 @@
         }
       }
     },
+    "As Codex is set up on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacでのCodexの設定のとおりです。"
+          }
+        }
+      }
+    },
+    "Ask" : {
+      "comment" : "Claude Code's manual permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手動"
+          }
+        }
+      }
+    },
     "Ask %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に依頼"
+          }
+        }
+      }
+    },
+    "Ask for Approval" : {
+      "comment" : "Codex's manual approval mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を確認"
           }
         }
       }
@@ -1017,12 +1059,12 @@
         }
       }
     },
-    "Asks before each file edit and command." : {
+    "Asks before edits and most commands." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ファイルの編集やコマンドの前に、毎回確認します。"
+            "value" : "編集とほとんどのコマンドの前に確認します。"
           }
         }
       }
@@ -1034,6 +1076,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自動"
+          }
+        }
+      }
+    },
+    "Auto-review" : {
+      "comment" : "Codex's auto approval mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "おまかせ承認"
           }
         }
       }
@@ -1158,6 +1211,16 @@
         }
       }
     },
+    "Choose Mode" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モードを選択"
+          }
+        }
+      }
+    },
     "Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code." : {
       "localizations" : {
         "ja" : {
@@ -1204,6 +1267,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeが、同じモデルとエフォートのままプランモードで再起動します。計画を立て、変更する前に確認します。"
+          }
+        }
+      }
+    },
+    "Claude Code restarts to change its mode; the conversation goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モードを変えるとClaude Codeは再起動します。会話はそのまま続きます。"
           }
         }
       }
@@ -1322,6 +1395,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexが、これまでの会話の代わりにその要約を持って続けます。"
+          }
+        }
+      }
+    },
+    "Codex is in Plan mode from its next turn, with the same model and effort. It proposes a plan before it changes anything." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexが、同じモデルとエフォートのまま次のターンからプランモードになります。変更する前に計画を提示します。"
+          }
+        }
+      }
+    },
+    "Codex takes the new mode from its next turn." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexは次のターンから新しいモードを使います。"
+          }
+        }
+      }
+    },
+    "Codex's reviewer on the Mac decides on approvals, not this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認はこのデバイスではなく、MacのCodexのレビュアーが判断します。"
           }
         }
       }
@@ -1918,12 +2021,12 @@
         }
       }
     },
-    "Edits files without asking; asks before other commands." : {
+    "Edits and deletes files in the project without asking." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ファイルは確認なしで編集し、ほかのコマンドの前には確認します。"
+            "value" : "確認なしでプロジェクトのファイルを編集・削除します。"
           }
         }
       }
@@ -2223,16 +2326,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Git"
-          }
-        }
-      }
-    },
-    "Goes ahead with what it judges safe; asks about the rest." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全と判断したものは確認なしで進め、それ以外は確認します。"
           }
         }
       }
@@ -2780,12 +2873,12 @@
         }
       }
     },
-    "Looks around and proposes a plan; changes nothing until it is approved." : {
+    "Looks into it before editing, and proposes a plan." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "調べてから計画を提案します。計画が承認されるまで、何も変更しません。"
+            "value" : "編集前に調査し、計画を提示します。"
           }
         }
       }
@@ -2827,17 +2920,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのデスクトップアプリ"
-          }
-        }
-      }
-    },
-    "Manual" : {
-      "comment" : "Claude Code's manual permission mode",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手動"
           }
         }
       }
@@ -3262,6 +3344,16 @@
         }
       }
     },
+    "Opens the list of modes" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モードの一覧を開きます"
+          }
+        }
+      }
+    },
     "Opens the session's settings" : {
       "localizations" : {
         "ja" : {
@@ -3629,6 +3721,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "プロジェクトの外で実行：%@"
+          }
+        }
+      }
+    },
+    "Runs what it judges low-risk and blocks the rest; it rarely asks." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低リスクと判断した操作は実行し、他はブロックします。確認はまれです。"
           }
         }
       }
@@ -4083,6 +4185,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "プランモードに切り替え"
+          }
+        }
+      }
+    },
+    "Switch to Plan mode from the next turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のターンからプランモードに切り替えます"
           }
         }
       }

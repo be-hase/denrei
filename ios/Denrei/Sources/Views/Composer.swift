@@ -15,6 +15,8 @@ struct Composer: View {
     var handsFree = 0
     /// Opens a launched session's settings (the model chip).
     var openSettings: () -> Void = {}
+    /// Opens a launched session's modes (the mode button).
+    var openModes: () -> Void = {}
     /// Stops the running turn.
     var stop: () -> Void = {}
     /// Runs a slash command the app runs itself, with its arguments: Settings for `/model`,
@@ -170,6 +172,10 @@ struct Composer: View {
             HStack(spacing: 2) {
                 ImageAddMenu(draft: images, commands: pristine ? { session.draft = "/"; focused = true } : nil)
                     .disabled(sending)
+                if session.hasSettings, !PermissionModes.offered(agent, listed: host.permissionModes[agent]).isEmpty {
+                    ModeButton(agent: agent, mode: session.summary.launchSettings.mode, action: openModes)
+                        .disabled(session.summary.launchRestarting)
+                }
                 if !large, session.hasSettings {
                     modelChip
                 }
@@ -209,20 +215,15 @@ struct Composer: View {
     }
 
     /// A launched session's model and effort, as quiet text with a chevron; tapping opens its
-    /// settings.
+    /// settings. Its mode is the button beside it.
     private var modelChip: some View {
         let s = session.summary
         let label = Self.modelLabel(settings: s.launchSettings, agent: s.agent, catalog: host.models[s.agent] ?? [])
-        // The modes that change how it works, not only what it may do unasked.
-        let mode = s.agent == .claude
-            ? s.launchSettings.mode.flatMap { ["plan", "dontAsk"].contains($0) ? $0 : nil } : nil
         return Button(action: openSettings) {
-            HStack(spacing: 4) {
-                if s.launchRestarting { ProgressView().controlSize(.mini) }
-                Text(verbatim: label.name).lineLimit(1)
-                if let effort = label.effort { Text(verbatim: effort).foregroundStyle(.tertiary).lineLimit(1) }
-                if let mode { Text(verbatim: "· " + SettingsDraft.modeName(mode)).foregroundStyle(.tertiary).lineLimit(1) }
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+            // The effort goes first when the row is narrow, then the name is shortened.
+            ViewThatFits(in: .horizontal) {
+                chipLabel(label.name, effort: label.effort, restarting: s.launchRestarting)
+                chipLabel(label.name, effort: nil, restarting: s.launchRestarting)
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -236,6 +237,15 @@ struct Composer: View {
         .accessibilityLabel("AI Model")
         .accessibilityValue(label.effort.map { String(localized: "\(label.name), effort \($0)") } ?? label.name)
         .accessibilityHint("Opens the session's settings")
+    }
+
+    private func chipLabel(_ name: String, effort: String?, restarting: Bool) -> some View {
+        HStack(spacing: 4) {
+            if restarting { ProgressView().controlSize(.mini) }
+            Text(verbatim: name).lineLimit(1)
+            if let effort { Text(verbatim: effort).foregroundStyle(.tertiary).lineLimit(1) }
+            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+        }
     }
 
     /// What the chip says: the model set, by its catalog name (its id until the catalog is

@@ -32,7 +32,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Skill | スキル | A command the agent can also use by itself; Codex names one with `$` |
 | Built-in (a command) | 組み込み | One of the agent's own, such as `/model` |
 | Export (a conversation) | 書き出す | `/export`, which shares it as Markdown |
-| Plan mode | プランモード | Claude Code's Plan permission mode, which `/plan` switches to |
+| Plan mode | プランモード | The Plan permission mode (Claude Code's and Codex's), which `/plan` switches to |
 | Compact (a conversation) | 圧縮 | Compacting: 圧縮中 |
 | Reply | 返信 | What an agent writes: 返答 |
 | Subagent | サブエージェント | |
@@ -42,7 +42,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Model (of a device) | 機種 | |
 | Model (of an agent) | モデル | The picker: AI Model, AIモデル |
 | Effort | エフォート | Its levels: None なし, Minimal 最小限, Low 低い, Medium 中程度, High 高い, Extra High 非常に高い, Max 最大, Ultra ウルトラ, Persistent 持続; a level the app has no name for stays as the Mac gave it. The model's own default: 中程度（モデルのデフォルト） |
-| Permission mode | 権限モード | Claude Code's modes: Manual 手動, Accept Edits 編集を許可, Auto 自動, Plan プラン, Don't Ask 確認しない |
+| Permission mode | 権限モード | Claude Code's modes: Ask 手動, Accept Edits 編集を承認, Plan プラン, Auto 自動, Don't Ask 確認しない. Codex's: Ask for Approval 承認を確認, Auto-review おまかせ承認, Plan プラン; Auto-review's reviewer: Codexのレビュアー. The composer's sheet: Choose Mode, モードを選択 |
 | Default (a setting) | デフォルト | |
 | This device | このデバイス | The iPhone or iPad the app runs on |
 | Daemon | デーモン | |

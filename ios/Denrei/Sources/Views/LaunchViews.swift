@@ -102,8 +102,8 @@ struct NewSessionView: View {
                     DisclosureGroup {
                         LaunchSettingsFields(draft: settingsDraft)
                     } label: {
-                        // Not "Settings": that is the app's own. Codex has no permission mode here.
-                        if agent == .codex {
+                        // Not "Settings": that is the app's own.
+                        if settingsDraft.wrappedValue.modes.isEmpty {
                             LabeledContent("Model and Effort", value: settingsDraft.wrappedValue.summary)
                         } else {
                             LabeledContent("Model and Permissions", value: settingsDraft.wrappedValue.summary)
@@ -239,6 +239,7 @@ struct NewSessionView: View {
                 for (key, draft) in settings {
                     var draft = draft
                     draft.use(catalogs[draft.agent] ?? draft.catalog)
+                    draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
                     settings[key] = draft
                 }
             }
@@ -567,7 +568,8 @@ struct NewSessionView: View {
         let agent = agent
         return Binding {
             settings[agent.rawValue]
-                ?? SettingsDraft(agent: agent, settings: .remembered(for: agent), catalog: host.models[agent] ?? [])
+                ?? SettingsDraft(agent: agent, settings: .remembered(for: agent), catalog: host.models[agent] ?? [],
+                              modes: host.permissionModes[agent])
         } set: {
             settings[agent.rawValue] = $0
         }
@@ -594,6 +596,7 @@ struct NewSessionView: View {
         settings = given.settings.mapValues { draft in
             var draft = draft
             draft.use(host.models[draft.agent] ?? draft.catalog)
+            draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
             return draft
         }
     }
@@ -613,7 +616,8 @@ struct NewSessionView: View {
         // Its directory already picked: the toggle shows the request's choice too.
         if let selected, selected.path == r.candidate.path, agent == r.agent { worktree = r.worktree && selected.git }
         agent = attempt.request.agent
-        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings, catalog: host.models[r.agent] ?? [])
+        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings, catalog: host.models[r.agent] ?? [],
+                                                      modes: host.permissionModes[r.agent])
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
         images.keep(attempt.request.attachments, from: host.host.id)
@@ -1037,15 +1041,17 @@ struct LaunchSettingsFields: View {
                 Text(verbatim: draft.effortLabel(effort)).tag(String?.some(effort))
             }
         }
-        if draft.agent == .claude {
+        if !draft.modes.isEmpty {
             NavigationLink {
-                PermissionModeList(modes: draft.modes, selection: $draft.mode)
+                ModeList(agent: draft.agent, modes: draft.modes, defaultOffered: draft.modeDefaultOffered,
+                         selection: $draft.mode)
             } label: {
                 LabeledContent("Permission Mode") {
-                    Text(draft.mode.map(SettingsDraft.modeName) ?? String(localized: "Default", comment: "Launch settings"))
+                    Text(draft.mode.map { PermissionModes.name($0, agent: draft.agent) }
+                         ?? String(localized: "Default", comment: "Launch settings"))
                 }
             }
-            if let about = SettingsDraft.modeAbout(draft.mode) {
+            if let about = PermissionModes.about(draft.mode, agent: draft.agent) {
                 Text(about).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -1053,44 +1059,6 @@ struct LaunchSettingsFields: View {
             Text("Codex can't take a running session back to its default model or effort.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-    }
-}
-
-/// Claude Code's permission modes, each with what it does.
-private struct PermissionModeList: View {
-    let modes: [String]
-    @Binding var selection: String?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        List {
-            row(nil)
-            ForEach(modes, id: \.self) { row($0) }
-        }
-        .navigationTitle("Permission Mode")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func row(_ mode: String?) -> some View {
-        Button {
-            selection = mode
-            dismiss()
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.map(SettingsDraft.modeName) ?? String(localized: "Default", comment: "Launch settings"))
-                        .foregroundStyle(.primary)
-                    if let about = SettingsDraft.modeAbout(mode) {
-                        Text(about).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if selection == mode { Image(systemName: "checkmark").foregroundStyle(.tint) }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selection == mode ? .isSelected : [])
     }
 }
 
@@ -1110,7 +1078,7 @@ struct LaunchSettingsSheet: View {
         let current = session.summary.launchSettings
         let catalog = host.models[session.summary.agent] ?? []
         _draft = State(initialValue: SettingsDraft(agent: session.summary.agent, settings: current, current: current,
-                                                   catalog: catalog))
+                                                   catalog: catalog, modes: host.permissionModes[session.summary.agent]))
     }
 
     var body: some View {
@@ -1149,14 +1117,18 @@ struct LaunchSettingsSheet: View {
                 // Changed meanwhile (from another device, say): an untouched draft shows the
                 // new settings; an edited one keeps its choices, compared with the new ones.
                 if draft.settings == before {
-                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now, catalog: draft.catalog)
+                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now, catalog: draft.catalog,
+                                          modes: draft.listedModes)
                 } else {
                     draft.current = now
                 }
             }
             // The agent's models, from its catalog on the Mac.
             .task(id: host.state == .online) { await host.loadModels(session.summary.agent) }
-            .onChange(of: host.models[session.summary.agent] ?? [], initial: true) { _, catalog in draft.use(catalog) }
+            .onChange(of: host.models[session.summary.agent] ?? [], initial: true) { _, catalog in
+                draft.use(catalog)
+                draft.listedModes = host.permissionModes[session.summary.agent] ?? draft.listedModes
+            }
             .alert("Couldn't change the settings", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") {}
             } message: {

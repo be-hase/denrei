@@ -22,6 +22,10 @@ final class HostConnection: Identifiable {
     /// The models of each agent's catalog, as the Mac last gave them (`loadModels`); none
     /// until then, or when it has none.
     var models: [Agent: [AgentModel]] = [:]
+    /// The permission modes each agent takes, as `launch.models` gave them
+    /// (`LaunchSettings.permissionModes`: an older Mac's are Claude Code's five and none for
+    /// Codex); none until then.
+    var permissionModes: [Agent: [String]] = [:]
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost

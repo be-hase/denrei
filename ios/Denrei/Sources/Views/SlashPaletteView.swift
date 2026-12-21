@@ -115,7 +115,7 @@ struct SlashPaletteView: View {
         let enabled = command.run != .none
         let written = SlashPalette.written(command, agent: agent)
         let tag = SlashPalette.tag(command)
-        let about = SlashPalette.about(command)
+        let about = SlashPalette.about(command, agent: agent)
         return Button {
             choose(command)
         } label: {

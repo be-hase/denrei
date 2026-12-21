@@ -176,6 +176,8 @@ extension HostConnection {
         guard let result = try? await send(.launchModels(agent: agent)) else { return }
         let list = AgentModel.list(data: result.data)
         if models[agent] != list { models[agent] = list }
+        let modes = LaunchSettings.permissionModes(data: result.data, agent: agent)
+        if permissionModes[agent] != modes { permissionModes[agent] = modes }
     }
 
     static func command(_ request: LaunchRequest) -> Command.Op {
@@ -403,16 +405,19 @@ struct SettingsDraft: Equatable {
     private var edited = false
     /// nil: the agent's default.
     var effort: String?
-    /// Claude Code's permission mode; nil: its default.
+    /// The permission mode (Claude Code's, or Codex's approval mode); nil: the agent's default.
     var mode: String?
+    /// The modes the Mac listed for the agent; nil: not asked yet (`PermissionModes.offered`).
+    var listedModes: [String]?
     /// What a running session has now; nil for a launch.
     var current: LaunchSettings?
     /// The models of the agent's catalog, as the Mac gave them (`use(_:)`).
     private(set) var catalog: [AgentModel]
 
     init(agent: Agent, settings: LaunchSettings = LaunchSettings(), current: LaunchSettings? = nil,
-         catalog: [AgentModel] = []) {
+         catalog: [AgentModel] = [], modes: [String]? = nil) {
         self.agent = agent
+        listedModes = modes
         self.current = current
         self.catalog = catalog
         if let model = settings.model {
@@ -428,7 +433,7 @@ struct SettingsDraft: Equatable {
             otherModel = ""
         }
         effort = settings.effort
-        mode = agent == .claude ? settings.mode : nil
+        mode = settings.mode
     }
 
     /// Takes the catalog the Mac gave: a model the form began with (remembered, or the
@@ -518,11 +523,16 @@ struct SettingsDraft: Equatable {
         catalog.first { $0.model == model }?.name ?? Self.modelName(model)
     }
 
-    /// The permission modes offered (Claude Code only), with one set that isn't among them.
+    /// The permission modes offered, with one set that isn't among them.
     var modes: [String] {
-        let offered = LaunchSettings.modes(agent)
-        guard agent == .claude, let mode, !offered.contains(mode) else { return offered }
+        let offered = PermissionModes.offered(agent, listed: listedModes)
+        guard let mode, !offered.contains(mode) else { return offered }
         return offered + [mode]
+    }
+
+    /// Whether Default is offered for the mode (`PermissionModes.defaultOffered`).
+    var modeDefaultOffered: Bool {
+        PermissionModes.defaultOffered(agent, current: current?.mode, running: current != nil)
     }
 
     /// The model typed in, as sent.
@@ -547,7 +557,7 @@ struct SettingsDraft: Equatable {
         }
         if name == nil, !modelDefaultOffered { return nil }
         if effort == nil, !effortDefaultOffered { return nil }
-        return LaunchSettings(model: name, effort: effort, mode: agent == .claude ? mode : nil)
+        return LaunchSettings(model: name, effort: effort, mode: mode)
     }
 
     /// Different from what the session has now (always for a launch).
@@ -564,7 +574,7 @@ struct SettingsDraft: Equatable {
         var parts: [String] = []
         if let model = settings.model { parts.append(catalog.first { $0.model == model }?.name ?? modelName(model)) }
         if let effort = settings.effort { parts.append(effortName(effort)) }
-        if agent == .claude, let mode = settings.mode { parts.append(modeName(mode)) }
+        if let mode = settings.mode { parts.append(PermissionModes.name(mode, agent: agent)) }
         return parts.joined(separator: " · ")
     }
 
@@ -583,30 +593,6 @@ struct SettingsDraft: Equatable {
         case "ultra": String(localized: "Ultra", comment: "Effort level")
         case "persistent": String(localized: "Persistent", comment: "Effort level: keeps working on long-running tasks")
         default: effort
-        }
-    }
-
-    static func modeName(_ mode: String) -> String {
-        switch mode {
-        case "manual": String(localized: "Manual", comment: "Claude Code's manual permission mode")
-        case "acceptEdits": String(localized: "Accept Edits", comment: "Claude Code's acceptEdits permission mode")
-        case "auto": String(localized: "Auto", comment: "Claude Code's auto permission mode")
-        case "plan": String(localized: "Plan", comment: "Claude Code's plan permission mode")
-        case "dontAsk": String(localized: "Don't Ask", comment: "Claude Code's dontAsk permission mode")
-        default: mode
-        }
-    }
-
-    /// What a permission mode does, in a line; nil is the default.
-    static func modeAbout(_ mode: String?) -> String? {
-        switch mode {
-        case nil: String(localized: "As Claude Code is set up on the Mac.")
-        case "manual": String(localized: "Asks before each file edit and command.")
-        case "acceptEdits": String(localized: "Edits files without asking; asks before other commands.")
-        case "auto": String(localized: "Goes ahead with what it judges safe; asks about the rest.")
-        case "plan": String(localized: "Looks around and proposes a plan; changes nothing until it is approved.")
-        case "dontAsk": String(localized: "Never asks: whatever isn't allowed beforehand is refused.")
-        default: nil
         }
     }
 }

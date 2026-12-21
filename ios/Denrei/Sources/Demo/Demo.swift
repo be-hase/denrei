@@ -22,6 +22,8 @@ enum Demo: String {
     case connections
     /// No Mac paired.
     case empty
+    /// A Codex session launched from the app, in its auto-review mode, besides the others.
+    case modes
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
     case commands
@@ -93,6 +95,18 @@ enum Demo: String {
             ])
         case .commands:
             studio.demo(commandsMessages())
+        case .modes:
+            let s = "codex:blog"
+            studio.demo([
+                json(summary(s, "codex", "blog", surface: "launched",
+                             settings: ["model": "gpt-5.2-codex", "effort": "medium", "mode": "auto"])
+                    .merging(["t": "event", "s": s, "seq": 1, "at": now - 600_000, "kind": "session.updated"]) { a, _ in a }),
+                json(["t": "event", "s": s, "seq": 2, "at": now - 540_000, "kind": "message.user", "origin": "device",
+                      "text": say("Add an RSS feed.", "RSSフィードを追加して。")]),
+                json(["t": "event", "s": s, "seq": 3, "at": now - 300_000, "kind": "message.assistant", "final": true,
+                      "markdown": say("Added `feed.xml`, built from the posts' front matter.",
+                                      "記事のフロントマターから `feed.xml` を作るようにしました。")]),
+            ])
         case .pairing, .voice, .connections, .empty:
             break
         }
@@ -484,7 +498,7 @@ enum Demo: String {
                 // The model Claude Code runs when none is set.
                 if $0.0 == "claude-opus-5-5" { m["default"] = true }
                 return m
-            }]
+            }, "permission_modes": ["manual", "acceptEdits", "plan", "auto", "dontAsk"]]
         }
         if case .launchModels(.codex) = op {
             data = ["models": [
@@ -493,7 +507,7 @@ enum Demo: String {
                 ["model": "gpt-5.2", "name": "GPT-5.2", "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]],
                 ["model": "gpt-5.1-codex-mini", "name": "GPT-5.1-Codex-Mini", "default_effort": "medium",
                  "efforts": ["medium", "high"]],
-            ]]
+            ], "permission_modes": ["manual", "auto", "plan"]]
         }
         if case .commandsList(let session) = op {
             data = ["commands": commands(session), "fresh_at": now]
@@ -508,7 +522,7 @@ enum Demo: String {
     /// What `commands.list` lists: all of them in a session launched from the app; in a
     /// terminal one, the commands only a launched session runs are greyed out.
     private static func commands(_ session: String) -> [[String: Any]] {
-        let launched = ["claude:shop", "claude:docs"].contains(session)
+        let launched = ["claude:shop", "claude:docs", "codex:blog"].contains(session)
         func command(_ name: String, _ description: String, kind: String = "custom", source: String? = nil,
                      hint: String? = nil, run: String = "agent", why: String? = nil) -> [String: Any] {
             var c: [String: Any] = ["name": name, "description": description, "kind": kind, "run": run]
@@ -526,6 +540,8 @@ enum Demo: String {
                         run: launched ? "new_session" : "none", why: launched ? nil : "launched_only"),
                 command("compact", "summarize conversation to prevent hitting the context limit", kind: "builtin",
                         run: launched ? "daemon" : "none", why: launched ? nil : "launched_only"),
+                command("plan", "switch to Plan mode", kind: "builtin",
+                        run: launched ? "settings" : "none", why: launched ? nil : "launched_only"),
                 command("review", "review my current changes and find issues", kind: "builtin",
                         hint: "<optional instructions>", run: "daemon"),
                 command("diff", "show git diff (including untracked files)", kind: "builtin", run: "daemon"),
