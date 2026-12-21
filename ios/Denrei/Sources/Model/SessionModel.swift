@@ -144,6 +144,13 @@ final class SessionModel: Identifiable {
     private var running: [(id: String?, name: String, summary: String)] = []
     /// The tool running that started last.
     var currentTool: String? { running.last?.name }
+    /// The timeline ends with the row of the tool running, with nothing of this device's after
+    /// it: what `activity` says is on screen just above.
+    var toolShownLast: Bool {
+        guard case .tool? = activity, pending.isEmpty, let last = items.last, case .tool(let tool) = last.kind
+        else { return false }
+        return tool.ok == nil && tool.id == running.last?.id
+    }
     /// When the running turn started: from its `turn.updated` (the Mac's clock), or else when
     /// this device first saw it run.
     private(set) var turnSince: Date?

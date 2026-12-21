@@ -67,7 +67,9 @@ struct HubLinkToggle: View {
     }
 }
 
-/// The same, as a small button at the end of the Mac's row.
+/// The same, as a small button at the end of the Mac's row: a verb, never in a state's colour,
+/// since the icon's dot and the subtitle say the state; none for a connected Mac the user
+/// closed.
 struct RowConnectionButton: View {
     let host: HostConnection
     @Environment(AppModel.self) private var model
@@ -75,65 +77,71 @@ struct RowConnectionButton: View {
     var body: some View {
         Group {
             if model.connects(host) {
+                // Shaped like Connect, but gray: a tap target of its own in the row, so a near
+                // miss opens the Mac rather than closing its connection, or the other way round.
                 Button("Close Connection") { model.closeConnection(host.id) }
-                    .tint(.secondary)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.gray)
+            } else if host.state == .online {
+                // Connected for something sent to it, after the user closed it: "Connect" next
+                // to "Connected" would read as a contradiction. The row's menu still keeps it.
+                EmptyView()
             } else {
                 Button("Connect") { model.connect(host.id) }
-                    .tint(.green)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
             }
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.small)
         .font(.caption.weight(.semibold))
     }
 }
 
-/// The toolbar's: the state at a glance, by the symbol's shape (the toolbar draws it in one
-/// colour), and a menu that says it and changes it.
-struct ConnectionMenu: View {
-    let host: HostConnection
-
-    var body: some View {
-        Menu {
-            Section(StateLabel.text(host)) {
-                ConnectionButton(host: host)
+/// What the Mac's row, its sessions' subtitle and its menus say of its connection: the state
+/// in a few words (`title`), and what goes with it (`detail`): which side to update, how far
+/// connecting has got, or why the last try failed.
+enum ConnectionText {
+    static func title(_ host: HostConnection) -> String {
+        switch host.state {
+        case .online:
+            switch host.path {
+            case .internet? where host.throughHub != nil:
+                String(localized: "Connected · Through \(host.throughHub ?? "")")
+            case .internet?: String(localized: "Connected · Internet")
+            case .local?: String(localized: "Connected · Local Network")
+            case nil: String(localized: "Connected")
             }
-        } label: {
-            Label {
-                Text("Connection")
-            } icon: {
-                switch host.state {
-                case .online: Image(systemName: "checkmark.circle")
-                case .connecting:
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .symbolEffect(.rotate, options: .repeat(.continuous))
-                case .failed: Image(systemName: "exclamationmark.triangle")
-                case .offline: Image(systemName: "bolt.horizontal.circle")
-                }
-            }
+        case .connecting: String(localized: "Connecting…")
+        case .failed, .offline: String(localized: "Not Connected")
         }
-        .accessibilityValue(StateLabel.text(host))
+    }
+
+    static func detail(_ host: HostConnection) -> String? {
+        // Which side to update, also while it tries again.
+        if let side = host.outdated, host.state != .online, host.state != .offline { return host.update(side) }
+        switch host.state {
+        case .connecting: return host.note
+        case .failed(let why): return why
+        case .online, .offline: return nil
+        }
+    }
+
+    /// Both, for a menu's header or an accessibility value.
+    static func full(_ host: HostConnection) -> String {
+        guard let detail = detail(host) else { return title(host) }
+        let title = title(host)
+        return String(localized: "\(title): \(detail)", comment: "A Mac's connection state, then what goes with it")
     }
 }
 
 /// Under the Mac's name: a dot in the state's colour, and the state, short.
 struct ConnectionSubtitle {
     static func text(_ host: HostConnection) -> Text {
-        let dot = Text(Image(systemName: "circle.fill")).foregroundStyle(host.state.tint)
-        let state = switch host.state {
-        case .online:
-            switch host.path {
-            case .internet? where host.throughHub != nil:
-                String(localized: "Connected through \(host.throughHub ?? "")")
-            case .internet?: String(localized: "Online · internet")
-            case .local?: String(localized: "Online · local network")
-            case nil: String(localized: "Online")
-            }
-        case .connecting: String(localized: "Connecting…")
-        case .failed, .offline: String(localized: "Not connected")
-        }
-        return Text("\(dot) \(state)")
+        // A symbol (an image) doesn't show in a navigation subtitle: the dot is a character.
+        let dot = Text(verbatim: "●").foregroundStyle(host.state.tint)
+        return Text("\(dot) \(ConnectionText.title(host))")
     }
 }
 
@@ -176,7 +184,7 @@ struct ConnectionCard: View {
     }
 
     private var title: String {
-        host.state == .connecting ? String(localized: "Connecting…") : String(localized: "Not connected")
+        host.state == .connecting ? String(localized: "Connecting…") : String(localized: "Not Connected")
     }
 
     @ViewBuilder private var icon: some View {
@@ -216,7 +224,6 @@ struct ConnectionCard: View {
             default:
                 Button("Connect", systemImage: "bolt.horizontal.circle.fill") { model.connect(host.id) }
                     .buttonStyle(.borderedProminent)
-                    .tint(.green)
             }
         }
         .controlSize(.small)

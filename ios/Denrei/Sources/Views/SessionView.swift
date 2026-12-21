@@ -33,7 +33,8 @@ struct SessionView: View {
                             .id(prompt.id)
                     }
                     if let activity = session.activity {
-                        ActivityRow(activity: activity, since: session.turnSince).id("activity")
+                        ActivityRow(activity: activity, since: session.turnSince, timeOnly: session.toolShownLast)
+                            .id("activity")
                     }
                     if session.summary.rc, !session.summary.background.isEmpty || !session.summary.subagents.isEmpty {
                         RunningRow(summary: session.summary).id("running")
@@ -355,6 +356,8 @@ struct ActivityRow: View {
     let activity: TurnActivity
     /// When the turn started; nil when not known.
     let since: Date?
+    /// The tool's row just above says what runs: only the time, then.
+    var timeOnly = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -369,10 +372,12 @@ struct ActivityRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 indicator
                 layout {
-                    Text(activity.text)
-                        .lineLimit(large ? nil : 1)
-                        .truncationMode(.middle)
-                        .fixedSize(horizontal: false, vertical: large)
+                    if !timeOnly {
+                        Text(activity.text)
+                            .lineLimit(large ? nil : 1)
+                            .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: large)
+                    }
                     if let seconds {
                         Text(TurnActivity.elapsed(seconds))
                             .monospacedDigit()

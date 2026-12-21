@@ -383,7 +383,7 @@ final class AppModel: UnpairHosts {
         guard let record = unpairings.record(for: id) else { return }
         unpairings.remove(id)
         Log.shared.add("unpairing: stopped telling the Mac \(id.prefix(6))")
-        notice = String(localized: "\(record.host.name) wasn't told. To remove this device there too, choose Devices… in the denrei menu on the Mac, and revoke it.")
+        notice = String(localized: "\(record.host.name) wasn't told. To remove this device there too, choose Paired Devices… in the denrei menu on the Mac, and revoke it.")
     }
 
     /// Whether this device is still to tell the Mac `id` it unpaired itself from

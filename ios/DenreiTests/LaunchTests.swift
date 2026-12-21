@@ -488,11 +488,11 @@ struct LaunchTests {
         #expect(draft.modelName("gpt-b") == "GPT-B" && draft.modelName("gpt-typed") == "gpt-typed")
         #expect(draft.efforts == ["low", "medium", "high", "persistent"] && draft.defaultEffort == nil)
         #expect(draft.effortLabel("medium") == "Medium" && draft.effortLabel("persistent") == "Persistent")
-        // A model picked: its levels, its default marked, and a level shown as it is when
-        // there is no name for it.
+        // A model picked: its levels, none marked while Default is offered (the one way to say
+        // "default"), and a level shown as it is when there is no name for it.
         draft.pick(.named("gpt-b"))
         #expect(draft.efforts == ["low", "high", "ultra"] && draft.defaultEffort == "low")
-        #expect(draft.effortLabel("low") == "Low (model default)" && draft.effortLabel("high") == "High")
+        #expect(draft.effortLabel("low") == "Low" && draft.effortLabel("high") == "High")
         #expect(SettingsDraft.effortName("sustained") == "sustained")
         draft.effort = "ultra"
         #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "ultra"))
@@ -523,6 +523,8 @@ struct LaunchTests {
         #expect(running.model == .named("gpt-a") && !running.changed)
         running.pick(.named("gpt-b"))
         #expect(running.effort == "low" && running.settings == LaunchSettings(model: "gpt-b", effort: "low"))
+        // Without Default, the model's default is marked.
+        #expect(running.effortLabel("low") == "Low (model default)" && running.effortLabel("high") == "High")
         // Its model on Default (it had none): the first model's default, not its first level.
         var onDefault = SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "ultra"),
                                       current: LaunchSettings(effort: "ultra"), catalog: catalog)

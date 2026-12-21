@@ -78,7 +78,7 @@ final class Screens: XCTestCase {
         let app = launch("sessions")
         open(app, japanese ? "ログイン画面" : "Login screen")
         let field = app.descendants(matching: .any).matching(
-            NSPredicate(format: "placeholderValue == %@", japanese ? "指示" : "Instruction")).firstMatch
+            NSPredicate(format: "placeholderValue == %@", japanese ? "キューに追加する指示" : "Instruction to queue")).firstMatch
         XCTAssert(field.waitForExistence(timeout: 10))
         field.tap()
         sleep(2)
@@ -155,7 +155,7 @@ final class Screens: XCTestCase {
         app.buttons["Codex"].firstMatch.tap()
         app.staticTexts["my-app"].firstMatch.tap()
         let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
-        starting(japanese ? "設定" : "Settings").tap()
+        starting(japanese ? "モデルとエフォート" : "Model and Effort").tap()
         let model = starting(japanese ? "AIモデル" : "AI Model")
         XCTAssert(model.waitForExistence(timeout: 5))
         model.tap()
@@ -180,7 +180,7 @@ final class Screens: XCTestCase {
         app.buttons["Claude Code"].firstMatch.tap()
         app.staticTexts["my-app"].firstMatch.tap()
         let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
-        starting(japanese ? "設定" : "Settings").tap()
+        starting(japanese ? "モデルと権限" : "Model and Permissions").tap()
         let model = starting(japanese ? "AIモデル" : "AI Model")
         XCTAssert(model.waitForExistence(timeout: 5))
         model.tap()

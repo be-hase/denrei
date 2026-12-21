@@ -45,12 +45,18 @@ struct SettingsView: View {
                     }
                     .roomyChoices()
                     Toggle("Read replies aloud", isOn: $readRepliesAloud)
-                    Toggle("Hands-free with headphones", isOn: $handsFree)
-                        .disabled(!readRepliesAloud)
+                    // Only with replies read aloud: it listens again after one was read.
+                    if readRepliesAloud {
+                        Toggle("Hands-free with headphones", isOn: $handsFree)
+                    }
                 } header: {
                     Text("Voice")
                 } footer: {
-                    Text("Speech is recognized on this iPhone. Automatic follows the keyboard's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said.")
+                    if readRepliesAloud {
+                        Text("Speech is recognized on this iPhone. Automatic follows the keyboard's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said.")
+                    } else {
+                        Text("Speech is recognized on this iPhone. Automatic follows the keyboard's language.")
+                    }
                 }
                 Section("Images") {
                     Picker("Maximum size", selection: $imageLongEdge) {
@@ -64,19 +70,18 @@ struct SettingsView: View {
                         Text("PNG").tag(ImagePreparation.Format.png)
                     }
                 }
-                Section {
-                    LabeledContent("Internet", value: model.internet == nil
-                        ? String(localized: "Off in this build") : String(localized: "Through the gateway"))
-                } footer: {
-                    Text("Away from the Mac's network, the app reaches it through the gateway's relay, which forwards only encrypted messages.")
-                }
-                Section {
-                    NavigationLink("Debug log") { DebugLogView() }
-                }
+                // What the app is, not settings: last.
                 Section {
                     LabeledContent("Version",
                                    value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    LabeledContent("Internet", value: model.internet == nil
+                        ? String(localized: "Off in this build") : String(localized: "Through the gateway"))
                     NavigationLink("Acknowledgements") { AcknowledgementsView() }
+                    NavigationLink("Debug log") { DebugLogView() }
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Away from the Mac's network, the app reaches it through the gateway's relay, which forwards only encrypted messages.")
                 }
             }
             .navigationTitle("Settings")

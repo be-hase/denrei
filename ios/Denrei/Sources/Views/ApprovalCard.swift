@@ -82,7 +82,8 @@ struct ApprovalCard: View {
                 // Only the last hour counts down: a wait of days would only show a long number.
                 TimelineView(.explicit([until.addingTimeInterval(-3600), until])) { context in
                     if until > context.date, until.timeIntervalSince(context.date) <= 3600 {
-                        Text(timerInterval: context.date...until, countsDown: true)
+                        let left = Text(timerInterval: context.date...until, countsDown: true)
+                        Text("\(left) left", comment: "The time until an approval goes back to the Mac")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("Goes back to the Mac at \(until, style: .time)")
@@ -138,6 +139,11 @@ struct ApprovalCard: View {
                     TextField("Reason (optional)", text: $reason)
                         .textFieldStyle(.roundedBorder)
                 }
+                if agent == .codex {
+                    // Codex takes no session-wide rules from hooks (docs/spec/02-agent-adapters.md).
+                    Text("Allow applies to this request only. Codex may still ask at the Mac if its rules require approval there.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 // In a row, or one under the other where they don't fit.
                 ViewThatFits(in: .horizontal) {
                     HStack {
@@ -153,11 +159,6 @@ struct ApprovalCard: View {
                     .frame(maxWidth: .infinity)
                 }
                 .disabled(busy || !actionable)
-                if agent == .codex {
-                    // Codex takes no session-wide rules from hooks (docs/spec/02-agent-adapters.md).
-                    Text("Allow applies to this request only. Codex may still ask at the Mac if its rules require approval there.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
                 if !actionable {
                     Text("Waiting for the Mac before this can be answered…")
                         .font(.caption).foregroundStyle(.secondary)
@@ -174,9 +175,14 @@ struct ApprovalCard: View {
     @ViewBuilder private var leading: some View {
         if denying {
             Button("Cancel") { denying = false }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .tint(.gray)
         } else if approval.options.contains(.deny) {
             Button("Deny", role: .destructive) { denying = true }
                 .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .tint(.red)
         }
     }
 
@@ -184,10 +190,15 @@ struct ApprovalCard: View {
         if denying {
             Button("Deny", role: .destructive) { send(.deny, reason.isEmpty ? nil : reason) }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.red)
         } else {
             if agent == .claude, approval.options.contains(.allowSession) {
                 Button("Allow for this session") { send(.allowSession, nil) }
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    // Untinted, the bordered fill doesn't show on the card.
+                    .tint(.accentColor)
                     // Not next to a rule that can't be shown exactly (masked).
                     .disabled(!SessionRules.allKnown(approval.sessionRules) || approval.sessionRulesPartial
                               || !approval.exactNumbers)
@@ -195,6 +206,7 @@ struct ApprovalCard: View {
             if approval.options.contains(.allow) {
                 Button("Allow") { send(.allow, nil) }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(!approval.exactNumbers)
             }
         }

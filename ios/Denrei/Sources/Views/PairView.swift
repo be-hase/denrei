@@ -43,6 +43,13 @@ struct PairView: View {
     @State private var current: String?
     @State private var progress: Pairing.Progress?
 
+    private var cancels: Bool {
+        switch step {
+        case .ask, .compare, .waiting: true
+        case .scan, .connecting, .done, .failed: false
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -52,7 +59,8 @@ struct PairView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { close() }
+                    // While a pairing is asked about or under way, the one way to stop it.
+                    Button(cancels ? "Cancel" : "Close") { close() }
                 }
             }
         }
@@ -114,7 +122,7 @@ struct PairView: View {
                 } header: {
                     Text("Scan the QR code from your Mac")
                 } footer: {
-                    Text("Choose Pair a Device in the denrei menu on your Mac, then scan its QR code.")
+                    Text("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code.")
                 }
             }
             Section {
@@ -131,7 +139,7 @@ struct PairView: View {
                 Text("Or paste the link")
             } footer: {
                 if !DataScannerViewController.isSupported {
-                    Text("Choose Pair a Device in the denrei menu on your Mac, then copy the link below its QR code.")
+                    Text("Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code.")
                 }
             }
         case .ask(let link):
@@ -145,9 +153,10 @@ struct PairView: View {
                     .textInputAutocapitalization(.words)
             }
             Section {
-                Button("Continue") { start(link) }
-                Button("Cancel", role: .cancel) { close() }
+                ProminentButton("Continue") { start(link) }
             }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
         case .connecting:
             HStack {
                 ProgressView()
@@ -164,9 +173,10 @@ struct PairView: View {
                 }
             }
             Section {
-                Button("Words match") { wordsMatched() }
-                Button("Cancel", role: .cancel) { close() }
+                ProminentButton("Words match") { wordsMatched() }
             }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
         case .waiting(let pairing):
             PairingWords(words: pairing.words, mac: pairing.hostName, matched: true)
             Section {
@@ -174,7 +184,6 @@ struct PairView: View {
                     ProgressView()
                     Text("Waiting for the Mac…")
                 }
-                Button("Cancel", role: .cancel) { close() }
             }
         case .done(let host):
             Label("Paired with \(host)", systemImage: "checkmark.circle.fill")
@@ -377,9 +386,10 @@ struct PairingWords: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(words.joined(separator: ", "))
+            .accessibilityLabel(words.enumerated().map { "\($0.offset + 1) \($0.element)" }.joined(separator: ", "))
         } header: {
-            Text("Check the words")
+            // Which Mac, when it has said its name.
+            if let mac { Text("Check the words of \(mac)") } else { Text("Check the words") }
         } footer: {
             if let mac, matched {
                 Text("Confirm the same words on \(mac) too.")
@@ -396,7 +406,14 @@ struct PairingWords: View {
             ForEach(Array(stride(from: 0, to: words.count, by: columns)), id: \.self) { start in
                 GridRow {
                     // By place: a word may come up twice.
-                    ForEach(start..<min(start + columns, words.count), id: \.self) { Text(words[$0]).fixedSize() }
+                    // Numbered, as the Mac numbers them.
+                    ForEach(start..<min(start + columns, words.count), id: \.self) { i in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(verbatim: "\(i + 1)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(words[i])
+                        }
+                        .fixedSize()
+                    }
                 }
             }
         }
@@ -441,5 +458,24 @@ private struct QRScanner: UIViewControllerRepresentable {
                 found(text)
             }
         }
+    }
+}
+
+/// The step's one action: full width, prominent.
+struct ProminentButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    init(_ title: LocalizedStringKey, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
     }
 }

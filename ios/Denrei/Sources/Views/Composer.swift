@@ -1,7 +1,8 @@
 import DenreiKit
 import SwiftUI
 
-/// The text field, the images, and Send. While a turn runs, Send says Queue: the daemon
+/// The text field, the images, and Send. While a turn runs, Send becomes Queue (a capsule
+/// with the word, and the field's placeholder says so too): the daemon
 /// delivers the instruction when the turn ends. With images, they are uploaded first, and
 /// the instruction goes only over the channel.
 struct Composer: View {
@@ -51,26 +52,25 @@ struct Composer: View {
             }
             ImageChipsView(draft: images, locked: sending)
             VoiceDraftView(voice: voice)
-            TextField(online ? "Instruction" : "Not connected", text: $session.draft, axis: .vertical)
+            TextField(placeholder, text: $session.draft, axis: .vertical)
                 // At the largest text sizes, an approval above it needs the room.
                 .lineLimit(1...(!typeSize.isAccessibilitySize ? 8 : session.approval == nil ? 3 : 1))
                 .focused($focused)
                 .disabled(sending)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 18))
-            // At the largest text sizes, Queue takes a line of its own.
-            let alone = queues && typeSize.isAccessibilitySize
+                // A field, not a disabled one: the page's own colour, outlined, on the bar.
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color(.separator)))
             HStack(spacing: 4) {
                 ImageSourceButtons(draft: images)
                     .disabled(sending)
                 MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
                     .disabled(sending)
                 Spacer()
-                if !alone { sendButton }
+                sendButton
             }
             .font(.title3)
-            if alone { sendButton.frame(maxWidth: .infinity, alignment: .trailing) }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -100,21 +100,33 @@ struct Composer: View {
         .onChange(of: lock.locked) { _, _ in shown.revoke() }
     }
 
-    private var sendButton: some View {
-        Button {
-            submit()
-        } label: {
-            if sending {
-                ProgressView().frame(minWidth: 44, minHeight: 44)
-            } else if queues {
-                Text("Queue").bold().frame(minHeight: 44)
-            } else {
-                Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
+    @ViewBuilder private var sendButton: some View {
+        if queues, !sending {
+            // A word, not a symbol: a plus would read as attaching, and the placeholder that
+            // says "queue" is gone once something is typed. As tall as the round Send, so the
+            // row doesn't move when the turn starts or ends.
+            Button("Queue") { submit() }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .frame(minHeight: 44)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .disabled(!canSend)
+        } else {
+            Button {
+                submit()
+            } label: {
+                if sending {
+                    ProgressView().frame(minWidth: 44, minHeight: 44)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
+                }
             }
+            .disabled(!canSend)
+            .accessibilityLabel(queues ? "Queue" : "Send")
+            .accessibilityValue(sending ? String(localized: "Sending") : "")
         }
-        .disabled(!canSend)
-        .accessibilityLabel(queues ? "Queue" : "Send")
-        .accessibilityValue(sending ? String(localized: "Sending") : "")
     }
 
     /// Dictation done: into the composer, and sent at once when that is wanted and safe: the
@@ -158,6 +170,11 @@ struct Composer: View {
 
     private var queues: Bool {
         session.summary.turn != .idle
+    }
+
+    private var placeholder: LocalizedStringKey {
+        if !online { return "Not Connected" }
+        return queues ? "Instruction to queue" : "Type an instruction"
     }
 
     private var text: String { session.draft.trimmingCharacters(in: .whitespacesAndNewlines) }

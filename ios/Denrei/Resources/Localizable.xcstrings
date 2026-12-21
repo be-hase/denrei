@@ -136,12 +136,23 @@
         }
       }
     },
-    "%@ keeps this device until you revoke it there, in Devices… in the denrei menu." : {
+    "%@ keeps this device until you revoke it there, in Paired Devices… in the denrei menu." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiメニューの「デバイス…」で登録解除するまで、%@にはこのデバイスが残ります。"
+            "value" : "denreiメニューの「ペアリング済みのデバイス…」で登録解除するまで、%@にはこのデバイスが残ります。"
+          }
+        }
+      }
+    },
+    "%@ left" : {
+      "comment" : "The time until an approval goes back to the Mac",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "残り%@"
           }
         }
       }
@@ -176,12 +187,12 @@
         }
       }
     },
-    "%@ wasn't told. To remove this device there too, choose Devices… in the denrei menu on the Mac, and revoke it." : {
+    "%@ wasn't told. To remove this device there too, choose Paired Devices… in the denrei menu on the Mac, and revoke it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@には伝わっていません。そちらからもこのデバイスを削除するには、Macのdenreiメニューで「デバイス…」を選び、登録解除してください。"
+            "value" : "%@には伝わっていません。そちらからもこのデバイスを削除するには、Macのdenreiメニューで「ペアリング済みのデバイス…」を選び、登録解除してください。"
           }
         }
       }
@@ -217,7 +228,7 @@
       }
     },
     "%@: %@" : {
-      "comment" : "A session's name, then why it couldn't be ended\nWhat was asked of the Mac, then what it said",
+      "comment" : "A Mac's connection state, then what goes with it\nA session's name, then why it couldn't be ended\nWhat was asked of the Mac, then what it said",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -534,6 +545,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AIモデル"
+          }
+        }
+      }
+    },
+    "About" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリについて"
           }
         }
       }
@@ -916,22 +937,32 @@
         }
       }
     },
-    "Choose Pair a Device in the denrei menu on your Mac, then copy the link below its QR code." : {
+    "Check the words of %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiメニューで「デバイスとペアリング」を選び、QRコードの下のリンクをコピーしてください。"
+            "value" : "%@に表示された単語"
           }
         }
       }
     },
-    "Choose Pair a Device in the denrei menu on your Mac, then scan its QR code." : {
+    "Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiメニューで「デバイスとペアリング」を選び、表示されたQRコードを読み取ってください。"
+            "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、QRコードの下のリンクをコピーしてください。"
+          }
+        }
+      }
+    },
+    "Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、表示されたQRコードを読み取ってください。"
           }
         }
       }
@@ -1084,6 +1115,16 @@
         }
       }
     },
+    "Connected" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続済み"
+          }
+        }
+      }
+    },
     "Connected at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1104,12 +1145,32 @@
         }
       }
     },
-    "Connected through %@" : {
+    "Connected · Internet" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@経由で接続済み"
+            "value" : "接続済み · インターネット経由"
+          }
+        }
+      }
+    },
+    "Connected · Local Network" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続済み · ローカルネットワーク"
+          }
+        }
+      }
+    },
+    "Connected · Through %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続済み · %@経由"
           }
         }
       }
@@ -1130,26 +1191,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続中…"
-          }
-        }
-      }
-    },
-    "Connecting… %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続中… %@"
-          }
-        }
-      }
-    },
-    "Connection" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続状況"
           }
         }
       }
@@ -1715,6 +1756,16 @@
         }
       }
     },
+    "Forget %@?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を登録解除しますか？"
+          }
+        }
+      }
+    },
     "Format" : {
       "localizations" : {
         "ja" : {
@@ -1942,12 +1993,12 @@
         }
       }
     },
-    "Instruction" : {
+    "Instruction to queue" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "指示"
+            "value" : "キューに追加する指示"
           }
         }
       }
@@ -2108,6 +2159,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動したセッション"
+          }
+        }
+      }
+    },
+    "Launched from a Device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから起動"
           }
         }
       }
@@ -2353,12 +2414,42 @@
         }
       }
     },
+    "Model and Effort" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルとエフォート"
+          }
+        }
+      }
+    },
+    "Model and Permissions" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルと権限"
+          }
+        }
+      }
+    },
     "Model name" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "モデル名"
+          }
+        }
+      }
+    },
+    "More" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その他"
           }
         }
       }
@@ -2474,6 +2565,16 @@
         }
       }
     },
+    "Not Connected" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未接続"
+          }
+        }
+      }
+    },
     "Not answered yet" : {
       "localizations" : {
         "ja" : {
@@ -2484,32 +2585,12 @@
         }
       }
     },
-    "Not connected" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未接続"
-          }
-        }
-      }
-    },
     "Not connected to the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macに接続していません。"
-          }
-        }
-      }
-    },
-    "Not connected: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未接続：%@"
           }
         }
       }
@@ -2636,36 +2717,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像の1つが見つかりません。"
-          }
-        }
-      }
-    },
-    "Online" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オンライン"
-          }
-        }
-      }
-    },
-    "Online · internet" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オンライン · インターネット"
-          }
-        }
-      }
-    },
-    "Online · local network" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オンライン · ローカルネットワーク"
           }
         }
       }
@@ -3253,6 +3304,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "詳細を表示します"
+          }
+        }
+      }
+    },
+    "Speech is recognized on this iPhone. Automatic follows the keyboard's language." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声はこのiPhoneで認識されます。「自動」ではキーボードの言語に合わせます。"
           }
         }
       }
@@ -3973,6 +4034,22 @@
         }
       }
     },
+    "This device stops connecting to %@, and %@ is told to remove it. To use it again, pair again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device stops connecting to %1$@, and %2$@ is told to remove it. To use it again, pair again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスは%1$@に接続しなくなり、%2$@にもこのデバイスを登録解除するよう伝えます。また使うには、もう一度ペアリングしてください。"
+          }
+        }
+      }
+    },
     "This image can't be read." : {
       "localizations" : {
         "ja" : {
@@ -4235,6 +4312,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試行"
+          }
+        }
+      }
+    },
+    "Type an instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示を入力"
           }
         }
       }
@@ -4535,46 +4622,6 @@
     },
     "denrei://pair?…" : {
       "shouldTranslate" : false
-    },
-    "idle" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "待機中"
-          }
-        }
-      }
-    },
-    "needs approval" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認待ち"
-          }
-        }
-      }
-    },
-    "running" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中"
-          }
-        }
-      }
-    },
-    "stopping" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止処理中"
-          }
-        }
-      }
     },
     "•" : {
       "shouldTranslate" : false

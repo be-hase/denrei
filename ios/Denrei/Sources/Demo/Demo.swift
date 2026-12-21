@@ -296,16 +296,18 @@ struct DemoPairing: View {
         Color.clear.sheet(isPresented: .constant(true)) {
             NavigationStack {
                 Form {
-                    PairingWords(words: ["orbit", "velvet", "maple", "canyon", "lantern", "thimble"])
+                    PairingWords(words: ["orbit", "velvet", "maple", "canyon", "lantern", "thimble"],
+                                 mac: "Studio Mac")
                     Section {
-                        Button("Words match") {}
-                        Button("Cancel", role: .cancel) {}
+                        ProminentButton("Words match") {}
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
                 .navigationTitle("Pair a Mac")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Close") {} }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") {} }
                 }
             }
         }

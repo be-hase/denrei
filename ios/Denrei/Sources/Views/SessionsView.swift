@@ -128,10 +128,17 @@ struct SessionsView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                ConnectionMenu(host: host)
-                if !LaunchedListView.items(host).isEmpty {
-                    Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
+                // The rest, behind one button: the launched sessions, and the connection.
+                Menu("More", systemImage: "ellipsis") {
+                    if !LaunchedListView.items(host).isEmpty {
+                        Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
+                    }
+                    Section(ConnectionText.full(host)) {
+                        ConnectionButton(host: host)
+                        HubLinkToggle(host: host)
+                    }
                 }
+                .accessibilityValue(ConnectionText.full(host))
                 // Offline too when a launch is kept unanswered or its refusal unread.
                 Button("New Session", systemImage: "plus") { newSession = true }
                     .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch?.refusal == nil)
@@ -350,20 +357,17 @@ private struct SessionRow: View {
         .padding(.vertical, 2)
     }
 
+    /// The agent and where the session runs: its state is the section's.
     static func describe(_ s: SessionSummary) -> String {
         let place: String = switch s.surface {
         case .terminal: String(localized: "Terminal")
         case .desktop: String(localized: "Desktop app")
-        case .launched: String(localized: "Launched")
+        case .launched: String(localized: "Launched from a Device")
         default: s.surface.rawValue
         }
-        let turn: String = switch s.turn {
-        case .running: String(localized: "running")
-        case .awaitingApproval: String(localized: "needs approval")
-        case .stopping: String(localized: "stopping")
-        default: String(localized: "idle")
-        }
-        return "\(place) · \(turn)"
+        // Running and stopping share a section: only the stop is said.
+        if s.turn == .stopping { return "\(s.agent.displayName) · \(place) · \(String(localized: "Stopping…"))" }
+        return "\(s.agent.displayName) · \(place)"
     }
 }
 

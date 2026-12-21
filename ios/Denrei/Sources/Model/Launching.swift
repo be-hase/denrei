@@ -504,11 +504,12 @@ struct SettingsDraft: Equatable {
     /// None for Default: the agent's configuration on the Mac may choose the model and effort.
     var defaultEffort: String? { entry(model: model, typed: otherModel)?.defaultEffort }
 
-    /// An effort level as the picker shows it: the model's default marked (apart from
-    /// Default, which leaves the effort to Codex's configuration on the Mac).
+    /// An effort level as the picker shows it: the model's default marked where Default isn't
+    /// offered (Default, which leaves the effort to the agent's configuration on the Mac, is
+    /// the one way the picker says "default" otherwise).
     func effortLabel(_ effort: String) -> String {
         let name = Self.effortName(effort)
-        guard effort == defaultEffort else { return name }
+        guard effort == defaultEffort, !effortDefaultOffered else { return name }
         return String(localized: "\(name) (model default)", comment: "An effort level, the one the model runs with when none is chosen")
     }
 

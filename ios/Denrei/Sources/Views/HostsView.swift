@@ -13,6 +13,8 @@ struct HostsView: View {
     @State private var pairingVisible = false
     /// A Mac the user asked to stop telling of an unpairing, until they confirm.
     @State private var stopping: PendingUnpairing?
+    /// A Mac the user asked to forget, until they confirm.
+    @State private var forgetting: HostConnection?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -21,7 +23,7 @@ struct HostsView: View {
                     ContentUnavailableView {
                         Label("No Macs yet", systemImage: "laptopcomputer")
                     } description: {
-                        Text("Choose Pair a Device in the denrei menu on your Mac, then scan its QR code.")
+                        Text("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code.")
                     } actions: {
                         Button("Pair a Mac") { pairing = true }
                             .buttonStyle(.borderedProminent)
@@ -48,8 +50,12 @@ struct HostsView: View {
                     NavigationLink(value: host.id) {
                         HostRow(host: host)
                     }
-                    .swipeActions {
-                        Button("Forget", role: .destructive) { model.remove(host) }
+                    // Never on a full swipe: forgetting asks first.
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("Forget", role: .destructive) { forgetting = host }
+                    }
+                    .swipeActions(edge: .leading) {
+                        ConnectionButton(host: host).tint(model.connects(host) ? .gray : .accentColor)
                     }
                     .contextMenu {
                         ConnectionButton(host: host)
@@ -58,7 +64,7 @@ struct HostsView: View {
                     // Refused in cleartext, which proves nothing: never acted on by itself, but
                     // the user may forget the Mac here.
                     if host.refused {
-                        Button("Forget \(host.hostName)", role: .destructive) { model.remove(host) }
+                        Button("Forget \(host.hostName)", role: .destructive) { forgetting = host }
                     }
                 }
                 FailedSharesSection(host: nil)
@@ -91,13 +97,23 @@ struct HostsView: View {
             ) { pending in
                 Button("Stop Trying", role: .destructive) { model.stopUnpairing(pending.id) }
             } message: { pending in
-                Text("\(pending.name) keeps this device until you revoke it there, in Devices… in the denrei menu.")
+                Text("\(pending.name) keeps this device until you revoke it there, in Paired Devices… in the denrei menu.")
+            }
+            .confirmationDialog(
+                forgetting.map { String(localized: "Forget \($0.hostName)?") } ?? "",
+                isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+                titleVisibility: .visible, presenting: forgetting
+            ) { host in
+                Button("Forget", role: .destructive) { model.remove(host) }
+            } message: { host in
+                Text("This device stops connecting to \(host.hostName), and \(host.hostName) is told to remove it. To use it again, pair again.")
             }
             .onChange(of: lock.locked) { _, locked in
                 // Nothing stays above the lock screen.
                 if locked {
                     pairing = false
                     settings = false
+                    forgetting = nil
                 } else if model.pendingLink != nil, !pairingVisible {
                     pairing = true
                 } else if let id = model.openHost, !pairingVisible {
@@ -174,31 +190,18 @@ private struct HostRow: View {
     }
 }
 
-/// A host's connection state: how far connecting has got, why it failed, or the path in use.
+/// A host's connection state in its row: the state, and on a line of its own what goes with
+/// it (how far connecting has got, why it failed), cut to one line: the Mac's screen has it
+/// whole.
 struct StateLabel: View {
     let host: HostConnection
 
     var body: some View {
-        Text(Self.text(host))
-    }
-
-    static func text(_ host: HostConnection) -> String {
-        // Which side to update, also while it tries again.
-        if let side = host.outdated, host.state != .online, host.state != .offline { return host.update(side) }
-        switch host.state {
-        case .offline: return String(localized: "Not connected")
-        case .connecting:
-            if let note = host.note { return String(localized: "Connecting… \(note)") }
-            return String(localized: "Connecting…")
-        case .online:
-            switch host.path {
-            case .internet? where host.throughHub != nil:
-                return String(localized: "Connected through \(host.throughHub ?? "")")
-            case .internet?: return String(localized: "Online · internet")
-            case .local?: return String(localized: "Online · local network")
-            case nil: return String(localized: "Online")
+        VStack(alignment: .leading, spacing: 0) {
+            Text(ConnectionText.title(host))
+            if let detail = ConnectionText.detail(host) {
+                Text(detail).lineLimit(1)
             }
-        case .failed(let why): return String(localized: "Not connected: \(why)")
         }
     }
 }

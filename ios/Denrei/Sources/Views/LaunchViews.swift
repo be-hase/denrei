@@ -102,7 +102,12 @@ struct NewSessionView: View {
                     DisclosureGroup {
                         LaunchSettingsFields(draft: settingsDraft)
                     } label: {
-                        LabeledContent("Settings", value: settingsDraft.wrappedValue.summary)
+                        // Not "Settings": that is the app's own. Codex has no permission mode here.
+                        if agent == .codex {
+                            LabeledContent("Model and Effort", value: settingsDraft.wrappedValue.summary)
+                        } else {
+                            LabeledContent("Model and Permissions", value: settingsDraft.wrappedValue.summary)
+                        }
                     }
                 }
                 .disabled(locked)
@@ -172,6 +177,7 @@ struct NewSessionView: View {
                         ProgressView()
                     } else {
                         Button("Launch") { launch() }
+                            .buttonStyle(.glassProminent)
                             .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
                                       || !images.sendable
                                       || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)))
