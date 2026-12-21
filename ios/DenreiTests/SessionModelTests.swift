@@ -322,12 +322,23 @@ struct SessionModelTests {
         #expect(model.pending.first?.images == 1)
         try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"\#(mine.commandID)","state":"discarded","reason":"stopped from a device""#), live: true)
         #expect(model.pending.isEmpty)
-        #expect(notices(model).last == "Discarded: stopped from a device")
-        // Refused by the Mac, or its answer lost: gone, or marked.
+        // Its row stays where it was sent, and says why; no notice repeats it.
+        #expect(notices(model) == ["Queued (position 1)"])
+        guard case .user("wait", .device, _)? = model.items.last?.kind else { Issue.record("its row"); return }
+        #expect(model.delivery(of: model.items.last!) == .notDelivered)
+        #expect(model.failures[mine.commandID] == FailedPrompt(reason: "stopped from a device", count: 1, images: 1))
+        // With images, it can't be sent again from its row.
+        model.requestResend(model.items.last!)
+        #expect(model.resendRequest == nil)
+        // Refused by the Mac in its result, or its answer lost: gone, or marked.
         let refused = model.promptAttempt(text: "again", attachments: [])
         model.promptHanded(refused)
         model.promptRefused(refused)
         #expect(model.pending.isEmpty)
+        // Its `prompt.state` adds nothing: the composer says why.
+        let count = model.items.count
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"\#(refused.commandID)","state":"rejected","reason":"busy""#), live: true)
+        #expect(model.items.count == count)
         let lost = model.promptAttempt(text: "once more", attachments: [])
         model.promptHanded(lost)
         model.promptUnanswered(lost)
@@ -339,6 +350,38 @@ struct SessionModelTests {
         // A reset history takes them away.
         model.noteGap("reset")
         #expect(model.pending.isEmpty)
+    }
+
+    @Test func sendAgainCountsTheTimesItWasRefused() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let first = model.promptAttempt(text: "deploy", attachments: [])
+        model.promptHanded(first)
+        model.promptSettled(first)
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"\#(first.commandID)","state":"rejected","reason":"queue full""#), live: true)
+        let row = try #require(model.items.last)
+        model.requestResend(row)
+        let request = try #require(model.resendRequest)
+        #expect(request.text == "deploy")
+        // The composer takes it: the old row goes, and the new one is on its way.
+        model.resending(request)
+        #expect(model.resendRequest == nil)
+        #expect(!model.items.contains { $0.commandID == first.commandID })
+        let second = model.promptAttempt(text: "deploy", attachments: [])
+        #expect(second.commandID != first.commandID)
+        model.promptHanded(second)
+        model.promptSettled(second)
+        try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"\#(second.commandID)","state":"rejected","reason":"queue full""#), live: true)
+        #expect(model.failures[second.commandID]?.count == 2)
+    }
+
+    @Test func aDeniedToolIsMarked() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: rm","input":{}"#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"approval.requested","n":1,"tool":"Bash","summary":"Bash: rm","input":{},"options":["allow","deny"],"wait_until":9999999999999,"displayable":true,"digest":"d""#), live: true)
+        try model.apply(event(3, at: 3, #""kind":"approval.resolved","n":1,"decision":"deny""#), live: true)
+        let tool = model.items.compactMap { if case .tool(let t) = $0.kind { t } else { nil } }.first
+        #expect(tool?.ok == false)
+        #expect(tool?.denied == true)
     }
 
     @Test func aReplyReadBeforeStopShowsOnce() throws {

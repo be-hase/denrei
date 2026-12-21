@@ -10,6 +10,9 @@ struct SessionView: View {
     @State private var openOnMac = false
     @State private var confirmingEnd = false
     @State private var showingSettings = false
+    @State private var showingRunning = false
+    /// The folded turns opened.
+    @State private var openFolds: Set<String> = []
     @State private var voice = VoiceInput()
     @State private var reader = ReplyReader()
     @State private var handsFree = 0
@@ -21,23 +24,28 @@ struct SessionView: View {
     @State private var composerHeight: CGFloat = 0
 
     private var timeline: some View {
-        ScrollViewReader { proxy in
+        let entries = TimelineEntry.layout(session.items, running: session.summary.turn != .idle)
+        // Only the latest instruction says it was delivered; the others say so only when
+        // something went otherwise.
+        let latest = session.pending.isEmpty
+            ? session.items.last { if case .user(_, .device, _) = $0.kind { true } else { false } }?.id : nil
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(session.items) { item in
-                        TimelineRow(item: item, delivery: session.delivery(of: item), cwd: session.summary.cwd).id(item.id)
+                    ForEach(entries) { entry in
+                        entryView(entry, latest: latest).id(entry.id)
                     }
-                    // This device's instructions on their way, then what the turn is doing.
+                    if entries.isEmpty, session.pending.isEmpty {
+                        Text("Instructions and replies show here.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    }
+                    // This device's instructions on their way.
                     ForEach(session.pending) { prompt in
                         UserBubble(text: prompt.text, origin: .device, delivery: prompt.delivery, images: prompt.images)
                             .id(prompt.id)
-                    }
-                    if let activity = session.activity {
-                        ActivityRow(activity: activity, since: session.turnSince, timeOnly: session.toolShownLast)
-                            .id("activity")
-                    }
-                    if session.summary.rc, !session.summary.background.isEmpty || !session.summary.subagents.isEmpty {
-                        RunningRow(summary: session.summary).id("running")
                     }
                     Color.clear.frame(height: 0).id(Self.end)
                 }
@@ -57,24 +65,6 @@ struct SessionView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if let side = host.outdated {
-                    // Nothing goes to the Mac until one side is updated.
-                    Label(host.update(side), systemImage: "arrow.down.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal)
-                }
-                if session.summary.launchRestarting {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Restarting with the new settings…")
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-                    .accessibilityElement(children: .combine)
-                }
                 if let approval = session.approval {
                     ApprovalCard(approval: approval, agent: session.summary.agent,
                                  projectDir: session.summary.cwd,
@@ -85,15 +75,50 @@ struct SessionView: View {
                     }
                     .id(approval.n)
                     .padding(.horizontal)
-                    .padding(.bottom, 8)
+                    .padding(.top, 8)
+                }
+                StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
+                    showingRunning = true
                 }
                 Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
-                         handsFree: handsFree)
+                         handsFree: handsFree, openSettings: { showingSettings = true },
+                         stop: { run(.turnStop(session: session.id)) })
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
             .background(.bar)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    }
+
+    @ViewBuilder
+    private func entryView(_ entry: TimelineEntry, latest: String?) -> some View {
+        let cwd = session.summary.cwd
+        switch entry {
+        case .item(let item):
+            if case let .user(text, origin, attachments) = item.kind {
+                let failure = item.commandID.flatMap { session.failures[$0] }
+                UserBubble(text: text, origin: origin, delivery: session.delivery(of: item), attachments: attachments,
+                           latest: item.id == latest, failure: failure,
+                           canResend: host.state == .online && session.summary.rc && session.draft.isEmpty
+                               && session.images.isEmpty) {
+                    session.requestResend(item)
+                }
+            } else {
+                TimelineRow(item: item)
+            }
+        case let .notice(item, times):
+            if let detail = session.noticeDetails[item.id], let card = NoticeCard(detail: detail, item: item) {
+                card
+            } else {
+                NoticeRow(item: item, times: times)
+            }
+        case .tools(let items):
+            ToolGroup(items: items, cwd: cwd)
+        case .folded(let fold):
+            FoldedTools(fold: fold, cwd: cwd, open: Binding(
+                get: { openFolds.contains(fold.id) },
+                set: { if $0 { openFolds.insert(fold.id) } else { openFolds.remove(fold.id) } }))
+        }
     }
 
     var body: some View {
@@ -103,21 +128,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(session.title).font(.headline).lineLimit(1)
-                    Text(session.summary.cwd).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        .truncationMode(.head)
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if session.summary.rc, session.summary.turn == .running || session.summary.turn == .awaitingApproval {
-                    Button("Stop", systemImage: "stop.circle.fill", role: .destructive) {
-                        run(.turnStop(session: session.id))
-                    }
-                    .tint(.red)
-                } else if session.summary.turn == .stopping {
-                    ProgressView()
-                }
+                SessionHeader(host: host, session: session)
             }
             if session.hasSettings {
                 ToolbarItem(placement: .secondaryAction) {
@@ -129,6 +140,9 @@ struct SessionView: View {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
                 }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.summary.cwd }
             }
             if session.endable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
@@ -145,10 +159,14 @@ struct SessionView: View {
         .sheet(isPresented: $showingSettings) {
             LaunchSettingsSheet(host: host, session: session)
         }
+        .sheet(isPresented: $showingRunning) {
+            RunningSheet(session: session)
+        }
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.
             if locked {
                 showingSettings = false
+                showingRunning = false
                 openOnMac = false
                 confirmingEnd = false
                 quiet()
@@ -266,26 +284,120 @@ extension SessionView {
     fileprivate static let end = "end"
 }
 
+/// A reply, or a row the layout doesn't group.
 private struct TimelineRow: View {
     let item: TimelineItem
-    let delivery: Delivery?
-    /// The session's directory, which its tools' paths are shown relative to.
-    let cwd: String
 
     var body: some View {
         switch item.kind {
         case let .user(text, origin, attachments):
-            UserBubble(text: text, origin: origin, delivery: delivery, attachments: attachments)
+            UserBubble(text: text, origin: origin, delivery: nil, attachments: attachments)
         case let .assistant(markdown, final):
             MarkdownView(markdown, secondary: !final)
-        case .tool(let tool):
-            ToolRow(tool: tool, cwd: cwd)
-        case let .notice(text, level):
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(level == .error ? AnyShapeStyle(Color.badText) : level == .warn ? AnyShapeStyle(Color.warningText) : AnyShapeStyle(.secondary))
-                .frame(maxWidth: .infinity)
+        case .tool:
+            // Laid out in a group.
+            EmptyView()
+        case .notice:
+            NoticeRow(item: item, times: 1)
         }
+    }
+}
+
+/// A notice: a small grey line, centred. Colour only on the mark of a warning or an error.
+private struct NoticeRow: View {
+    let item: TimelineItem
+    /// How many times it was said in a row.
+    let times: Int
+
+    var body: some View {
+        if case let .notice(text, level) = item.kind {
+            let shown = times > 1 ? String(localized: "\(text) (\(times) times)") : text
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                switch level {
+                case .error:
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.badText)
+                        .accessibilityLabel("Error")
+                case .warn:
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningText)
+                        .accessibilityLabel("Warning")
+                default:
+                    EmptyView()
+                }
+                Text(shown).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// A notice the user can act on: what happened in a few words, what to do, the command to
+/// copy, and the Mac's words under Details.
+struct NoticeCard: View {
+    /// The codes shown so: each has a short title and a next step.
+    static let codes: Set<String> = ["claude_not_resumed", "claude_resume_stopped", "claude_settings_stopped"]
+
+    let title: String
+    let next: String
+    let hint: String?
+    let full: String
+    @State private var details = false
+    @State private var copied = false
+
+    init?(detail: JSONValue, item: TimelineItem) {
+        guard case .object(let d) = detail, case .string(let code)? = d["code"], case let .notice(text, _) = item.kind
+        else { return nil }
+        switch code {
+        case "claude_not_resumed":
+            title = String(localized: "Claude Code couldn't be resumed")
+            next = String(localized: "The next instruction tries again. It can also be continued at the Mac.")
+        case "claude_resume_stopped":
+            title = String(localized: "Claude Code couldn't be resumed")
+            next = String(localized: "The session was stopped and remote control is off. It can be continued at the Mac.")
+        case "claude_settings_stopped":
+            title = String(localized: "Claude Code couldn't restart with the new settings")
+            next = String(localized: "The session was stopped and remote control is off. It can be continued at the Mac.")
+        default:
+            return nil
+        }
+        if case .string(let hint)? = d["hint"], !hint.isEmpty { self.hint = hint } else { hint = nil }
+        full = text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label {
+                Text(title).font(.subheadline.weight(.semibold))
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningText)
+            }
+            Text(next).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if let hint {
+                    Button(copied ? "Copied" : "Copy Command", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        UIPasteboard.general.string = hint
+                        copied = true
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .accessibilityValue(hint)
+                }
+                Button(details ? "Hide Details" : "Details") { withAnimation { details.toggle() } }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .font(.footnote)
+            if details {
+                Text(full).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -298,8 +410,22 @@ private struct UserBubble: View {
     var attachments: [Attachment] = []
     /// Images of an instruction on its way, not shown yet.
     var images = 0
+    /// The latest instruction: only it says it was delivered.
+    var latest = true
+    /// Refused or discarded after it was handed over: why, and Send Again.
+    var failure: FailedPrompt?
+    var canResend = false
+    var resend: () -> Void = {}
+    @State private var why = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The mark shown: delivered only on the latest.
+    private var mark: Delivery? {
+        guard let delivery else { return nil }
+        if delivery == .delivered || delivery == .sent { return latest ? delivery : nil }
+        return delivery
+    }
 
     var body: some View {
         // At the largest text sizes, the parts of its caption go one below the other.
@@ -323,30 +449,60 @@ private struct UserBubble: View {
                 // Where it came from only when typed at the Mac: nearly all are a device's,
                 // and the app doesn't tell this device's from another's.
                 let fromMac = origin == .pc
+                let withImages = images > 0 || (failure?.images ?? 0) > 0
                 caption {
-                    if images > 0 {
+                    if withImages {
                         Label("With images", systemImage: "photo").labelStyle(.titleAndIcon)
-                        if !large, fromMac || delivery != nil { Text(verbatim: "·").accessibilityHidden(true) }
+                        if !large, fromMac || mark != nil { Text(verbatim: "·").accessibilityHidden(true) }
                     }
                     if fromMac { Text("Mac") }
-                    if let delivery {
+                    if let mark {
                         if !large, fromMac { Text(verbatim: "·").accessibilityHidden(true) }
-                        Label(delivery.text, systemImage: delivery.symbol)
+                        Label(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
+                                  ?? mark.text,
+                              systemImage: mark.symbol)
                             .labelStyle(.titleAndIcon)
-                            .foregroundStyle(delivery.style)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(mark.style)
                     }
                 }
                 .font(.caption2).foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
+                if let failure {
+                    let buttons = large
+                        ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+                    buttons {
+                        if let reason = failure.reason {
+                            Button { why = true } label: { Text("Why").frame(minWidth: 44, minHeight: 44) }
+                                .accessibilityHint(reason)
+                                .popover(isPresented: $why) {
+                                    Text(reason)
+                                        .font(.footnote)
+                                        .padding()
+                                        .frame(idealWidth: 280)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .presentationCompactAdaptation(.popover)
+                                }
+                        }
+                        // Its images aren't kept here: those are added again in the composer.
+                        if failure.images == 0 {
+                            Button(action: resend) { Text("Send Again").frame(minHeight: 44) }.disabled(!canResend)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    // Close under the mark it goes with: the buttons' height is room to touch.
+                    .padding(.vertical, -10)
+                }
             }
         }
     }
 }
 
 extension Delivery {
+    /// Calm: green is not used; colour says only that something went otherwise.
     fileprivate var style: AnyShapeStyle {
         switch self {
-        case .delivered: AnyShapeStyle(Color.goodText)
         case .unconfirmed: AnyShapeStyle(Color.warningText)
         case .notDelivered: AnyShapeStyle(Color.badText)
         default: AnyShapeStyle(.secondary)
@@ -354,55 +510,135 @@ extension Delivery {
     }
 }
 
-/// What the running turn is doing, at the end of the timeline: thinking, a tool running, or
-/// waiting for an approval, and for how long. Calm: small, secondary, and still with Reduce
-/// Motion.
-struct ActivityRow: View {
-    let activity: TurnActivity
-    /// When the turn started; nil when not known.
-    let since: Date?
-    /// The tool's row just above says what runs: only the time, then.
-    var timeOnly = false
+/// Above the composer: what the session does now, in one line. The running turn and for
+/// how long, with what else runs behind a tap; or why nothing can be sent (not connected,
+/// remote control off, restarting). Absent when there is nothing to say.
+private struct StatusLine: View {
+    let host: HostConnection
+    let session: SessionModel
+    /// The user closed the connection to this Mac.
+    let closed: Bool
+    let showRunning: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var summary: SessionSummary { session.summary }
+
+    /// What else runs: its background tasks and subagents.
+    private var others: Int { RunningSheet.entries(summary).count }
+
     var body: some View {
-        TimelineView(.periodic(from: since ?? .now, by: 1)) { context in
+        Group {
+            if let side = host.outdated, host.state != .online {
+                line(Text(host.update(side)), icon: Image(systemName: "arrow.down.circle"))
+            } else if host.state != .online {
+                // The header says it isn't connected: here, why, or how far connecting has got.
+                line(Text(ConnectionText.detail(host, closed: closed) ?? ConnectionText.title(host)), dot: dotColor)
+            } else if summary.status == .closed {
+                line(Text("This session has ended."))
+            } else if !summary.rc {
+                line(Text("Remote control is off for this session. Turn it on at the Mac."), dot: .secondary)
+            } else if summary.launchRestarting {
+                line(Text("Restarting with the new settings…"), icon: ProgressView().controlSize(.mini))
+            } else if let activity = session.activity, !(activity == .approval && session.approval != nil && others == 0) {
+                activityLine(activity)
+            } else if others > 0 {
+                Button(action: showRunning) {
+                    line(Text("\(others) running in the background"), icon: Image(systemName: "square.stack.3d.up"),
+                         more: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows what runs")
+            }
+        }
+    }
+
+    private var dotColor: Color {
+        switch host.state {
+        case .failed: .red
+        case .connecting: .orange
+        default: .secondary
+        }
+    }
+
+    private func line(_ text: Text, dot: Color? = nil, icon: (some View)? = Optional<EmptyView>.none, more: Bool = false)
+        -> some View
+    {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let dot {
+                Circle().fill(dot).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                    .accessibilityHidden(true)
+            }
+            if let icon { icon.accessibilityHidden(true) }
+            text.lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            Spacer(minLength: 0)
+            if more { Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true) }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal)
+        .padding(.top, 8)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func activityLine(_ activity: TurnActivity) -> some View {
+        let since = session.turnSince
+        let others = others
+        // At the largest text sizes the time and the rest go under the state, and wrap.
+        let large = typeSize.isAccessibilitySize
+        let parts = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        let row = TimelineView(.periodic(from: since ?? .now, by: 1)) { context in
             let seconds = since.map { Int(context.date.timeIntervalSince($0)) }
-            // At the largest sizes the time goes under the state, which then wraps in full.
-            let large = typeSize.isAccessibilitySize
-            let layout = large
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                indicator
-                layout {
-                    if !timeOnly {
-                        Text(activity.text)
-                            .lineLimit(large ? nil : 1)
-                            .truncationMode(.middle)
-                            .fixedSize(horizontal: false, vertical: large)
-                    }
+                indicator(activity)
+                parts {
+                    Text(activity.brief)
+                        .lineLimit(large ? nil : 1)
+                        .truncationMode(.middle)
+                        .layoutPriority(-1)
                     if let seconds {
-                        Text(TurnActivity.elapsed(seconds))
-                            .monospacedDigit()
-                            .fixedSize()
+                        Text(TurnActivity.elapsed(seconds)).monospacedDigit().fixedSize(horizontal: !large, vertical: false)
+                    }
+                    if others > 0 {
+                        Text("· \(others) more").fixedSize(horizontal: !large, vertical: false)
                     }
                 }
                 Spacer(minLength: 0)
+                if others > 0 { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+            .padding(.horizontal)
+            .padding(.top, 8)
+            .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             // The state, not the dots; the time only to the minute, so nothing is read out
             // every second.
             .accessibilityLabel(activity.spoken)
-            .accessibilityValue(seconds.map(TurnActivity.spokenElapsed) ?? "")
+            .accessibilityValue(Self.spokenValue(seconds, others))
+        }
+        if others > 0 {
+            Button(action: showRunning) { row }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows what runs")
+        } else {
+            row
         }
     }
 
+    private static func spokenValue(_ seconds: Int?, _ others: Int) -> String {
+        var parts: [String] = []
+        if let seconds, case let time = TurnActivity.spokenElapsed(seconds), !time.isEmpty { parts.append(time) }
+        if others > 0 { parts.append(String(localized: "\(others) more running")) }
+        return parts.joined(separator: ", ")
+    }
+
     @ViewBuilder
-    private var indicator: some View {
+    private func indicator(_ activity: TurnActivity) -> some View {
         switch activity {
         case .approval:
             Image(systemName: "hand.raised")
@@ -414,27 +650,29 @@ struct ActivityRow: View {
 
 /// What a session runs besides its turn: its subagents, and the background tasks a turn left
 /// running.
-struct RunningRow: View {
-    let summary: SessionSummary
+private struct RunningSheet: View {
+    let session: SessionModel
+    @Environment(\.dismiss) private var dismiss
 
-    private struct Entry: Identifiable {
+    struct Entry: Identifiable {
         var id: String
         var icon: String
         var text: String
     }
 
-    private var entries: [Entry] {
+    static func entries(_ summary: SessionSummary) -> [Entry] {
+        guard summary.rc, summary.status != .closed else { return [] }
         let tasks = summary.background.map { task in
             Entry(id: "task-" + task.id, icon: task.kind == "subagent" ? "person.2" : "terminal",
                   text: task.kind == "subagent"
-                      ? Self.subagent(task.agentType, task.description)
+                      ? subagent(task.agentType, task.description)
                       : task.description.isEmpty
                           ? String(localized: "A background command")
                           : String(localized: "In the background: \(task.description)"))
         }
         // The subagents of the running turn; a background one is listed above.
         let subagents = summary.subagents.filter { a in !summary.background.contains { $0.id == a.id } }.map {
-            Entry(id: "subagent-" + $0.id, icon: "person.2", text: Self.subagent($0.agentType, ""))
+            Entry(id: "subagent-" + $0.id, icon: "person.2", text: subagent($0.agentType, ""))
         }
         return tasks + subagents
     }
@@ -449,21 +687,31 @@ struct RunningRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(entries) { entry in
-                Label {
-                    Text(entry.text).lineLimit(2).truncationMode(.middle)
-                } icon: {
-                    Image(systemName: entry.icon)
+        let summary = session.summary
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Self.entries(summary)) { entry in
+                        Label {
+                            Text(entry.text)
+                        } icon: {
+                            Image(systemName: entry.icon)
+                        }
+                    }
+                } footer: {
+                    if summary.resumesByItself, summary.turn == .idle {
+                        Text("The agent goes on when its subagents finish. What you send is delivered after that.")
+                    }
                 }
             }
-            if summary.resumesByItself, summary.turn == .idle {
-                Text("The agent goes on when its subagents finish. What you send is delivered after that.")
+            .navigationTitle("Running")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+            .onChange(of: Self.entries(summary).isEmpty) { _, empty in if empty { dismiss() } }
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -495,10 +743,160 @@ struct ThinkingDots: View {
     }
 }
 
+/// Under the title: the agent, where it runs (a Mac-started one), and the directory; while
+/// the Mac isn't connected, that instead.
+struct SessionHeader: View {
+    let host: HostConnection
+    let session: SessionModel
+
+    var body: some View {
+        let s = session.summary
+        let online = host.state == .online
+        let lead = s.surface == .launched ? s.agent.displayName : "\(s.agent.displayName) · \(s.place)"
+        VStack(spacing: 0) {
+            Text(session.title).font(.headline).lineLimit(1)
+            Group {
+                if online {
+                    HStack(spacing: 0) {
+                        Text(verbatim: lead + " · ").fixedSize()
+                        Text(verbatim: Self.short(s.cwd)).truncationMode(.head)
+                            // Whole, should VoiceOver reach it alone.
+                            .accessibilityLabel(Text(verbatim: s.cwd))
+                    }
+                } else {
+                    Text(verbatim: "\(s.agent.displayName) · \(ConnectionText.title(host))")
+                        .foregroundStyle(Color.warningText)
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel(session.title)
+        .accessibilityValue([lead, s.cwd, online ? nil : ConnectionText.title(host)].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// The path with the home directory as `~`, as a Mac's are (`/Users/<name>`).
+    static func short(_ path: String) -> String {
+        // "", "Users", the name, and the rest if any.
+        let parts = path.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count >= 3, parts[0].isEmpty, parts[1] == "Users", !parts[2].isEmpty else { return path }
+        return parts.count == 3 || parts[3].isEmpty ? "~" : "~/" + parts[3]
+    }
+}
+
+/// Tool calls next to each other: one outlined box, a line between them.
+private struct ToolGroup: View {
+    let items: [TimelineItem]
+    let cwd: String
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { Divider() }
+                if case .tool(let tool) = item.kind {
+                    ToolRow(tool: tool, cwd: cwd).padding(10)
+                }
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+    }
+}
+
+/// The tool calls of a turn that has ended, in one line: how many, the files they edited and
+/// the lines changed, and how many failed or were denied. Tapping shows them.
+private struct FoldedTools: View {
+    let fold: TimelineEntry.Fold
+    let cwd: String
+    @Binding var open: Bool
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation { open.toggle() }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    icon
+                    Text(Self.text(fold)).foregroundStyle(.secondary)
+                    if fold.files > 0 {
+                        HStack(spacing: 6) {
+                            Text("+\(fold.added)").foregroundStyle(Color.goodText)
+                            Text("−\(fold.removed)").foregroundStyle(Color.badText)
+                        }
+                        .fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .foregroundStyle(.tertiary)
+                }
+                .font(.footnote)
+                .padding(10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.spoken(fold))
+            .accessibilityHint(open ? "Hides the details" : "Shows the details")
+            .accessibilityAddTraits(.isButton)
+            if open {
+                ForEach(TimelineEntry.group(fold.items[...])) { entry in
+                    switch entry {
+                    case .tools(let items): ToolGroup(items: items, cwd: cwd)
+                    case let .notice(item, times): NoticeRow(item: item, times: times)
+                    case .item(let item): TimelineRow(item: item)
+                    case .folded: EmptyView()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var icon: some View {
+        if fold.failed > 0 {
+            Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
+        } else if fold.denied > 0 {
+            Image(systemName: "hand.raised").foregroundStyle(Color.warningText)
+        } else {
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+        }
+    }
+
+    /// "5 tools · 1 file edited · 1 failed".
+    static func text(_ fold: TimelineEntry.Fold) -> String {
+        var parts = [String(localized: "\(fold.tools) tools")]
+        if fold.files == 1 {
+            parts.append(String(localized: "1 file edited"))
+        } else if fold.files > 1 {
+            parts.append(String(localized: "\(fold.files) files edited"))
+        }
+        if fold.failed > 0 { parts.append(String(localized: "\(fold.failed) failed")) }
+        if fold.denied > 0 { parts.append(String(localized: "\(fold.denied) denied")) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func spoken(_ fold: TimelineEntry.Fold) -> String {
+        var parts = [text(fold).replacingOccurrences(of: " · ", with: ", ")]
+        if fold.files > 0 {
+            parts.append(String(localized: "\(fold.added) lines added"))
+            parts.append(String(localized: "\(fold.removed) lines removed"))
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// One tool call: its name and what it is about, and how it went; tapping shows its diff, or
+/// its input and output.
 private struct ToolRow: View {
     let tool: TimelineItem.Tool
     let cwd: String
     @State private var expanded = false
+    @State private var fullScreen = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -526,7 +924,8 @@ private struct ToolRow: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                         .foregroundStyle(.tertiary)
                 }
                 .font(.footnote)
@@ -545,6 +944,13 @@ private struct ToolRow: View {
             if expanded {
                 if let diff = tool.diff {
                     DiffView(diff, detail: tool.diffDetail)
+                    Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .sheet(isPresented: $fullScreen) {
+                            DiffSheet(title: tool.about(under: cwd), diff: diff, detail: tool.diffDetail)
+                        }
                 } else {
                     CodeBlockView(language: String(localized: "Input"), code: tool.input.pretty)
                 }
@@ -553,16 +959,43 @@ private struct ToolRow: View {
                 }
             }
         }
-        .padding(8)
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder
     private var status: some View {
         switch tool.ok {
         case nil: ProgressView().controlSize(.mini)
-        case true?: Image(systemName: "checkmark.circle").foregroundStyle(Color.goodText)
+        case true?: Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+        case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(Color.warningText)
         case false?: Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
+        }
+    }
+}
+
+/// A diff on the whole screen: long lines scroll, or wrap.
+private struct DiffSheet: View {
+    let title: String
+    let diff: String
+    let detail: JSONValue?
+    @State private var wrap = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                DiffView(diff, detail: detail, wrap: wrap, whole: true).padding()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Toggle(isOn: $wrap) {
+                        Label("Wrap Lines", systemImage: "text.alignleft")
+                    }
+                    .toggleStyle(.button)
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
     }
 }

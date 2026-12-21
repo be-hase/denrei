@@ -74,7 +74,21 @@ enum Demo: String {
                 json(["t": "event", "s": "claude:api", "seq": 501, "at": now - 10_000, "kind": "prompt.state",
                       "command_id": queued.commandID, "state": "queued", "position": 1]),
             ])
-        case .sessions, .pairing, .voice, .connections, .empty:
+        case .sessions:
+            // An instruction the Mac refused after it was queued: its row says why, with Send
+            // Again.
+            guard let session = studio.sessions["claude:docs"] else { return }
+            let text = say("Also add an example for each endpoint, with the request and the response.",
+                           "各エンドポイントに、リクエストとレスポンスの例も追加して。")
+            let refused = session.promptAttempt(text: text, attachments: [])
+            session.promptHanded(refused)
+            session.promptSettled(refused)
+            studio.demo([
+                json(["t": "event", "s": "claude:docs", "seq": 500, "at": now - 120_000, "kind": "prompt.state",
+                      "command_id": refused.commandID, "state": "rejected", "reason": "20 instructions are already waiting",
+                      "detail": ["code": "queue_full", "waiting": 20]]),
+            ])
+        case .pairing, .voice, .connections, .empty:
             break
         }
     }
@@ -140,14 +154,19 @@ enum Demo: String {
 
     private static func summary(
         _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "terminal",
-        label: String? = nil, rc: Bool = true
+        label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil
     ) -> [String: Any] {
         var s: [String: Any] = [
             "id": id, "agent": agent, "cwd": "/Users/me/src/\(dir)", "surface": surface, "rc": rc, "status": "active",
             "turn": turn, "synced": true, "last_seq": 1000,
         ]
         if let label { s["label"] = label }
-        if surface == "launched" { s["launch"] = ["id": "k3v9q2xa", "attach_hint": "claude attach 6f1e"] }
+        if surface == "launched" {
+            var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": "claude attach 6f1e"]
+            if let settings { launch["settings"] = settings }
+            s["launch"] = launch
+        }
+        s.merge(more) { a, _ in a }
         return s
     }
 
@@ -161,8 +180,13 @@ enum Demo: String {
         let sessions = [
             summary("claude:login", "claude", "my-app", turn: "awaiting_approval", label: say("Login screen", "ログイン画面")),
             summary("codex:site", "codex", "website", turn: "awaiting_approval"),
-            summary("claude:api", "claude", "api-server", turn: "running"),
-            summary("claude:shop", "claude", "shop", surface: "launched"),
+            summary("claude:api", "claude", "api-server", turn: "running", more: [
+                "background": [["id": "b1", "kind": "shell", "description": "npm run dev"]],
+                "subagents": [["id": "s1", "agent_type": "Explore"]],
+            ]),
+            summary("claude:shop", "claude", "shop", surface: "launched",
+                    settings: ["model": "claude-opus-5-5", "effort": "high"]),
+            summary("claude:docs", "claude", "docs", surface: "launched"),
             summary("codex:notes", "codex", "notes", surface: "desktop"),
             summary("claude:old", "claude", "playground", rc: false),
         ]
@@ -225,10 +249,27 @@ enum Demo: String {
                 "input": ["command": "cargo test --workspace", "description": say("Run all tests", "すべてのテストを実行")],
             ]),
         ]
-        // A finished turn: Markdown, tool rows and a diff.
+        // Finished turns: Markdown, tool rows and a diff; the latest folds its tools.
         out += [
+            event("claude:shop", "prompt.state", minutes: 40, ["command_id": "demo-shop-0", "state": "delivered"]),
+            event("claude:shop", "message.user", minutes: 40, [
+                "origin": "device", "command_id": "demo-shop-0",
+                "text": say("What does the cart test cover?", "カートのテストは何を確認していますか？"),
+            ]),
+            event("claude:shop", "tool.started", minutes: 39, [
+                "tool_use_id": "t0", "name": "Read", "summary": "Read /Users/me/src/shop/test/cart.test.ts",
+                "input": ["file_path": "/Users/me/src/shop/test/cart.test.ts"],
+            ]),
+            event("claude:shop", "tool.finished", minutes: 39, ["tool_use_id": "t0", "ok": true]),
+            event("claude:shop", "message.assistant", minutes: 38, [
+                "final": true,
+                "markdown": say("It checks adding and removing items, but not discounts.",
+                                "商品の追加と削除は確認していますが、割引は確認していません。"),
+            ]),
+            event("claude:shop", "prompt.state", minutes: 20, ["command_id": "demo-shop-1", "state": "delivered"]),
             event("claude:shop", "message.user", minutes: 20, [
-                "origin": "device", "text": say("The total is wrong when the cart has a discount.", "割引があるとカートの合計がおかしいので直して。"),
+                "origin": "device", "command_id": "demo-shop-1",
+                "text": say("The total is wrong when the cart has a discount.", "割引があるとカートの合計がおかしいので直して。"),
                 "attachments": [["id": "aaaaaaaaaaaaaaaa", "mime": "image/jpeg", "bytes": 48_000, "width": 1170, "height": 2532,
                                  "thumb": picture().base64EncodedString()]],
             ]),
@@ -236,11 +277,25 @@ enum Demo: String {
                 "tool_use_id": "t3", "name": "Grep", "summary": "Grep discount", "input": ["pattern": "discount", "path": "src"],
             ]),
             event("claude:shop", "tool.finished", minutes: 19, ["tool_use_id": "t3", "ok": true, "excerpt": "src/cart.ts:12\nsrc/cart.ts:31"]),
+            event("claude:shop", "tool.started", minutes: 19, [
+                "tool_use_id": "t3b", "name": "Read", "summary": "Read /Users/me/src/shop/src/cart.ts",
+                "input": ["file_path": "/Users/me/src/shop/src/cart.ts"],
+            ]),
+            event("claude:shop", "tool.finished", minutes: 19, ["tool_use_id": "t3b", "ok": true]),
+            event("claude:shop", "message.assistant", minutes: 18, [
+                "final": false, "markdown": say("The count isn't used. Fixing `total`.", "個数が使われていません。`total`を直します。"),
+            ]),
             event("claude:shop", "tool.started", minutes: 18, [
                 "tool_use_id": "t4", "name": "Edit", "summary": "Edit /Users/me/src/shop/src/cart.ts", "input": ["file_path": "/Users/me/src/shop/src/cart.ts"],
                 "diff": "@@ -10,6 +10,7 @@\n export function total(cart: Cart): number {\n-  return cart.items.reduce((sum, i) => sum + i.price, 0) - cart.discount;\n+  const items = cart.items.reduce((sum, i) => sum + i.price * i.count, 0);\n+  return Math.max(0, items - cart.discount);\n }",
             ]),
             event("claude:shop", "tool.finished", minutes: 18, ["tool_use_id": "t4", "ok": true]),
+            event("claude:shop", "tool.started", minutes: 17, [
+                "tool_use_id": "t4b", "name": "Bash", "summary": "Bash: npm run lint", "input": ["command": "npm run lint"],
+            ]),
+            event("claude:shop", "tool.finished", minutes: 17, [
+                "tool_use_id": "t4b", "ok": false, "excerpt": "src/cart.ts:12:9  error  'items' is never reassigned",
+            ]),
             event("claude:shop", "tool.started", minutes: 17, [
                 "tool_use_id": "t5", "name": "Bash", "summary": "Bash: npm test -- cart", "input": ["command": "npm test -- cart"],
             ]),
@@ -288,6 +343,31 @@ enum Demo: String {
 
                     テストは14件すべて成功しました。
                     """),
+            ]),
+        ]
+        // Notices: the same one said again, and one to act on.
+        out += [
+            event("claude:docs", "prompt.state", minutes: 90, ["command_id": "demo-docs-1", "state": "delivered"]),
+            event("claude:docs", "message.user", minutes: 90, [
+                "origin": "device", "command_id": "demo-docs-1",
+                "text": say("Update the README for the new endpoints.", "新しいエンドポイントに合わせてREADMEを更新して。"),
+            ]),
+            event("claude:docs", "tool.started", minutes: 89, [
+                "tool_use_id": "d1", "name": "Edit", "summary": "Edit /Users/me/src/docs/README.md",
+                "input": ["file_path": "/Users/me/src/docs/README.md"],
+                "diff": "@@ -1,3 +1,4 @@\n # API\n-GET /cart\n+GET /cart\n+POST /cart/discount\n",
+            ]),
+            event("claude:docs", "tool.finished", minutes: 89, ["tool_use_id": "d1", "ok": true]),
+            event("claude:docs", "message.assistant", minutes: 88, [
+                "final": true, "markdown": say("The README lists the new endpoint.", "READMEに新しいエンドポイントを追加しました。"),
+            ]),
+            event("claude:docs", "session.connected", minutes: 60, ["by": "device"]),
+            event("claude:docs", "session.connected", minutes: 45, ["by": "device"]),
+            event("claude:docs", "session.connected", minutes: 30, ["by": "device"]),
+            event("claude:docs", "notice", minutes: 29, [
+                "level": "warn", "code": "claude_not_resumed",
+                "text": "denrei didn't resume Claude Code (its transcript wasn't found). The next instruction tries again; it can also be continued at the Mac with claude attach 6f1e.",
+                "detail": ["code": "claude_not_resumed", "reason": "its transcript wasn't found", "hint": "claude attach 6f1e"],
             ]),
         ]
         out += [

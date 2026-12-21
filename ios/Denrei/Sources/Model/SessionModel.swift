@@ -23,6 +23,8 @@ struct TimelineItem: Identifiable {
         var excerpt: String?
         /// An image the agent read, or the tool returned.
         var image: Attachment?
+        /// Its approval was denied, so it never ran (`ok` is false).
+        var denied = false
     }
 
     /// The event's sequence number, or a local id for rows made on this device.
@@ -44,7 +46,7 @@ enum Delivery: Equatable {
     case delivered
     /// Handed to the agent, with no sign it got it.
     case unconfirmed
-    /// Dropped, or refused: it never reached the agent (a notice says why).
+    /// Dropped, or refused: it never reached the agent (its row says why).
     case notDelivered
 
     var text: String {
@@ -89,7 +91,27 @@ struct PendingPrompt: Identifiable, Equatable {
     var text: String
     var images: Int
     var delivery: Delivery
+    /// How many times the Mac refused it before, sent again with Send Again.
+    var failures = 0
     var id: String { "pending-\(commandID)" }
+}
+
+/// An instruction from this device that the Mac refused or discarded after it was handed over:
+/// its row stays, with why, and Send Again.
+struct FailedPrompt: Equatable {
+    /// Why, as the Mac said; nil when it didn't.
+    var reason: String?
+    /// How many times it was refused, Send Again included.
+    var count: Int
+    /// Its images, which Send Again can't send again.
+    var images: Int
+}
+
+/// Send Again asked for an instruction's row: the composer sends its text.
+struct ResendRequest: Equatable, Identifiable {
+    let id = UUID()
+    var commandID: String
+    var text: String
 }
 
 /// What the session's running turn is doing, for the row at the end of its timeline.
@@ -108,6 +130,13 @@ enum TurnActivity: Equatable {
         case .approval: String(localized: "Waiting for your approval")
         case .stopping: String(localized: "Stopping…")
         }
+    }
+
+    /// In a few words, for the status line: the tool's name only, as its row says what it is
+    /// about.
+    var brief: String {
+        if case let .tool(name, _, _) = self { return Self.running(name, "") }
+        return text
     }
 
     /// What VoiceOver reads: the same, with the tool's path whole.
@@ -202,8 +231,11 @@ final class SessionModel: Identifiable {
             // Sent again after an unknown outcome.
             if pending[i].delivery == .unconfirmed { pending[i].delivery = .sending }
         } else if deliveries[attempt.commandID] == nil, !items.contains(where: { $0.commandID == attempt.commandID }) {
-            pending.append(PendingPrompt(
-                commandID: attempt.commandID, text: attempt.text, images: attempt.attachments.count, delivery: .sending))
+            var prompt = PendingPrompt(
+                commandID: attempt.commandID, text: attempt.text, images: attempt.attachments.count, delivery: .sending)
+            if let resent, resent.text == attempt.text { prompt.failures = resent.count }
+            resent = nil
+            pending.append(prompt)
             // As many as a queue can hold.
             if pending.count > 50 { pending.removeFirst(pending.count - 50) }
         }
@@ -212,10 +244,41 @@ final class SessionModel: Identifiable {
         if handed.count > 32 { handed.removeFirst(handed.count - 32) }
     }
 
-    /// The Mac refused the instruction: it no longer shows as on its way.
+    /// The Mac refused the instruction in its result: the composer keeps it and says why, so
+    /// no row shows it, and its `prompt.state` (before or after) adds nothing.
     func promptRefused(_ attempt: UnansweredPrompt) {
         pending.removeAll { $0.commandID == attempt.commandID }
+        items.removeAll { $0.commandID == attempt.commandID && $0.id.hasPrefix("failed-") }
+        refusedIDs = Array((refusedIDs + [attempt.commandID]).suffix(32))
     }
+
+    private var refusedIDs: [String] = []
+
+    /// Instructions the Mac refused or discarded after they were handed over, by command (the
+    /// latest 64): their rows show why.
+    private(set) var failures: [String: FailedPrompt] = [:]
+    /// Send Again asked for, until the composer takes it.
+    var resendRequest: ResendRequest?
+    /// The failures of an instruction sent again, for its new row.
+    private var resent: (text: String, count: Int)?
+
+    /// Send Again on the row of a refused instruction: possible for one without images.
+    func requestResend(_ item: TimelineItem) {
+        guard let commandID = item.commandID, case .user(let text, _, _) = item.kind,
+              let failure = failures[commandID], failure.images == 0 else { return }
+        resendRequest = ResendRequest(commandID: commandID, text: text)
+    }
+
+    /// The composer sends it: the old row goes, and the new one counts its failures.
+    func resending(_ request: ResendRequest) {
+        resendRequest = nil
+        resent = (request.text, failures[request.commandID]?.count ?? 0)
+        items.removeAll { $0.commandID == request.commandID && $0.id.hasPrefix("failed-") }
+    }
+
+    /// What a notice that can be acted on says by code, by the notice's row
+    /// (`NoticeCard.codes`).
+    private(set) var noticeDetails: [String: JSONValue] = [:]
 
     /// Whether the Mac got the instruction isn't known (the connection dropped before its
     /// answer): sent again, it keeps its command.
@@ -458,6 +521,7 @@ final class SessionModel: Identifiable {
                         return t.id == denied.id && t.name == denied.name
                     }), case .tool(var t) = items[index].kind {
                         t.ok = false
+                        t.denied = true
                         items[index].kind = .tool(t)
                     }
                 }
@@ -492,22 +556,31 @@ final class SessionModel: Identifiable {
                 }
             }
             // The instruction's row shows how far it got; a notice says so only for one not
-            // shown, and says why one was dropped.
+            // shown, and for one whose words went back into the composer.
             let shown = pending.contains { $0.commandID == commandID }
                 || items.contains { $0.commandID == commandID }
+            var kept = false
             if let delivery = Delivery(state, position: position) {
                 noteDelivery(commandID, delivery)
                 if let i = pending.firstIndex(where: { $0.commandID == commandID }) {
                     // Handed to the agent (its own row comes next), or dropped: no longer on its way.
                     if [.notDelivered, .sent, .delivered].contains(delivery) {
-                        pending.remove(at: i)
+                        let prompt = pending.remove(at: i)
+                        if delivery == .notDelivered, reason?.code != "attachment_gone", !refusedIDs.contains(commandID) {
+                            // Refused or discarded: its row stays where it was sent, with why.
+                            noteFailure(commandID, FailedPrompt(
+                                reason: reason?.userText, count: prompt.failures + 1, images: prompt.images))
+                            append(TimelineItem(id: "failed-\(commandID)", at: at,
+                                                kind: .user(text: prompt.text, origin: .device), commandID: commandID))
+                            kept = true
+                        }
                     } else {
                         pending[i].delivery = delivery
                     }
                 }
             }
             // `sent` and `delivered` come right before the instruction's own row.
-            let quiet = state == .sent || state == .delivered
+            let quiet = kept || refusedIDs.contains(commandID) || state == .sent || state == .delivered
                 || (shown && (state == .queued || state == .unknown))
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
@@ -515,6 +588,12 @@ final class SessionModel: Identifiable {
         case let .notice(level, _, text, _):
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
             append(TimelineItem(id: id, at: at, kind: .notice(text: text.userText, level: level)))
+            if let code = text.code, NoticeCard.codes.contains(code), let detail = text.detail {
+                noticeDetails[id] = detail
+                if noticeDetails.count > 64, let oldest = noticeDetails.keys.min(by: { (Int64($0) ?? 0) < (Int64($1) ?? 0) }) {
+                    noticeDetails[oldest] = nil
+                }
+            }
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break
@@ -526,6 +605,13 @@ final class SessionModel: Identifiable {
             approval = nil
         }
     }
+
+    private func noteFailure(_ commandID: String, _ failure: FailedPrompt) {
+        if failures.updateValue(failure, forKey: commandID) == nil { failureOrder.append(commandID) }
+        if failureOrder.count > 64 { failures[failureOrder.removeFirst()] = nil }
+    }
+
+    private var failureOrder: [String] = []
 
     private func noteDelivery(_ commandID: String, _ delivery: Delivery) {
         if deliveries.updateValue(delivery, forKey: commandID) == nil { deliveryOrder.append(commandID) }

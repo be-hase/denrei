@@ -37,11 +37,22 @@ final class Screens: XCTestCase {
         tapSession(app, "shop")
         sleep(1)
         try check(app, "04-session-markdown")
+        // The turn's tool calls, folded into one line.
+        let fold = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "ツール5件" : "5 tools")).firstMatch
+        for _ in 0..<12 where !(fold.exists && fold.isHittable) { app.swipeDown(velocity: .slow) }
+        fold.tap()
+        sleep(1)
         let edit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edit: '")).firstMatch
         for _ in 0..<12 where !(edit.exists && edit.isHittable) { app.swipeDown(velocity: .slow) }
         edit.tap()
         sleep(1)
         try check(app, "05-session-tools-diff")
+        let full = app.buttons[japanese ? "全画面" : "Full Screen"].firstMatch
+        if full.waitForExistence(timeout: 3) {
+            full.tap()
+            sleep(1)
+            try check(app, "05b-session-diff-full-screen")
+        }
     }
 
     @MainActor func test02Pairing() throws {
@@ -116,6 +127,65 @@ final class Screens: XCTestCase {
         for _ in 0..<2 { app.swipeDown(velocity: .slow) }
         sleep(1)
         try check(app, "18c-turn-approval-delivered")
+    }
+
+    /// Something typed while a turn runs: Stop becomes Add to Queue.
+    @MainActor func test18dTurnAddToQueue() throws {
+        let app = launch("thinking")
+        open(app, "api-server")
+        let field = app.descendants(matching: .any).matching(
+            NSPredicate(format: "placeholderValue == %@", japanese ? "キューに追加する指示" : "Instruction to queue")).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        try check(app, "18d-turn-stop")
+        field.tap()
+        field.typeText("Also check the logs")
+        sleep(1)
+        try check(app, "18e-turn-add-to-queue")
+    }
+
+    /// What else runs, behind the status line's "more".
+    @MainActor func test26Running() throws {
+        let app = launch("sessions")
+        open(app, "api-server")
+        sleep(1)
+        let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "Bashを実行中" : "Running Bash")).firstMatch
+        XCTAssert(more.waitForExistence(timeout: 5))
+        more.tap()
+        sleep(1)
+        try check(app, "26-running-sheet")
+    }
+
+    /// Notices: one said three times, one to act on, and an instruction the Mac refused.
+    @MainActor func test27Notices() throws {
+        let app = launch("sessions")
+        open(app, "docs")
+        sleep(2)
+        try check(app, "27-notices-refused")
+        let why = app.buttons[japanese ? "理由" : "Why"].firstMatch
+        if why.waitForExistence(timeout: 3) {
+            why.tap()
+            sleep(1)
+            try check(app, "27b-refused-why")
+        }
+    }
+
+    /// Sessions that can't take an instruction: remote control off, the Mac not connected,
+    /// and an empty one.
+    @MainActor func test28SessionStates() throws {
+        var app = launch("sessions")
+        open(app, "playground")
+        sleep(1)
+        try check(app, "28-session-rc-off")
+        app = launch("connections")
+        openMac(app, "Office Mac")
+        tapSession(app, japanese ? "ログイン画面" : "Login screen")
+        sleep(1)
+        try check(app, "28b-session-not-connected")
+        app = launch("connections")
+        openMac(app, "Studio Mac")
+        tapSession(app, japanese ? "ログイン画面" : "Login screen")
+        sleep(1)
+        try check(app, "28c-session-empty")
     }
 
     @MainActor func test08Composer() throws {

@@ -63,21 +63,31 @@ struct DiffView: View {
     @ScaledMetric(relativeTo: .caption) private var numberWidth: CGFloat = 34
     @ScaledMetric(relativeTo: .caption) private var signWidth: CGFloat = 10
 
+    /// Long lines wrap instead of scrolling.
+    let wrap: Bool
+    /// All of it at once, with no Show all.
+    let whole: Bool
+
     /// `detail`: what a diff that stands for one not shown says, by code.
-    init(_ diff: String, detail: JSONValue? = nil) {
+    init(_ diff: String, detail: JSONValue? = nil, wrap: Bool = false, whole: Bool = false) {
         lines = UnifiedDiff.parse(MacText.diff(diff, detail: detail))
+        self.wrap = wrap
+        self.whole = whole
     }
 
     var body: some View {
-        let long = lines.count > Self.collapsedLines
+        let long = !whole && lines.count > Self.collapsedLines
         let shown = long && !expanded ? Array(lines.prefix(Self.collapsedLines)) : lines
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
+                row(line)
+            }
+        }
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView(.horizontal) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                        row(line)
-                    }
-                }
+            if wrap {
+                rows
+            } else {
+                ScrollView(.horizontal) { rows }
             }
             if long {
                 Button(expanded ? "Show less" : "Show all \(lines.count) lines") {
@@ -94,14 +104,14 @@ struct DiffView: View {
 
     @ViewBuilder
     private func row(_ line: DiffLine) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             // At the largest text sizes, the width goes to the lines themselves.
             if !typeSize.isAccessibilitySize {
                 Text(line.old.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
                 Text(line.new.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
             }
             Text(prefix(line.kind)).frame(width: signWidth)
-            Text(line.text).fixedSize()
+            Text(line.text).fixedSize(horizontal: !wrap, vertical: true)
             Spacer(minLength: 0)
         }
         .foregroundStyle(line.kind == .hunk || line.kind == .file ? .secondary : .primary)

@@ -1,0 +1,81 @@
+import DenreiKit
+import Foundation
+import Testing
+
+@testable import Denrei
+
+/// How the session's timeline is laid out: tool calls grouped, notices merged, a finished
+/// turn's tool calls folded.
+struct TimelineLayoutTests {
+    private func user(_ id: String) -> TimelineItem {
+        TimelineItem(id: id, at: .now, kind: .user(text: id, origin: .device))
+    }
+
+    private func text(_ id: String, final: Bool = false) -> TimelineItem {
+        TimelineItem(id: id, at: .now, kind: .assistant(markdown: id, final: final))
+    }
+
+    private func tool(_ id: String, ok: Bool? = true, diff: String? = nil, denied: Bool = false) -> TimelineItem {
+        TimelineItem(id: id, at: .now, kind: .tool(TimelineItem.Tool(
+            id: id, name: "Edit", summary: "Edit /src/\(id).ts", input: .null, diff: diff, ok: ok, denied: denied)))
+    }
+
+    private func notice(_ id: String, _ text: String, _ level: NoticeLevel = .info) -> TimelineItem {
+        TimelineItem(id: id, at: .now, kind: .notice(text: text, level: level))
+    }
+
+    private func shape(_ entries: [TimelineEntry]) -> [String] {
+        entries.map {
+            switch $0 {
+            case .item(let item): item.id
+            case let .notice(item, times): "\(item.id)×\(times)"
+            case .tools(let items): "[" + items.map(\.id).joined(separator: ",") + "]"
+            case .folded(let fold): "fold(" + fold.items.map(\.id).joined(separator: ",") + ")"
+            }
+        }
+    }
+
+    @Test func aFinishedTurnFoldsItsToolsButNotItsReply() {
+        let items = [user("u1"), text("a1"), tool("t1"), text("a2"), tool("t2"), tool("t3"), text("r1", final: true),
+                     user("u2"), tool("t4"), tool("t5"), tool("t6")]
+        // The last turn runs: its tools stay open, grouped.
+        #expect(shape(TimelineEntry.layout(items, running: true))
+            == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "[t4,t5,t6]"])
+        #expect(shape(TimelineEntry.layout(items, running: false))
+            == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "fold(t4,t5,t6)"])
+    }
+
+    @Test func aTurnWithFewToolsOrAWarningAmongThemDoesntFold() {
+        let few = [user("u1"), tool("t1"), tool("t2"), text("r1", final: true)]
+        #expect(shape(TimelineEntry.layout(few, running: false)) == ["u1", "[t1,t2]", "r1"])
+        let warned = [user("u1"), tool("t1"), notice("n1", "careful", .warn), tool("t2"), tool("t3")]
+        #expect(shape(TimelineEntry.layout(warned, running: false)) == ["u1", "[t1]", "n1×1", "[t2,t3]"])
+    }
+
+    @Test func theSameNoticeInARowShowsOnce() {
+        let items = [notice("n1", "Connected"), notice("n2", "Connected"), notice("n3", "Connected", .warn),
+                     notice("n4", "Other"), notice("n5", "Connected")]
+        #expect(shape(TimelineEntry.group(items[...])) == ["n1×2", "n3×1", "n4×1", "n5×1"])
+    }
+
+    @Test func aFoldCountsFilesLinesFailuresAndDenials() {
+        let diff = "@@ -1,2 +1,2 @@\n-a\n+b\n+c\n"
+        let fold = TimelineEntry.Fold(items: [
+            tool("t1", diff: diff), tool("t1", diff: diff), tool("t2", ok: false), tool("t3", ok: false, denied: true),
+        ])
+        #expect(fold.tools == 4)
+        #expect(fold.files == 1)
+        #expect(fold.added == 4)
+        #expect(fold.removed == 2)
+        #expect(fold.failed == 1)
+        #expect(fold.denied == 1)
+    }
+
+    @Test func theHeaderShowsTheHomeDirectoryAsATilde() {
+        #expect(SessionHeader.short("/Users/me/src/shop") == "~/src/shop")
+        #expect(SessionHeader.short("/Users/me") == "~")
+        #expect(SessionHeader.short("/Users/me/") == "~")
+        #expect(SessionHeader.short("/opt/work") == "/opt/work")
+        #expect(SessionHeader.short("/Users") == "/Users")
+    }
+}

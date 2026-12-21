@@ -62,6 +62,87 @@ struct ImageSourceButtons: View {
     }
 }
 
+/// The composer's +: a menu with Photos and Camera.
+struct ImageAddMenu: View {
+    let draft: ImageDraft
+    @State private var picking = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var camera = false
+
+    var body: some View {
+        let full = draft.remaining == 0
+        Menu {
+            Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
+                .disabled(full)
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Camera", systemImage: "camera") { camera = true }
+                    .disabled(full)
+            }
+            if full {
+                Text("Up to \(AttachmentTransfer.maxPerMessage) images")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.body.weight(.semibold))
+                .frame(width: 32, height: 32)
+                .background(.fill.tertiary, in: Circle())
+                .iconButtonSize()
+        }
+        .accessibilityLabel("Add")
+        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, draft.remaining),
+                      matching: .images, photoLibrary: .shared())
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            for item in items {
+                // Counted at once, so that nothing is sent without it while it loads.
+                guard let chip = draft.reserve() else { break }
+                // The original file: its orientation and type are read when it is prepared.
+                draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
+            }
+        }
+        .fullScreenCover(isPresented: $camera) {
+            CameraPicker { photo in
+                guard let chip = draft.reserve() else { return }
+                draft.prepare(into: chip) { photo.jpegData(compressionQuality: 0.95) }
+            }
+            .ignoresSafeArea()
+        }
+    }
+}
+
+/// Paste, shown only while the pasteboard holds an image: a `PasteButton`, so no paste
+/// permission prompt. Whether it holds one is asked without reading it.
+struct PasteImageChip: View {
+    let draft: ImageDraft
+    @State private var available = UIPasteboard.general.hasImages
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            if available, draft.remaining > 0 {
+                PasteButton(payloadType: ImageData.self) { images in
+                    Task { @MainActor in
+                        for image in images.prefix(draft.remaining) { draft.add(image.data) }
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .fixedSize()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            available = UIPasteboard.general.hasImages
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { available = UIPasteboard.general.hasImages }
+        }
+        .onAppear { available = UIPasteboard.general.hasImages }
+    }
+}
+
 extension View {
     /// At least as large as a finger needs, and no larger than lets the row of them fit at
     /// the largest text sizes.

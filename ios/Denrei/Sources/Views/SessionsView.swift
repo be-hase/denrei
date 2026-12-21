@@ -359,12 +359,7 @@ private struct SessionRow: View {
 
     /// The agent and where the session runs: its state is the section's.
     static func describe(_ s: SessionSummary) -> String {
-        let place: String = switch s.surface {
-        case .terminal: String(localized: "Mac Terminal")
-        case .desktop: String(localized: "Mac desktop app")
-        case .launched: String(localized: "Launched from the App")
-        default: s.surface.rawValue
-        }
+        let place = s.place
         // Running and stopping share a section: only the stop is said.
         if s.turn == .stopping { return "\(s.agent.displayName) · \(place) · \(String(localized: "Stopping…"))" }
         return "\(s.agent.displayName) · \(place)"
@@ -398,6 +393,18 @@ private struct OutboxSection: View {
                     }
                 }
             }
+        }
+    }
+}
+
+extension SessionSummary {
+    /// Where the session runs, in a few words.
+    var place: String {
+        switch surface {
+        case .terminal: String(localized: "Mac Terminal")
+        case .desktop: String(localized: "Mac desktop app")
+        case .launched: String(localized: "Launched from the App")
+        default: surface.rawValue
         }
     }
 }

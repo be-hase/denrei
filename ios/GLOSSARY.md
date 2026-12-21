@@ -15,8 +15,10 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Forget (a Mac), revoke (a device) | 登録解除 | Forget on the iPhone, Revoke on the Mac |
 | Remove (an image) | 削除 | |
 | Discard | 破棄 | |
-| Queue | キューに追加 | A button. Queued: キューで待機中 |
-| Delivered (an instruction) | 配信済み | The agent got it. Not delivered: 配信されませんでした |
+| Add to Queue | キューに追加 | A button. Queued: キューで待機中 |
+| Delivered (an instruction) | 配信済み | The agent got it. Not delivered: 配信されませんでした; refused again: 配信されませんでした · 2回 |
+| Send Again | もう一度送信 | |
+| Why (a refusal's reason) | 理由 | |
 | Thinking (an agent) | 考え中 | While its turn runs with no tool running |
 | Stop, interrupt (a turn) | 停止 | |
 | End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
@@ -26,6 +28,8 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Remote control | リモートコントロール | |
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
+| Command (a slash command) | コマンド | Its name stays as typed: `/compact`. Its arguments: 引数 |
+| Compact (a conversation) | 圧縮 | Compacting: 圧縮中 |
 | Reply | 返信 | What an agent writes: 返答 |
 | Subagent | サブエージェント | |
 | Background task | バックグラウンドタスク | Something a turn left running, such as a command: バックグラウンドのコマンド |
@@ -42,7 +46,13 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Worktree | ワークツリー | |
 | Needs you | 対応待ち | |
 | Waiting for you, idle | 待機中 | |
-| Running | 実行中 | |
+| Running | 実行中 | What runs besides a turn: バックグラウンドで2件実行中, · ほかに2件 |
+| Tools (a turn's, folded) | ツール | ツール5件 · 編集1ファイル · 1件失敗 · 1件拒否 |
+| Add (the composer's +) | 追加 | |
+| Copy Path, Copy Command | パスをコピー、コマンドをコピー | |
+| Full Screen | 全画面 | Wrap Lines: 行を折り返す |
+| Details | 詳細 | |
+| A count of times | N回 | In parentheses after a notice: （3回） |
 | Local network | ローカルネットワーク | |
 | Internet path | インターネット経由 | In a sentence: インターネット経由で |
 | Gateway | ゲートウェイ | |
@@ -55,5 +65,5 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.
 - "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/denrei:on`) stay as they are.
-- Text from an agent, paths, commands and code are shown as they came. One exception: a tool row's and the status row's summary show a file's path relative to the session's directory ([07-ios-app](../docs/spec/07-ios-app.md#session)). What goes to the log, error codes and the protocol stay English.
+- Text from an agent, paths, commands and code are shown as they came. Two exceptions: a tool row's summary shows a file's path relative to the session's directory, and the session's header shows the home directory as `~` ([07-ios-app](../docs/spec/07-ios-app.md#session)). What goes to the log, error codes and the protocol stay English.
 - An error has two texts: `description` for the log, in English, and `userText` for the screen.

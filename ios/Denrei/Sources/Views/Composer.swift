@@ -1,10 +1,11 @@
 import DenreiKit
 import SwiftUI
 
-/// The text field, the images, and Send. While a turn runs, Send becomes Queue (a capsule
-/// with the word, and the field's placeholder says so too): the daemon
-/// delivers the instruction when the turn ends. With images, they are uploaded first, and
-/// the instruction goes only over the channel.
+/// One rounded box: the images, the text field, and a row with + (Photos, Camera), the
+/// model of a launched session, the mic, and Send. While a turn runs, Send becomes Stop while
+/// nothing is written, and Add to Queue once something is: the daemon delivers the instruction
+/// when the turn ends. With images, they are uploaded first, and the instruction goes only
+/// over the channel. Room above the box is left for a panel (`/` commands, later).
 struct Composer: View {
     @Bindable var session: SessionModel
     let host: HostConnection
@@ -12,6 +13,10 @@ struct Composer: View {
     let voice: VoiceInput
     /// Counts the times hands-free mode asked to listen (after a reply was read).
     var handsFree = 0
+    /// Opens a launched session's settings (the model chip).
+    var openSettings: () -> Void = {}
+    /// Stops the running turn.
+    var stop: () -> Void = {}
 
     @State private var sending = false
     @State private var error: String?
@@ -25,6 +30,7 @@ struct Composer: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.displayScale) private var scale
 
     /// Whether the composer is on screen, and the send that happens by itself, if one is on
     /// its way: given up once the composer leaves the screen, the app the front, or the lock
@@ -44,34 +50,49 @@ struct Composer: View {
     private var images: ImageDraft { session.images }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let large = typeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: 4) {
             if let error {
-                Text(error).font(.caption).foregroundStyle(Color.badText)
+                message(error, icon: "exclamationmark.circle.fill", color: .badText)
             } else if let note {
-                Text(note).font(.caption).foregroundStyle(.secondary)
+                message(note, icon: "info.circle", color: .secondary)
             }
-            ImageChipsView(draft: images, locked: sending)
+            HStack(alignment: .bottom, spacing: 8) {
+                ImageChipsView(draft: images, locked: sending)
+                PasteImageChip(draft: images).disabled(sending)
+            }
             VoiceDraftView(voice: voice)
             TextField(placeholder, text: $session.draft, axis: .vertical)
                 // At the largest text sizes, an approval above it needs the room.
-                .lineLimit(1...(!typeSize.isAccessibilitySize ? 8 : session.approval == nil ? 3 : 1))
+                .lineLimit(1...(!large ? 8 : session.approval == nil ? 3 : 1))
                 .focused($focused)
                 .disabled(sending)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                // A field, not a disabled one: the page's own colour, outlined, on the bar.
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color(.separator)))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 6)
+            if large, session.hasSettings {
+                modelChip
+            }
             HStack(spacing: 4) {
-                ImageSourceButtons(draft: images)
+                ImageAddMenu(draft: images)
                     .disabled(sending)
+                if !large, session.hasSettings {
+                    modelChip
+                }
+                Spacer(minLength: 0)
                 MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
                     .disabled(sending)
-                Spacer()
-                sendButton
+                trailingButton
             }
             .font(.title3)
         }
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        // A field, not a disabled one: the page's own colour, outlined, on the bar.
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .onTapGesture { if !sending { focused = true } }
         .padding(.horizontal)
         .padding(.vertical, 8)
         .dropDestination(for: ImageData.self) { dropped, _ in
@@ -90,6 +111,15 @@ struct Composer: View {
             // Cut short: what was heard, to review.
             if let heard = voice.takeLeftover() { session.draft = session.draft.appending(dictation: heard) }
         }
+        .onChange(of: session.resendRequest) { _, request in
+            guard let request else { return }
+            resend(request)
+        }
+        // The names of the agent's models, for the chip.
+        .task(id: online) {
+            guard online, session.hasSettings, host.models[session.summary.agent] == nil else { return }
+            await host.loadModels(session.summary.agent)
+        }
         .onAppear { shown.value = true }
         .onDisappear {
             shown.value = false
@@ -100,12 +130,72 @@ struct Composer: View {
         .onChange(of: lock.locked) { _, _ in shown.revoke() }
     }
 
-    @ViewBuilder private var sendButton: some View {
-        if queues, !sending {
+    /// What went wrong, or why dictation waited: one line at the top of the box.
+    private func message(_ text: String, icon: String, color: Color) -> some View {
+        Label {
+            Text(text).foregroundStyle(.secondary)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(color)
+        }
+        .font(.caption)
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+    }
+
+    /// A launched session's model and effort; tapping opens its settings.
+    private var modelChip: some View {
+        let s = session.summary
+        let settings = s.launchSettings
+        let catalog = host.models[s.agent] ?? []
+        let name = settings.model.map { m in catalog.first { $0.model == m }?.name ?? m }
+            ?? String(localized: "Default", comment: "Launch settings")
+        let effort = settings.effort.map(SettingsDraft.effortName)
+        // The modes that change how it works, not only what it may do unasked.
+        let mode = s.agent == .claude ? settings.mode.flatMap { ["plan", "dontAsk"].contains($0) ? $0 : nil } : nil
+        return Button(action: openSettings) {
+            HStack(spacing: 4) {
+                if s.launchRestarting { ProgressView().controlSize(.mini) }
+                Text(verbatim: name).lineLimit(1)
+                if let effort { Text(verbatim: effort).foregroundStyle(.secondary).lineLimit(1) }
+                if let mode { Text(verbatim: "· " + SettingsDraft.modeName(mode)).foregroundStyle(.secondary).lineLimit(1) }
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 30)
+            .background(.fill.tertiary, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .disabled(s.launchRestarting)
+        .accessibilityLabel("AI Model")
+        .accessibilityValue(effort.map { String(localized: "\(name), effort \($0)") } ?? name)
+        .accessibilityHint("Opens the session's settings")
+    }
+
+    /// Send; Stop while a turn runs and nothing is written; Add to Queue once something is.
+    @ViewBuilder private var trailingButton: some View {
+        let turn = session.summary.turn
+        if sending {
+            ProgressView().frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Send")
+                .accessibilityValue(String(localized: "Sending"))
+        } else if online, pristine, !voice.active, turn == .running || turn == .awaitingApproval {
+            Button(action: stop) {
+                Image(systemName: "stop.circle.fill").font(.title).iconButtonSize()
+            }
+            .accessibilityLabel("Stop")
+        } else if online, pristine, !voice.active, turn == .stopping {
+            ProgressView().frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Stopping…")
+        } else if queues {
             // A word, not a symbol: a plus would read as attaching, and the placeholder that
             // says "queue" is gone once something is typed. As tall as the round Send, so the
             // row doesn't move when the turn starts or ends.
-            Button("Queue") { submit() }
+            Button("Add to Queue") { submit() }
                 .font(.subheadline.weight(.semibold))
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
@@ -117,16 +207,23 @@ struct Composer: View {
             Button {
                 submit()
             } label: {
-                if sending {
-                    ProgressView().frame(minWidth: 44, minHeight: 44)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
-                }
+                Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
             }
             .disabled(!canSend)
-            .accessibilityLabel(queues ? "Queue" : "Send")
-            .accessibilityValue(sending ? String(localized: "Sending") : "")
+            .accessibilityLabel("Send")
         }
+    }
+
+    /// Send Again on a refused instruction's row: its text, sent as a new instruction. Only
+    /// into an empty composer, so nothing written is lost or sent with it.
+    private func resend(_ request: ResendRequest) {
+        guard pristine, !sending, online else {
+            session.resendRequest = nil
+            return
+        }
+        session.resending(request)
+        session.draft = request.text
+        submit()
     }
 
     /// Dictation done: into the composer, and sent at once when that is wanted and safe: the
@@ -173,6 +270,9 @@ struct Composer: View {
     }
 
     private var placeholder: LocalizedStringKey {
+        if host.state != .online { return "Not Connected" }
+        if session.summary.status == .closed { return "Closed" }
+        if !session.summary.rc { return "Remote Control Off" }
         if !online { return "Not Connected" }
         return queues ? "Instruction to queue" : "Type an instruction"
     }

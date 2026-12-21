@@ -1,6 +1,22 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (%lld times)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$lld times)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（%2$lld回）"
+          }
+        }
+      }
+    },
     "%@ (%lld)" : {
       "localizations" : {
         "en" : {
@@ -211,6 +227,22 @@
         }
       }
     },
+    "%@, effort %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, effort %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@、エフォート%2$@"
+          }
+        }
+      }
+    },
     "%@: %@" : {
       "comment" : "A Mac's connection state, then what goes with it\nA session's name, then why it couldn't be ended\nWhat was asked of the Mac, then what it said",
       "localizations" : {
@@ -240,6 +272,36 @@
     },
     "%lld" : {
       "shouldTranslate" : false
+    },
+    "%lld denied" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件拒否"
+          }
+        }
+      }
+    },
+    "%lld failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件失敗"
+          }
+        }
+      }
+    },
+    "%lld files edited" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集%lldファイル"
+          }
+        }
+      }
     },
     "%lld h %lld min" : {
       "localizations" : {
@@ -329,6 +391,26 @@
         }
       }
     },
+    "%lld more running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかに%lld件実行中"
+          }
+        }
+      }
+    },
+    "%lld running in the background" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドで%lld件実行中"
+          }
+        }
+      }
+    },
     "%lld s" : {
       "localizations" : {
         "ja" : {
@@ -367,11 +449,31 @@
         }
       }
     },
+    "%lld tools" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ツール%lld件"
+          }
+        }
+      }
+    },
     "%lld." : {
       "shouldTranslate" : false
     },
     "+%lld" : {
       "shouldTranslate" : false
+    },
+    "1 file edited" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集1ファイル"
+          }
+        }
+      }
     },
     "1 minute" : {
       "localizations" : {
@@ -560,6 +662,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "謝辞"
+          }
+        }
+      }
+    },
+    "Add" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加"
+          }
+        }
+      }
+    },
+    "Add to Queue" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加"
           }
         }
       }
@@ -951,6 +1073,26 @@
         }
       }
     },
+    "Claude Code couldn't be resumed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeを再開できませんでした"
+          }
+        }
+      }
+    },
+    "Claude Code couldn't restart with the new settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeを新しい設定で再起動できませんでした"
+          }
+        }
+      }
+    },
     "Claude Code restarts to take new settings; the conversation goes on." : {
       "localizations" : {
         "ja" : {
@@ -1219,6 +1361,26 @@
         }
       }
     },
+    "Copy Command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドをコピー"
+          }
+        }
+      }
+    },
+    "Copy Path" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パスをコピー"
+          }
+        }
+      }
+    },
     "Copy code" : {
       "localizations" : {
         "ja" : {
@@ -1336,6 +1498,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拒否"
+          }
+        }
+      }
+    },
+    "Details" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細"
           }
         }
       }
@@ -1649,6 +1821,16 @@
         }
       }
     },
+    "Error" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エラー"
+          }
+        }
+      }
+    },
     "Extra High" : {
       "comment" : "Effort level",
       "localizations" : {
@@ -1760,6 +1942,16 @@
         }
       }
     },
+    "Full Screen" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全画面"
+          }
+        }
+      }
+    },
     "Getting ready" : {
       "localizations" : {
         "ja" : {
@@ -1826,6 +2018,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ヘッドフォンでハンズフリー"
+          }
+        }
+      }
+    },
+    "Hide Details" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細を隠す"
           }
         }
       }
@@ -1973,6 +2175,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キューに追加する指示"
+          }
+        }
+      }
+    },
+    "Instructions and replies show here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示と返信がここに表示されます。"
           }
         }
       }
@@ -2609,6 +2821,16 @@
         }
       }
     },
+    "Not delivered · %lld times" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配信されませんでした · %lld回"
+          }
+        }
+      }
+    },
     "Not done: %@. %@" : {
       "localizations" : {
         "en" : {
@@ -2755,6 +2977,16 @@
         }
       }
     },
+    "Opens the session's settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの設定を開きます"
+          }
+        }
+      }
+    },
     "Or paste the link" : {
       "localizations" : {
         "ja" : {
@@ -2878,16 +3110,6 @@
         }
       }
     },
-    "Queue" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "キューに追加"
-          }
-        }
-      }
-    },
     "Queued" : {
       "localizations" : {
         "ja" : {
@@ -2944,6 +3166,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "理由（任意）"
+          }
+        }
+      }
+    },
+    "Remote Control Off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールはオフ"
+          }
+        }
+      }
+    },
+    "Remote control is off for this session. Turn it on at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションのリモートコントロールはオフです。Macでオンにしてください。"
           }
         }
       }
@@ -3308,6 +3550,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "詳細を表示します"
+          }
+        }
+      }
+    },
+    "Shows what runs" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中のものを表示します"
           }
         }
       }
@@ -3938,6 +4190,16 @@
         }
       }
     },
+    "The next instruction tries again. It can also be continued at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次の指示でもう一度試します。Macで続けることもできます。"
+          }
+        }
+      }
+    },
     "The request took too long to reach the Mac. Try again." : {
       "localizations" : {
         "ja" : {
@@ -3954,6 +4216,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションは新しい設定で再起動しています。"
+          }
+        }
+      }
+    },
+    "The session was stopped and remote control is off. It can be continued at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションは停止し、リモートコントロールはオフになりました。Macで続けることができます。"
           }
         }
       }
@@ -4136,6 +4408,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このリクエストはMacに戻りました。Macで応答してください。"
+          }
+        }
+      }
+    },
+    "This session has ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションは終了しました。"
           }
         }
       }
@@ -4361,6 +4643,16 @@
         }
       }
     },
+    "Up to %lld images" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像は%lld枚まで"
+          }
+        }
+      }
+    },
     "Update denrei for Mac on %@." : {
       "localizations" : {
         "ja" : {
@@ -4481,12 +4773,32 @@
         }
       }
     },
+    "Warning" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "警告"
+          }
+        }
+      }
+    },
     "What should it do?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をしますか？"
+          }
+        }
+      }
+    },
+    "Why" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理由"
           }
         }
       }
@@ -4537,6 +4849,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ワークツリーを使えるのは、Gitリポジトリ内のディレクトリだけです。"
+          }
+        }
+      }
+    },
+    "Wrap Lines" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行を折り返す"
           }
         }
       }
@@ -4616,6 +4938,16 @@
     },
     "denrei://pair?…" : {
       "shouldTranslate" : false
+    },
+    "· %lld more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· ほかに%lld件"
+          }
+        }
+      }
     },
     "•" : {
       "shouldTranslate" : false
