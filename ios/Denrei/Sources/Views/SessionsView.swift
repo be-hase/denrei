@@ -362,7 +362,7 @@ private struct SessionRow: View {
         let place: String = switch s.surface {
         case .terminal: String(localized: "Terminal")
         case .desktop: String(localized: "Desktop app")
-        case .launched: String(localized: "Launched from a Device")
+        case .launched: String(localized: "Launched from the App")
         default: s.surface.rawValue
         }
         // Running and stopping share a section: only the stop is said.

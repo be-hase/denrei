@@ -2147,12 +2147,12 @@
         }
       }
     },
-    "Launched from a Device" : {
+    "Launched from the App" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスから起動"
+            "value" : "アプリから起動"
           }
         }
       }
@@ -2715,22 +2715,22 @@
         }
       }
     },
-    "Only sessions started from a device can be ended here. End this one at the Mac." : {
+    "Only sessions started from the app can be ended here. End this one at the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ここで終了できるのは、デバイスから起動したセッションだけです。このセッションはMacで終了してください。"
+            "value" : "ここで終了できるのは、アプリから起動したセッションだけです。このセッションはMacで終了してください。"
           }
         }
       }
     },
-    "Only sessions started from a device have settings to change here." : {
+    "Only sessions started from the app have settings to change here." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ここで設定を変更できるのは、デバイスから起動したセッションだけです。"
+            "value" : "ここで設定を変更できるのは、アプリから起動したセッションだけです。"
           }
         }
       }

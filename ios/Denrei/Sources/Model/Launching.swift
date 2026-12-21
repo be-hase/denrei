@@ -309,7 +309,7 @@ enum LaunchRefusal {
     static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
         if failed.code == "not_launched", kind == .settings {
-            return String(localized: "Only sessions started from a device have settings to change here.")
+            return String(localized: "Only sessions started from the app have settings to change here.")
         }
         let base: String? = switch (failed.code, kind) {
         case ("bad_setting", _): String(localized: "The Mac didn't take these settings.")
@@ -324,7 +324,7 @@ enum LaunchRefusal {
         case ("unsupported", _): String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
         case ("stale", _): String(localized: "The request took too long to reach the Mac. Try again.")
         case ("limit", _): String(localized: "Too many launched sessions are running on the Mac. End one first.")
-        case ("not_launched", _): String(localized: "Only sessions started from a device can be ended here. End this one at the Mac.")
+        case ("not_launched", _): String(localized: "Only sessions started from the app can be ended here. End this one at the Mac.")
         case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
         case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")
         case ("bad_attachment", _):
