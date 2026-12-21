@@ -8,6 +8,8 @@ struct TimelineItem: Identifiable {
         case assistant(markdown: String, final: Bool)
         case tool(Tool)
         case notice(text: String, level: NoticeLevel)
+        /// What a command the daemon ran said (`command.output`): its name, and Markdown.
+        case output(name: String, markdown: String)
     }
 
     struct Tool {
@@ -33,6 +35,9 @@ struct TimelineItem: Identifiable {
     var kind: Kind
     /// A device's instruction: its command, whose delivery the row shows.
     var commandID: String? = nil
+    /// An instruction that runs a slash command: its name and arguments (its text is what the
+    /// agent got).
+    var command: PromptCommand? = nil
 }
 
 /// How far an instruction sent from a device got, as its `prompt.state` events say
@@ -91,6 +96,8 @@ struct PendingPrompt: Identifiable, Equatable {
     var text: String
     var images: Int
     var delivery: Delivery
+    /// The slash command it runs.
+    var command: PromptCommand? = nil
     /// How many times the Mac refused it before, sent again with Send Again.
     var failures = 0
     var id: String { "pending-\(commandID)" }
@@ -112,6 +119,7 @@ struct ResendRequest: Equatable, Identifiable {
     let id = UUID()
     var commandID: String
     var text: String
+    var command: PromptCommand? = nil
 }
 
 /// What the session's running turn is doing, for the row at the end of its timeline.
@@ -207,13 +215,18 @@ final class SessionModel: Identifiable {
         var attachments: [String]
         var commandID: String
         var sentAt: Date
+        /// The slash command it runs (`prompt.send` `command`).
+        var command: PromptCommand? = nil
     }
 
     /// The command for this instruction: the unanswered one if it is the same, else a new one
     /// (the earlier one is given up).
-    func promptAttempt(text: String, attachments: [String], now: Date = .now) -> UnansweredPrompt {
-        if let u = unansweredPrompt, u.text == text, u.attachments == attachments { return u }
-        let attempt = UnansweredPrompt(text: text, attachments: attachments, commandID: UUIDv7.make(), sentAt: now)
+    func promptAttempt(
+        text: String, attachments: [String], command: PromptCommand? = nil, now: Date = .now
+    ) -> UnansweredPrompt {
+        if let u = unansweredPrompt, u.text == text, u.attachments == attachments, u.command == command { return u }
+        let attempt = UnansweredPrompt(
+            text: text, attachments: attachments, commandID: UUIDv7.make(), sentAt: now, command: command)
         unansweredPrompt = attempt
         return attempt
     }
@@ -232,7 +245,8 @@ final class SessionModel: Identifiable {
             if pending[i].delivery == .unconfirmed { pending[i].delivery = .sending }
         } else if deliveries[attempt.commandID] == nil, !items.contains(where: { $0.commandID == attempt.commandID }) {
             var prompt = PendingPrompt(
-                commandID: attempt.commandID, text: attempt.text, images: attempt.attachments.count, delivery: .sending)
+                commandID: attempt.commandID, text: attempt.text, images: attempt.attachments.count, delivery: .sending,
+                command: attempt.command)
             if let resent, resent.text == attempt.text { prompt.failures = resent.count }
             resent = nil
             pending.append(prompt)
@@ -266,7 +280,7 @@ final class SessionModel: Identifiable {
     func requestResend(_ item: TimelineItem) {
         guard let commandID = item.commandID, case .user(let text, _, _) = item.kind,
               let failure = failures[commandID], failure.images == 0 else { return }
-        resendRequest = ResendRequest(commandID: commandID, text: text)
+        resendRequest = ResendRequest(commandID: commandID, text: text, command: item.command)
     }
 
     /// The composer sends it: the old row goes, and the new one counts its failures.
@@ -275,6 +289,39 @@ final class SessionModel: Identifiable {
         resent = (request.text, failures[request.commandID]?.count ?? 0)
         items.removeAll { $0.commandID == request.commandID && $0.id.hasPrefix("failed-") }
     }
+
+    /// The slash commands the session offers, as the Mac last listed them (`commands.list`),
+    /// and how getting them goes.
+    private(set) var commands: [SlashCommand] = []
+    private(set) var commandsState: CommandsState = .notLoaded
+    /// When this device got the list.
+    private(set) var commandsLoadedAt: Date?
+
+    enum CommandsState: Equatable {
+        case notLoaded
+        case loading
+        case loaded
+        /// The Mac is too old to list them: the device's own built-ins only.
+        case unsupported
+        /// Why they couldn't be got (the list got before, if any, stays).
+        case failed(String)
+    }
+
+    /// The list is older than the Mac keeps one (10 minutes), or there is none: ask again.
+    var commandsStale: Bool {
+        guard let at = commandsLoadedAt, commandsState == .loaded || commandsState == .unsupported else { return true }
+        return Date.now.timeIntervalSince(at) > 600
+    }
+
+    func commandsLoading() { commandsState = .loading }
+
+    func commandsLoaded(_ list: [SlashCommand], unsupported: Bool = false, at: Date = .now) {
+        commands = list
+        commandsState = unsupported ? .unsupported : .loaded
+        commandsLoadedAt = at
+    }
+
+    func commandsFailed(_ why: String) { commandsState = .failed(why) }
 
     /// What a notice that can be acted on says by code, by the notice's row
     /// (`NoticeCard.codes`).
@@ -461,7 +508,7 @@ final class SessionModel: Identifiable {
             approval = nil
         case let .messageUser(origin, _, commandID, text, attachments):
             append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments),
-                                commandID: commandID))
+                                commandID: commandID, command: event.command))
             // Its `prompt.state` came just before it, and says how far it got.
             if let commandID { pending.removeAll { $0.commandID == commandID } }
         case let .messageAssistant(final, markdown):
@@ -571,7 +618,8 @@ final class SessionModel: Identifiable {
                             noteFailure(commandID, FailedPrompt(
                                 reason: reason?.userText, count: prompt.failures + 1, images: prompt.images))
                             append(TimelineItem(id: "failed-\(commandID)", at: at,
-                                                kind: .user(text: prompt.text, origin: .device), commandID: commandID))
+                                                kind: .user(text: prompt.text, origin: .device), commandID: commandID,
+                                                command: prompt.command))
                             kept = true
                         }
                     } else {
@@ -594,6 +642,8 @@ final class SessionModel: Identifiable {
                     noticeDetails[oldest] = nil
                 }
             }
+        case .commandOutput(let output):
+            append(TimelineItem(id: id, at: at, kind: .output(name: output.name, markdown: output.text)))
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break

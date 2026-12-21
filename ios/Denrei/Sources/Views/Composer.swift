@@ -1,11 +1,11 @@
 import DenreiKit
 import SwiftUI
 
-/// One rounded box: the images, the text field, and a row with + (Photos, Camera), the
-/// model of a launched session, the mic, and Send. While a turn runs, Send becomes Stop while
-/// nothing is written, and Add to Queue once something is: the daemon delivers the instruction
-/// when the turn ends. With images, they are uploaded first, and the instruction goes only
-/// over the channel. Room above the box is left for a panel (`/` commands, later).
+/// One rounded box: the images, the text field, and a row with + (Commands, Photos, Camera),
+/// the model of a launched session, the mic, and Send. While a turn runs, Send becomes Stop
+/// while nothing is written, and Add to Queue once something is: the daemon delivers the
+/// instruction when the turn ends. With images, they are uploaded first, and the instruction
+/// goes only over the channel. The `/` palette opens above the box.
 struct Composer: View {
     @Bindable var session: SessionModel
     let host: HostConnection
@@ -17,6 +17,9 @@ struct Composer: View {
     var openSettings: () -> Void = {}
     /// Stops the running turn.
     var stop: () -> Void = {}
+    /// Runs a slash command the app runs itself, with its arguments: Settings for `/model`,
+    /// the daemon's built-ins, a new session for `/clear`.
+    var perform: (SlashCommand, String) -> Void = { _, _ in }
 
     @State private var sending = false
     @State private var error: String?
@@ -31,6 +34,7 @@ struct Composer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Whether the composer is on screen, and the send that happens by itself, if one is on
     /// its way: given up once the composer leaves the screen, the app the front, or the lock
@@ -49,52 +53,32 @@ struct Composer: View {
 
     private var images: ImageDraft { session.images }
 
+    private var agent: Agent { session.summary.agent }
+
+    /// The name being typed after `/`, while the palette is open.
+    private var paletteQuery: String? {
+        guard session.summary.status != .closed, !sending else { return nil }
+        return SlashPalette.query(session.draft, agent: agent)
+    }
+
     var body: some View {
-        let large = typeSize.isAccessibilitySize
-        VStack(alignment: .leading, spacing: 4) {
-            if let error {
-                message(error, icon: "exclamationmark.circle.fill", color: .badText)
-            } else if let note {
-                message(note, icon: "info.circle", color: .secondary)
+        VStack(spacing: 8) {
+            if let query = paletteQuery {
+                SlashPaletteView(session: session, host: host, query: query) { choose($0) }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                ImageChipsView(draft: images, locked: sending)
-                PasteImageChip(draft: images).disabled(sending)
-            }
-            VoiceDraftView(voice: voice)
-            TextField(placeholder, text: $session.draft, axis: .vertical)
-                // At the largest text sizes, an approval above it needs the room.
-                .lineLimit(1...(!large ? 8 : session.approval == nil ? 3 : 1))
-                .focused($focused)
-                .disabled(sending)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 6)
-            if large, session.hasSettings {
-                modelChip
-            }
-            HStack(spacing: 4) {
-                ImageAddMenu(draft: images)
-                    .disabled(sending)
-                if !large, session.hasSettings {
-                    modelChip
-                }
-                Spacer(minLength: 0)
-                MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
-                    .disabled(sending)
-                trailingButton
-            }
-            .font(.title3)
+            box
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
-        // A field, not a disabled one: the page's own colour, outlined, on the bar.
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color(.separator), lineWidth: 1 / scale))
-        .contentShape(RoundedRectangle(cornerRadius: 22))
-        .onTapGesture { if !sending { focused = true } }
+        .animation(.easeOut(duration: 0.15), value: paletteQuery == nil)
         .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.top, 6)
+        // Above the home indicator's safe area, which the bar keeps: a small margin only.
+        .padding(.bottom, 4)
+        .onChange(of: paletteQuery == nil) { _, closed in
+            // The list, asked for as the palette opens, and again once the Mac's is old.
+            guard !closed, session.commandsStale, host.state == .online else { return }
+            Task { await host.loadCommands(session) }
+        }
         .dropDestination(for: ImageData.self) { dropped, _ in
             guard !sending else { return false }
             for image in dropped.prefix(images.remaining) { images.add(image.data) }
@@ -130,6 +114,88 @@ struct Composer: View {
         .onChange(of: lock.locked) { _, _ in shown.revoke() }
     }
 
+    /// A command chosen in the palette: one the agent runs goes into the field, to add its
+    /// arguments and send; one the app runs runs now.
+    private func choose(_ command: SlashCommand) {
+        switch command.run {
+        case .agent:
+            session.draft = SlashPalette.written(command, agent: agent) + " "
+            focused = true
+        case .none:
+            break
+        default:
+            session.draft = ""
+            perform(command, "")
+        }
+    }
+
+    /// What the command named in the field takes, while nothing is written after it.
+    private var argumentHint: String? {
+        guard let (command, args) = SlashPalette.named(session.draft, in: session.commands, agent: agent),
+              command.run == .agent, args.isEmpty, let hint = command.hint, !hint.isEmpty else { return nil }
+        return hint
+    }
+
+    private var box: some View {
+        let large = typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: 4) {
+            if let error {
+                message(error, icon: "exclamationmark.circle.fill", color: .badText)
+            } else if let note {
+                message(note, icon: "info.circle", color: .secondary)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                ImageChipsView(draft: images, locked: sending)
+                PasteImageChip(draft: images).disabled(sending)
+            }
+            VoiceDraftView(voice: voice)
+            if let hint = argumentHint {
+                Text(verbatim: hint)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+                    .accessibilityLabel(Text("Arguments: \(hint)"))
+            }
+            TextField(placeholder, text: $session.draft, axis: .vertical)
+                // At the largest text sizes, an approval above it needs the room.
+                .lineLimit(1...(!large ? 8 : session.approval == nil ? 3 : 1))
+                .focused($focused)
+                .disabled(sending)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 6)
+            if large, session.hasSettings {
+                modelChip
+            }
+            HStack(spacing: 2) {
+                ImageAddMenu(draft: images, commands: pristine ? { session.draft = "/"; focused = true } : nil)
+                    .disabled(sending)
+                if !large, session.hasSettings {
+                    modelChip
+                }
+                Spacer(minLength: 0)
+                MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
+                    .disabled(sending)
+                trailingButton
+            }
+            .font(.title3)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        // A soft fill on the page, not a box on a bar; in light mode a faint edge too, as the
+        // fill alone is close to white.
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .overlay {
+            if colorScheme == .light {
+                RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / scale)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .onTapGesture { if !sending { focused = true } }
+    }
+
     /// What went wrong, or why dictation waited: one line at the top of the box.
     private func message(_ text: String, icon: String, color: Color) -> some View {
         Label {
@@ -142,29 +208,25 @@ struct Composer: View {
         .padding(.top, 4)
     }
 
-    /// A launched session's model and effort; tapping opens its settings.
+    /// A launched session's model and effort, as quiet text with a chevron; tapping opens its
+    /// settings.
     private var modelChip: some View {
         let s = session.summary
-        let settings = s.launchSettings
-        let catalog = host.models[s.agent] ?? []
-        let name = settings.model.map { m in catalog.first { $0.model == m }?.name ?? m }
-            ?? String(localized: "Default", comment: "Launch settings")
-        let effort = settings.effort.map(SettingsDraft.effortName)
+        let label = Self.modelLabel(settings: s.launchSettings, agent: s.agent, catalog: host.models[s.agent] ?? [])
         // The modes that change how it works, not only what it may do unasked.
-        let mode = s.agent == .claude ? settings.mode.flatMap { ["plan", "dontAsk"].contains($0) ? $0 : nil } : nil
+        let mode = s.agent == .claude
+            ? s.launchSettings.mode.flatMap { ["plan", "dontAsk"].contains($0) ? $0 : nil } : nil
         return Button(action: openSettings) {
             HStack(spacing: 4) {
                 if s.launchRestarting { ProgressView().controlSize(.mini) }
-                Text(verbatim: name).lineLimit(1)
-                if let effort { Text(verbatim: effort).foregroundStyle(.secondary).lineLimit(1) }
-                if let mode { Text(verbatim: "· " + SettingsDraft.modeName(mode)).foregroundStyle(.secondary).lineLimit(1) }
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text(verbatim: label.name).lineLimit(1)
+                if let effort = label.effort { Text(verbatim: effort).foregroundStyle(.tertiary).lineLimit(1) }
+                if let mode { Text(verbatim: "· " + SettingsDraft.modeName(mode)).foregroundStyle(.tertiary).lineLimit(1) }
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 30)
-            .background(.fill.tertiary, in: Capsule())
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -172,11 +234,28 @@ struct Composer: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .disabled(s.launchRestarting)
         .accessibilityLabel("AI Model")
-        .accessibilityValue(effort.map { String(localized: "\(name), effort \($0)") } ?? name)
+        .accessibilityValue(label.effort.map { String(localized: "\(label.name), effort \($0)") } ?? label.name)
         .accessibilityHint("Opens the session's settings")
     }
 
+    /// What the chip says: the model set, by its catalog name (its id until the catalog is
+    /// loaded); none set, the one the agent runs by default when the catalog marks it (for
+    /// Codex, else its first, which Codex runs unless its configuration on the Mac names
+    /// another), or "Default". The effort set, or the model's default one when known.
+    static func modelLabel(settings: LaunchSettings, agent: Agent, catalog: [AgentModel]) -> (name: String, effort: String?) {
+        let entry: AgentModel?
+        if let model = settings.model {
+            entry = catalog.first { $0.model == model }
+        } else {
+            entry = AgentModel.defaultModel(in: catalog) ?? (agent == .codex ? catalog.first : nil)
+        }
+        let name = entry?.name ?? settings.model ?? String(localized: "Default", comment: "Launch settings")
+        return (name, (settings.effort ?? entry?.defaultEffort).map(SettingsDraft.effortName))
+    }
+
     /// Send; Stop while a turn runs and nothing is written; Add to Queue once something is.
+    /// Only Send and Stop are filled, in the accent color, and Send only when there is
+    /// something to send.
     @ViewBuilder private var trailingButton: some View {
         let turn = session.summary.turn
         if sending {
@@ -185,7 +264,7 @@ struct Composer: View {
                 .accessibilityValue(String(localized: "Sending"))
         } else if online, pristine, !voice.active, turn == .running || turn == .awaitingApproval {
             Button(action: stop) {
-                Image(systemName: "stop.circle.fill").font(.title).iconButtonSize()
+                RoundAction(symbol: "stop.fill", active: true)
             }
             .accessibilityLabel("Stop")
         } else if online, pristine, !voice.active, turn == .stopping {
@@ -207,7 +286,7 @@ struct Composer: View {
             Button {
                 submit()
             } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
+                RoundAction(symbol: "arrow.up", active: canSend)
             }
             .disabled(!canSend)
             .accessibilityLabel("Send")
@@ -288,8 +367,17 @@ struct Composer: View {
     /// which goes only if still `eligible()` when handed to the channel.
     func submit(automatic: Bool = false) {
         let raw = session.draft
-        let text = self.text
+        let typed = self.text
         guard canSend else { return }
+        // A slash command the app runs itself runs here; one the agent runs is named in the
+        // instruction, so the Mac checks it and builds what the agent gets.
+        let named = automatic ? nil : SlashPalette.named(typed, in: session.commands, agent: agent)
+        if let (command, args) = named, [.daemon, .settings, .newSession].contains(command.run) {
+            perform(command, args)
+            return
+        }
+        let slash = named.flatMap { $0.0.run == .agent ? PromptCommand(name: $0.0.name, args: $0.1) : nil }
+        let text = slash?.text(for: agent) ?? typed
         // By itself: only the words, as they are now. Anything added before it goes (a photo
         // pasted meanwhile, an edit) holds it back for review.
         let token = automatic ? shown.begin() : nil
@@ -309,11 +397,12 @@ struct Composer: View {
             do {
                 let uploaded = images.isEmpty || automatic ? nil : try await images.upload(to: host)
                 let ids = uploaded?.ids ?? []
-                fresh = session.unansweredPrompt.map { $0.text != text || $0.attachments != ids } ?? true
-                let command = session.promptAttempt(text: text, attachments: ids)
+                fresh = session.unansweredPrompt.map { $0.text != text || $0.attachments != ids || $0.command != slash }
+                    ?? true
+                let command = session.promptAttempt(text: text, attachments: ids, command: slash)
                 attempt = command
                 try await host.send(
-                    .promptSend(session: session.id, text: text, attachments: ids),
+                    .promptSend(session: session.id, text: text, attachments: ids, command: slash),
                     commandID: command.commandID, sentAt: command.sentAt,
                     handedOff: {
                         handed = true
@@ -355,5 +444,38 @@ struct Composer: View {
                 self.error = error.userText
             }
         }
+    }
+}
+
+/// The composer's Send or Stop: a circle filled with the accent color while it can act, and
+/// a quiet one while it can't (nothing written yet).
+private struct RoundAction: View {
+    let symbol: String
+    let active: Bool
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.bold))
+            .foregroundStyle(active ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+            .frame(width: size, height: size)
+            .background(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary), in: Circle())
+            .iconButtonSize()
+    }
+}
+
+/// Behind the composer and what is above it: the page's own color, faded in at the top so the
+/// timeline goes under it softly, and down through the home indicator's area.
+struct ComposerBackdrop: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 16)
+            Color(.systemBackground)
+        }
+        .padding(.top, -16)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
     }
 }

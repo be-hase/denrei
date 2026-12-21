@@ -11,6 +11,10 @@ struct SessionView: View {
     @State private var confirmingEnd = false
     @State private var showingSettings = false
     @State private var showingRunning = false
+    /// `/compact` chosen, with its instructions, until it is confirmed.
+    @State private var compacting: String?
+    /// `/clear` (or Codex's `/new`) chosen, until it is confirmed.
+    @State private var renewing: SlashCommand?
     /// The folded turns opened.
     @State private var openFolds: Set<String> = []
     @State private var voice = VoiceInput()
@@ -44,7 +48,8 @@ struct SessionView: View {
                     }
                     // This device's instructions on their way.
                     ForEach(session.pending) { prompt in
-                        UserBubble(text: prompt.text, origin: .device, delivery: prompt.delivery, images: prompt.images)
+                        UserBubble(text: prompt.text, origin: .device, delivery: prompt.delivery, images: prompt.images,
+                                   command: prompt.command, agent: session.summary.agent)
                             .id(prompt.id)
                     }
                     Color.clear.frame(height: 0).id(Self.end)
@@ -82,10 +87,10 @@ struct SessionView: View {
                 }
                 Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
                          handsFree: handsFree, openSettings: { showingSettings = true },
-                         stop: { run(.turnStop(session: session.id)) })
+                         stop: { run(.turnStop(session: session.id)) }, perform: perform)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
-            .background(.bar)
+            .background(alignment: .top) { ComposerBackdrop() }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
     }
@@ -98,6 +103,7 @@ struct SessionView: View {
             if case let .user(text, origin, attachments) = item.kind {
                 let failure = item.commandID.flatMap { session.failures[$0] }
                 UserBubble(text: text, origin: origin, delivery: session.delivery(of: item), attachments: attachments,
+                           command: item.command, agent: session.summary.agent,
                            latest: item.id == latest, failure: failure,
                            canResend: host.state == .online && session.summary.rc && session.draft.isEmpty
                                && session.images.isEmpty) {
@@ -200,6 +206,10 @@ struct SessionView: View {
             }
             reader.read(reply.markdown)
         }
+        .modifier(CommandDialogs(compacting: $compacting, renewing: $renewing, compact: { args in
+            session.draft = ""
+            run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args))
+        }, renew: renew))
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
         } message: {
@@ -209,6 +219,79 @@ struct SessionView: View {
             Button("OK") {}
         } message: {
             Text(error ?? "")
+        }
+    }
+
+    /// The confirmations of `/compact` and `/clear`, apart so the body type-checks in time.
+    private struct CommandDialogs: ViewModifier {
+        @Binding var compacting: String?
+        @Binding var renewing: SlashCommand?
+        let compact: (String) -> Void
+        let renew: () -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .confirmationDialog("Compact the conversation?",
+                                    isPresented: Binding(get: { compacting != nil }, set: { if !$0 { compacting = nil } }),
+                                    titleVisibility: .visible, presenting: compacting) { args in
+                    Button("Compact") { compact(args) }
+                } message: { _ in
+                    Text("Claude Code restarts with a summary of the conversation so far in place of it.")
+                }
+                .confirmationDialog("End this session and start a new one here?",
+                                    isPresented: Binding(get: { renewing != nil }, set: { if !$0 { renewing = nil } }),
+                                    titleVisibility: .visible, presenting: renewing) { _ in
+                    Button("End and Start New", role: .destructive, action: renew)
+                } message: { _ in
+                    Text("This session's agent stops on the Mac, and a new one starts in the same directory with the same settings.")
+                }
+        }
+    }
+
+    /// A slash command the app runs itself (`SlashCommand.Run`): Settings for `/model` and
+    /// `/effort`, the daemon's built-ins (`/compact` once confirmed), and a new session in
+    /// place of this one (`/clear`, `/new`).
+    private func perform(_ command: SlashCommand, _ args: String) {
+        switch command.run {
+        case .settings:
+            session.draft = ""
+            showingSettings = true
+        case .daemon where command.name == "compact":
+            compacting = args
+        case .daemon:
+            session.draft = ""
+            // What it says comes as its own row; until then, a line says it runs.
+            session.localNotice(String(localized: "Running \("/" + command.name)"))
+            run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true)
+        case .newSession:
+            renewing = command
+        default:
+            break
+        }
+    }
+
+    /// Ends this session, then launches a new one in its directory with its settings; the
+    /// new launch's screen shows how it starts.
+    private func renew() {
+        let s = session.summary
+        let request = LaunchRequest(
+            agent: s.agent,
+            candidate: LaunchCandidate(name: URL(fileURLWithPath: s.cwd).lastPathComponent, path: s.cwd, lastUsed: 0, git: false),
+            worktree: false, prompt: "", settings: s.launchSettings)
+        session.draft = ""
+        Task {
+            do {
+                try await host.send(host.endCommand(session: session.id))
+            } catch {
+                self.error = LaunchRefusal.text(error, for: .end)
+                return
+            }
+            do {
+                let id = try await host.launch(request)
+                host.openLaunch = id
+            } catch {
+                self.error = LaunchRefusal.text(error, for: .start)
+            }
         }
     }
 
@@ -260,12 +343,15 @@ struct SessionView: View {
         return true
     }
 
-    private func run(_ op: Command.Op) {
+    /// `quiet`: what the Mac answers isn't shown (a command whose output comes as its row).
+    private func run(_ op: Command.Op, quiet: Bool = false) {
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
                 let result = try await host.send(op)
-                if let message = result.message { session.localNotice(message.userText) }
+                if !quiet, let message = result.message, message.code != "compacting" {
+                    session.localNotice(message.userText)
+                }
             } catch {
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }
@@ -299,6 +385,8 @@ private struct TimelineRow: View {
             EmptyView()
         case .notice:
             NoticeRow(item: item, times: 1)
+        case let .output(name, markdown):
+            CommandOutputCard(name: name, markdown: markdown)
         }
     }
 }
@@ -334,6 +422,49 @@ private struct NoticeRow: View {
 
 /// A notice the user can act on: what happened in a few words, what to do, the command to
 /// copy, and the Mac's words under Details.
+/// What a command the daemon ran said (`/context`, `/usage`): its name, and its Markdown,
+/// cut to a few lines until opened.
+private struct CommandOutputCard: View {
+    let name: String
+    let markdown: String
+    @State private var open = false
+    @State private var height: CGFloat = 0
+    @Environment(\.displayScale) private var scale
+    private static let shut: CGFloat = 220
+
+    var body: some View {
+        let long = height > Self.shut + 40
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(verbatim: "/" + name).font(.subheadline.monospaced().weight(.semibold))
+            } icon: {
+                Image(systemName: "terminal").foregroundStyle(.secondary)
+            }
+            MarkdownView(markdown)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .frame(maxHeight: long && !open ? Self.shut : nil, alignment: .top)
+                .clipped()
+                .mask {
+                    if long, !open {
+                        LinearGradient(stops: [.init(color: .black, location: 0.75), .init(color: .clear, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Color.black
+                    }
+                }
+            if long {
+                Button(open ? "Show less" : "Show all") { withAnimation { open.toggle() } }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+    }
+}
+
 struct NoticeCard: View {
     /// The codes shown so: each has a short title and a next step.
     static let codes: Set<String> = ["claude_not_resumed", "claude_resume_stopped", "claude_settings_stopped"]
@@ -410,6 +541,9 @@ private struct UserBubble: View {
     var attachments: [Attachment] = []
     /// Images of an instruction on its way, not shown yet.
     var images = 0
+    /// The slash command it runs, shown as a chip before its arguments.
+    var command: PromptCommand? = nil
+    var agent: Agent = .claude
     /// The latest instruction: only it says it was delivered.
     var latest = true
     /// Refused or discarded after it was handed over: why, and Send Again.
@@ -427,6 +561,14 @@ private struct UserBubble: View {
         return delivery
     }
 
+    /// A command's instruction as typed, its name in a monospaced face: `/review-pr 42`. Not
+    /// in the accent color, which is too faint on the bubble's.
+    static func commandLine(_ command: PromptCommand, agent: Agent) -> AttributedString {
+        var name = AttributedString((agent == .codex ? "$" : "/") + command.name)
+        name.font = .body.monospaced().weight(.semibold)
+        return command.args.isEmpty ? name : name + AttributedString(" " + command.args)
+    }
+
     var body: some View {
         // At the largest text sizes, the parts of its caption go one below the other.
         let large = typeSize.isAccessibilitySize
@@ -439,7 +581,13 @@ private struct UserBubble: View {
                     AttachmentThumbnails(attachments: attachments)
                         .defaultScrollAnchor(.trailing, for: .alignment)
                 }
-                if !text.isEmpty {
+                if let command {
+                    Text(Self.commandLine(command, agent: agent))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
+                } else if !text.isEmpty {
                     Text(text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -539,7 +687,11 @@ private struct StatusLine: View {
             } else if !summary.rc {
                 line(Text("Remote control is off for this session. Turn it on at the Mac."), dot: .secondary)
             } else if summary.launchRestarting {
-                line(Text("Restarting with the new settings…"), icon: ProgressView().controlSize(.mini))
+                if summary.launchRestartReason == "compact" {
+                    line(Text("Compacting the conversation…"), icon: ProgressView().controlSize(.mini))
+                } else {
+                    line(Text("Restarting with the new settings…"), icon: ProgressView().controlSize(.mini))
+                }
             } else if let activity = session.activity, !(activity == .approval && session.approval != nil && others == 0) {
                 activityLine(activity)
             } else if others > 0 {

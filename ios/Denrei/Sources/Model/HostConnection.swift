@@ -248,6 +248,9 @@ final class HostConnection: Identifiable {
     private var draining: Int?
     /// Host details from the channel couldn't be stored, and were rolled back.
     private var unstored = false
+    /// A launch this device started from a session's screen (`/clear`): the Mac's screen
+    /// opens it, in place of that session.
+    var openLaunch: String?
     #if DEBUG
     /// Answers commands in place of a Mac (Demo.swift).
     var demoAnswer: ((Command.Op) -> CommandResult?)?

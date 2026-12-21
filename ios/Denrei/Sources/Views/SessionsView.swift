@@ -126,6 +126,12 @@ struct SessionsView: View {
         .navigationDestination(item: $watching) { id in
             LaunchView(host: host, launchID: id)
         }
+        .onChange(of: host.openLaunch) { _, id in
+            guard let id else { return }
+            host.openLaunch = nil
+            opened = nil
+            watching = id
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // The rest, behind one button: the launched sessions, and the connection.

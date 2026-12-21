@@ -29,6 +29,8 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
 | Command (a slash command) | コマンド | Its name stays as typed: `/compact`. Its arguments: 引数 |
+| Skill | スキル | A command the agent can also use by itself; Codex names one with `$` |
+| Built-in (a command) | 組み込み | One of the agent's own, such as `/model` |
 | Compact (a conversation) | 圧縮 | Compacting: 圧縮中 |
 | Reply | 返信 | What an agent writes: 返答 |
 | Subagent | サブエージェント | |

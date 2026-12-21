@@ -623,3 +623,20 @@ nonisolated extension LaunchSettings: KeptForHost {
         store(settings.isDefault ? nil : settings, key(agent: agent), in: defaults)
     }
 }
+
+extension HostConnection {
+    /// Asks the Mac for `session`'s slash commands (`commands.list`). A Mac too old for it
+    /// (`unsupported`) gets the device's own built-ins (`SlashCommand.fallback`).
+    func loadCommands(_ session: SessionModel) async {
+        guard state == .online, session.commandsState != .loading else { return }
+        session.commandsLoading()
+        do {
+            let result = try await send(.commandsList(session: session.id))
+            session.commandsLoaded(SlashCommand.list(data: result.data))
+        } catch let failed as CommandFailed where failed.code == "unsupported" {
+            session.commandsLoaded(SlashCommand.fallback(launched: session.summary.surface == .launched), unsupported: true)
+        } catch {
+            session.commandsFailed(error.userText)
+        }
+    }
+}

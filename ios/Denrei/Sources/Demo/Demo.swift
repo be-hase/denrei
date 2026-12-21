@@ -22,6 +22,9 @@ enum Demo: String {
     case connections
     /// No Mac paired.
     case empty
+    /// Slash commands in the shop session: one sent from here, what `/context` said, and
+    /// `/compact` under way.
+    case commands
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -88,6 +91,8 @@ enum Demo: String {
                       "command_id": refused.commandID, "state": "rejected", "reason": "20 instructions are already waiting",
                       "detail": ["code": "queue_full", "waiting": 20]]),
             ])
+        case .commands:
+            studio.demo(commandsMessages())
         case .pairing, .voice, .connections, .empty:
             break
         }
@@ -154,7 +159,8 @@ enum Demo: String {
 
     private static func summary(
         _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "terminal",
-        label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil
+        label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
+        restart: String? = nil
     ) -> [String: Any] {
         var s: [String: Any] = [
             "id": id, "agent": agent, "cwd": "/Users/me/src/\(dir)", "surface": surface, "rc": rc, "status": "active",
@@ -164,6 +170,7 @@ enum Demo: String {
         if surface == "launched" {
             var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": "claude attach 6f1e"]
             if let settings { launch["settings"] = settings }
+            if let restart { launch["restarting"] = true; launch["restart_reason"] = restart }
             s["launch"] = launch
         }
         s.merge(more) { a, _ in a }
@@ -382,6 +389,50 @@ enum Demo: String {
         return out
     }
 
+    /// After the shop's turns: `/review-pr 42` sent from here and answered, `/context`, and
+    /// `/compact` restarting Claude Code.
+    private static func commandsMessages() -> [Data] {
+        var seq = 600
+        func event(_ minutes: Double, _ kind: String, _ fields: [String: Any]) -> Data {
+            seq += 1
+            return json(fields.merging([
+                "t": "event", "s": "claude:shop", "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
+            ]) { a, _ in a })
+        }
+        return [
+            event(9, "prompt.state", ["command_id": "demo-shop-2", "state": "delivered"]),
+            event(9, "message.user", [
+                "origin": "device", "command_id": "demo-shop-2", "text": "/review-pr 42",
+                "command": ["name": "review-pr", "args": "42"],
+            ]),
+            event(7, "message.assistant", [
+                "final": true,
+                "markdown": say(
+                    "PR #42 looks good. One thing: `applyCoupon` doesn't check the coupon's end date.",
+                    "PR #42 は概ね問題ありません。1点だけ、`applyCoupon` がクーポンの有効期限を確認していません。"),
+            ]),
+            event(3, "command.output", [
+                "command_id": "demo-shop-3", "name": "context",
+                "text": """
+                    **Context Usage** · claude-opus-5-5 · 46.2k/200k tokens (23%)
+
+                    | Category | Tokens | Share |
+                    | --- | --- | --- |
+                    | System prompt | 3.1k | 1.6% |
+                    | System tools | 11.8k | 5.9% |
+                    | Memory files | 2.4k | 1.2% |
+                    | Messages | 28.9k | 14.5% |
+                    | Free space | 153.8k | 76.9% |
+                    """,
+            ]),
+            json(summary("claude:shop", "claude", "shop", surface: "launched",
+                         settings: ["model": "claude-opus-5-5", "effort": "high"],
+                         restart: "compact").merging([
+                "t": "event", "s": "claude:shop", "seq": 610, "at": now - 20_000, "kind": "session.updated",
+            ]) { a, _ in a }),
+        ]
+    }
+
     // MARK: Answers
 
     /// What the Mac answers to the commands the screens send by themselves.
@@ -396,7 +447,10 @@ enum Demo: String {
         if case .launchModels(.claude) = op {
             data = ["models": [("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-2", "Fable 5.2"),
                                ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")].map {
-                ["model": $0.0, "name": $0.1, "efforts": ["low", "medium", "high", "xhigh", "max"]] as [String: Any]
+                var m: [String: Any] = ["model": $0.0, "name": $0.1, "efforts": ["low", "medium", "high", "xhigh", "max"]]
+                // The model Claude Code runs when none is set.
+                if $0.0 == "claude-opus-5-5" { m["default"] = true }
+                return m
             }]
         }
         if case .launchModels(.codex) = op {
@@ -408,8 +462,60 @@ enum Demo: String {
                  "efforts": ["medium", "high"]],
             ]]
         }
+        if case .commandsList(let session) = op {
+            data = ["commands": commands(session), "fresh_at": now]
+        }
+        if case .sessionCommand = op {
+            data = [:]
+        }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
+    }
+
+    /// What `commands.list` lists: all of them in a session launched from the app; in a
+    /// terminal one, the commands only a launched session runs are greyed out.
+    private static func commands(_ session: String) -> [[String: Any]] {
+        let launched = ["claude:shop", "claude:docs"].contains(session)
+        func command(_ name: String, _ description: String, kind: String = "custom", source: String? = nil,
+                     hint: String? = nil, run: String = "agent", why: String? = nil) -> [String: Any] {
+            var c: [String: Any] = ["name": name, "description": description, "kind": kind, "run": run]
+            if let source { c["source"] = source }
+            if let hint { c["hint"] = hint }
+            if let why { c["why"] = why }
+            return c
+        }
+        if session.hasPrefix("codex:") {
+            return [
+                command("cgreet", say("Greet someone", "あいさつする"), kind: "skill", source: "user", hint: "<name>"),
+                command("model", "choose what model and reasoning effort to use", kind: "builtin",
+                        run: launched ? "settings" : "none", why: launched ? nil : "launched_only"),
+                command("new", "start a new chat during a conversation", kind: "builtin",
+                        run: launched ? "new_session" : "none", why: launched ? nil : "launched_only"),
+            ]
+        }
+        let onlyLaunched = launched ? nil : "launched_only"
+        return [
+            command("review-pr", say("Review a pull request and list what to fix", "プルリクエストをレビューし、直すべき点を挙げる"),
+                    source: "project", hint: "[number]"),
+            command("release-notes", say("Write release notes from the commits since the last tag",
+                                         "前回のタグ以降のコミットからリリースノートを書く"), source: "user"),
+            command("deploy", say("Deploy to staging", "ステージングにデプロイする"), source: "user", run: "none",
+                    why: "user_only"),
+            command("lint-fix", say("Fix what the linter reports", "リンターの指摘を直す"), kind: "skill",
+                    source: "plugin:frontend-tools"),
+            command("code-review", "Review the changes on this branch", kind: "builtin", run: "agent"),
+            command("compact", "Clear conversation history but keep a summary in context", kind: "builtin",
+                    hint: "<optional custom summarization instructions>", run: launched ? "daemon" : "none",
+                    why: onlyLaunched),
+            command("context", "Visualize current context usage as a colored grid", kind: "builtin", run: "daemon"),
+            command("usage", "Show plan usage limits", kind: "builtin", run: "daemon"),
+            command("model", "Set the AI model for Claude Code", kind: "builtin", hint: "[model]",
+                    run: launched ? "settings" : "none", why: onlyLaunched),
+            command("effort", "Set the reasoning effort", kind: "builtin", hint: "[level]",
+                    run: launched ? "settings" : "none", why: onlyLaunched),
+            command("clear", "Clear conversation history and free up context", kind: "builtin",
+                    run: launched ? "new_session" : "none", why: onlyLaunched),
+        ]
     }
 
     /// A picture drawn here: a phone's screen with a button cut off.

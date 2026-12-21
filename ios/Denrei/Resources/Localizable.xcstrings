@@ -273,6 +273,22 @@
     "%lld" : {
       "shouldTranslate" : false
     },
+    "%lld commands" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld commands"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンド%lld件"
+          }
+        }
+      }
+    },
     "%lld denied" : {
       "localizations" : {
         "ja" : {
@@ -696,6 +712,17 @@
         }
       }
     },
+    "Admin" : {
+      "comment" : "Where a Codex skill comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理者"
+          }
+        }
+      }
+    },
     "After dictation" : {
       "localizations" : {
         "ja" : {
@@ -892,6 +919,22 @@
         }
       }
     },
+    "Arguments: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arguments: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引数：%@"
+          }
+        }
+      }
+    },
     "As Claude Code is set up on the Mac." : {
       "localizations" : {
         "ja" : {
@@ -983,12 +1026,42 @@
         }
       }
     },
+    "Built-in" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "組み込み"
+          }
+        }
+      }
+    },
     "Camera" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "カメラ"
+          }
+        }
+      }
+    },
+    "Can be run only at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでのみ実行できます"
+          }
+        }
+      }
+    },
+    "Can't be run from here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここからは実行できません"
           }
         }
       }
@@ -1103,6 +1176,16 @@
         }
       }
     },
+    "Claude Code restarts with a summary of the conversation so far in place of it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが、これまでの会話の代わりにその要約を持って再起動します。"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "ja" : {
@@ -1191,6 +1274,46 @@
         }
       }
     },
+    "Commands" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンド"
+          }
+        }
+      }
+    },
+    "Compact" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圧縮"
+          }
+        }
+      }
+    },
+    "Compact the conversation?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を圧縮しますか？"
+          }
+        }
+      }
+    },
+    "Compacting the conversation…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を圧縮しています…"
+          }
+        }
+      }
+    },
     "Confirm the approval" : {
       "localizations" : {
         "ja" : {
@@ -1237,6 +1360,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@経由で接続"
+          }
+        }
+      }
+    },
+    "Connect to the Mac to see commands" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドを表示するにはMacに接続してください"
           }
         }
       }
@@ -1791,6 +1924,16 @@
         }
       }
     },
+    "End and Start New" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了して新規開始"
+          }
+        }
+      }
+    },
     "End this launch?" : {
       "localizations" : {
         "ja" : {
@@ -1801,12 +1944,32 @@
         }
       }
     },
+    "End this session and start a new one here?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションを終了して、ここで新しいセッションを開始しますか？"
+          }
+        }
+      }
+    },
     "End this session?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションを終了しますか？"
+          }
+        }
+      }
+    },
+    "Ends this session and starts a new one here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションを終了し、ここで新しいセッションを開始します"
           }
         }
       }
@@ -2475,6 +2638,16 @@
         }
       }
     },
+    "Loading commands…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドを読み込んでいます…"
+          }
+        }
+      }
+    },
     "Local network only" : {
       "localizations" : {
         "ja" : {
@@ -2740,6 +2913,16 @@
         }
       }
     },
+    "No command matches" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一致するコマンドはありません"
+          }
+        }
+      }
+    },
     "No launched session is running." : {
       "localizations" : {
         "ja" : {
@@ -2947,6 +3130,16 @@
         }
       }
     },
+    "Only in sessions started from the app" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリから起動したセッションでのみ使えます"
+          }
+        }
+      }
+    },
     "Only sessions started from the app can be ended here. End this one at the Mac." : {
       "localizations" : {
         "ja" : {
@@ -3110,6 +3303,17 @@
         }
       }
     },
+    "Project" : {
+      "comment" : "Where a slash command comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロジェクト"
+          }
+        }
+      }
+    },
     "Queued" : {
       "localizations" : {
         "ja" : {
@@ -3226,6 +3430,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名前を変更"
+          }
+        }
+      }
+    },
+    "Repository" : {
+      "comment" : "Where a Codex skill comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リポジトリ"
           }
         }
       }
@@ -3496,6 +3711,16 @@
         }
       }
     },
+    "Show all" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて表示"
+          }
+        }
+      }
+    },
     "Show all %lld lines" : {
       "localizations" : {
         "en" : {
@@ -3560,6 +3785,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "実行中のものを表示します"
+          }
+        }
+      }
+    },
+    "Skills" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スキル"
           }
         }
       }
@@ -3726,6 +3961,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サブエージェント：%@"
+          }
+        }
+      }
+    },
+    "Synced" : {
+      "comment" : "Where a slash command comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同期"
+          }
+        }
+      }
+    },
+    "System" : {
+      "comment" : "Where a Codex skill comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム"
           }
         }
       }
@@ -4140,6 +4397,22 @@
         }
       }
     },
+    "The commands couldn't be loaded: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The commands couldn't be loaded: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドを読み込めませんでした：%@"
+          }
+        }
+      }
+    },
     "The connection was refused. If this device was removed at the Mac, pair again." : {
       "localizations" : {
         "ja" : {
@@ -4442,12 +4715,32 @@
         }
       }
     },
+    "This session offers no commands" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションで使えるコマンドはありません"
+          }
+        }
+      }
+    },
     "This session was connected again since. Try again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションは、そのあとに接続し直されています。もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "This session's agent stops on the Mac, and a new one starts in the same directory with the same settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションのエージェントがMacで停止し、同じディレクトリで同じ設定の新しいエージェントが起動します。"
           }
         }
       }
@@ -4703,6 +4996,17 @@
         }
       }
     },
+    "User" : {
+      "comment" : "Where a slash command comes from",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ユーザー"
+          }
+        }
+      }
+    },
     "Version" : {
       "localizations" : {
         "ja" : {
@@ -4938,6 +5242,38 @@
     },
     "denrei://pair?…" : {
       "shouldTranslate" : false
+    },
+    "dollar %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dollar %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドル %@"
+          }
+        }
+      }
+    },
+    "slash %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "slash %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スラッシュ %@"
+          }
+        }
+      }
     },
     "· %lld more" : {
       "localizations" : {

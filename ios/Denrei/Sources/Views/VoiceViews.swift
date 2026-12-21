@@ -19,7 +19,8 @@ struct MicButton: View {
             } else {
                 // The microphone is on: plain to see at any moment, not only by its color.
                 Image(systemName: listening ? "mic.fill" : "mic")
-                    .foregroundStyle(listening ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
+                    // Quiet beside Send, the one control in the accent color.
+                    .foregroundStyle(listening ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
                     .padding(8)
                     .background(listening ? AnyShapeStyle(.red) : AnyShapeStyle(.clear), in: Circle())
             }

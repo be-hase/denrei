@@ -188,6 +188,54 @@ final class Screens: XCTestCase {
         try check(app, "28c-session-empty")
     }
 
+    /// The `/` palette: every command of a launched session, then filtered as the name is
+    /// typed; in a terminal session, the commands it can't run, greyed out with why.
+    @MainActor func test29SlashPalette() throws {
+        var app = launch("sessions")
+        open(app, "shop")
+        var field = composerField(app)
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("/")
+        XCTAssert(app.staticTexts[japanese ? "コマンド" : "Commands"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "29-slash-palette")
+        // The field has lost its placeholder: type into what has the focus.
+        app.typeText("re")
+        sleep(1)
+        try check(app, "29b-slash-filtered")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "スラッシュ review-pr" : "slash review-pr"))
+            .firstMatch.tap()
+        sleep(1)
+        try check(app, "29c-slash-chosen")
+        app = launch("sessions")
+        open(app, "api-server")
+        field = composerField(app)
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("/")
+        sleep(2)
+        // The built-in ones, below the session's own.
+        let list = app.scrollViews.containing(.staticText, identifier: japanese ? "組み込み" : "Built-in").firstMatch
+        for _ in 0..<3 { list.swipeUp(velocity: .slow) }
+        sleep(1)
+        try check(app, "29d-slash-disabled")
+    }
+
+    /// A command sent from here, what `/context` said, and `/compact` under way.
+    @MainActor func test29eCommandOutput() throws {
+        let app = launch("commands")
+        open(app, "shop")
+        sleep(2)
+        try check(app, "29e-command-output-compacting")
+    }
+
+    /// The composer's field, by its placeholder: idle, or with a turn running.
+    @MainActor private func composerField(_ app: XCUIApplication) -> XCUIElement {
+        let placeholders = japanese ? ["指示を入力", "キューに追加する指示"] : ["Type an instruction", "Instruction to queue"]
+        return app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue IN %@", placeholders)).firstMatch
+    }
+
     @MainActor func test08Composer() throws {
         let app = launch("composer")
         open(app, "shop")

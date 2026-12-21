@@ -62,9 +62,11 @@ struct ImageSourceButtons: View {
     }
 }
 
-/// The composer's +: a menu with Photos and Camera.
+/// The composer's +: a menu with Commands, Photos and Camera.
 struct ImageAddMenu: View {
     let draft: ImageDraft
+    /// Starts a slash command (`/` in the field), when the composer offers it.
+    var commands: (() -> Void)? = nil
     @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
@@ -72,6 +74,9 @@ struct ImageAddMenu: View {
     var body: some View {
         let full = draft.remaining == 0
         Menu {
+            if let commands {
+                Button("Commands", systemImage: "slash.circle", action: commands)
+            }
             Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
                 .disabled(full)
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -82,10 +87,11 @@ struct ImageAddMenu: View {
                 Text("Up to \(AttachmentTransfer.maxPerMessage) images")
             }
         } label: {
+            // A plain glyph: only Send is a filled circle in the row.
             Image(systemName: "plus")
-                .font(.body.weight(.semibold))
+                .font(.title3)
+                .foregroundStyle(.secondary)
                 .frame(width: 32, height: 32)
-                .background(.fill.tertiary, in: Circle())
                 .iconButtonSize()
         }
         .accessibilityLabel("Add")
