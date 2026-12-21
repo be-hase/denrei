@@ -721,6 +721,7 @@ pub(super) fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
             attachments: vec![],
             epoch: None,
             after_seq: None,
+            command: None,
         }),
     )
 }

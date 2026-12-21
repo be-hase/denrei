@@ -67,6 +67,9 @@ pub async fn run(
     let mut engine = Engine::new(cfg, store)?;
     // Codex's model catalog, read when a device asks for it.
     engine.set_codex_models(Arc::new(launch::models::Catalog::new(bins.clone())));
+    // Claude Code's, and the agents' slash commands, likewise.
+    engine.set_claude_catalog(Arc::new(launch::models::Catalog::claude(bins.clone())));
+    engine.set_command_lists(Arc::new(launch::slash::Lists::new(bins.clone())));
     // Attachments: a private directory inside the data directory; files no attachment names
     // (an upload a crash cut short, one the purge missed) go now.
     match attach::ensure_dir(&paths.attachments()) {

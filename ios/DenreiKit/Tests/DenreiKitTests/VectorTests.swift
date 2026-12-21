@@ -378,6 +378,61 @@ import Testing
         ])
     }
 
+    @Test func slashCommands() throws {
+        let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+        try expectCommand(.commandsList(session: s), "commands_list")
+        guard case .result(let list) = try ServerMessage(json: message("commands_list_result"))
+        else { Issue.record("commands_list_result isn't a result"); return }
+        #expect(SlashCommand.list(data: list.data) == [
+            SlashCommand(
+                name: "compact", description: "Free up context by summarizing the conversation so far",
+                hint: "<optional custom summarization instructions>", kind: "builtin", run: .daemon),
+            SlashCommand(
+                name: "model", description: "Set the AI model for Claude Code", hint: "<model>", kind: "builtin", run: .none,
+                why: "launched_only"),
+            SlashCommand(
+                name: "hello", description: "Say hello to someone", hint: "<name>", kind: "custom", source: "project",
+                run: .agent),
+            SlashCommand(name: "sub:deep", kind: "custom", source: "plugin:tools", run: .none, why: "user_only"),
+        ])
+        #expect(SlashCommand.freshAt(data: list.data) == 1_765_700_000_100)
+
+        try expectCommand(
+            .promptCommand(session: s, agent: .claude, command: PromptCommand(name: "hello", args: "Carol")),
+            "prompt_send_command")
+        try expectCommand(
+            .promptCommand(
+                session: "codex:019b2c4d-0000-7000-8000-000000000002", agent: .codex,
+                command: PromptCommand(name: "cgreet", args: "Frank")),
+            "prompt_send_command_codex")
+        guard case .event(let user) = try ServerMessage(json: message("message_user_command")),
+              case let .messageUser(origin, _, commandID, text, _) = user.body
+        else { Issue.record("message_user_command isn't a message.user event"); return }
+        #expect(origin == .device && commandID == "0193b2c4-0000-7000-8000-000000000001" && text == "/hello Carol")
+        #expect(user.command == PromptCommand(name: "hello", args: "Carol"))
+
+        try expectCommand(.sessionCommand(session: s, name: "compact", args: "keep the API decisions"), "session_command")
+        guard case .result(let ran) = try ServerMessage(json: message("session_command_result"))
+        else { Issue.record("session_command_result isn't a result"); return }
+        #expect(ran.ok && ran.message?.userText == "compacting")
+        guard case .event(let output) = try ServerMessage(json: message("command_output"))
+        else { Issue.record("command_output isn't an event"); return }
+        guard case .unknown = output.body else { Issue.record("command.output has a body"); return }
+        #expect(output.commandOutput == CommandOutput(
+            commandID: "0193b2c4-0000-7000-8000-000000000002", name: "context",
+            text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"))
+        #expect(output.command == nil)
+        guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
+              case let .notice(level, code, noticeText, launch) = compacted.body
+        else { Issue.record("notice_compacted isn't a notice"); return }
+        #expect(level == .info && code == "command.compacted" && launch == "k3v7q2xa")
+        #expect(noticeText.userText == "Compacted the conversation: 27.7k → 6.8k tokens.")
+        guard case .event(let compacting) = try ServerMessage(json: message("session_compacting")),
+              case .sessionUpdated(let summary) = compacting.body
+        else { Issue.record("session_compacting isn't a session.updated event"); return }
+        #expect(summary.launchRestarting && summary.launchRestartReason == "compact")
+    }
+
     @Test func aDeliveredInstructionNamesItsCommand() throws {
         guard case .event(let user) = try ServerMessage(json: message("message_user_device")),
               case let .messageUser(origin, device, commandID, text, attachments) = user.body
@@ -488,6 +543,7 @@ import Testing
             #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
             #expect(summary.launchID == "k3v7q2xa" && summary.attachHint == "claude attach b3372839")
             #expect(summary.launchRestarting == restarting, "\(name)")
+            #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
             #expect(summary.launchSettings.isDefault == !restarting)
             #expect(summary.background.isEmpty && summary.subagents.isEmpty && !summary.resumesByItself)

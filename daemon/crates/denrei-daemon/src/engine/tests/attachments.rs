@@ -106,6 +106,7 @@ fn send_with(e: &mut Engine, owner: &str, text: &str, ids: &[String]) -> Command
             attachments: ids.to_vec(),
             epoch: None,
             after_seq: None,
+            command: None,
         }),
     )
 }

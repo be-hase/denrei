@@ -93,6 +93,22 @@
         }
       }
     },
+    "/%@ failed (%@)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/%1$@ failed (%2$@)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/%1$@が失敗しました（%2$@）。"
+          }
+        }
+      }
+    },
     "A background task finished: %@" : {
       "localizations" : {
         "ja" : {
@@ -307,6 +323,32 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexのローカルapp-serverが起動しませんでした：%@"
+          }
+        }
+      }
+    },
+    "Compacted the conversation." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を圧縮しました。"
+          }
+        }
+      }
+    },
+    "Compacted the conversation: %@ → %@ tokens." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compacted the conversation: %1$@ → %2$@ tokens."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を圧縮しました：%1$@ → %2$@トークン。"
           }
         }
       }
@@ -853,6 +895,36 @@
         }
       }
     },
+    "a background task is running; try again when it has finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクの実行中です。終わってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "a background task it started is still running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開始したバックグラウンドタスクがまだ実行中です"
+          }
+        }
+      }
+    },
+    "a command's arguments are at most 2,000 characters, without control characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドの引数は2,000文字以内で、制御文字は使えません"
+          }
+        }
+      }
+    },
     "a device name has 1 to 64 characters and no control characters" : {
       "localizations" : {
         "ja" : {
@@ -909,6 +981,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ターンの実行中です。待機中になってから設定を変更してください"
+          }
+        }
+      }
+    },
+    "a turn is running; try again when it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中です。待機中になってからもう一度お試しください"
           }
         }
       }
@@ -1203,6 +1285,17 @@
         }
       }
     },
+    "compacting" : {
+      "comment" : "A launched session's conversation",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圧縮中"
+          }
+        }
+      }
+    },
     "connect to the Mac on the local network once first" : {
       "localizations" : {
         "ja" : {
@@ -1405,6 +1498,16 @@
         }
       }
     },
+    "it didn't finish in time" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "時間内に終わりませんでした"
+          }
+        }
+      }
+    },
     "it didn't start a turn within 2 minutes" : {
       "localizations" : {
         "ja" : {
@@ -1441,6 +1544,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで承認か回答を待っている可能性があります"
+          }
+        }
+      }
+    },
+    "it said nothing" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "何も出力しませんでした"
           }
         }
       }
@@ -1665,6 +1778,16 @@
         }
       }
     },
+    "only sessions launched from a device can run this command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドを実行できるのは、アプリから起動したセッションだけです"
+          }
+        }
+      }
+    },
     "only sessions launched from a device have settings to change" : {
       "localizations" : {
         "ja" : {
@@ -1806,6 +1929,16 @@
         }
       }
     },
+    "running; what it says follows in the session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中です。結果はこのセッションに表示されます"
+          }
+        }
+      }
+    },
     "runs with its permission profile disabled" : {
       "localizations" : {
         "ja" : {
@@ -1932,6 +2065,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macに拒否されました"
+          }
+        }
+      }
+    },
+    "the agent can't run this command from a device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドはデバイスからエージェントに実行させることができません"
+          }
+        }
+      }
+    },
+    "the agent's commands couldn't be read" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントのコマンドを読み取れませんでした"
           }
         }
       }
@@ -2603,6 +2756,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答したリクエストとは異なります。もう一度確認してください"
+          }
+        }
+      }
+    },
+    "this session doesn't offer this command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションではこのコマンドを使えません"
           }
         }
       }

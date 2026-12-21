@@ -82,7 +82,8 @@ pub(super) struct Launch {
     pub gone_proven: Option<String>,
 }
 
-/// A Claude Code session restarting: with new settings, or with its own to wake it.
+/// A Claude Code session restarting: with new settings, with its own to wake it, or with its
+/// own to compact it.
 pub(super) struct Restart {
     /// Names this restart in the runner's reports.
     pub(super) token: String,
@@ -99,7 +100,17 @@ pub(super) struct Restart {
     pub(super) stopping: bool,
     /// The session's turn generation when it began: a turn since stops it.
     pub(super) turn_gen: i64,
+    /// `/compact` (`session.command`), with its instructions: between the stop and the
+    /// resume, `claude -p --resume <id> "/compact …"` compacts the conversation.
+    pub(super) compact: Option<String>,
+    /// The `-p` step of `/compact` runs: the restart's timer waits for it.
+    pub(super) compacting: bool,
+    /// When the `-p` step of `/compact` ended: the restart's 2 minutes start then.
+    pub(super) compacted_at: Option<i64>,
 }
+
+/// How often the restart's timer looks again while `/compact`'s `-p` step runs.
+const COMPACT_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A wake whose turn the daemon let run.
 pub(super) struct Woke {
@@ -157,6 +168,7 @@ fn launch_ref(rec: &LaunchRec) -> LaunchRef {
         attach_hint: attach_hint(rec),
         settings: rec.settings.clone(),
         restarting: rec.restarting,
+        restart_reason: rec.restart_reason.clone().filter(|_| rec.restarting),
     }
 }
 
@@ -273,9 +285,30 @@ impl Engine {
         self.codex_models = catalog;
     }
 
-    /// Claude Code's models: denrei's own list, or the config's (`[launch] claude_models`).
-    pub fn claude_models(&self) -> Vec<denrei_proto::AgentModel> {
-        self.cfg.claude_models.clone()
+    /// Claude Code's models: the config's (`[launch] claude_models`), if it has them; else
+    /// none, and `claude_catalog` is read (denrei's own list stands in when it can't be).
+    pub fn claude_models(&self) -> Option<Vec<denrei_proto::AgentModel>> {
+        self.cfg
+            .claude_models_set
+            .then(|| self.cfg.claude_models.clone())
+    }
+
+    /// Claude Code's model catalog, which `launch.models` reads off the lock.
+    pub fn claude_catalog(&self) -> Arc<launch::models::Catalog> {
+        self.claude_catalog.clone()
+    }
+
+    pub fn set_claude_catalog(&mut self, catalog: Arc<launch::models::Catalog>) {
+        self.claude_catalog = catalog;
+    }
+
+    /// The agents' slash commands, which `commands.list` reads off the lock.
+    pub fn command_lists(&self) -> Arc<launch::slash::Lists> {
+        self.command_lists.clone()
+    }
+
+    pub fn set_command_lists(&mut self, lists: Arc<launch::slash::Lists>) {
+        self.command_lists = lists;
     }
 
     /// The effort levels the catalog has for `model` of `agent` (Codex only), besides the
@@ -297,7 +330,7 @@ impl Engine {
         self.launch_reads = reads;
     }
 
-    fn act(&mut self, a: Action) {
+    pub(super) fn act(&mut self, a: Action) {
         self.launch_actions.push(a);
     }
 
@@ -346,17 +379,16 @@ impl Engine {
             l.rec.prompt.clear();
         }
         let rec = l.rec.clone();
+        let r = launch_ref(&rec);
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         // Its session's summary says what it runs with.
         if let Some(sid) = rec.session_id.as_deref()
             && let Some(s) = self.sessions.get_mut(sid)
             && s.launch.as_ref().is_some_and(|r| r.id == rec.id)
+            && s.launch.as_ref() != Some(&r)
         {
-            let r = launch_ref(&rec);
-            if s.launch.as_ref() != Some(&r) {
-                s.launch = Some(r);
-                self.dirty.insert(sid.to_owned());
-            }
+            s.launch = Some(r);
+            self.dirty.insert(sid.to_owned());
         }
         self.emit("", EventBody::LaunchUpdated(info(&rec)));
         // Over: its timers (bind, wakes) end, unless a wake's turn not shown running is
@@ -476,7 +508,9 @@ impl Engine {
                     // A restart with new settings can't be finished across this one: what it
                     // resumed (if anything) is stopped, and the session goes rc off.
                     let restarted = rec.restarting;
+                    let compacting = rec.restart_reason.as_deref() == Some("compact");
                     l.rec.restarting = false;
+                    l.rec.restart_reason = None;
                     if restarted {
                         l.rec.stop_pending = rec.short_id.is_some();
                     }
@@ -499,8 +533,19 @@ impl Engine {
                         l.bind_epoch = s.rec.rc_epoch;
                     }
                     if restarted && let Some(sid) = &rec.session_id {
-                        self.restart_stopped_notice(id, sid, &Text::daemon_restarted(), false);
-                        self.rc_off(sid, Origin::Pc, Text::restart_failed());
+                        self.restart_stopped_notice(
+                            id,
+                            sid,
+                            &Text::daemon_restarted(),
+                            false,
+                            compacting,
+                        );
+                        let why = if compacting {
+                            Text::resume_failed()
+                        } else {
+                            Text::restart_failed()
+                        };
+                        self.rc_off(sid, Origin::Pc, why);
                     }
                 }
                 // Ended, with what it started still to stop: an End of its session tries
@@ -613,6 +658,7 @@ impl Engine {
             return;
         };
         l.rec.restarting = false;
+        l.rec.restart_reason = None;
         // What the restart resumed (or still may) isn't the device's to drive any more: it
         // is stopped, now or once the runner reports it.
         if r.resumed {
@@ -811,6 +857,7 @@ impl Engine {
             settings: chosen.clone(),
             restarting: false,
             waking: false,
+            restart_reason: None,
             created_at: now,
             updated_at: now,
         };
@@ -868,34 +915,10 @@ impl Engine {
             return r;
         }
         let l = &self.launches[&lid];
-        let s = &self.sessions[sid];
         if new == l.rec.settings && l.restart.is_none() {
             return CommandResult::ok(id, Some(Text::unchanged()));
         }
-        let busy = if l.restart.as_ref().is_some_and(|r| r.wake) {
-            Some(Text::busy_resuming())
-        } else if l.restart.is_some() {
-            Some(Text::busy_restart())
-        } else if l.rec.stop_pending {
-            Some(Text::busy_stop())
-        } else if s.turn_active()
-            || s.rec.turn == TurnState::Stopping
-            || s.rec.stop_requested
-            || !s.approvals.is_empty()
-            || l.exec_running
-        {
-            Some(Text::busy_turn())
-        } else if s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
-            || (s.waiter.is_some() && !s.queue.is_empty())
-            || s.sent.is_some()
-        {
-            Some(Text::busy_delivery())
-        } else if l.wake.is_some() || l.woke.is_some() || l.settings_wake.is_some() {
-            Some(Text::busy_wake())
-        } else {
-            None
-        };
-        if let Some(why) = busy {
+        if let Some(why) = self.launch_busy(&lid, sid, Text::busy_turn()) {
             return err(id, "busy", why);
         }
         match agent {
@@ -928,6 +951,35 @@ impl Engine {
         }
     }
 
+    /// Why launched session `sid` (of launch `lid`) can't change now, if it can't: its
+    /// settings, or (`/compact`) its conversation. `turn` says a turn runs.
+    pub(super) fn launch_busy(&self, lid: &str, sid: &str, turn: Text) -> Option<Text> {
+        let (l, s) = (self.launches.get(lid)?, self.sessions.get(sid)?);
+        if l.restart.as_ref().is_some_and(|r| r.wake) {
+            Some(Text::busy_resuming())
+        } else if l.restart.is_some() {
+            Some(Text::busy_restart())
+        } else if l.rec.stop_pending {
+            Some(Text::busy_stop())
+        } else if s.turn_active()
+            || s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+            || !s.approvals.is_empty()
+            || l.exec_running
+        {
+            Some(turn)
+        } else if s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
+            || (s.waiter.is_some() && !s.queue.is_empty())
+            || s.sent.is_some()
+        {
+            Some(Text::busy_delivery())
+        } else if l.wake.is_some() || l.woke.is_some() || l.settings_wake.is_some() {
+            Some(Text::busy_wake())
+        } else {
+            None
+        }
+    }
+
     /// Claude Code: stops the session's process and resumes it with `new`
     /// (docs/spec/02-agent-adapters.md#settings). Instructions sent meanwhile stay queued.
     fn restart_claude(
@@ -940,7 +992,7 @@ impl Engine {
         if sid.strip_prefix("claude:").is_none() {
             return err(id, "not_launched", Text::settings_not_launched());
         }
-        if !self.begin_restart(lid, sid, new, false) {
+        if !self.begin_restart(lid, sid, new, false, None) {
             return err(id, "unsynced", Text::unsynced());
         }
         tracing::info!(sid, launch = %lid, "restarting a launched session with new settings");
@@ -948,13 +1000,15 @@ impl Engine {
     }
 
     /// Claude Code: stops session `sid`'s process and resumes it with `settings`: new ones,
-    /// or for a wake its own. Returns false when the session can't be named to `claude`.
-    fn begin_restart(
+    /// or for a wake or `/compact` (`compact`, its instructions) its own. Returns false when
+    /// the session can't be named to `claude`.
+    pub(super) fn begin_restart(
         &mut self,
         lid: &str,
         sid: &str,
         settings: LaunchSettings,
         wake: bool,
+        compact: Option<String>,
     ) -> bool {
         let Some(uuid) = sid.strip_prefix("claude:").map(str::to_owned) else {
             return false;
@@ -963,7 +1017,11 @@ impl Engine {
             return false;
         };
         let (cwd, turn_gen) = (s.rec.cwd.clone(), s.rec.turn_gen);
-        let transcript = s.rec.transcript_path.clone().filter(|_| wake);
+        let transcript = s
+            .rec
+            .transcript_path
+            .clone()
+            .filter(|_| wake || compact.is_some());
         let Some(l) = self.launches.get_mut(lid) else {
             return false;
         };
@@ -980,6 +1038,14 @@ impl Engine {
         // A wake isn't shown as a restart. It is stored once its stop is let run
         // (`rec.waking`): until then a restart of the daemon forgets it.
         l.rec.restarting = !wake;
+        l.rec.restart_reason = (!wake).then(|| {
+            if compact.is_some() {
+                "compact"
+            } else {
+                "settings"
+            }
+            .to_owned()
+        });
         if !wake {
             l.wake_left = false;
         }
@@ -990,6 +1056,9 @@ impl Engine {
             wake,
             stopping: false,
             turn_gen,
+            compact: compact.clone(),
+            compacting: false,
+            compacted_at: None,
         });
         let secret = launch::Secret(l.rec.secret.clone());
         if !wake {
@@ -1005,6 +1074,7 @@ impl Engine {
             settings,
             wake,
             transcript,
+            compact,
         });
         true
     }
@@ -1036,15 +1106,24 @@ impl Engine {
             .unwrap_or_else(|| "claude attach".into())
     }
 
-    /// The notice of a restart (a wake if `wake`) that failed once the session's process
-    /// was stopped.
-    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &Text, wake: bool) {
+    /// The notice of a restart (a wake if `wake`, `/compact` if `compact`) that failed once
+    /// the session's process was stopped.
+    fn restart_stopped_notice(
+        &mut self,
+        lid: &str,
+        sid: &str,
+        why: &Text,
+        wake: bool,
+        compact: bool,
+    ) {
         let hint = self.claude_hint(lid);
         let (code, text) = if wake {
             (
                 "launch.wake_failed",
                 Text::claude_resume_stopped(why, &hint),
             )
+        } else if compact {
+            ("command.failed", Text::claude_resume_stopped(why, &hint))
         } else {
             (
                 "launch.settings_failed",
@@ -1080,17 +1159,22 @@ impl Engine {
             }
             return;
         }
-        let wake = l.restart.take().is_some_and(|r| r.wake);
+        let r = l.restart.take();
+        let wake = r.as_ref().is_some_and(|r| r.wake);
+        let compact = r.as_ref().is_some_and(|r| r.compact.is_some());
         l.rec.restarting = false;
+        l.rec.restart_reason = None;
         // A wake left by a restart of the daemon still stands: what it resumed may bind back.
         l.rec.waking = l.wake_left;
         let sid = l.rec.session_id.clone().unwrap_or_default();
-        tracing::warn!(launch = %lid, %why, stopped, wake, "a restart of a launched session failed");
+        tracing::warn!(launch = %lid, %why, stopped, wake, compact, "a restart of a launched session failed");
         self.launch_changed(lid);
         if !stopped {
             let notice = if wake {
                 let hint = self.claude_hint(lid);
                 ("launch.wake_failed", Text::claude_not_resumed(&why, &hint))
+            } else if compact {
+                ("command.failed", Text::command_failed("compact", &why))
             } else {
                 ("launch.settings_failed", Text::claude_settings_kept(&why))
             };
@@ -1104,11 +1188,11 @@ impl Engine {
             }
             return;
         }
-        self.restart_stopped_notice(lid, &sid, &why, wake);
+        self.restart_stopped_notice(lid, &sid, &why, wake, compact);
         self.rc_off(
             &sid,
             Origin::Pc,
-            if wake {
+            if wake || compact {
                 Text::resume_failed()
             } else {
                 Text::restart_failed()
@@ -1154,7 +1238,7 @@ impl Engine {
                 l.wake_left = false;
                 l.rec.waking = false;
                 self.launch_changed(lid);
-                self.restart_stopped_notice(lid, sid, &why, true);
+                self.restart_stopped_notice(lid, sid, &why, true, false);
                 self.rc_off(sid, Origin::Pc, Text::resume_failed());
                 self.stop_launch(lid);
             }
@@ -1162,11 +1246,14 @@ impl Engine {
         }
         let l = self.launches.get_mut(lid).expect("checked");
         let mut wake = true;
+        let mut compact = false;
         if let Some(r) = l.restart.take() {
             l.rec.settings = r.settings;
             wake = r.wake;
+            compact = r.compact.is_some();
         }
         l.rec.restarting = false;
+        l.rec.restart_reason = None;
         // A wake stays stored until its check turn ends (`claude_resynced`): a restart of the
         // daemon before then still takes the stopped process's `SessionEnd` as such.
         l.rec.waking = wake && l.rec.waking;
@@ -1208,8 +1295,8 @@ impl Engine {
             });
         }
         self.launch_changed(lid);
-        // A wake changed nothing the device chose.
-        if !wake {
+        // A wake or `/compact` changed nothing the device chose.
+        if !wake && !compact {
             self.emit(
                 sid,
                 EventBody::notice(
@@ -1613,6 +1700,7 @@ impl Engine {
                 received_at: now_ms(),
                 state: PromptRowState::Queued,
                 owner: rec.device_id.clone(),
+                command: None,
             };
             let s = self.sessions.get_mut(sid).expect("rc on");
             s.queue.push_back(p.clone());
@@ -1848,7 +1936,7 @@ impl Engine {
             return false;
         }
         tracing::info!(sid, launch = %lid, "waking a Claude session, if it is idle");
-        self.begin_restart(&lid, sid, settings, true)
+        self.begin_restart(&lid, sid, settings, true, None)
     }
 
     /// Devices are told why session `sid` of launch `lid` wasn't woken.
@@ -2543,6 +2631,75 @@ impl Engine {
         }
     }
 
+    /// `/compact`'s `-p` step is about to run for restart `token` of launch `id`: whether
+    /// the restart is still wanted. From now its timer waits for the step.
+    pub fn launch_restart_compacting(&mut self, id: &str, token: &str) -> bool {
+        if !self.launch_restart_wanted(id, token) {
+            return false;
+        }
+        // Still the launch's session, connected.
+        let sid = self.launches[id].rec.session_id.clone().unwrap_or_default();
+        let owned = self.sessions.get(&sid).is_some_and(|s| {
+            s.rec.status == SessionStatus::Active
+                && s.rec.rc
+                && s.launch.as_ref().is_some_and(|r| r.id == id)
+        });
+        if !owned {
+            return false;
+        }
+        if let Some(r) = self.launches.get_mut(id).and_then(|l| l.restart.as_mut()) {
+            r.compacting = true;
+        }
+        true
+    }
+
+    /// `/compact`'s `-p` step of restart `token` of launch `id` ended: devices are told how
+    /// it went (whatever became of the restart: the conversation was compacted or not). The
+    /// restart goes on with the resume either way.
+    pub fn launch_restart_compacted(
+        &mut self,
+        id: &str,
+        token: &str,
+        result: Result<Option<(u64, u64)>, Text>,
+    ) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        // Withdrawn meanwhile (End, rc off, its timeout): that is what devices were told.
+        let Some(r) = l.restart.as_mut().filter(|r| r.token == token) else {
+            return;
+        };
+        r.compacting = false;
+        r.compacted_at = Some(now_ms());
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        let notice = match result {
+            Ok(Some((before, after))) => (
+                NoticeLevel::Info,
+                "command.compacted",
+                Text::compacted(before, after),
+            ),
+            Ok(None) => (
+                NoticeLevel::Info,
+                "command.compacted",
+                Text::compacted_plain(),
+            ),
+            Err(why) => {
+                let why = self.masked_text(&why);
+                tracing::warn!(sid, launch = %id, %why, "compaction failed");
+                (
+                    NoticeLevel::Warn,
+                    "command.failed",
+                    Text::command_failed("compact", &why),
+                )
+            }
+        };
+        self.emit(
+            &sid,
+            EventBody::notice(notice.0, notice.1, notice.2, Some(id.to_owned())),
+        );
+        self.commit();
+    }
+
     /// `claude --bg --resume` resumed the session: its marked prompt binds it back (it may
     /// have already). A launch ended meanwhile stops it.
     pub fn launch_restart_resumed(&mut self, id: &str, token: &str) {
@@ -2600,7 +2757,8 @@ impl Engine {
         let Some(r) = l.restart.as_ref() else {
             return false;
         };
-        let (wake, turn_gen, settings) = (r.wake, r.turn_gen, r.settings.clone());
+        let (wake, compact, turn_gen, settings) =
+            (r.wake, r.compact.is_some(), r.turn_gen, r.settings.clone());
         let sid = l.rec.session_id.clone().unwrap_or_default();
         let Some(s) = self.sessions.get(&sid) else {
             self.fail_restart(id, token, Text::restart_withdrawn(), false, false);
@@ -2625,13 +2783,44 @@ impl Engine {
                         .err()
                 }
                 Some(Activity::Blocked) => Some(Text::claude_may_be_asking()),
-                Some(Activity::Busy) => Some(Text::claude_turn_running()),
+                Some(Activity::Busy | Activity::Parked) => Some(Text::claude_turn_running()),
                 Some(Activity::AtMac) => Some(Text::claude_open_at_mac()),
                 Some(Activity::Unknown(why)) => {
                     tracing::warn!(sid, launch = %id, %why, "can't tell whether a Claude session is idle");
                     Some(Text::claude_state_unknown())
                 }
                 None => Some(Text::claude_state_unknown()),
+            }
+        } else if compact {
+            // `/compact`: idle as the daemon sees it, with nothing left running in the
+            // background, and as Claude Code itself shows it: done, or parked in the `Stop`
+            // hook the daemon holds.
+            if moved
+                || s.turn_active()
+                || s.rec.turn == TurnState::Stopping
+                || s.rec.stop_requested
+                || !s.approvals.is_empty()
+            {
+                Some(Text::claude_turn_running())
+            } else if !s.background.is_empty() {
+                Some(Text::claude_background_running())
+            } else {
+                match activity {
+                    Some(Activity::Idle) => None,
+                    Some(Activity::Parked) if s.waiter.is_some() => None,
+                    Some(Activity::Busy | Activity::Parked) => Some(Text::claude_turn_running()),
+                    Some(Activity::Blocked) => Some(Text::claude_may_be_asking()),
+                    Some(Activity::AtMac) => Some(Text::claude_open_at_mac()),
+                    Some(Activity::Unknown(why)) => {
+                        tracing::warn!(sid, launch = %id, %why, "can't tell whether a Claude session is idle");
+                        Some(Text::claude_state_unknown())
+                    }
+                    None => Some(Text::claude_state_unknown()),
+                }
+                .or_else(|| {
+                    settings::check(Agent::Claude, &settings, self.cfg.allow_unsafe_modes, &[])
+                        .err()
+                })
             }
         } else if moved
             || s.turn_active()
@@ -2672,6 +2861,17 @@ impl Engine {
     fn restart_timeout(&mut self, id: &str, token: &str) -> Option<std::time::Duration> {
         if self.launch_restart_wanted(id, token) {
             let r = self.launches[id].restart.as_ref().expect("wanted");
+            // `/compact`'s `-p` step may take long: the 2 minutes start once it is done.
+            if r.compacting {
+                return Some(COMPACT_RECHECK);
+            }
+            if let Some(at) = r.compacted_at {
+                let age = now_ms().saturating_sub(at).max(0) as u64;
+                let limit = launch::BIND_TIMEOUT.as_millis() as u64;
+                if age < limit {
+                    return Some(std::time::Duration::from_millis(limit - age));
+                }
+            }
             let (resumed, stopping) = (r.resumed, r.stopping);
             if resumed {
                 // The runner is done: what it resumed is stopped now.
@@ -2747,8 +2947,11 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
-        let wake = l.restart.take().is_some_and(|r| r.wake);
+        let r = l.restart.take();
+        let wake = r.as_ref().is_some_and(|r| r.wake);
+        let compact = r.as_ref().is_some_and(|r| r.compact.is_some());
         l.rec.restarting = false;
+        l.rec.restart_reason = None;
         l.rec.waking = false;
         l.withdrawn = Some(token.to_owned());
         l.withdrawn_stop = !l.rec.stop_pending;
@@ -2756,11 +2959,11 @@ impl Engine {
         let sid = l.rec.session_id.clone().unwrap_or_default();
         tracing::warn!(launch = %id, %why, wake, "a restart of a launched session was given up");
         self.launch_changed(id);
-        self.restart_stopped_notice(id, &sid, &why, wake);
+        self.restart_stopped_notice(id, &sid, &why, wake, compact);
         self.rc_off(
             &sid,
             Origin::Pc,
-            if wake {
+            if wake || compact {
                 Text::resume_failed()
             } else {
                 Text::restart_failed()
@@ -2845,6 +3048,22 @@ impl launch::Report for Reporter {
             return None;
         }
         e.launch_restart_timeout(id, token)
+    }
+    fn restart_compacting(&self, id: &str, token: &str) -> bool {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !e.stopped && e.launch_restart_compacting(id, token)
+    }
+    fn restart_compacted(&self, id: &str, token: &str, result: Result<Option<(u64, u64)>, Text>) {
+        self.with(|e| e.launch_restart_compacted(id, token, result));
+    }
+    fn command_output(
+        &self,
+        sid: &str,
+        command_id: &str,
+        name: &str,
+        result: Result<String, Text>,
+    ) {
+        self.with(|e| e.command_output(sid, command_id, name, result));
     }
     fn gone_check(&self, id: &str) -> Option<(String, String)> {
         let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());

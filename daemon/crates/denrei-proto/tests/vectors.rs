@@ -867,10 +867,10 @@ fn relay_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, AppInfo, BackgroundTask, ClientMessage, Command, CommandOp,
-        CommandResult, Event, EventBody, Fit, Hello, HostInfo, LaunchInfo, LaunchModels, LaunchRef,
-        LaunchSettings, LaunchState, MIN_REVISION, NoticeLevel, Origin, PromptState, REVISION,
-        Refused, Resume, ServerMessage, SessionStatus, SessionSummary, Subagent, Surface, Text,
-        TurnState, Want, Welcome,
+        CommandResult, CommandsList, Event, EventBody, Fit, Hello, HostInfo, LaunchInfo,
+        LaunchModels, LaunchRef, LaunchSettings, LaunchState, MIN_REVISION, NoticeLevel, Origin,
+        PromptCommand, PromptState, REVISION, Refused, Resume, ServerMessage, SessionStatus,
+        SessionSummary, SlashCommand, Subagent, Surface, Text, TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1057,12 +1057,21 @@ fn message_vectors() -> Value {
             attach_hint: Some("claude attach b3372839".into()),
             settings: chosen.clone(),
             restarting: true,
+            restart_reason: Some("settings".into()),
+        }),
+        "session_compacting": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: Some("claude attach b3372839".into()),
+            settings: chosen.clone(),
+            restarting: true,
+            restart_reason: Some("compact".into()),
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
             attach_hint: Some("claude attach b3372839".into()),
             settings: LaunchSettings::default(),
             restarting: false,
+            restart_reason: None,
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.
@@ -1115,7 +1124,137 @@ fn message_vectors() -> Value {
                 command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
                 text: "run the tests".into(),
                 attachments: vec![],
+                command: None,
             },
+        }))
+        .unwrap(),
+        // Slash commands (docs/spec/05-protocol.md#slash-commands).
+        "commands_list": cmd(CommandOp::CommandsList {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+        }),
+        "commands_list_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            data: serde_json::to_value(CommandsList {
+                commands: vec![
+                    SlashCommand {
+                        name: "compact".into(),
+                        description: "Free up context by summarizing the conversation so far"
+                            .into(),
+                        hint: Some("<optional custom summarization instructions>".into()),
+                        kind: "builtin".into(),
+                        source: None,
+                        run: "daemon".into(),
+                        why: None,
+                    },
+                    SlashCommand {
+                        name: "model".into(),
+                        description: "Set the AI model for Claude Code".into(),
+                        hint: Some("<model>".into()),
+                        kind: "builtin".into(),
+                        source: None,
+                        run: "none".into(),
+                        why: Some("launched_only".into()),
+                    },
+                    SlashCommand {
+                        name: "hello".into(),
+                        description: "Say hello to someone".into(),
+                        hint: Some("<name>".into()),
+                        kind: "custom".into(),
+                        source: Some("project".into()),
+                        run: "agent".into(),
+                        why: None,
+                    },
+                    SlashCommand {
+                        name: "sub:deep".into(),
+                        description: String::new(),
+                        hint: None,
+                        kind: "custom".into(),
+                        source: Some("plugin:tools".into()),
+                        run: "none".into(),
+                        why: Some("user_only".into()),
+                    },
+                ],
+                fresh_at: 1_765_700_000_100,
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000001", None)
+        }))
+        .unwrap(),
+        "prompt_send_command": cmd(CommandOp::PromptSend {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            text: "/hello Carol".into(),
+            attachments: vec![],
+            epoch: None,
+            after_seq: None,
+            command: Some(PromptCommand {
+                name: "hello".into(),
+                args: "Carol".into(),
+            }),
+        }),
+        // A Codex skill: its text, for a daemon that ignores `command`, is `$name args`.
+        "prompt_send_command_codex": cmd(CommandOp::PromptSend {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            text: PromptCommand {
+                name: "cgreet".into(),
+                args: "Frank".into(),
+            }
+            .text(Agent::Codex),
+            attachments: vec![],
+            epoch: None,
+            after_seq: None,
+            command: Some(PromptCommand {
+                name: "cgreet".into(),
+                args: "Frank".into(),
+            }),
+        }),
+        "message_user_command": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 14,
+            at: 1_765_700_000_600,
+            body: EventBody::MessageUser {
+                origin: Origin::Device,
+                device: Some("q4mzz3v5ud6wq7xqk2lnbfjpxm".into()),
+                command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                text: "/hello Carol".into(),
+                attachments: vec![],
+                command: Some(PromptCommand {
+                    name: "hello".into(),
+                    args: "Carol".into(),
+                }),
+            },
+        }))
+        .unwrap(),
+        "session_command": cmd(CommandOp::SessionCommand {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            name: "compact".into(),
+            args: Some("keep the API decisions".into()),
+        }),
+        "session_command_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000001", Some(Text::compacting()))
+        }))
+        .unwrap(),
+        "command_output": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 15,
+            at: 1_765_700_000_700,
+            body: EventBody::CommandOutput {
+                command_id: "0193b2c4-0000-7000-8000-000000000002".into(),
+                name: "context".into(),
+                text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)".into(),
+            },
+        }))
+        .unwrap(),
+        "notice_compacted": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 16,
+            at: 1_765_700_000_800,
+            body: EventBody::notice(
+                NoticeLevel::Info,
+                "command.compacted",
+                Text::compacted(27_712, 6_840),
+                Some("k3v7q2xa".into()),
+            ),
         }))
         .unwrap(),
         "prompt_delivered": serde_json::to_value(ServerMessage::Event(Event {

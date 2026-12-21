@@ -40,6 +40,9 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 toml = "1"
+# The front matter of Claude Code's command and skill files (docs/spec/02-agent-adapters.md#listing):
+# read as parser events only, so no alias is expanded.
+yaml-rust2 = { version = "0.13", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v7"] }

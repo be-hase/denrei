@@ -350,6 +350,33 @@ import Testing
         #expect(Command.Op.launchModels(agent: .codex).channelOnly && Command.channelOnlyOps.contains("launch.models"))
     }
 
+    @Test func slashCommandsAreReadLeniently() throws {
+        let data = JSONValue.object(["commands": .array([
+            .object(["name": .string("a"), "run": .string("agent")]),
+            .object(["name": .string("b"), "run": .string("later"), "kind": .string("skill")]),
+            .object(["name": .string("a"), "run": .string("daemon")]),
+            .object(["run": .string("agent")]),
+            .string("c"),
+        ])])
+        #expect(SlashCommand.list(data: data) == [
+            SlashCommand(name: "a", run: .agent), SlashCommand(name: "b", kind: "skill", run: .none),
+        ])
+        #expect(SlashCommand.list(data: nil).isEmpty && SlashCommand.freshAt(data: data) == nil)
+        #expect(SlashCommand.fallback(launched: true).map(\.name) == ["model"])
+        #expect(SlashCommand.fallback(launched: false).isEmpty)
+        let at = Date(timeIntervalSince1970: 5)
+        #expect(try json(Command(.sessionCommand(session: "claude:x", name: "usage"), id: "1", commandID: "c", sentAt: at))
+            as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "session.command",
+                                "s": "claude:x", "name": "usage"] as NSDictionary)
+        let sent = try json(Command(.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")),
+                                    id: "1", commandID: "c", sentAt: at))
+        #expect(sent["command"] as? NSDictionary == ["name": "a"] as NSDictionary)
+        #expect(Command.Op.commandsList(session: "claude:x").channelOnly)
+        #expect(Command.Op.sessionCommand(session: "claude:x", name: "usage").channelOnly)
+        #expect(Command.channelOnlyOps.isSuperset(of: ["commands.list", "session.command"]))
+        #expect(!Command.Op.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")).channelOnly)
+    }
+
     @Test func launchCommands() throws {
         let at = Date(timeIntervalSince1970: 5)
         #expect(try json(Command(.launchCandidates(agent: .codex), id: "1", commandID: "c", sentAt: at)) as NSDictionary == [

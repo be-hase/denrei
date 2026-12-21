@@ -395,6 +395,10 @@ impl RelayService {
         // An allow is checked against the files its request was shown for, outside the lock.
         let check = match &parsed {
             Ok(ClientMessage::Cmd(cmd)) if self.same_enrollment(&self.engine(), device) => {
+                // Only for a command of a revision this daemon speaks.
+                if matches!(fit, Ok(denrei_proto::Fit::Speaks(_))) {
+                    crate::control::command_reads(&self.0.engine, cmd, received, None).await;
+                }
                 crate::control::base_check(&self.0.engine, cmd).await
             }
             _ => None,

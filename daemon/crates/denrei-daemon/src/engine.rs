@@ -610,6 +610,10 @@ pub struct Engine {
     /// Codex's model catalog: settings are checked against what it last read
     /// (`set_codex_models`).
     codex_models: std::sync::Arc<crate::launch::models::Catalog>,
+    /// Claude Code's model catalog, from its answer to `initialize` (`set_claude_models`).
+    claude_catalog: std::sync::Arc<crate::launch::models::Catalog>,
+    /// The agents' slash commands by directory (`set_command_lists`).
+    command_lists: std::sync::Arc<crate::launch::slash::Lists>,
     /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
     attachments: attachments::Attachments,
     attachments_dir: Option<std::path::PathBuf>,
@@ -996,6 +1000,8 @@ impl Engine {
             command_clock: None,
             locations: crate::launch::Locations::from_env(),
             codex_models: std::sync::Arc::new(crate::launch::models::Catalog::none()),
+            claude_catalog: std::sync::Arc::new(crate::launch::models::Catalog::none()),
+            command_lists: std::sync::Arc::new(crate::launch::slash::Lists::none()),
         };
         engine.recover()?;
         engine.recover_enrollment()?;
@@ -2839,6 +2845,7 @@ impl Engine {
                     command_id: None,
                     text,
                     attachments: Vec::new(),
+                    command: None,
                 },
             );
         }
@@ -3817,6 +3824,7 @@ impl Engine {
                 command_id: Some(p.command_id.clone()),
                 text,
                 attachments,
+                command: p.command.clone(),
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
@@ -4604,8 +4612,12 @@ impl Engine {
                 let owner = Self::owner_of(device, device_id);
                 self.attach_begin(&owner, id, mime, *bytes, sha256)
             }
+            CommandOp::SessionCommand { s: sid, name, args } => {
+                self.session_command(cmd, sid, name, args.as_deref())
+            }
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
+            | CommandOp::CommandsList { .. }
             | CommandOp::AttachChunk { .. }
             | CommandOp::AttachEnd { .. }
             | CommandOp::AttachDiscard { .. }
@@ -4621,7 +4633,26 @@ impl Engine {
                 attachments,
                 epoch,
                 after_seq,
+                command,
             } => {
+                // A slash command: what is delivered is written here from it, unless the
+                // instruction is refused anyway (below).
+                let live = self.check_live(sid, cmd.sent_at);
+                let checked = match &live {
+                    Ok(()) => true,
+                    Err(r) => r.code.as_deref() == Some("unsynced"),
+                };
+                let built = match command {
+                    Some(c) if checked => match self.agent_command_text(sid, c) {
+                        Ok(t) => Some(t),
+                        Err(r) => {
+                            self.reject_prompt(sid, id, &r);
+                            return r;
+                        }
+                    },
+                    _ => None,
+                };
+                let text = built.as_ref().unwrap_or(text);
                 if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
                     if r.code.as_deref() == Some("unsynced") {
                         // A launched Codex session not re-synced (its wake failed): wake it
@@ -4691,6 +4722,7 @@ impl Engine {
                     received_at: now_ms(),
                     state: PromptRowState::Queued,
                     owner: owner.clone(),
+                    command: built.as_ref().and(command.clone()),
                 };
                 s.queue.push_back(p.clone());
                 if after_seq.is_some() {
@@ -5356,7 +5388,7 @@ pub fn approval_digest(
 /// Why a sealed command from the relay is refused before it runs, if it is: only the commands
 /// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
 /// to what the user saw, sent within the last 10 minutes.
-fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
+pub(crate) fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
     let id = &cmd.command_id;
     let refuse = |code: &str, msg: Text| Some(CommandResult::err(id, code, msg));
     const WINDOW_MS: i64 = 10 * 60 * 1000;
@@ -5414,6 +5446,7 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 pub use launches::Reporter;
+mod slash;
 
 #[cfg(test)]
 mod tests;

@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0021_outdated_devices.sql"),
     include_str!("../migrations/0022_relay.sql"),
     include_str!("../migrations/0023_launch_wakes.sql"),
+    include_str!("../migrations/0024_prompt_commands.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -152,6 +153,8 @@ pub struct PromptRec {
     pub state: PromptRowState,
     /// Who sent it: a paired device's id, or `local:<name>` (in memory only, not stored).
     pub owner: String,
+    /// The slash command it runs (`prompt.send` with `command`); `text` is what it delivers.
+    pub command: Option<denrei_proto::PromptCommand>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +206,8 @@ pub struct LaunchRec {
     pub settings: denrei_proto::LaunchSettings,
     /// Claude Code: its session is restarting with new settings.
     pub restarting: bool,
+    /// While `restarting`, why: `settings` or `compact`.
+    pub restart_reason: Option<String>,
     /// Claude Code: a wake stopped (or is stopping) its session's process to resume it.
     pub waking: bool,
     /// Codex: the next wake switches the thread to `settings`.
@@ -377,9 +382,9 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking)
+                           waking, restart_reason)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -390,7 +395,7 @@ impl Store {
                            mode = excluded.mode, restarting = excluded.restarting,
                            settings_pending = excluded.settings_pending, prev_model = excluded.prev_model,
                            prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode,
-                           waking = excluded.waking",
+                           waking = excluded.waking, restart_reason = excluded.restart_reason",
                         params![
                             l.id,
                             l.device_id,
@@ -426,7 +431,8 @@ impl Store {
                                 .as_ref()
                                 .and_then(|r| r.detail())
                                 .map(serde_json::Value::to_string),
-                            l.waking
+                            l.waking,
+                            l.restart_reason
                         ],
                     )?;
                 }
@@ -466,8 +472,8 @@ impl Store {
                 }
                 StoreOp::Prompt(p) => {
                     tx.execute(
-                        "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state, command)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                          ON CONFLICT (command_id) DO UPDATE SET state = excluded.state",
                         params![
                             p.command_id,
@@ -477,7 +483,10 @@ impl Store {
                             serde_json::to_string(&p.attachments).unwrap_or_else(|_| "[]".into()),
                             p.sent_at,
                             p.received_at,
-                            p.state.as_str()
+                            p.state.as_str(),
+                            p.command
+                                .as_ref()
+                                .and_then(|c| serde_json::to_string(c).ok())
                         ],
                     )?;
                 }
@@ -592,7 +601,8 @@ impl Store {
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
-                    settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking
+                    settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
+                    restart_reason
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -636,6 +646,7 @@ impl Store {
                 },
                 restarting: r.get(25)?,
                 waking: r.get(31)?,
+                restart_reason: r.get(32)?,
                 settings_pending: r.get(26)?,
                 prev_settings: denrei_proto::LaunchSettings {
                     model: r.get(27)?,
@@ -733,11 +744,12 @@ impl Store {
 
     pub fn queued_prompts(&self) -> rusqlite::Result<Vec<PromptRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at
+            "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at, command
              FROM prompts WHERE state = 'queued' ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |r| {
             let attachments: String = r.get(4)?;
+            let command: Option<String> = r.get(7)?;
             Ok(PromptRec {
                 command_id: r.get(0)?,
                 session_id: r.get(1)?,
@@ -748,6 +760,7 @@ impl Store {
                 received_at: r.get(6)?,
                 state: PromptRowState::Queued,
                 owner: String::new(),
+                command: command.and_then(|c| serde_json::from_str(&c).ok()),
             })
         })?;
         rows.collect()

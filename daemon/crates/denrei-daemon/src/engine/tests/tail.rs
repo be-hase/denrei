@@ -442,6 +442,7 @@ fn more_sessions_than_are_read_at_once_take_turns() {
                     attachments: vec![],
                     epoch: None,
                     after_seq: None,
+                    command: None,
                 }),
             )
             .ok

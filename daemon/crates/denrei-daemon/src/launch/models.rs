@@ -2,8 +2,9 @@
 //! (docs/spec/02-agent-adapters.md#models). Codex's: the daemon runs `codex debug models`,
 //! which prints the catalog as JSON and starts no session, keeps the models meant for
 //! pickers, and caches them: a device that asks after an hour gets them read again. Claude
-//! Code has no command that lists its models: the daemon has a list of its own, which the
-//! config can replace (`[launch] claude_models`).
+//! Code's: the models in its answer to `initialize` (`slash::claude_initialize`), cached the
+//! same way. The config can replace Claude Code's (`[launch] claude_models`), and denrei's
+//! own list stands in when it can't be read.
 
 use std::future::Future;
 use std::path::Path;
@@ -168,7 +169,14 @@ pub fn parse(out: &[u8]) -> Option<Vec<AgentModel>> {
     Some(found.into_iter().take(MAX_MODELS).map(|(_, m)| m).collect())
 }
 
-/// Reads the catalog: the output of `codex debug models`, or why there is none.
+/// Claude Code's answer to `initialize`, as JSON: its models (`slash::parse_claude_models`).
+fn parse_claude(out: &[u8]) -> Option<Vec<AgentModel>> {
+    let v: Value = serde_json::from_slice(out).ok()?;
+    super::slash::parse_claude_models(&v)
+}
+
+/// Reads the catalog: the output of `codex debug models` (or Claude Code's answer to
+/// `initialize`, as JSON), or why there is none.
 pub type Fetch =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>> + Send + Sync>;
 
@@ -180,10 +188,12 @@ struct State {
     read: Option<(Instant, bool)>,
 }
 
-/// Codex's models, as last read. Shared by the engine, which checks settings against them
+/// An agent's models, as last read. Shared by the engine, which checks settings against them
 /// under its lock, and the requests that read them again, which run off it.
 pub struct Catalog {
     fetch: Fetch,
+    /// What the fetched output says.
+    parse: fn(&[u8]) -> Option<Vec<AgentModel>>,
     state: Mutex<State>,
     /// One read at a time: requests that come meanwhile wait for its result.
     reading: tokio::sync::Mutex<()>,
@@ -204,10 +214,34 @@ impl Catalog {
         }))
     }
 
-    /// A catalog read by `fetch`.
+    /// Claude Code's catalog: the models it lists in its answer to `initialize`, from `/`.
+    pub fn claude(bins: Bins) -> Self {
+        let bins = Arc::new(bins);
+        Self::with_parse(
+            Arc::new(move || {
+                let bins = bins.clone();
+                Box::pin(async move {
+                    let bin = bins
+                        .get(Agent::Claude)
+                        .ok_or_else(|| "the claude command wasn't found".to_owned())?;
+                    let answer = super::slash::claude_initialize(&bin, Path::new("/")).await?;
+                    serde_json::to_vec(&answer).map_err(|e| e.to_string())
+                })
+            }),
+            parse_claude,
+        )
+    }
+
+    /// A Codex catalog read by `fetch`.
     pub fn with_fetch(fetch: Fetch) -> Self {
+        Self::with_parse(fetch, parse)
+    }
+
+    /// A catalog read by `fetch`, whose output `parse` reads.
+    pub fn with_parse(fetch: Fetch, parse: fn(&[u8]) -> Option<Vec<AgentModel>>) -> Self {
         Self {
             fetch,
+            parse,
             state: Mutex::default(),
             reading: tokio::sync::Mutex::new(()),
         }
@@ -260,6 +294,7 @@ impl Catalog {
         if self.fresh() {
             return self.cached();
         }
+        let parse = self.parse;
         let models = match (self.fetch)().await {
             // Off the runtime's threads: the output can be megabytes.
             Ok(out) => tokio::task::spawn_blocking(move || parse(&out))
@@ -276,7 +311,7 @@ impl Catalog {
                 st.read = Some((Instant::now(), true));
             }
             Err(why) => {
-                tracing::warn!(reason = %why, "Codex's model catalog couldn't be read");
+                tracing::warn!(reason = %why, "a model catalog couldn't be read");
                 st.read = Some((Instant::now(), false));
             }
         }
@@ -299,7 +334,7 @@ impl Catalog {
 
 /// Kills a process group when dropped, unless disarmed: what a command left running when it
 /// is given up (it took too long, or wrote too much), wrappers' children included.
-struct Group(Option<i32>);
+pub(super) struct Group(pub(super) Option<i32>);
 
 impl Drop for Group {
     fn drop(&mut self) {

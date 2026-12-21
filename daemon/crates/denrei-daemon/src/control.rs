@@ -536,6 +536,28 @@ async fn catalog_reads(engine: &SharedEngine, cmd: &denrei_proto::Command) {
     }
 }
 
+/// An instruction with a slash command is checked against the session's list of commands,
+/// read less than `slash::FRESH` ago: one sent without such a list reads it first, off the
+/// engine lock, unless it won't be taken anyway (`Engine::command_list_wanted`). The read
+/// is bounded (`slash::LOOKUP_TIMEOUT`); a list that can't be read refuses the command.
+pub async fn command_reads(
+    engine: &SharedEngine,
+    cmd: &denrei_proto::Command,
+    received: i64,
+    offset: Option<i64>,
+) {
+    let (lists, wanted) = {
+        let e = lock(engine);
+        (
+            e.command_lists(),
+            e.command_list_wanted(cmd, received, offset),
+        )
+    };
+    if let Some((agent, cwd)) = wanted {
+        let _ = lists.get(agent, &cwd).await;
+    }
+}
+
 /// What a launch command needs from the agents' history, read off the engine lock and
 /// bounded in time (`None` when it didn't finish).
 async fn launch_reads(
@@ -1834,6 +1856,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
     matches!(
         op,
         denrei_proto::CommandOp::LaunchModels { .. }
+            | denrei_proto::CommandOp::CommandsList { .. }
             | denrei_proto::CommandOp::AttachChunk { .. }
             | denrei_proto::CommandOp::AttachEnd { .. }
             | denrei_proto::CommandOp::AttachDiscard { .. }
@@ -1855,7 +1878,7 @@ async fn offlock_command(
     let id = cmd.command_id.as_str();
     match &cmd.op {
         CommandOp::LaunchModels { agent } => {
-            let (catalog, claude) = {
+            let (catalog, claude, configured) = {
                 let e = lock(engine);
                 if local && !e.local_launches_allowed() {
                     return denrei_proto::CommandResult::err(
@@ -1867,19 +1890,57 @@ async fn offlock_command(
                         ),
                     );
                 }
-                (e.codex_models(), e.claude_models())
+                (e.codex_models(), e.claude_catalog(), e.claude_models())
             };
             let models = match agent {
                 // Read again off the lock when it is old; none (no catalog) is an empty list.
                 denrei_proto::Agent::Codex => {
                     catalog.get().await.map(|m| m.to_vec()).unwrap_or_default()
                 }
-                denrei_proto::Agent::Claude => claude,
+                // The config's; else Claude Code's own, or denrei's list when it lists none.
+                denrei_proto::Agent::Claude => match configured {
+                    Some(list) => list,
+                    None => claude
+                        .get()
+                        .await
+                        .map(|m| m.to_vec())
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(crate::launch::models::claude_builtin),
+                },
             };
             let data = denrei_proto::LaunchModels { models };
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();
             r
+        }
+        CommandOp::CommandsList { s } => {
+            let (lists, target) = {
+                let e = lock(engine);
+                (e.command_lists(), e.commands_target(s))
+            };
+            let (agent, cwd, launched) = match target {
+                Ok(t) => t,
+                Err(mut r) => {
+                    r.command_id = id.to_owned();
+                    return r;
+                }
+            };
+            match lists.get(agent, &cwd).await {
+                Ok(listed) => {
+                    let data = denrei_proto::CommandsList {
+                        commands: crate::launch::slash::offer(agent, &listed.items, launched),
+                        fresh_at: listed.at,
+                    };
+                    let mut r = denrei_proto::CommandResult::ok(id, None);
+                    r.data = serde_json::to_value(data).ok();
+                    r
+                }
+                Err(_) => denrei_proto::CommandResult::err(
+                    id,
+                    "unavailable",
+                    Text::commands_unavailable(),
+                ),
+            }
         }
         CommandOp::AttachChunk { .. } => {
             let plan = match lock(engine).attach_chunk_plan(owner, cmd) {
@@ -2025,15 +2086,18 @@ async fn vocab_candidate(path: String, loc: crate::launch::Locations) -> Option<
     None
 }
 
+/// Launch commands, and `/compact`, which restarts a launched session as `launch.settings`
+/// does: a paired device's (or a local client's, for development only).
 fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
-    matches!(
-        op,
+    match op {
         denrei_proto::CommandOp::LaunchCandidates { .. }
-            | denrei_proto::CommandOp::LaunchModels { .. }
-            | denrei_proto::CommandOp::LaunchStart { .. }
-            | denrei_proto::CommandOp::LaunchSettings { .. }
-            | denrei_proto::CommandOp::SessionEnd { .. }
-    )
+        | denrei_proto::CommandOp::LaunchModels { .. }
+        | denrei_proto::CommandOp::LaunchStart { .. }
+        | denrei_proto::CommandOp::LaunchSettings { .. }
+        | denrei_proto::CommandOp::SessionEnd { .. } => true,
+        denrei_proto::CommandOp::SessionCommand { name, .. } => name == "compact",
+        _ => false,
+    }
 }
 
 fn too_long(id: &str) -> bool {
@@ -2125,6 +2189,7 @@ fn prepare(
     engine: &SharedEngine,
     client: &Client,
     cmd: &denrei_proto::Command,
+    (received, clock_offset): (i64, i64),
 ) -> impl std::future::Future<Output = Prepared> + Send + 'static {
     let (engine, cmd, local) = (engine.clone(), cmd.clone(), client.paired_id.is_none());
     let offlock = is_offlock_command(&cmd.op)
@@ -2152,6 +2217,7 @@ fn prepare(
             None
         } else {
             catalog_reads(&engine, &cmd).await;
+            command_reads(&engine, &cmd, received, Some(clock_offset)).await;
             launch_reads(&engine, &cmd).await
         };
         Prepared::Reads { check, launch }
@@ -2371,7 +2437,7 @@ pub async fn serve_client<I: ClientIo>(
                             bail!("the device was revoked");
                         }
                         let offlock = is_offlock_command(&cmd.op);
-                        let slow = prepare(&engine, &client, &cmd);
+                        let slow = prepare(&engine, &client, &cmd, (received, clock_offset));
                         tokio::pin!(slow);
                         // The channel goes on meanwhile: records are taken in and
                         // acknowledged, and a resumption is taken up. The next commands wait
@@ -2647,6 +2713,20 @@ mod tests {
 
     /// `launch.models` is a launch command: a local client is refused unless the config
     /// allows local launches, and reads nothing.
+    /// `/compact` restarts the session the app launched, as a change of settings does: a
+    /// local client needs the same permission for it. The reports don't.
+    #[test]
+    fn compact_is_a_launch_command() {
+        let op = |name: &str| denrei_proto::CommandOp::SessionCommand {
+            s: "claude:x".into(),
+            name: name.into(),
+            args: None,
+        };
+        assert!(is_launch_command(&op("compact")));
+        assert!(!is_launch_command(&op("context")));
+        assert!(!is_launch_command(&op("usage")));
+    }
+
     #[tokio::test]
     async fn a_local_client_gets_no_models() {
         let fx = Fixture::new();

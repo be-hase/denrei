@@ -367,6 +367,13 @@ public struct MacText: Hashable, Sendable {
             return LocalizedStringResource(
                 "Codex didn't resume this session (\(why)). Queued instructions stay queued; the next one tries again.",
                 bundle: kit)
+        case "compacted":
+            guard let before = count("before"), let after = count("after") else { return nil }
+            return LocalizedStringResource(
+                "Compacted the conversation: \(tokens(before)) → \(tokens(after)) tokens.", bundle: kit)
+        case "command_failed":
+            guard let name = string("name"), let why = reason() else { return nil }
+            return LocalizedStringResource("/\(name) failed (\(why)).", bundle: kit)
         case "diff_too_large":
             guard let path = string("path"), let added = count("added"), let removed = count("removed") else { return nil }
             return LocalizedStringResource("\(path): +\(added) -\(removed) (diff too large to show)", bundle: kit)
@@ -384,6 +391,11 @@ public struct MacText: Hashable, Sendable {
     /// language, when its `diff_detail` says what that is.
     public static func diff(_ diff: String, detail: JSONValue?) -> String {
         MacText(diff, detail: detail).userText
+    }
+
+    /// A token count as Claude Code writes it: `27.7k`, `840`.
+    static func tokens(_ n: Int) -> String {
+        n < 1000 ? String(n) : String(format: "%.1fk", Double(n) / 1000)
     }
 
     /// What a launch started (`agent`), in `launch.*` notices.
@@ -436,6 +448,9 @@ public struct MacText: Hashable, Sendable {
         case "restarting": LocalizedStringResource("restarting", bundle: kit, comment: "A launched session's new settings")
         case "next_turn": LocalizedStringResource("applies from the next turn", bundle: kit)
         case "unchanged": LocalizedStringResource("unchanged", bundle: kit, comment: "A launched session's settings")
+        // What running a slash command does.
+        case "command_running": LocalizedStringResource("running; what it says follows in the session", bundle: kit)
+        case "compacting": LocalizedStringResource("compacting", bundle: kit, comment: "A launched session's conversation")
         case "queued_restarting":
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
         case "queued_resuming_claude":
@@ -469,6 +484,20 @@ public struct MacText: Hashable, Sendable {
         case "busy_stop": LocalizedStringResource("the session is being stopped", bundle: kit)
         case "busy_resuming":
             LocalizedStringResource("the session is being resumed; try again in a moment", bundle: kit)
+        case "busy_running":
+            LocalizedStringResource("a turn is running; try again when it is idle", bundle: kit)
+        case "busy_background":
+            LocalizedStringResource("a background task is running; try again when it has finished", bundle: kit)
+        // Slash commands refused.
+        case "commands_unavailable": LocalizedStringResource("the agent's commands couldn't be read", bundle: kit)
+        case "not_an_agent_command":
+            LocalizedStringResource("the agent can't run this command from a device", bundle: kit)
+        case "command_launched_only":
+            LocalizedStringResource("only sessions launched from a device can run this command", bundle: kit)
+        case "command_not_offered": LocalizedStringResource("this session doesn't offer this command", bundle: kit)
+        case "bad_command_args":
+            LocalizedStringResource(
+                "a command's arguments are at most 2,000 characters, without control characters", bundle: kit)
         case "settings_not_launched":
             LocalizedStringResource("only sessions launched from a device have settings to change", bundle: kit)
         // Why a launch or a resumption failed.
@@ -621,6 +650,10 @@ public struct MacText: Hashable, Sendable {
         case "restart_failed": LocalizedStringResource("the restart with new settings failed", bundle: kit)
         case "resume_failed": LocalizedStringResource("the session couldn't be resumed", bundle: kit)
         case "it_failed": LocalizedStringResource("it failed", bundle: kit)
+        case "claude_background_running":
+            LocalizedStringResource("a background task it started is still running", bundle: kit)
+        case "command_slow": LocalizedStringResource("it didn't finish in time", bundle: kit)
+        case "nothing_said": LocalizedStringResource("it said nothing", bundle: kit)
         // Pairing (cont.).
         case "not_confirmed_at_mac": LocalizedStringResource("not confirmed at the Mac", bundle: kit)
         case "cancelled_on_device": LocalizedStringResource("cancelled on the device", bundle: kit)
@@ -640,6 +673,7 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("An event was withheld because masking changed its structure.", bundle: kit)
         case "claude_settings_changed": LocalizedStringResource("Claude Code restarted with the new settings.", bundle: kit)
         case "codex_settings_changed": LocalizedStringResource("The new settings apply from Codex's next turn.", bundle: kit)
+        case "compacted_plain": LocalizedStringResource("Compacted the conversation.", bundle: kit)
         default: nil
         }
     }

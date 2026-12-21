@@ -36,6 +36,7 @@ const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 pub mod agents;
 pub mod models;
 pub mod settings;
+pub mod slash;
 
 /// `n` random characters of lowercase base32, from the OS's random source.
 pub(crate) fn random_chars(n: usize) -> String {
@@ -617,7 +618,8 @@ pub enum Action {
     /// with its own: `claude stop`, then `claude --bg --resume <session id>` with a marked
     /// prompt carrying `secret`. Right before each `claude stop` the engine is asked whether
     /// the process may still be stopped; for a wake, with what `claude agents` (and for
-    /// `blocked`, the transcript at `transcript`) says right then.
+    /// `blocked`, the transcript at `transcript`) says right then. With `compact` (its
+    /// instructions), `claude -p --resume <session id> "/compact …"` runs between the two.
     Restart {
         id: String,
         /// Names this restart in the reports.
@@ -629,6 +631,17 @@ pub enum Action {
         settings: LaunchSettings,
         wake: bool,
         transcript: Option<String>,
+        compact: Option<String>,
+    },
+    /// Claude Code: what built-in `name` (`context`, `usage`) says, for session `sid`
+    /// (`session.command` `command_id`): `/context` of the session `resume` names, on a fork
+    /// of it in `cwd`.
+    CommandReport {
+        sid: String,
+        command_id: String,
+        name: String,
+        resume: Option<String>,
+        cwd: String,
     },
     /// Claude Code: the restart timer of launch `id` (`restart_timeout`), for a session
     /// bound back by a wake from before a restart of the daemon, which no runner task runs.
@@ -726,8 +739,17 @@ pub trait Report: Send + Sync + 'static {
     /// before; `resumed` whether what `claude --bg` started under the session's id may run.
     fn restart_failed(&self, id: &str, token: &str, reason: Text, stopped: bool, resumed: bool);
     /// The restart's 2 minutes are up. Returns when to check again: a session bound back
-    /// whose check turn no hook has shown running yet.
+    /// whose check turn no hook has shown running yet, or `/compact`'s `-p` step running.
     fn restart_timeout(&self, id: &str, token: &str) -> Option<Duration>;
+    /// `/compact`'s `-p` step of restart `token` of launch `id` is about to run: whether
+    /// the restart is still wanted.
+    fn restart_compacting(&self, id: &str, token: &str) -> bool;
+    /// `/compact`'s `-p` step ended: the token counts before and after, if Claude Code
+    /// said them, or why it didn't compact.
+    fn restart_compacted(&self, id: &str, token: &str, result: Result<Option<(u64, u64)>, Text>);
+    /// What built-in `name` of `session.command` `command_id` said for session `sid`, or why
+    /// it said nothing.
+    fn command_output(&self, sid: &str, command_id: &str, name: &str, result: Result<String, Text>);
 }
 
 /// The agents' commands, from the config or found where they are usually installed.
@@ -1055,6 +1077,7 @@ impl Runner {
                 settings,
                 wake,
                 transcript,
+                compact,
             } => {
                 self.restart(
                     &id,
@@ -1064,9 +1087,27 @@ impl Runner {
                     &cwd,
                     &secret.0,
                     &settings,
-                    wake.then_some(transcript.as_deref()),
+                    wake,
+                    transcript.as_deref(),
+                    compact.as_deref(),
                 )
                 .await
+            }
+            Action::CommandReport {
+                sid,
+                command_id,
+                name,
+                resume,
+                cwd,
+            } => {
+                let result = match self.bins.get(Agent::Claude) {
+                    Some(bin) => slash::claude_report(&bin, &name, resume.as_deref(), &cwd).await,
+                    None => Err(Text::command_not_found("claude")),
+                };
+                if let Err(why) = &result {
+                    tracing::warn!(sid, name, %why, "a built-in command failed");
+                }
+                self.report.command_output(&sid, &command_id, &name, result);
             }
             Action::WatchRestart { id, token } => self.watch_restart(&id, &token),
             Action::ConfirmGone { id, short_id } => self.confirm_gone(&id, &short_id).await,
@@ -1359,7 +1400,9 @@ impl Runner {
         cwd: &str,
         secret: &str,
         settings: &LaunchSettings,
-        wake: Option<Option<&str>>,
+        wake: bool,
+        transcript: Option<&str>,
+        compact: Option<&str>,
     ) {
         self.watch_restart(id, token);
         // Withdrawn: told, so the engine knows nothing was resumed.
@@ -1381,10 +1424,31 @@ impl Runner {
                 .restart_failed(id, token, Text::command_not_found("claude"), false, false);
             return;
         };
+        // The session is resumed where its project is: a directory changed before the stop
+        // leaves it running as it is.
+        if resolve_dir(cwd).as_deref() != Ok(cwd) {
+            self.report
+                .restart_failed(id, token, Text::session_moved(), false, false);
+            return;
+        }
+        // `/compact`: its place is taken before the stop, so the compaction never waits for
+        // one while the session is stopped.
+        let compact_slot = match compact {
+            Some(_) => match self.compact_place(id, token).await {
+                Some(slot) => Some(slot),
+                None => {
+                    withdrawn(self, false);
+                    return;
+                }
+            },
+            None => None,
+        };
+        // A wake, and `/compact`, stop the session only if Claude Code itself shows it idle.
+        let check = (wake || compact.is_some()).then_some(transcript);
         // `claude --bg --resume` of a session that still runs starts a copy: it is stopped
         // first. A stop that fails or isn't let run leaves the session as it was.
         match self
-            .stop_for_restart(&bin, id, token, short, uuid, wake)
+            .stop_for_restart(&bin, id, token, short, uuid, check, compact.is_some())
             .await
         {
             Ok(()) => {}
@@ -1402,6 +1466,30 @@ impl Runner {
             self.report
                 .restart_failed(id, token, Text::session_moved(), true, false);
             return;
+        }
+        // `/compact`: the conversation is compacted while no process runs it. Whether it
+        // worked or not, the session is resumed after. Right before it starts, the restart
+        // must still be wanted for the same session, in the same directory; withdrawn while
+        // it runs, it is ended (and reaped) at once.
+        if let Some(args) = compact {
+            if !self.report.restart_compacting(id, token) {
+                withdrawn(self, true);
+                return;
+            }
+            if resolve_dir(cwd).as_deref() != Ok(cwd) {
+                self.report
+                    .restart_failed(id, token, Text::session_moved(), true, false);
+                return;
+            }
+            let cancel = || !self.report.restart_wanted(id, token);
+            let result = slash::claude_compact(&bin, uuid, cwd, settings, args, &cancel).await;
+            drop(compact_slot);
+            self.report.restart_compacted(id, token, result);
+            if resolve_dir(cwd).as_deref() != Ok(cwd) {
+                self.report
+                    .restart_failed(id, token, Text::session_moved(), true, false);
+                return;
+            }
         }
         // A place first, then whether the restart is still wanted, right before the resume
         // starts: one withdrawn meanwhile (rc off, its timeout) resumes nothing, so what
@@ -1477,12 +1565,31 @@ impl Runner {
         }
     }
 
+    /// One of `slash::COMPACT_SLOTS`, for restart `token` of launch `id`: `None` once the
+    /// restart is no longer wanted while it waits.
+    async fn compact_place(
+        &self,
+        id: &str,
+        token: &str,
+    ) -> Option<tokio::sync::SemaphorePermit<'static>> {
+        loop {
+            if !self.report.restart_wanted(id, token) {
+                return None;
+            }
+            tokio::select! {
+                permit = slash::COMPACT_SLOTS.acquire() => return permit.ok(),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+
     /// `claude stop` of the session restart `token` of launch `id` restarts, tried a few
-    /// times. Each try takes one of the runner's places, then (for a `wake`) reads what
-    /// `claude agents` says now, then asks the engine whether the process may still be
+    /// times. Each try takes one of the runner's places, then (for a wake or a compaction,
+    /// `check`) reads what `claude agents` says now, then asks the engine whether the process may still be
     /// stopped, and runs `claude stop` in the same place: nothing waits between the check
     /// and the stop but the check itself. `Err(None)`: the engine said no (and ended the
     /// restart); `Err(Some(why))`: the stop failed.
+    #[allow(clippy::too_many_arguments)]
     async fn stop_for_restart(
         &self,
         bin: &Path,
@@ -1490,13 +1597,19 @@ impl Runner {
         token: &str,
         short: &str,
         uuid: &str,
-        wake: Option<Option<&str>>,
+        check: Option<Option<&str>>,
+        compact: bool,
     ) -> Result<(), Option<Text>> {
         let failed =
             |e: &dyn std::fmt::Display| Some(Text::claude_stop_failed(&Text::plain(e.to_string())));
         for attempt in 1..=STOP_ATTEMPTS {
             let slot = place().await.map_err(|e| failed(&e))?;
-            let activity = match wake {
+            let activity = match check {
+                // `/compact` stops a session whose `Stop` hook the daemon holds: there a turn
+                // shown running may be one parked in that hook.
+                Some(transcript) if compact => {
+                    Some(agents::read_parked(bin, uuid, transcript.map(Path::new)).await)
+                }
                 Some(transcript) => Some(agents::read(bin, uuid, transcript.map(Path::new)).await),
                 None => None,
             };
@@ -2407,6 +2520,23 @@ mod tests {
         fn restart_timeout(&self, _: &str, _: &str) -> Option<Duration> {
             None
         }
+        fn restart_compacting(&self, _: &str, _: &str) -> bool {
+            self.push("compacting".into());
+            true
+        }
+        fn restart_compacted(&self, _: &str, _: &str, result: Result<Option<(u64, u64)>, Text>) {
+            self.push(format!("compacted {:?}", result.map_err(|t| t.to_string())));
+        }
+        fn command_output(
+            &self,
+            sid: &str,
+            command_id: &str,
+            name: &str,
+            result: Result<String, Text>,
+        ) {
+            let result = result.map_err(|t| t.to_string());
+            self.push(format!("output {sid} {command_id} {name} {result:?}"));
+        }
     }
 
     /// A fake agent that logs its arguments, one per line and a blank line after each run,
@@ -2420,10 +2550,12 @@ mod tests {
             format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\necho >> '{log}'\n\
                  if [ \"$1\" = --bg ]; then echo \"backgrounded · $(cat '{short}')\"; fi\n\
-                 if [ \"$1\" = agents ]; then cat '{agents}'; fi\nexit 0\n",
+                 if [ \"$1\" = agents ]; then cat '{agents}'; fi\n\
+                 if [ \"$1\" = -p ] && [ -f '{print}' ]; then cat '{print}'; fi\nexit 0\n",
                 log = log.display(),
                 short = short.display(),
-                agents = dir.join("agents.json").display()
+                agents = dir.join("agents.json").display(),
+                print = dir.join("p.out").display()
             ),
         )
         .unwrap();
@@ -2493,6 +2625,7 @@ mod tests {
             settings: LaunchSettings::default(),
             wake: false,
             transcript: None,
+            compact: None,
         })
         .await;
         assert_eq!(
@@ -2521,6 +2654,7 @@ mod tests {
             settings: opus_plan(),
             wake: false,
             transcript: None,
+            compact: None,
         })
         .await;
         assert_eq!(
@@ -2549,6 +2683,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_compaction_runs_between_the_stop_and_the_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        std::fs::write(dir.join("short"), "b3372839").unwrap();
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        let boundary = serde_json::json!({"type": "system", "subtype": "compact_boundary",
+            "compact_metadata": {"trigger": "manual", "pre_tokens": 27712, "post_tokens": 6840}});
+        let result = serde_json::json!({"type": "result", "subtype": "success",
+            "is_error": false, "result": "", "session_id": uuid});
+        std::fs::write(
+            dir.join("p.out"),
+            format!("{{\"type\":\"system\",\"subtype\":\"init\"}}\n{boundary}\n{result}\n"),
+        )
+        .unwrap();
+        // Read right before the stop: the session is idle.
+        let idle = format!(
+            r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"done"}}]"#
+        );
+        std::fs::write(dir.join("agents.json"), &idle).unwrap();
+        let secret = new_secret();
+        let (r, seen) = runner(&dir, Some(bin), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(secret.clone()),
+            settings: opus_plan(),
+            wake: false,
+            transcript: None,
+            compact: Some("keep the API decisions".into()),
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            [
+                "may_stop Some(Idle)",
+                "restart_stopped",
+                "compacting",
+                "compacted Ok(Some((27712, 6840)))",
+                "restart_resumed"
+            ]
+        );
+        let prompt = launch_prompt(&secret);
+        let flags = [
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--permission-mode",
+            "plan",
+        ];
+        let mut compact = vec![
+            "-p",
+            "--resume",
+            uuid,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--strict-mcp-config",
+        ];
+        compact.extend(flags);
+        compact.extend([
+            "--settings",
+            slash::NO_HOOKS,
+            "/compact keep the API decisions",
+        ]);
+        let mut resume = vec!["--bg", "--resume", uuid];
+        resume.extend(flags);
+        resume.push(prompt.as_str());
+        assert_eq!(
+            runs(&log),
+            [
+                vec!["agents", "--json", "--all"],
+                vec!["stop", "b3372839"],
+                compact,
+                resume
+            ]
+        );
+
+        // Compacted, but without a final answer that says so: not counted as done.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(dir.join("p.out"), format!("{boundary}\n")).unwrap();
+        let (r, seen) = runner(&dir, Some(bin_of(&dir)), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(secret.clone()),
+            settings: LaunchSettings::default(),
+            wake: false,
+            transcript: None,
+            compact: Some(String::new()),
+        })
+        .await;
+        assert!(
+            seen.all()[3].starts_with("compacted Err("),
+            "{:?}",
+            seen.all()
+        );
+
+        // Busy right before the stop: nothing is stopped.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(
+            dir.join("agents.json"),
+            format!(r#"[{{"id":"b3372839","kind":"background","sessionId":"{uuid}","state":"working"}}]"#),
+        )
+        .unwrap();
+        let (r, seen) = runner(&dir, Some(bin_of(&dir)), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(secret.clone()),
+            settings: LaunchSettings::default(),
+            wake: false,
+            transcript: None,
+            compact: Some(String::new()),
+        })
+        .await;
+        assert_eq!(seen.all()[0], "may_stop Some(Busy)");
+        std::fs::write(dir.join("agents.json"), &idle).unwrap();
+
+        // Not compacted (Claude Code says why): told, and the session is resumed all the same.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(
+            dir.join("p.out"),
+            "{\"type\":\"result\",\"is_error\":true,\"result\":\"Not enough messages to compact.\"}\n",
+        )
+        .unwrap();
+        let (r, seen) = runner(&dir, Some(bin_of(&dir)), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(secret),
+            settings: LaunchSettings::default(),
+            wake: false,
+            transcript: None,
+            compact: Some(String::new()),
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            [
+                "may_stop Some(Idle)",
+                "restart_stopped",
+                "compacting",
+                "compacted Err(\"Not enough messages to compact.\")",
+                "restart_resumed"
+            ]
+        );
+        assert_eq!(runs(&log)[2].last().unwrap(), "/compact");
+    }
+
+    fn bin_of(dir: &Path) -> PathBuf {
+        dir.join("claude")
+    }
+
+    #[tokio::test]
     async fn a_resume_that_starts_a_copy_fails_and_stops_the_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
@@ -2565,6 +2867,7 @@ mod tests {
             settings: LaunchSettings::default(),
             wake: false,
             transcript: None,
+            compact: None,
         })
         .await;
         assert_eq!(
@@ -2592,17 +2895,15 @@ mod tests {
             settings: LaunchSettings::default(),
             wake: false,
             transcript: None,
+            compact: None,
         })
         .await;
         assert_eq!(
             seen.all(),
-            [
-                "may_stop None",
-                "restart_stopped",
-                "restart_failed the session's directory changed true false"
-            ]
+            ["restart_failed the session's directory changed false false"]
         );
-        assert_eq!(runs(&log).len(), 4);
+        // Checked before the stop: nothing is stopped.
+        assert_eq!(runs(&log).len(), 3);
     }
 
     #[tokio::test]
@@ -2629,6 +2930,7 @@ mod tests {
             settings: LaunchSettings::default(),
             wake: true,
             transcript: None,
+            compact: None,
         };
         let (r, seen) = runner(&dir, Some(bin.clone()), None);
         r.act(wake(&new_secret())).await;
@@ -2737,6 +3039,7 @@ mod tests {
             settings: LaunchSettings::default(),
             wake: true,
             transcript: None,
+            compact: None,
         })
         .await;
         assert_eq!(

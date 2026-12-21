@@ -22,6 +22,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
 | [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
+| [Q19](#q19-slash-commands-the-model-cant-run) | Slash commands the model can't run, in launched sessions | Open |
 
 ## Questions
 
@@ -187,6 +188,14 @@ Is the continued processing task that keeps the Macs connected in the background
 - **How to check:** the time to connect again when the app comes back, over the internet path, and over the hub that relays another Mac's connections, once that is built.
 - **Measured:** on 2026-12-21, with the task stopped, the app came back to a Mac over cellular and the channel was open again within 5 s (2 to 4.5 s from the offer reaching the Mac). With gathering ending 300 ms after the first server-reflexive candidate and the internet attempt starting at once on cellular, the same return took about 1.9 s from the app letting the old connection go to the channel open (1.3 s to the offer reaching the Mac, 0.6 s from there). If the hub keeps it as quick, the task can go.
 - **Status: Resolved 2026-12-21: no.** Through a hub, with denrei for Mac 0.1.3 on the local-only Mac and a build of the same source on the hub, the channel opened about 1.5 s after the offer reached the hub. The task is gone ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)).
+
+### Q19. Slash commands the model can't run, in launched sessions
+
+Can a session launched from a device run, as typed, a command its author keeps from the model (`disable-model-invocation`), Codex's built-ins (`/compact`, `/review`), or a command such as Claude Code's `/init` ([ADR-0021](adr/0021-slash-commands-from-a-device.md))?
+
+- **Impact:** such commands are listed on the device but can't be run from it (`run: none`, `user_only`); Codex's compaction and review aren't offered.
+- **How to check:** whether `claude --bg --resume <id> "/command"` runs the command, in a trusted directory. If it does, a restart could run it as `/compact` runs, but its prompt is then not the marked one that binds the session back, so binding needs another marker (one the hook client reads from the session's settings, or the session id during a restart). For Codex: whether a compaction (`thread/compact/start`) or review (`review/start`) turn on the local app server fires the plugin's hooks, so the daemon mirrors it and doesn't take it for a turn started at the PC.
+- **Status: Open.** Claude Code's custom commands and skills go through the model, and its `/compact` runs by `claude -p` between a restart's stop and resume ([02-agent-adapters](spec/02-agent-adapters.md#slash-commands)).
 
 ## Checked behavior
 

@@ -130,6 +130,7 @@ impl Lab {
                 attachments: vec![],
                 epoch: None,
                 after_seq: None,
+                command: None,
             }),
         )
     }
@@ -918,6 +919,7 @@ fn a_stop_of_an_unseen_turn_ends_the_offer_of_a_bound_reply() {
             attachments: vec![],
             epoch: Some(e.sessions[&lab.sid].rec.rc_epoch),
             after_seq: Some(e.sessions[&lab.sid].rec.last_seq),
+            command: None,
         }),
     );
     assert!(r.ok, "{r:?}");
@@ -957,6 +959,7 @@ fn a_stop_of_another_turn_during_a_device_continuation_drops_bound_replies() {
             attachments: vec![],
             epoch: Some(e.sessions[&lab.sid].rec.rc_epoch),
             after_seq: Some(e.sessions[&lab.sid].rec.last_seq),
+            command: None,
         }),
     );
     assert!(r.ok, "{r:?}");

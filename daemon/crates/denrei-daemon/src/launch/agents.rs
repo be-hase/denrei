@@ -40,6 +40,9 @@ pub enum Activity {
     Busy,
     /// It is open in a terminal at the Mac (an interactive entry that isn't busy).
     AtMac,
+    /// A background entry is `working`, but its transcript shows the turn ended: it is
+    /// parked in a `Stop` hook (`read_parked`).
+    Parked,
     /// It can't be told; why, for the log.
     Unknown(String),
 }
@@ -211,25 +214,63 @@ fn read_tail(path: &Path) -> Option<Vec<u8>> {
 /// transcript at `transcript` shows that its last turn ended; it can't be told when the
 /// transcript's end is damaged, or isn't read within `TRANSCRIPT_TIMEOUT`.
 pub async fn read(bin: &Path, uuid: &str, transcript: Option<&Path>) -> Activity {
-    let activity =
+    read_with(bin, uuid, transcript, false).await
+}
+
+/// Like `read`, for a session the daemon holds in its `Stop` hook: when every entry of it
+/// is a background one and one is `working`, a transcript that shows the turn ended makes it
+/// `Parked` (the hook keeps the turn open); one that shows anything else, `Busy`.
+pub async fn read_parked(bin: &Path, uuid: &str, transcript: Option<&Path>) -> Activity {
+    read_with(bin, uuid, transcript, true).await
+}
+
+async fn read_with(bin: &Path, uuid: &str, transcript: Option<&Path>, parked: bool) -> Activity {
+    let (activity, out) =
         match super::models::run_in_place(bin, &["agents", "--json", "--all"], TIMEOUT).await {
-            Ok(out) => parse(&out, uuid),
+            Ok(out) => (parse(&out, uuid), out),
             Err(e) => return Activity::Unknown(format!("claude agents: {e}")),
         };
-    if activity != Activity::Blocked {
+    let to_check = match activity {
+        Activity::Blocked => true,
+        Activity::Busy => parked && only_in_background(&out, uuid),
+        _ => false,
+    };
+    if !to_check {
         return activity;
     }
     let path = transcript.map(Path::to_owned);
     let read = tokio::task::spawn_blocking(move || {
         path.as_deref().and_then(read_tail).map(|t| turn_ended(&t))
     });
+    let (ended, not) = if activity == Activity::Busy {
+        (Activity::Parked, Activity::Busy)
+    } else {
+        (Activity::Idle, Activity::Blocked)
+    };
     match tokio::time::timeout(TRANSCRIPT_TIMEOUT, read).await {
-        Ok(Ok(Some(Some(true)))) => Activity::Idle,
+        Ok(Ok(Some(Some(true)))) => ended,
         // No transcript, or one that shows no end of the turn.
-        Ok(Ok(None | Some(Some(false)))) => Activity::Blocked,
+        Ok(Ok(None | Some(Some(false)))) => not,
         Ok(Ok(Some(None))) => Activity::Unknown("the end of its transcript is damaged".into()),
         Ok(Err(_)) | Err(_) => Activity::Unknown("its transcript couldn't be read in time".into()),
     }
+}
+
+/// Whether every entry of session `uuid` in `out` is a background one, and none is
+/// interactive.
+fn only_in_background(out: &[u8], uuid: &str) -> bool {
+    let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(out) else {
+        return false;
+    };
+    let mine: Vec<&Value> = entries
+        .iter()
+        .filter(|e| {
+            e.get("sessionId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(uuid))
+        })
+        .collect();
+    !mine.is_empty() && mine.iter().all(|e| field(e, "kind") == Some("background"))
 }
 
 #[cfg(test)]
@@ -561,5 +602,28 @@ mod tests {
         big.push_str(&transcript(&[ANSWER, DURATION]));
         std::fs::write(&path, big).unwrap();
         assert_eq!(read(&bin, UUID, Some(&path)).await, Activity::Idle);
+    }
+
+    #[tokio::test]
+    async fn working_in_a_held_stop_hook_is_parked_once_the_turn_ended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = fake_claude(tmp.path(), &sample("working"));
+        let path = tmp.path().join("t.jsonl");
+        std::fs::write(&path, transcript(&[ANSWER, DURATION])).unwrap();
+        assert_eq!(read_parked(&bin, UUID, Some(&path)).await, Activity::Parked);
+        // Only for a read that asks: otherwise it is busy.
+        assert_eq!(read(&bin, UUID, Some(&path)).await, Activity::Busy);
+        // A turn that goes on, or no transcript to show it ended: busy.
+        std::fs::write(&path, transcript(&[CALL])).unwrap();
+        assert_eq!(read_parked(&bin, UUID, Some(&path)).await, Activity::Busy);
+        assert_eq!(read_parked(&bin, UUID, None).await, Activity::Busy);
+        // Also open in a terminal at the Mac: not parked.
+        std::fs::write(&path, transcript(&[ANSWER, DURATION])).unwrap();
+        let both = sample("working").replace(
+            "\"sessionId\":\"185f47ca-db49-4aaf-bd17-7cfd3957c335\"",
+            &format!("\"sessionId\":\"{UUID}\""),
+        );
+        let bin = fake_claude(tmp.path(), &both);
+        assert_ne!(read_parked(&bin, UUID, Some(&path)).await, Activity::Parked);
     }
 }

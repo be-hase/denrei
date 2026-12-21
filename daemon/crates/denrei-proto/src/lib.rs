@@ -383,6 +383,10 @@ pub struct LaunchRef {
     /// Claude Code: the session is restarting with new settings (`launch.settings`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarting: bool,
+    /// While `restarting`: why, `settings` (`launch.settings`) or `compact` (`/compact`,
+    /// `session.command`). Absent when not restarting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_reason: Option<String>,
 }
 
 /// The settings a launched session runs with. Each one left out is the agent's own
@@ -424,6 +428,68 @@ pub struct AgentModel {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LaunchModels {
     pub models: Vec<AgentModel>,
+}
+
+/// A slash command a session offers (`commands.list`, docs/spec/05-protocol.md#commands-list).
+/// `kind`, `source`, `run` and `why` are open sets: a value a device doesn't know is shown
+/// as it is, and an unknown `run` is taken as `none`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlashCommand {
+    /// Without the slash (or Codex's `$`), as typed: `hello`, `sub:deep`, `compact`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What its arguments are, as its author wrote it: `<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// `custom` (commands, skills) or `builtin`.
+    pub kind: String,
+    /// Where a custom one comes from: `user`, `project`, `plugin:<name>`, `synced`, and for
+    /// Codex `repo`, `system`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// How it runs from a device: `agent` (`prompt.send` with `command`), `daemon`
+    /// (`session.command`), `settings` (`launch.settings`), `new_session` (end the session,
+    /// launch another in its place) or `none`.
+    pub run: String,
+    /// When `run` is `none`: why, `launched_only` or `user_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// The `data` of a `commands.list` result.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandsList {
+    pub commands: Vec<SlashCommand>,
+    /// When the list was read from the agent, ms since the Unix epoch.
+    pub fresh_at: i64,
+}
+
+/// The slash command an instruction runs (`prompt.send`, `message.user`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptCommand {
+    /// As in `commands.list`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+}
+
+impl PromptCommand {
+    /// What a session of `agent` gets for it: `/name args` (Claude Code) or `$name args`
+    /// (a Codex skill). A device sends it as the instruction's `text` too, which a daemon
+    /// that doesn't know `command` delivers as it is.
+    pub fn text(&self, agent: Agent) -> String {
+        let sigil = match agent {
+            Agent::Claude => '/',
+            Agent::Codex => '$',
+        };
+        let args = self.args.trim();
+        if args.is_empty() {
+            format!("{sigil}{}", self.name)
+        } else {
+            format!("{sigil}{} {args}", self.name)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -547,6 +613,9 @@ pub enum EventBody {
         /// Images sent with a device's instruction.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentRef>,
+        /// The slash command a device's instruction runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<PromptCommand>,
     },
     #[serde(rename = "message.assistant")]
     MessageAssistant {
@@ -655,6 +724,15 @@ pub enum EventBody {
         /// What `text` says, by code (`text::Text`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Value>,
+    },
+    /// What a built-in command the daemon ran says (`session.command`: `context`, `usage`).
+    #[serde(rename = "command.output")]
+    CommandOutput {
+        /// The `command_id` of the `session.command`.
+        command_id: String,
+        name: String,
+        /// Markdown, as the agent wrote it.
+        text: String,
     },
     /// Host-wide: a launch changed state.
     #[serde(rename = "launch.updated")]
@@ -782,6 +860,10 @@ pub enum CommandOp {
         /// The event the reply answers. Required in sealed messages.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_seq: Option<i64>,
+        /// A slash command the agent runs (`run: agent` in `commands.list`): the daemon
+        /// writes what is delivered from it, and `text` is what an older daemon delivers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<PromptCommand>,
     },
     #[serde(rename = "approval.decide")]
     ApprovalDecide {
@@ -881,6 +963,18 @@ pub enum CommandOp {
         #[serde(default)]
         offset: u64,
     },
+    /// The slash commands session `s` offers.
+    #[serde(rename = "commands.list")]
+    CommandsList { s: String },
+    /// Runs a built-in command the daemon carries out (`run: daemon`): `context`, `usage`,
+    /// `compact`.
+    #[serde(rename = "session.command")]
+    SessionCommand {
+        s: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<String>,
+    },
     /// Words for speech recognition, for a session or a launch candidate.
     #[serde(rename = "vocab.get")]
     VocabGet {
@@ -910,6 +1004,8 @@ impl CommandOp {
         "attach.end",
         "attach.discard",
         "attach.get",
+        "commands.list",
+        "session.command",
         "vocab.get",
     ];
 

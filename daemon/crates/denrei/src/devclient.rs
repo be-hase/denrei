@@ -65,6 +65,9 @@ commands:
                       launch a session there (n from /candidates; -w: in a worktree)
   /settings [model=..] [effort=..] [mode=..]
                       change the selected launched session's settings (left out: default)
+  /commands           list the selected session's slash commands, and how each runs
+  /run <name> [args]  send slash command <name> for the agent to run (run: agent)
+  /cmd <name> [args]  run built-in <name> the daemon carries out (run: daemon)
   /launches           list launches
   /end [launch id]    end the selected launched session, or a launch
   /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
@@ -193,18 +196,28 @@ impl State {
         match &ev.body {
             EventBody::SessionUpdated(s) => {
                 let shown = |l: Option<&denrei_proto::LaunchRef>| {
-                    l.map(|l| (settings_text(&l.settings), l.restarting))
+                    l.map(|l| {
+                        (
+                            settings_text(&l.settings),
+                            l.restarting
+                                .then(|| l.restart_reason.clone().unwrap_or_default()),
+                        )
+                    })
                 };
                 let before = self
                     .sessions
                     .get(&s.id)
                     .and_then(|o| shown(o.launch.as_ref()));
                 if let Some((text, restarting)) = shown(s.launch.as_ref())
-                    && before.as_ref() != Some(&(text.clone(), restarting))
+                    && before.as_ref() != Some(&(text.clone(), restarting.clone()))
                 {
                     p(format!(
                         "settings: {text}{}",
-                        if restarting { " (restarting)" } else { "" }
+                        match restarting {
+                            Some(why) if !why.is_empty() => format!(" (restarting: {why})"),
+                            Some(_) => " (restarting)".to_owned(),
+                            None => String::new(),
+                        }
                     ));
                 }
                 self.sessions.insert(s.id.clone(), s.clone());
@@ -228,9 +241,13 @@ impl State {
                 origin,
                 text,
                 attachments,
+                command,
                 ..
             } => {
                 let mut line = format!("you ({origin:?}): {}", first_lines(text, 10));
+                if let Some(c) = command {
+                    line.push_str(&format!(" [command {}]", c.name));
+                }
                 for a in attachments {
                     line.push_str(&format!("\n  {}", image_line(a)));
                 }
@@ -337,6 +354,9 @@ impl State {
                 p(text);
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
+            EventBody::CommandOutput { name, text, .. } => {
+                p(format!("/{name}:\n{}", indent(&first_lines(text, 40))))
+            }
             EventBody::Omitted { original } => p(format!("({original} too large to show)")),
             EventBody::LaunchUpdated(l) => {
                 self.launches.insert(l.launch.clone(), l.clone());
@@ -829,6 +849,29 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (no models)");
         }
     }
+    if let Some(list) = data.get("commands").and_then(|c| c.as_array()) {
+        for c in list {
+            let text = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let mut line = format!("  /{} [{}", text("name"), text("run"));
+            if !text("why").is_empty() {
+                line.push_str(&format!(": {}", text("why")));
+            }
+            line.push(']');
+            if !text("source").is_empty() {
+                line.push_str(&format!(" ({})", text("source")));
+            }
+            if !text("hint").is_empty() {
+                line.push_str(&format!(" {}", text("hint")));
+            }
+            if !text("description").is_empty() {
+                line.push_str(&format!(" - {}", text("description")));
+            }
+            println!("{line}");
+        }
+        if list.is_empty() {
+            println!("  (no commands)");
+        }
+    }
     if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
         println!("  launch {id} is starting");
     }
@@ -1012,6 +1055,36 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 })
             })
         }
+        "/commands" => need_session(st).map(|s| Op::Cmd(CommandOp::CommandsList { s })),
+        "/run" | "/cmd" if !rest.is_empty() => {
+            let (name, args) = rest.split_once(' ').unwrap_or((rest, ""));
+            let (name, args) = (name.to_owned(), args.trim().to_owned());
+            need_session(st).map(|s| {
+                Op::Cmd(if word == "/run" {
+                    // What an older daemon, which ignores `command`, delivers.
+                    let agent = if s.starts_with("codex:") {
+                        denrei_proto::Agent::Codex
+                    } else {
+                        denrei_proto::Agent::Claude
+                    };
+                    let command = denrei_proto::PromptCommand { name, args };
+                    CommandOp::PromptSend {
+                        text: command.text(agent),
+                        s,
+                        attachments: std::mem::take(&mut st.staged),
+                        epoch: None,
+                        after_seq: None,
+                        command: Some(command),
+                    }
+                } else {
+                    CommandOp::SessionCommand {
+                        s,
+                        name,
+                        args: (!args.is_empty()).then_some(args),
+                    }
+                })
+            })
+        }
         "/launches" => {
             if st.launches.is_empty() {
                 println!("(no launches)");
@@ -1058,6 +1131,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 attachments: std::mem::take(&mut st.staged),
                 epoch: None,
                 after_seq: None,
+                command: None,
             })
         }),
         "/vocab" => need_session(st).map(|s| {
@@ -1090,6 +1164,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                     attachments: std::mem::take(&mut st.staged),
                     epoch: None,
                     after_seq: None,
+                    command: None,
                 })
             })
         }

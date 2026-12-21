@@ -372,6 +372,7 @@ fn only_an_instruction_that_would_be_taken_wakes() {
             attachments: vec![],
             epoch,
             after_seq: after,
+            command: None,
         });
         c.sent_at -= ago;
         e.command("phone", &c)
@@ -401,6 +402,7 @@ fn only_an_instruction_that_would_be_taken_wakes() {
             attachments: vec!["a0000000000000000000000000000000".into()],
             epoch: None,
             after_seq: None,
+            command: None,
         }),
     );
     assert_eq!(r.code.as_deref(), Some("unsynced"));

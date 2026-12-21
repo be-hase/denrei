@@ -86,6 +86,7 @@ fn send(e: &mut Engine, text: &str) -> CommandResult {
             attachments: vec![],
             epoch: None,
             after_seq: None,
+            command: None,
         }),
     )
 }
@@ -548,6 +549,7 @@ fn duplicate_command_has_one_effect() {
         attachments: vec![],
         epoch: None,
         after_seq: None,
+        command: None,
     });
     let a = e.command("dev", &c);
     let b = e.command("dev", &c);
@@ -565,6 +567,7 @@ fn rejects_stale_and_old_epoch_commands() {
         attachments: vec![],
         epoch: None,
         after_seq: None,
+        command: None,
     });
     c.sent_at = now_ms() - 3_600_000;
     assert_eq!(e.command("dev", &c).code.as_deref(), Some("stale"));
@@ -574,6 +577,7 @@ fn rejects_stale_and_old_epoch_commands() {
         attachments: vec![],
         epoch: None,
         after_seq: None,
+        command: None,
     });
     c.sent_at = e.sessions[SID].rec.rc_epoch_at - 1;
     assert_eq!(e.command("dev", &c).code.as_deref(), Some("old_epoch"));
@@ -1070,6 +1074,7 @@ fn bound_reply(e: &mut Engine, epoch: i64, after_seq: i64) -> CommandResult {
             attachments: vec![],
             epoch: Some(epoch),
             after_seq: Some(after_seq),
+            command: None,
         }),
     )
 }
@@ -1129,6 +1134,7 @@ fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
             attachments: vec![],
             epoch: Some(epoch),
             after_seq: None,
+            command: None,
         }),
     );
     assert_eq!(r.code.as_deref(), Some("bad_request"));
@@ -1926,6 +1932,7 @@ mod fuzz;
 mod launch_settings;
 mod launching;
 mod overtaken;
+mod slash;
 mod tail;
 
 #[test]

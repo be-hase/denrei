@@ -127,6 +127,8 @@ fixed! {
     queued_resuming_claude = "queued; resuming the Claude session to deliver it if it is idle";
     restarting = "restarting";
     next_turn = "applies from the next turn";
+    command_running = "running; what it says follows in the session";
+    compacting = "compacting";
     unchanged = "unchanged";
 
     // Why a command was refused.
@@ -169,6 +171,13 @@ fixed! {
     busy_wake = "Codex is resuming this session; try again in a moment";
     busy_stop = "the session is being stopped";
     busy_resuming = "the session is being resumed; try again in a moment";
+    busy_running = "a turn is running; try again when it is idle";
+    busy_background = "a background task is running; try again when it has finished";
+    commands_unavailable = "the agent's commands couldn't be read";
+    not_an_agent_command = "the agent can't run this command from a device";
+    command_launched_only = "only sessions launched from a device can run this command";
+    command_not_offered = "this session doesn't offer this command";
+    bad_command_args = "a command's arguments are at most 2,000 characters, without control characters";
     device_uploads_full = "too many images are waiting to be sent from this device";
     host_images_full = "the Mac keeps too many images; send more once older ones are gone";
     session_images_full = "this session keeps too many images; start a new one to send more";
@@ -249,7 +258,10 @@ fixed! {
     claude_open_at_mac = "it is open in a terminal at the Mac";
     claude_state_unknown = "denrei couldn't tell whether it is idle";
     claude_may_be_asking = "it may be waiting at the Mac for a permission or an answer";
+    claude_background_running = "a background task it started is still running";
     it_failed = "it failed";
+    command_slow = "it didn't finish in time";
+    nothing_said = "it said nothing";
 
     // Pairing.
     pair_gone = "denrei pair is no longer waiting";
@@ -278,6 +290,7 @@ fixed! {
     event_withheld = "An event was withheld because masking changed its structure.";
     claude_settings_changed = "Claude Code restarted with the new settings.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
+    compacted_plain = "Compacted the conversation.";
 }
 
 /// Why a session isn't safe to control from a device: what follows "the session" (the
@@ -353,6 +366,15 @@ impl AtPc {
             Self::TooManyWaiting => "too many requests waiting on devices",
             Self::TooLarge => "too large to show on a device",
         }
+    }
+}
+
+/// A token count as Claude Code writes it: `27.7k`, `840`.
+fn kilo(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{:.1}k", n as f64 / 1000.0)
     }
 }
 
@@ -590,6 +612,28 @@ impl Text {
         .with_text("reason", reason)
     }
 
+    /// Notice `command.compacted`: the conversation was compacted, from `before` tokens to
+    /// `after`.
+    pub fn compacted(before: u64, after: u64) -> Self {
+        Self::coded(
+            "compacted",
+            format!(
+                "Compacted the conversation: {} → {} tokens.",
+                kilo(before),
+                kilo(after)
+            ),
+        )
+        .with("before", before)
+        .with("after", after)
+    }
+
+    /// Notice `command.failed`: built-in command `name` (without the slash) failed.
+    pub fn command_failed(name: &str, reason: &Text) -> Self {
+        Self::coded("command_failed", format!("/{name} failed ({reason})."))
+            .with("name", name)
+            .with_text("reason", reason)
+    }
+
     /// What stands for a diff over the limit: its size.
     pub fn diff_too_large(path: &str, added: usize, removed: usize) -> Self {
         Self::coded(
@@ -684,6 +728,9 @@ impl Text {
             Text::wake_failed(&Text::wake_timeout()),
             Text::claude_not_resumed(&Text::claude_turn_running(), "claude attach b3372839"),
             Text::claude_resume_stopped(&Text::restart_timeout(), "claude attach b3372839"),
+            Text::compacted(27_712, 6_840),
+            Text::command_failed("compact", &Text::plain("Not enough messages to compact.")),
+            Text::command_failed("context", &Text::command_slow()),
             Text::diff_too_large("/Users/u/app/data.json", 120, 3),
             Text::diff_unread("/Users/u/app/big.bin"),
             Text::diff_unavailable("/Users/u/app/.env"),

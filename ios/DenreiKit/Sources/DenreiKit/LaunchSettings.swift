@@ -57,8 +57,8 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
 }
 
 /// A model of the agent's catalog, as `launch.models` gives it
-/// (docs/spec/05-protocol.md#models): Codex's own, or the Mac's list of Claude Code's, with
-/// the effort levels each takes.
+/// (docs/spec/05-protocol.md#models): as the agent lists them on the Mac (or the Mac's own
+/// list of Claude Code's), with the effort levels each takes.
 public struct AgentModel: Sendable, Equatable, Hashable {
     /// What is sent as `model`.
     public var model: String

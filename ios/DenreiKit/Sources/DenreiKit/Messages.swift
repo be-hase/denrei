@@ -429,9 +429,23 @@ public struct Command: Encodable, Sendable {
 
     public enum Op: Sendable {
         /// `epoch` and `afterSeq` bind a reply to what the user saw (required in sealed
-        /// messages).
+        /// messages). With `command`, a slash command the session offers to run by the agent
+        /// (`SlashCommand.Run.agent`): the daemon builds the text the agent gets from it, and
+        /// `text` is what the device shows meanwhile (`/name args`).
         case promptSend(
-            session: String, text: String, attachments: [String] = [], epoch: Int64? = nil, afterSeq: Int64? = nil)
+            session: String, text: String, attachments: [String] = [], epoch: Int64? = nil, afterSeq: Int64? = nil,
+            command: PromptCommand? = nil)
+
+        /// An instruction that runs `command` in a session of `agent`, its `text` being what
+        /// a Mac that doesn't know `command` delivers (`PromptCommand.text(for:)`).
+        public static func promptCommand(
+            session: String, agent: Agent, command: PromptCommand, attachments: [String] = [], epoch: Int64? = nil,
+            afterSeq: Int64? = nil
+        ) -> Op {
+            .promptSend(
+                session: session, text: command.text(for: agent), attachments: attachments, epoch: epoch,
+                afterSeq: afterSeq, command: command)
+        }
         /// `digest`, from `approval.requested`, binds the decision to the exact input
         /// (required in sealed messages).
         case approvalDecide(session: String, n: Int64, decision: Decision, reason: String? = nil, digest: String? = nil)
@@ -468,6 +482,12 @@ public struct Command: Encodable, Sendable {
         case attachGet(id: String, offset: Int = 0)
         /// Words for speech recognition, for a session or a launch candidate's path.
         case vocabGet(VocabSource)
+        /// The slash commands a session offers: `data` reads with `SlashCommand.list(data:)`.
+        /// A daemon too old for it answers `unsupported`.
+        case commandsList(session: String)
+        /// Runs a command the daemon runs (`SlashCommand.Run.daemon`): `context` and `usage`
+        /// answer with a `command.output` event, `compact` restarts a launched session.
+        case sessionCommand(session: String, name: String, args: String? = nil)
 
         /// What `vocab.get` is for: exactly one of the two.
         public enum VocabSource: Sendable, Equatable {
@@ -486,9 +506,9 @@ public struct Command: Encodable, Sendable {
         public var channelOnly: Bool {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
-                 .attachGet, .vocabGet:
+                 .attachGet, .vocabGet, .commandsList, .sessionCommand:
                 true
-            case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
+            case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
             }
         }
@@ -498,7 +518,7 @@ public struct Command: Encodable, Sendable {
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
-        "attach.discard", "attach.get", "vocab.get",
+        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -523,13 +543,14 @@ public struct Command: Encodable, Sendable {
         try c.put(commandID, "command_id")
         try c.put(sentAt, "sent_at")
         switch op {
-        case .promptSend(let s, let text, let attachments, let epoch, let afterSeq):
+        case .promptSend(let s, let text, let attachments, let epoch, let afterSeq, let command):
             try c.put("prompt.send", "op")
             try c.put(s, "s")
             try c.put(text, "text")
             if !attachments.isEmpty { try c.put(attachments, "attachments") }
             try c.put(epoch, "epoch")
             try c.put(afterSeq, "after_seq")
+            try c.put(command?.json, "command")
         case .approvalDecide(let s, let n, let decision, let reason, let digest):
             try c.put("approval.decide", "op")
             try c.put(s, "s")
@@ -598,6 +619,14 @@ public struct Command: Encodable, Sendable {
             case .session(let s): try c.put(s, "s")
             case .path(let path): try c.put(path, "path")
             }
+        case .commandsList(let s):
+            try c.put("commands.list", "op")
+            try c.put(s, "s")
+        case .sessionCommand(let s, let name, let args):
+            try c.put("session.command", "op")
+            try c.put(s, "s")
+            try c.put(name, "name")
+            try c.put(args, "args")
         case .sessionEnd(let target):
             try c.put("session.end", "op")
             switch target {
@@ -817,6 +846,9 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var launchSettings = LaunchSettings()
     /// For launched sessions: Claude Code is restarting with new settings.
     public var launchRestarting = false
+    /// While `launchRestarting`, why: `settings` (new settings) or `compact` (compacting the
+    /// conversation, then resuming). Nil for a wake, and from a daemon that doesn't say.
+    public var launchRestartReason: String?
     /// Claude Code: the background tasks its turn left running.
     public var background: [BackgroundTask] = []
     /// The subagents running now, oldest first.
@@ -844,6 +876,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let id) = launch?["id"] { launchID = id }
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
+        if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }
         background = c.get("background", [])
         subagents = c.get("subagents", [])
     }
@@ -901,6 +934,11 @@ public struct Event: Decodable, Sendable {
     public var at: Int64
     public var kind: String
     public var body: Body
+    /// `message.user`: the slash command a device's instruction named (`prompt.send`
+    /// `command`); its `text` is what the agent got.
+    public var command: PromptCommand?
+    /// `command.output`: what a command the daemon ran said. Its `body` is `.unknown`.
+    public var commandOutput: CommandOutput?
 
     public enum Body: Sendable {
         case sessionUpdated(SessionSummary)
@@ -978,6 +1016,15 @@ public struct Event: Decodable, Sendable {
         at = c.get("at", 0)
         kind = try c.req("kind")
         body = (try? Self.body(kind, c, decoder)) ?? .unknown
+        switch kind {
+        case "message.user":
+            command = PromptCommand(json: c.opt("command"))
+        case "command.output":
+            if let name: String = c.opt("name"), let text: String = c.opt("text") {
+                commandOutput = CommandOutput(commandID: c.opt("command_id"), name: name, text: text)
+            }
+        default: break
+        }
     }
 
     private static func body(_ kind: String, _ c: KeyedDecodingContainer<JSONKey>, _ decoder: any Decoder) throws -> Body {

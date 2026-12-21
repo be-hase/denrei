@@ -13,8 +13,14 @@ the candidates from a temporary Claude and Codex history, starts a launch in eac
 Claude one with a model, effort and permission mode), sees it bound, checks the fake got its
 first instruction, changes the settings while it is idle (Claude restarts and binds back;
 Codex takes them with its next wake, with an effort level only its model catalog has, which
-the fake prints for `codex debug models`) and checks an instruction sent meanwhile arrives, and
-ends it. Then it launches another Claude session, restarts the daemon while its `Stop` hook
+the fake prints for `codex debug models`) and checks an instruction sent meanwhile arrives.
+It lists each session's slash commands (Claude's from the fake's answer to the SDK's
+`initialize` on `claude -p`, Codex's skills from `skills/list` on `codex app-server`), sends a
+custom command and a skill for the model to run, gets `/context` and `/usage` as command output
+(`claude -p`), and compacts the Claude session (`claude agents` shows it parked in its `Stop`
+hook, then `claude stop`, `claude -p --resume … "/compact …"`, which goes on once the test has
+queued an instruction, and `claude --bg --resume`), which binds back with that instruction; Claude
+Code's models come from its answer to `initialize`. Then it ends both. Then it launches another Claude session, restarts the daemon while its `Stop` hook
 waits, and sends instructions to the session, which is unsynced: each is refused, and wakes it
 only when it is idle. While `claude agents` shows a turn running, or the transcript ends with
 a tool call and no result, nothing is stopped; once idle, it is stopped and resumed, the stopped
@@ -233,6 +239,87 @@ elif AGENT == "codex" and a == ["debug", "models"]:
         {"slug": "gpt-test", "display_name": "GPT-Test", "visibility": "list", "priority": 1,
          "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "medium"]},
     ]}))
+elif AGENT == "claude" and a[:1] == ["-p"]:
+    record(argv=a, cwd=os.getcwd())
+    say = lambda v: (print(json.dumps(v)), sys.stdout.flush())
+    result = lambda text: say({"type": "result", "subtype": "success", "is_error": False,
+                               "result": text})
+    if "--input-format" in a:
+        # The SDK's initialize: the commands and models, then the input stays open.
+        req = json.loads(sys.stdin.readline())
+        cmd = lambda name, description, **kw: dict(name=name, description=description,
+                                                   argumentHint=kw.pop("hint", ""), **kw)
+        say({"type": "control_response", "response": {
+            "subtype": "success", "request_id": req["request_id"], "response": {
+                "commands": [
+                    cmd("compact", "Free up context by summarizing the conversation so far",
+                        hint="<optional custom summarization instructions>", builtin=True),
+                    cmd("denrei:on", "(denrei) Connect this session to your devices"),
+                    cmd("clear", "Start a new session with empty context", builtin=True,
+                        aliases=["reset", "new"]),
+                    cmd("goal", "Set a goal", builtin=True),
+                    cmd("usage", "Show session cost and plan usage", builtin=True),
+                    cmd("code-review", "Review the current diff for correctness bugs, at length",
+                        builtin=True, menuDescription="Review code for bugs"),
+                    cmd("context", "Show current context usage", builtin=True),
+                    cmd("deep-research", "Deep research", builtin=True, source="workflow"),
+                    cmd("model", "Set the AI model for Claude Code", hint="<model>", builtin=True),
+                    cmd("hello", "Say hello to someone", hint="<name>", source="project"),
+                    cmd("sub:deep", "A deep command", source="project"),
+                    cmd("tools:fmt", "(tools) Format the code"),
+                    cmd("pdf", "Work with PDF files (claude.ai sync)", source="synced",
+                        descriptionEnding=" (claude.ai sync)"),
+                ],
+                "models": [
+                    {"value": "default", "resolvedModel": "claude-opus-5-5",
+                     "displayName": "Default (recommended)",
+                     "supportedEffortLevels": ["low", "high"]},
+                    {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+                     "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+                    {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5",
+                     "displayName": "Sonnet 5.5", "supportedEffortLevels": ["low", "medium", "high"]},
+                    {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8",
+                     "displayName": "Opus 4.8", "overflow": True},
+                ]}}})
+        sys.stdin.read()
+    elif a[-1].startswith("/compact"):
+        say({"type": "system", "subtype": "init"})
+        say({"type": "system", "subtype": "status", "status": "compacting"})
+        # It goes on once the test says so (the file `compact.go`), so that the test can
+        # queue an instruction while it runs.
+        go = os.path.join(STATE, "compact.go")
+        for _ in range(300):
+            if os.path.exists(go):
+                break
+            time.sleep(0.1)
+        os.remove(go)
+        say({"type": "system", "subtype": "compact_boundary",
+             "compact_metadata": {"trigger": "manual", "pre_tokens": 27712, "post_tokens": 6840}})
+        say({"type": "result", "subtype": "success", "is_error": False, "result": "",
+             "session_id": a[a.index("--resume") + 1]})
+    elif a[-1] == "/context":
+        result("## Context Usage\n\n**Tokens:** 27.7k / 200k (14%)")
+    elif a[-1] == "/usage":
+        result("Current session: 12% used")
+    else:
+        sys.exit(2)
+elif AGENT == "codex" and a == ["app-server"]:
+    # JSON-RPC on stdio: initialize, then skills/list.
+    record(argv=a, cwd=os.getcwd())
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("method") == "initialize":
+            print(json.dumps({"id": m["id"], "result": {"userAgent": "fake"}}))
+        elif m.get("method") == "skills/list":
+            skill = lambda name, **kw: {"name": name, "description": name + " skill",
+                                        "enabled": True, "path": "/x/SKILL.md", **kw}
+            print(json.dumps({"id": m["id"], "result": {"data": [{"cwd": m["params"]["cwds"][0], "skills": [
+                skill("cgreet", scope="repo", interface={"shortDescription": "Greet someone"}),
+                skill("denrei:on", scope="user", pluginId="denrei@denrei"),
+                skill("off-skill", scope="user", enabled=False),
+                skill("browse", scope="user", pluginId="browser@openai-bundled"),
+            ], "errors": []}]}}))
+        sys.stdout.flush()
 elif AGENT == "codex" and a[:3] == ["app-server", "daemon", "start"]:
     record(argv=a)
 elif AGENT == "codex" and a[:1] == ["queue"]:
@@ -307,6 +394,13 @@ def main(work):
     repo, plain = os.path.join(work, "repo"), os.path.join(work, "plain")
     os.makedirs(os.path.join(repo, ".git"))
     os.makedirs(plain)
+    # Project commands: one the model may run, one only the user may.
+    commands = os.path.join(repo, ".claude", "commands")
+    os.makedirs(os.path.join(commands, "sub"))
+    with open(os.path.join(commands, "hello.md"), "w") as f:
+        f.write("---\ndescription: Say hello to someone\n---\nSay hello to $ARGUMENTS.\n")
+    with open(os.path.join(commands, "sub", "deep.md"), "w") as f:
+        f.write("---\ndisable-model-invocation: true\n---\nGo deep.\n")
     bin_dir, log = write_fakes(work)
     claude_home, codex_home = write_history(work, repo, plain)
     # The daemon reads the histories from these; the fakes never touch them but for rollouts.
@@ -388,15 +482,96 @@ def main(work):
         send("/ls")
         until(lambda l: short in l and "rc=on" in l, "rc still on", 10)
         print("new settings restarted the Claude session, which bound back and got the instruction")
+
+        # Slash commands: the list comes from Claude Code's answer to initialize, run in the
+        # session's directory, with the built-ins devices are offered and how each runs.
+        def until_all(lines, what, seconds=30):
+            want = set(lines)
+            def seen(l):
+                want.difference_update({w for w in want if l.rstrip().endswith(w)})
+                return not want
+            until(seen, what, seconds)
+        p_runs = lambda: [r for r in records(log) if r.get("argv", [None])[0] == "-p"]
+        send("/commands")
+        until_all([
+            "/compact [daemon] <optional custom summarization instructions> - Free up context by summarizing the conversation so far",
+            "/context [daemon] - Show current context usage",
+            "/usage [daemon] - Show session cost and plan usage",
+            "/model [settings] <model> - Set the AI model for Claude Code",
+            "/effort [settings] <low|medium|high|xhigh|max> - Set the model's effort level",
+            "/clear [new_session] - Start a new session with empty context",
+            "/code-review [agent] - Review code for bugs",
+            "/hello [agent] (project) <name> - Say hello to someone",
+            "/sub:deep [none: user_only] (project) - A deep command",
+            "/tools:fmt [agent] (plugin:tools) - Format the code",
+            "/pdf [agent] (synced) - Work with PDF files",
+        ], "the session's commands")
+        init = p_runs()[-1]
+        assert init["cwd"] == repo and "--input-format" in init["argv"], init
+        assert init["argv"][-2:] == ["--settings", '{"disableAllHooks":true}'], init
+        print("the session's slash commands were listed, with how each runs")
+        send("/run hello Carol")
+        until(lambda l: "you (Device): /hello Carol [command hello]" in l, "the command mirrored")
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] /hello Carol",
+                       "the command delivered")
+        assert got["agent"] == "claude", got
+        send("/run sub:deep")
+        until(lambda l: "error (bad_command): the agent can't run this command from a device" in l,
+              "a command only the user may run refused", 10)
+        print("a custom command went to the model; one it can't run was refused")
+        time.sleep(1)  # its next Stop hook waits: the session is idle for /compact
+        send("/cmd context")
+        until(lambda l: l.strip() == "ok: running; what it says follows in the session", "the context result", 10)
+        until(lambda l: l.strip() == "**Tokens:** 27.7k / 200k (14%)", "the context output")
+        ctx = p_runs()[-1]
+        assert ctx["cwd"] == repo and ctx["argv"][-4:] == [
+            "--resume", session.split(":", 1)[1], "--fork-session", "/context"], ctx
+        assert "--no-session-persistence" in ctx["argv"], ctx
+        send("/cmd usage")
+        until(lambda l: l.strip() == "Current session: 12% used", "the usage output")
+        assert p_runs()[-1]["cwd"] == "/" and p_runs()[-1]["argv"][-1] == "/usage", p_runs()[-1]
+        print("/context and /usage came back as command output")
+        stops_before = len([r for r in records(log) if r.get("argv", [None])[0] == "stop"])
+        send("/cmd compact keep the API decisions")
+        # Its result, and the session shown restarting to compact, in either order.
+        until_all(["ok: compacting",
+                   "settings: model=sonnet effort=low mode=acceptEdits (restarting: compact)"],
+                  "the compact result", 10)
+        send("what changed?")
+        until(lambda l: "queued; it will be delivered once the session has restarted" in l,
+              "the instruction queued during the compaction", 10)
+        open(os.path.join(work, "fake-state", "compact.go"), "w").close()
+        until(lambda l: l.rstrip().endswith(
+            "! Info: Compacted the conversation: 27.7k → 6.8k tokens."), "the compaction's notice")
+        argvs = [r["argv"] for r in records(log) if r.get("agent") == "claude" and "argv" in r]
+        compact = [a for a in argvs if a[:1] == ["-p"] and a[-1].startswith("/compact")][-1]
+        assert compact == ["-p", "--resume", session.split(":", 1)[1], "--output-format",
+                           "stream-json", "--verbose", "--strict-mcp-config", "--model",
+                           "sonnet", "--effort", "low",
+                           "--permission-mode", "acceptEdits", "--settings",
+                           '{"disableAllHooks":true}', "/compact keep the API decisions"], compact
+        i = argvs.index(compact)
+        # Right before its stop, `claude agents` showed it parked in its `Stop` hook.
+        assert argvs[i - 2:i] == [["agents", "--json", "--all"], ["stop", short]], argvs
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] what changed?",
+                       "the instruction queued during the compaction")
+        argvs = [r["argv"] for r in records(log) if r.get("agent") == "claude" and "argv" in r]
+        assert argvs[i + 1][:3] == ["--bg", "--resume", session.split(":", 1)[1]], argvs
+        send("/ls")
+        until(lambda l: short in l and "rc=on" in l, "rc still on after the compaction", 10)
+        print("/compact stopped the session, compacted it, and resumed it; it got the instruction")
+
+        stops_before = len([r for r in records(log) if r.get("argv", [None])[0] == "stop"])
+        ends_before = len([r for r in records(log) if r.get("hook") == "SessionEnd"])
         send(f"/end {claude_id}")
         until(lambda l: f"] launch {claude_id} " in l and " ended:" in l, "the end")
-        with deadline(30, "the second claude stop"):
-            while len([r for r in records(log) if r.get("argv", [None])[0] == "stop"]) < 2:
+        with deadline(30, "End's claude stop"):
+            while len([r for r in records(log) if r.get("argv", [None])[0] == "stop"]) <= stops_before:
                 time.sleep(0.1)
         stop = [r for r in records(log) if r.get("argv", [None])[0] == "stop"][-1]
         assert stop["argv"] == ["stop", short], (stop, short)
         with deadline(30, "the session's end"):
-            while len([r for r in records(log) if r.get("hook") == "SessionEnd"]) < 2:
+            while len([r for r in records(log) if r.get("hook") == "SessionEnd"]) <= ends_before:
                 time.sleep(0.1)
         assert not os.path.exists(os.path.join(work, "fake-state", short))
         print("End stopped it with claude stop")
@@ -430,8 +605,11 @@ def main(work):
         send("/models claude")
         until(lambda l: l.strip() == "claude-opus-5-5 (Opus 5.5): low medium high xhigh max",
               "Claude Code's first model", 10)
-        until(lambda l: l.strip().startswith("claude-haiku-5-5 (Haiku 5.5)"), "Claude Code's last model", 10)
-        print("Claude Code's models came from denrei's list")
+        line = until(lambda l: l.strip().startswith("claude-"), "Claude Code's second model", 10)
+        assert line.strip() == "claude-sonnet-5-5 (Sonnet 5.5): low medium high", line
+        init = [r for r in records(log) if r.get("argv", [None])[0] == "-p"][-1]
+        assert init["cwd"] == "/" and "--input-format" in init["argv"], init
+        print("Claude Code's models came from its answer to initialize")
         # New settings: the next wake is a turn of `codex exec resume --remote` with them,
         # then `codex queue` delivers the instruction.
         send("/settings model=gpt-test-2 effort=persistent")
@@ -449,6 +627,21 @@ def main(work):
         queues = [r for r in records(log) if r.get("argv", [None])[0] == "queue"]
         assert len(queues) == 2, queues
         print("new Codex settings went with its next wake, then the instruction")
+        send("/commands")
+        until_all(["/model [settings] - Choose what model and reasoning effort to use",
+                   "/new [new_session] - Start a new chat in the same place",
+                   "/cgreet [agent] (repo) - Greet someone",
+                   "/browse [agent] (plugin:browser) - browse skill"], "the Codex skills")
+        server = [r for r in records(log) if r.get("argv") == ["app-server"]]
+        assert len(server) == 1, server
+        send("/run cgreet Frank")
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] $cgreet Frank",
+                       "the Codex skill delivered")
+        assert got["agent"] == "codex", got
+        send("/cmd compact")
+        until(lambda l: "error (bad_command): this session doesn't offer this command" in l,
+              "a built-in Codex sessions don't offer here refused", 10)
+        print("the Codex skills were listed, and one went to the model")
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
         print("End ended the Codex launch")
@@ -533,8 +726,9 @@ def main(work):
         got = wait_for(log, lambda r: r.get("delivered") == "[denrei] are you there now",
                        "the instruction after the wake")
         assert got["sid"] == sid, got
-        # One `claude agents` came after End's stop, to tell whether its session could close.
-        assert len(claude_runs("stop")) == 3 and len(claude_runs("agents")) == 4, records(log)
+        # One `claude agents` came before the compaction's stop, and one after End's stop, to
+        # tell whether its session could close.
+        assert len(claude_runs("stop")) == 4 and len(claude_runs("agents")) == 5, records(log)
         send("/ls")
         until(lambda l: short in l and "rc=on" in l, "rc on after the wake", 10)
         print("after a restart of the daemon, an instruction woke the idle Claude session, "

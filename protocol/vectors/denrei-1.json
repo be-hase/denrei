@@ -320,6 +320,65 @@
       "tool": "Write",
       "wait_until": 1765700300000
     },
+    "command_output": {
+      "at": 1765700000700,
+      "command_id": "0193b2c4-0000-7000-8000-000000000002",
+      "kind": "command.output",
+      "name": "context",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 15,
+      "t": "event",
+      "text": "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"
+    },
+    "commands_list": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "commands.list",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "commands_list_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "commands": [
+          {
+            "description": "Free up context by summarizing the conversation so far",
+            "hint": "<optional custom summarization instructions>",
+            "kind": "builtin",
+            "name": "compact",
+            "run": "daemon"
+          },
+          {
+            "description": "Set the AI model for Claude Code",
+            "hint": "<model>",
+            "kind": "builtin",
+            "name": "model",
+            "run": "none",
+            "why": "launched_only"
+          },
+          {
+            "description": "Say hello to someone",
+            "hint": "<name>",
+            "kind": "custom",
+            "name": "hello",
+            "run": "agent",
+            "source": "project"
+          },
+          {
+            "kind": "custom",
+            "name": "sub:deep",
+            "run": "none",
+            "source": "plugin:tools",
+            "why": "user_only"
+          }
+        ],
+        "fresh_at": 1765700000100
+      },
+      "id": "7",
+      "ok": true,
+      "t": "result"
+    },
     "hello_revisions": {
       "app": {
         "build": 12,
@@ -473,6 +532,21 @@
       "t": "event",
       "worktree": false
     },
+    "message_user_command": {
+      "at": 1765700000600,
+      "command": {
+        "args": "Carol",
+        "name": "hello"
+      },
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "device": "q4mzz3v5ud6wq7xqk2lnbfjpxm",
+      "kind": "message.user",
+      "origin": "device",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 14,
+      "t": "event",
+      "text": "/hello Carol"
+    },
     "message_user_device": {
       "at": 1765700000500,
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -483,6 +557,22 @@
       "seq": 13,
       "t": "event",
       "text": "run the tests"
+    },
+    "notice_compacted": {
+      "at": 1765700000800,
+      "code": "command.compacted",
+      "detail": {
+        "after": 6840,
+        "before": 27712,
+        "code": "compacted"
+      },
+      "kind": "notice",
+      "launch": "k3v7q2xa",
+      "level": "info",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 16,
+      "t": "event",
+      "text": "Compacted the conversation: 27.7k → 6.8k tokens."
     },
     "notice_settings_failed": {
       "at": 1765700000700,
@@ -525,6 +615,32 @@
       "seq": 14,
       "state": "discarded",
       "t": "event"
+    },
+    "prompt_send_command": {
+      "command": {
+        "args": "Carol",
+        "name": "hello"
+      },
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "prompt.send",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "text": "/hello Carol"
+    },
+    "prompt_send_command_codex": {
+      "command": {
+        "args": "Frank",
+        "name": "cgreet"
+      },
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "prompt.send",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "text": "$cgreet Frank"
     },
     "refused_app_too_old": {
       "code": "outdated",
@@ -573,6 +689,54 @@
       "ok": false,
       "t": "result"
     },
+    "session_command": {
+      "args": "keep the API decisions",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "name": "compact",
+      "op": "session.command",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "session_command_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "code": "compacting"
+      },
+      "id": "7",
+      "message": "compacting",
+      "ok": true,
+      "t": "result"
+    },
+    "session_compacting": {
+      "agent": "claude",
+      "at": 1765700000456,
+      "cwd": "/Users/u/src/my-repo",
+      "id": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "kind": "session.updated",
+      "last_seq": 12,
+      "launch": {
+        "attach_hint": "claude attach b3372839",
+        "id": "k3v7q2xa",
+        "restart_reason": "compact",
+        "restarting": true,
+        "settings": {
+          "effort": "high",
+          "mode": "plan",
+          "model": "opus"
+        }
+      },
+      "queue": 1,
+      "rc": true,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 12,
+      "status": "active",
+      "surface": "launched",
+      "synced": true,
+      "t": "event",
+      "turn": "idle"
+    },
     "session_defaults": {
       "agent": "claude",
       "at": 1765700000456,
@@ -617,6 +781,7 @@
       "launch": {
         "attach_hint": "claude attach b3372839",
         "id": "k3v7q2xa",
+        "restart_reason": "settings",
         "restarting": true,
         "settings": {
           "effort": "high",
@@ -1465,6 +1630,18 @@
     },
     {
       "detail": {
+        "code": "command_running"
+      },
+      "english": "running; what it says follows in the session"
+    },
+    {
+      "detail": {
+        "code": "compacting"
+      },
+      "english": "compacting"
+    },
+    {
+      "detail": {
         "code": "unchanged"
       },
       "english": "unchanged"
@@ -1702,6 +1879,48 @@
         "code": "busy_resuming"
       },
       "english": "the session is being resumed; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "busy_running"
+      },
+      "english": "a turn is running; try again when it is idle"
+    },
+    {
+      "detail": {
+        "code": "busy_background"
+      },
+      "english": "a background task is running; try again when it has finished"
+    },
+    {
+      "detail": {
+        "code": "commands_unavailable"
+      },
+      "english": "the agent's commands couldn't be read"
+    },
+    {
+      "detail": {
+        "code": "not_an_agent_command"
+      },
+      "english": "the agent can't run this command from a device"
+    },
+    {
+      "detail": {
+        "code": "command_launched_only"
+      },
+      "english": "only sessions launched from a device can run this command"
+    },
+    {
+      "detail": {
+        "code": "command_not_offered"
+      },
+      "english": "this session doesn't offer this command"
+    },
+    {
+      "detail": {
+        "code": "bad_command_args"
+      },
+      "english": "a command's arguments are at most 2,000 characters, without control characters"
     },
     {
       "detail": {
@@ -2137,9 +2356,27 @@
     },
     {
       "detail": {
+        "code": "claude_background_running"
+      },
+      "english": "a background task it started is still running"
+    },
+    {
+      "detail": {
         "code": "it_failed"
       },
       "english": "it failed"
+    },
+    {
+      "detail": {
+        "code": "command_slow"
+      },
+      "english": "it didn't finish in time"
+    },
+    {
+      "detail": {
+        "code": "nothing_said"
+      },
+      "english": "it said nothing"
     },
     {
       "detail": {
@@ -2278,6 +2515,12 @@
         "code": "codex_settings_changed"
       },
       "english": "The new settings apply from Codex's next turn."
+    },
+    {
+      "detail": {
+        "code": "compacted_plain"
+      },
+      "english": "Compacted the conversation."
     },
     {
       "detail": {
@@ -2473,6 +2716,32 @@
         }
       },
       "english": "Claude Code couldn't be resumed (the session didn't come back within 2 minutes). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
+    },
+    {
+      "detail": {
+        "after": 6840,
+        "before": 27712,
+        "code": "compacted"
+      },
+      "english": "Compacted the conversation: 27.7k → 6.8k tokens."
+    },
+    {
+      "detail": {
+        "code": "command_failed",
+        "name": "compact",
+        "reason": "Not enough messages to compact."
+      },
+      "english": "/compact failed (Not enough messages to compact.)."
+    },
+    {
+      "detail": {
+        "code": "command_failed",
+        "name": "context",
+        "reason": {
+          "code": "command_slow"
+        }
+      },
+      "english": "/context failed (it didn't finish in time)."
     },
     {
       "detail": {

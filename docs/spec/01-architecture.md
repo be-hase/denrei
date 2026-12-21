@@ -171,7 +171,8 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 
 ```
 [Device] launch.candidates → the daemon returns recent working directories
-[Device] launch.models → the agent's models: Codex's catalog (codex debug models, cached for an hour), or the daemon's list for Claude Code (the config's, if set)
+[Device] launch.models → the agent's models, cached for an hour: Codex's catalog (codex debug models), Claude Code's (its answer to initialize, or the daemon's list when it can't be read; the config's, if set)
+[Device] commands.list → the session's slash commands: Claude Code's (its answer to initialize, in the session's directory) or Codex's skills (codex app-server skills/list), cached for 10 minutes
 [Device] launch.start {agent, path, worktree, prompt?, attachments, model?, effort?, mode?}
   → Launches: claude --bg "<launch check with marker>" / codex exec ...
   → EventLog: launch.updated {state: starting}

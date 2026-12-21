@@ -17,9 +17,10 @@ The crates are those `cargo tree -e normal` lists for the package on those targe
 build of that package resolves them: dependencies only for tests or for build scripts are left
 out, and procedural macros, whose output is compiled in, are kept. `cargo metadata` gives each
 crate's declared license and its source directory, where the license files are every file named
-LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE* or UNLICENSE* (in any folder but tests, benches
-and examples) and the package's `license-file`. Both run with --locked and --offline; when the
-registry lacks a crate's sources, they run again with network access, and the script says so.
+LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE*, UNLICENSE* or <license>-LICENSE (MIT-LICENSE),
+in any folder but tests, benches and examples, and the package's `license-file`. Both run with
+--locked and --offline; when the registry lacks a crate's sources, they run again with network
+access, and the script says so.
 
 A crate with no license file (a NOTICE or COPYRIGHT file alone isn't one, nor an empty file)
 fails the run, unless ALLOWLIST below names it: then its notice is the standard text of a
@@ -149,8 +150,10 @@ STD_CRATES = {
 STD_LIBRARY = {name.replace("-", "_"): name for name in STD_CRATES}
 
 # A file whose name starts like this (LICENSE-MIT, LICENSE.md, COPYING, COPYRIGHT, NOTICE.txt,
-# LICENSES/...).
-LICENSE_NAME = re.compile(r"(?i)^(licen[cs]es?|copying|copyright|notice|notices|unlicense)([-_.]|$)")
+# LICENSES/...), or that names its license first (MIT-LICENSE, Apache-LICENSE).
+LICENSE_NAME = re.compile(
+    r"(?i)^((licen[cs]es?|copying|copyright|notice|notices|unlicense)([-_.]|$)"
+    r"|[a-z0-9.]+-licen[cs]e(\.(md|txt))?$)")
 # A notice or copyright file, or one in such a folder: it goes with a license, and doesn't stand
 # for one.
 NOTICE_NAME = re.compile(r"(?i)^(notices?|copyright)([-_.]|$)")

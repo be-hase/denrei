@@ -42,7 +42,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
 # dev_local_clients = false     # development only: lets local clients (not paired devices) launch
 # claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
-#                               # app's picker, in place of the ones denrei knows
+#                               # app's picker, in place of the ones Claude Code lists
 
 # [events]
 # retain_per_session = 5000
@@ -75,8 +75,12 @@ pub struct Config {
     pub codex_bin: Option<std::path::PathBuf>,
     /// Development: local clients (not paired devices) may use launch commands.
     pub dev_local_clients: bool,
-    /// `[launch] claude_models`: Claude Code's models offered to devices.
+    /// `[launch] claude_models`: Claude Code's models offered to devices, when
+    /// `claude_models_set`; else denrei's own list, which stands in for Claude Code's
+    /// catalog when that can't be read.
     pub claude_models: Vec<denrei_proto::AgentModel>,
+    /// The config names Claude Code's models.
+    pub claude_models_set: bool,
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
@@ -108,6 +112,7 @@ impl Default for Config {
             codex_bin: None,
             dev_local_clients: false,
             claude_models: crate::launch::models::claude_builtin(),
+            claude_models_set: false,
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
@@ -537,6 +542,7 @@ impl Config {
                 Some(_) => bail!("limits.max_launched: must be between 1 and 50"),
             },
             dev_local_clients: raw.launch.dev_local_clients.unwrap_or(false),
+            claude_models_set: raw.launch.claude_models.is_some(),
             claude_models: match raw.launch.claude_models {
                 Some(list) => claude_models(list)?,
                 None => d.claude_models,
@@ -685,6 +691,7 @@ mod tests {
                 .collect()
         };
         let c = Config::parse("").unwrap();
+        assert!(!c.claude_models_set);
         assert_eq!(
             names(&c),
             [
@@ -706,6 +713,7 @@ mod tests {
              { id = \"claude-opus-5-5[1m]\", name = \"Opus 5.5 (1M)\" }]\n",
         )
         .unwrap();
+        assert!(c.claude_models_set);
         assert_eq!(
             names(&c),
             [

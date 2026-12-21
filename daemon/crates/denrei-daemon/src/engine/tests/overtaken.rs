@@ -18,6 +18,7 @@ fn reply(e: &Engine, text: &str, sent_at: i64) -> Command {
             attachments: vec![],
             epoch: Some(s.rc_epoch),
             after_seq: Some(s.last_seq),
+            command: None,
         },
         sent_at,
     )
@@ -114,6 +115,7 @@ fn an_overtaking_stop_is_kept_across_a_restart() {
                 attachments: vec![],
                 epoch: Some(e.sessions[SID].rec.rc_epoch),
                 after_seq: Some(e.sessions[SID].rec.last_seq),
+                command: None,
             },
             _ => unreachable!(),
         },
@@ -139,6 +141,7 @@ fn revoking_a_device_discards_only_its_queued_instructions() {
                 attachments: vec![],
                 epoch: None,
                 after_seq: None,
+                command: None,
             }),
         )
     };
@@ -204,6 +207,7 @@ fn an_instruction_being_handed_over_from_a_revoked_device_isnt_delivered() {
             attachments: vec![],
             epoch: None,
             after_seq: None,
+            command: None,
         }),
     );
     assert!(r.ok);
