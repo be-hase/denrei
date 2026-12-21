@@ -7,6 +7,29 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.1.2</title>
+      <pubDate>Mon, 21 Dec 2026 03:07:59 GMT</pubDate>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.1.2</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **A relay instead of pushes.** The daemon keeps a connection open to the gateway, which relays a device's sealed connection request to it and the answer back. Connecting over the internet no longer waits for an APNs push, and usually takes a few seconds. denrei sends no notifications and no Live Activities.
+- **Faster connections.** The Mac ends gathering 300 ms after its first public address instead of waiting for a router that doesn't answer port mapping requests.
+- **Local network only.** With `transport.internet = false` in `~/.config/denrei/config.toml`, the daemon never reaches the internet: no gateway, no STUN, no internet path. Devices reach the Mac on its own network only (its Wi-Fi or the iPhone's Personal Hotspot).
+- **Through another Mac.** A Mac can act as a hub for the other Macs on its network: choose **Hub for Macs on This Network** in its menu. An iPhone that has reached both on their network reaches a local-only Mac from away through the hub, encrypted end to end between the iPhone and that Mac.
+- **Approvals of turns started at the Mac.** They stay with your devices until you use the Mac's keyboard, mouse or trackpad, instead of going back to the terminal after 10 minutes.
+- **Local Network access.** When the daemon finds no address that devices could reach, the menu says so and opens Privacy & Security, where Local Network access for denrei for Mac is turned on.
+
+## The iPhone app
+
+This release works with an iPhone app built from the same source: earlier apps send their connection requests as pushes, which the gateway no longer takes.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.2/denrei-mac-0.1.2.zip" length="15603508" type="application/octet-stream" sparkle:edSignature="PEKmKPLePc1A8BArjNO8VCHSUZR5dI86Mgcgas50xzV0OgNW0o6LtByQSe/EqkCMcG6rOb9gxwDlWz5HSku1Dg=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.1.1</title>
       <pubDate>Sun, 20 Dec 2026 09:26:07 GMT</pubDate>
       <sparkle:version>2</sparkle:version>
