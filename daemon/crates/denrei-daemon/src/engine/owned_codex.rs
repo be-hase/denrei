@@ -22,9 +22,11 @@ pub enum CodexStart {
     /// The thread runs a turn: it is followed until it ends. `shown`: the session shows a
     /// turn running already. `known`: Codex's id of that turn and whose it is, as stored
     /// for the turn the session shows (none when it shows none, or the id wasn't known).
+    /// `sent`: the id of the instruction sent last, as stored.
     Mirror {
         shown: bool,
         known: Option<(String, String)>,
+        sent: Option<String>,
     },
     /// The run is no longer the session's: it goes.
     Gone,
@@ -245,8 +247,15 @@ impl Engine {
             let shows = self.sessions.get(sid)?.rec.turn_gen;
             (turn && generation == shows).then_some((id, owner))
         });
+        let sent = self
+            .owned_launch(sid)
+            .and_then(|l| l.rec.codex_sent.clone());
         let r = if active {
-            CodexStart::Mirror { shown: turn, known }
+            CodexStart::Mirror {
+                shown: turn,
+                known,
+                sent,
+            }
         } else if turn {
             CodexStart::EndTurn {
                 known: known.map(|(id, _)| id),
@@ -271,6 +280,21 @@ impl Engine {
             return;
         }
         l.rec.codex_turn = now;
+        let rec = Box::new(l.rec.clone());
+        self.ops.push(StoreOp::Launch(rec));
+        self.commit();
+    }
+
+    /// Run `run` of owned Codex session `sid` sent instruction `command_id`: stored, so the
+    /// turn it begins is told by its first message after a restart too.
+    pub fn codex_sent(&mut self, sid: &str, run: u64, command_id: &str) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.rec.codex_sent.as_deref() != Some(command_id))
+        else {
+            return;
+        };
+        l.rec.codex_sent = Some(command_id.to_owned());
         let rec = Box::new(l.rec.clone());
         self.ops.push(StoreOp::Launch(rec));
         self.commit();

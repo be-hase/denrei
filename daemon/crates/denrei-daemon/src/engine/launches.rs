@@ -733,6 +733,7 @@ impl Engine {
                 .then(|| reads.dir_of(&cwd))
                 .flatten(),
             codex_turn: None,
+            codex_sent: None,
             turn_ran: false,
             created_at: now,
             updated_at: now,

@@ -240,8 +240,11 @@ pub struct LaunchRec {
     /// Codex: the directory it runs in, from when it was bound.
     pub dir: Option<crate::launch::DirMark>,
     /// Codex: the turn the daemon last knew of, by Codex's id, with the session's turn
-    /// generation it is and whose it is (`ours`, `mac`, `unsure`).
+    /// generation it is and whose it is (`ours`, `mac`, `unsure`, `unknown`: not told yet).
     pub codex_turn: Option<(String, i64, String)>,
+    /// Codex: the id of the instruction the daemon sent last, so a turn it began is told by
+    /// its first message naming it (`clientId`), also after a restart.
+    pub codex_sent: Option<String>,
     /// Codex: a turn has run in the thread (Codex has a rollout of it).
     pub turn_ran: bool,
     pub created_at: i64,
@@ -412,10 +415,11 @@ impl Store {
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
                            waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
-                           dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran)
+                           dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
+                           codex_sent)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36,
-                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45)
+                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -432,7 +436,8 @@ impl Store {
                            owned_started = excluded.owned_started, dir_dev = excluded.dir_dev,
                            dir_ino = excluded.dir_ino, dir_path = excluded.dir_path,
                            codex_turn = excluded.codex_turn, codex_turn_gen = excluded.codex_turn_gen,
-                           codex_turn_owner = excluded.codex_turn_owner, turn_ran = excluded.turn_ran",
+                           codex_turn_owner = excluded.codex_turn_owner, turn_ran = excluded.turn_ran,
+                           codex_sent = excluded.codex_sent",
                         params![
                             l.id,
                             l.device_id,
@@ -483,7 +488,8 @@ impl Store {
                             l.codex_turn.as_ref().map(|t| t.0.as_str()),
                             l.codex_turn.as_ref().map(|t| t.1),
                             l.codex_turn.as_ref().map(|t| t.2.as_str()),
-                            l.turn_ran
+                            l.turn_ran,
+                            l.codex_sent
                         ],
                     )?;
                 }
@@ -654,7 +660,8 @@ impl Store {
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
                     restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
-                    dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran
+                    dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
+                    codex_sent
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -728,6 +735,7 @@ impl Store {
                     _ => None,
                 },
                 turn_ran: r.get(44)?,
+                codex_sent: r.get(45)?,
             })
         })?;
         rows.collect()
