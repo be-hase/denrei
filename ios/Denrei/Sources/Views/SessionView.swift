@@ -13,6 +13,7 @@ struct SessionView: View {
     /// The composer's mode button's sheet.
     @State private var showingModes = false
     @State private var showingRunning = false
+    @State private var resuming = false
     /// `/compact` chosen, with its instructions, until it is confirmed.
     @State private var compacting: String?
     /// `/clear` (or Codex's `/new`) chosen, until it is confirmed.
@@ -100,11 +101,20 @@ struct SessionView: View {
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
                     showingRunning = true
                 }
-                Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
-                         handsFree: handsFree, openSettings: { showingSettings = true },
-                         openModes: { showingModes = true },
-                         stop: { run(.turnStop(session: session.id)) }, perform: perform)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                if session.summary.status == .closed, session.resumable(in: host) {
+                    // Ended: in place of the composer, what goes on with its conversation.
+                    ProminentButton("Resume") { resuming = true }
+                        .disabled(host.state != .online)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                } else {
+                    Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
+                             handsFree: handsFree, openSettings: { showingSettings = true },
+                             openModes: { showingModes = true },
+                             stop: { run(.turnStop(session: session.id)) }, perform: perform)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                }
             }
             .background(alignment: .top) { ComposerBackdrop() }
         }
@@ -171,7 +181,14 @@ struct SessionView: View {
                     Button("End Session", systemImage: "xmark.circle", role: .destructive) { confirmingEnd = true }
                         .disabled(host.state != .online)
                 }
-            } else if session.removable(in: host) {
+            }
+            if session.resumable(in: host) {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Resume", systemImage: "arrow.clockwise") { resuming = true }
+                        .disabled(host.state != .online)
+                }
+            }
+            if !session.endable(in: host), session.removable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
                     // Off the list: it moves to Closed, and this screen shows it as such.
                     Button("Remove from List", systemImage: "trash", role: .destructive) {
@@ -195,12 +212,24 @@ struct SessionView: View {
         .sheet(isPresented: $showingRunning) {
             RunningSheet(session: session)
         }
+        .sheet(isPresented: $resuming) {
+            ResumeSheet(host: host, session: session)
+        }
+        .task(id: ResumeAsked(online: host.state == .online, resumable: session.summary.section == .closed
+                                  || session.summary.section == .disconnected)) {
+            // Whether the Mac resumes this agent's conversations, once it could be resumed.
+            let agent = session.summary.agent
+            guard host.state == .online, session.conversationID != nil, host.models[agent] == nil,
+                  session.summary.section == .closed || session.summary.section == .disconnected else { return }
+            await host.loadModels(agent)
+        }
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.
             if locked {
                 showingSettings = false
                 showingModes = false
                 showingRunning = false
+                resuming = false
                 openOnMac = false
                 confirmingEnd = false
                 quiet()
@@ -433,6 +462,11 @@ struct SessionView: View {
                 self.error = LaunchRefusal.text(error, for: .start)
             }
         }
+    }
+
+    private struct ResumeAsked: Equatable {
+        var online: Bool
+        var resumable: Bool
     }
 
     /// Open and controlled from devices: replies are read and instructions heard.

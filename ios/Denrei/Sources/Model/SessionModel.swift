@@ -446,8 +446,11 @@ final class SessionModel: Identifiable {
         return approval.n == request.n && approval.digest == request.digest
     }
 
+    /// Its name as shown: the user's (`label`), else the agent's own title, else the
+    /// directory's name.
     var title: String {
         if let label = summary.label, !label.isEmpty { return label }
+        if let title = summary.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
         return URL(fileURLWithPath: summary.cwd).lastPathComponent
     }
 

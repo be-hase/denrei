@@ -27,6 +27,8 @@ enum Demo: String {
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
     case commands
+    /// A closed session whose conversation can be resumed, besides the others.
+    case resume
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -106,6 +108,29 @@ enum Demo: String {
                 json(["t": "event", "s": s, "seq": 3, "at": now - 300_000, "kind": "message.assistant", "final": true,
                       "markdown": say("Added `feed.xml`, built from the posts' front matter.",
                                       "記事のフロントマターから `feed.xml` を作るようにしました。")]),
+            ])
+        case .resume:
+            let s = "claude:7c2e41d0-billing"
+            var closed = summary(s, "claude", "billing", rc: false)
+            closed["status"] = "closed"
+            closed["title"] = say("Invoice tax", "請求書の税計算")
+            // Launched from the app: Claude Code keeps it as a background session.
+            let l = "claude:9d1b07aa-checkout"
+            var launched = summary(l, "claude", "checkout", surface: "launched", rc: false,
+                                   settings: ["model": "claude-opus-5-5", "effort": "high", "mode": "acceptEdits"])
+            launched["status"] = "closed"
+            studio.demo([
+                json(launched.merging([
+                    "t": "event", "s": l, "seq": 1, "at": now - 10_800_000, "kind": "session.updated",
+                ]) { a, _ in a }),
+                json(closed.merging([
+                    "t": "event", "s": s, "seq": 1, "at": now - 7_200_000, "kind": "session.updated",
+                ]) { a, _ in a }),
+                json(["t": "event", "s": s, "seq": 2, "at": now - 7_500_000, "kind": "message.user", "origin": "device",
+                      "text": say("Add tax to the invoice total.", "請求書の合計に税を加えて。")]),
+                json(["t": "event", "s": s, "seq": 3, "at": now - 7_300_000, "kind": "message.assistant", "final": true,
+                      "markdown": say("Done: `total()` now adds the tax rate of the invoice's region.",
+                                      "対応しました。`total()` が請求書の地域の税率を加えるようにしました。")]),
             ])
         case .pairing, .voice, .connections, .empty:
             break
@@ -498,7 +523,7 @@ enum Demo: String {
                 // The model Claude Code runs when none is set.
                 if $0.0 == "claude-opus-5-5" { m["default"] = true }
                 return m
-            }, "permission_modes": ["manual", "acceptEdits", "plan", "auto", "dontAsk"]]
+            }, "permission_modes": ["manual", "acceptEdits", "plan", "auto", "dontAsk"], "resume": true]
         }
         if case .launchModels(.codex) = op {
             data = ["models": [
@@ -507,7 +532,19 @@ enum Demo: String {
                 ["model": "gpt-5.2", "name": "GPT-5.2", "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]],
                 ["model": "gpt-5.1-codex-mini", "name": "GPT-5.1-Codex-Mini", "default_effort": "medium",
                  "efforts": ["medium", "high"]],
-            ], "permission_modes": ["manual", "auto", "plan"]]
+            ], "permission_modes": ["manual", "auto", "plan"], "resume": true]
+        }
+        if case .launchHistory = op {
+            data = ["conversations": [
+                (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, true, true),
+                (say("Add a dark mode toggle to Settings", "設定にダークモードの切り替えを追加"), 3, false, true),
+                (say("Why is the build slow on CI?", "CIでビルドが遅いのはなぜ？"), 26, false, false),
+                (say("Upgrade the router to v7", "ルーターをv7に上げる"), 75, false, false),
+            ].enumerated().map { i, c -> [String: Any] in
+                var e: [String: Any] = ["id": "c\(i)", "title": c.0, "updated_at": now - Int64(c.1 * 3_600_000), "running": c.2]
+                if c.3 { e["session"] = "claude:c\(i)" }
+                return e
+            }, "cursor": "more"]
         }
         if case .commandsList(let session) = op {
             data = ["commands": commands(session), "fresh_at": now]

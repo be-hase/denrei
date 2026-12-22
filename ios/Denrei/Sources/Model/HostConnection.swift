@@ -26,6 +26,11 @@ final class HostConnection: Identifiable {
     /// (`LaunchSettings.permissionModes`: an older Mac's are Claude Code's five and none for
     /// Codex); none until then.
     var permissionModes: [Agent: [String]] = [:]
+    /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
+    /// `launch.models` said; none until it was asked, and none on an older Mac.
+    var resumeAgents: Set<Agent> = []
+    /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
+    private(set) var welcomes = 0
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
@@ -855,6 +860,7 @@ final class HostConnection: Identifiable {
         }
         switch message {
         case .welcome(let w):
+            welcomes += 1
             state = .online
             refused = false
             outdated = nil

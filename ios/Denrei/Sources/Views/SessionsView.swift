@@ -20,6 +20,8 @@ struct SessionsView: View {
     @State private var ending: SessionModel?
     @State private var endingLaunch: Launch?
     @State private var disconnecting: SessionModel?
+    /// The session whose conversation the Resume sheet starts again.
+    @State private var resuming: SessionModel?
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
@@ -84,6 +86,11 @@ struct SessionsView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .swipeActions(allowsFullSwipe: false) { actions(for: s) }
+                                .swipeActions(edge: .leading) {
+                                    if s.resumable(in: host) {
+                                        Button("Resume", systemImage: "arrow.clockwise") { resuming = s }.tint(.accentColor)
+                                    }
+                                }
                                 .contextMenu { menu(for: s) }
                             }
                         }
@@ -157,11 +164,22 @@ struct SessionsView: View {
         .sheet(isPresented: $launchedList) {
             LaunchedListView(host: host)
         }
+        .sheet(item: $resuming) { s in
+            ResumeSheet(host: host, session: s)
+        }
+        .task(id: ResumeAsked(online: host.state == .online, agents: agentsToResume)) {
+            // Whether the Mac resumes conversations, for the agents of the sessions it could.
+            guard host.state == .online else { return }
+            for agent in agentsToResume.sorted(by: { $0.rawValue < $1.rawValue }) where host.models[agent] == nil {
+                await host.loadModels(agent)
+            }
+        }
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.
             guard locked else { return }
             newSession = false
             launchedList = false
+            resuming = nil
             ending = nil
             endingLaunch = nil
             disconnecting = nil
@@ -253,6 +271,9 @@ struct SessionsView: View {
     /// The same, held down: with their symbols, in reading order.
     @ViewBuilder
     private func menu(for s: SessionModel) -> some View {
+        if s.resumable(in: host) {
+            Button("Resume", systemImage: "arrow.clockwise") { resuming = s }
+        }
         Button("Rename", systemImage: "pencil") {
             newLabel = s.title
             renaming = s
@@ -265,6 +286,17 @@ struct SessionsView: View {
         } else if s.removable(in: host) {
             Button("Remove from List", systemImage: "trash", role: .destructive) { remove(s) }
         }
+    }
+
+    private struct ResumeAsked: Equatable {
+        var online: Bool
+        var agents: Set<Agent>
+    }
+
+    /// The agents of the sessions that could be resumed, if the Mac resumes them.
+    private var agentsToResume: Set<Agent> {
+        Set(host.sessions.values.filter { [.closed, .disconnected].contains($0.summary.section) && $0.conversationID != nil }
+            .map(\.summary.agent))
     }
 
     /// Takes a disconnected session off the list: it moves to Closed as the Mac says.

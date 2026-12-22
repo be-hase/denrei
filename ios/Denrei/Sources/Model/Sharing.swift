@@ -31,7 +31,9 @@ extension AppModel {
                         .map { model in
                             let s = model.summary
                             return SharedSessions.Session(
-                                id: s.id, agent: s.agent.rawValue, label: s.label,
+                                // Its name as shown, by the user or the agent.
+                                id: s.id, agent: s.agent.rawValue,
+                                label: model.title == URL(fileURLWithPath: s.cwd).lastPathComponent ? s.label : model.title,
                                 dir: s.cwd.split(separator: "/").last.map(String.init) ?? s.cwd, rc: s.rc,
                                 needsYou: s.section == .needsYou,
                                 active: Int64(model.lastActivity.timeIntervalSince1970 * 1000))

@@ -293,6 +293,72 @@ final class Screens: XCTestCase {
         try check(app, "31-sessions-remove-swipe")
     }
 
+    /// Resuming: a closed session's swipe, menu, screen and Resume sheet; then New session's
+    /// past conversations of the directory picked.
+    @MainActor func test32Resume() throws {
+        var app = launch("resume")
+        let billing = japanese ? "請求書の税計算" : "Invoice tax"
+        var row = closedRow(app, billing)
+        row.press(forDuration: 1.2)
+        sleep(1)
+        try check(app, "32-sessions-resume-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        sleep(1)
+        row.tap()
+        sleep(2)
+        try check(app, "32c-session-closed-resume")
+        app.buttons[japanese ? "再開" : "Resume"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "再開" : "Resume"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "32d-resume-sheet")
+
+        app = launch("resume")
+        row = closedRow(app, billing)
+        // A swipe from the leading edge.
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 2.0, dy: 0.5)))
+        sleep(1)
+        try check(app, "32b-sessions-resume-swipe")
+
+        // One launched from the app: it goes on with its own settings.
+        app = launch("resume")
+        row = closedRow(app, "checkout")
+        row.press(forDuration: 1.2)
+        sleep(1)
+        app.buttons[japanese ? "再開" : "Resume"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "再開" : "Resume"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "32f-resume-sheet-launched")
+
+        app = launch("sessions")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        app.staticTexts["my-app"].firstMatch.tap()
+        sleep(1)
+        let past = app.staticTexts[japanese ? "設定にダークモードの切り替えを追加" : "Add a dark mode toggle to Settings"].firstMatch
+        for _ in 0..<8 where !(past.exists && past.isHittable) { app.swipeUp(velocity: .slow) }
+        past.tap()
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        try check(app, "32e-new-session-resume")
+    }
+
+    /// The row of a session in Closed, the section opened.
+    @MainActor private func closedRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+        let closed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "終了済み" : "Closed")).firstMatch
+        for _ in 0..<12 where !(closed.exists && closed.isHittable) { app.swipeUp(velocity: .slow) }
+        closed.tap()
+        sleep(1)
+        let row = app.staticTexts[name].firstMatch
+        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        return row
+    }
+
     /// The composer's field, by its placeholder: idle, or with a turn running.
     @MainActor private func composerField(_ app: XCUIApplication) -> XCUIElement {
         let placeholders = japanese ? ["指示を入力", "キューに追加する指示"] : ["Type an instruction", "Instruction to queue"]

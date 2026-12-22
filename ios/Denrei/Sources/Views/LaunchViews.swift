@@ -60,6 +60,18 @@ struct NewSessionView: View {
     @State private var worktrees: [String: Bool] = [:]
     /// The settings as set for each agent, by its raw value: from those last launched with.
     @State private var settings: [String: SettingsDraft] = [:]
+    /// The past conversations of the directory picked (`launch.history`), newest first.
+    @State private var history = PastConversations(conversations: [], cursor: nil)
+    @State private var historyLoading = false
+    @State private var historyError: String?
+    /// Bumped by Try Again: the list is asked for again.
+    @State private var historyGeneration = 0
+    /// The history requests: only the latest one's answer is used, and only it ends the
+    /// spinner, shows an error or hides the section (the Mac doesn't list past
+    /// conversations, an older one).
+    @State private var historyRequests = HistoryRequests()
+    /// The conversation picked to go on with; nil: a new conversation.
+    @State private var resumed: PastConversation?
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -90,7 +102,10 @@ struct NewSessionView: View {
                 }
                 .disabled(locked)
                 directories.disabled(locked)
-                if let selected, selected.git {
+                if showsHistory {
+                    conversations.disabled(locked)
+                }
+                if let selected, selected.git, resumed == nil {
                     Section {
                         Toggle("Worktree", isOn: $worktree)
                     } footer: {
@@ -131,6 +146,9 @@ struct NewSessionView: View {
                         Text(r.worktree
                              ? "\(r.agent.displayName) in \(r.candidate.name), in a new worktree"
                              : "\(r.agent.displayName) in \(r.candidate.name)")
+                        if r.resume != nil {
+                            Text("Resumes a past conversation").font(.footnote).foregroundStyle(.secondary)
+                        }
                         if !r.settings.isDefault {
                             Text(SettingsDraft.summary(r.settings, agent: r.agent, catalog: host.models[r.agent] ?? []))
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -272,6 +290,11 @@ struct NewSessionView: View {
                 remember()
             }
             .onChange(of: worktree) { _, _ in remember() }
+            .task(id: HistoryFor(agent: agent, path: selectedAgent == agent ? selected?.path : nil,
+                                 online: host.state == .online, resumes: host.resumeAgents.contains(agent),
+                                 generation: historyGeneration)) {
+                await loadHistory(more: false)
+            }
             // A refusal is kept on the host until acknowledged here, so a sheet closed by the
             // lock (or the app ended) shows it again when opened.
             .alert("Couldn't launch", isPresented: Binding(
@@ -327,6 +350,108 @@ struct NewSessionView: View {
                 if let reloaded { Text(reloaded) }
                 Text("Directories \(agent.displayName) was used in, newest first.")
             }
+        }
+    }
+
+    /// Whether Resume a Conversation shows: a directory is picked, and the Mac lists its past
+    /// conversations.
+    private var showsHistory: Bool {
+        selected != nil && selectedAgent == agent && host.resumeAgents.contains(agent) && !historyRequests.unsupported
+    }
+
+    /// New conversation first (the default), then the directory's past ones.
+    @ViewBuilder
+    private var conversations: some View {
+        Section {
+            Button {
+                resumed = nil
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: resumed == nil ? "checkmark.circle.fill" : "plus.bubble")
+                        .foregroundStyle(resumed == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .frame(minWidth: 22)
+                        .accessibilityHidden(true)
+                    Text("New Conversation")
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(resumed == nil ? .isSelected : [])
+            ForEach(history.conversations) { c in
+                Button {
+                    resumed = c
+                } label: {
+                    PastConversationRow(conversation: c, selected: resumed?.id == c.id)
+                }
+                .buttonStyle(.plain)
+                // Open on the Mac: it can't go on here until it closes there.
+                .disabled(c.running)
+                .accessibilityAddTraits(resumed?.id == c.id ? .isSelected : [])
+            }
+            if historyLoading {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+            } else if let historyError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(historyError).foregroundStyle(.secondary)
+                    Button("Try Again") { historyGeneration += 1 }
+                }
+            } else if history.cursor != nil {
+                Button("Load More") { Task { await loadHistory(more: true) } }
+            }
+        } header: {
+            Text("Resume a Conversation")
+        } footer: {
+            Text("A past conversation goes on from where it ended, in its own directory.")
+        }
+    }
+
+    private struct HistoryFor: Equatable {
+        var agent: Agent
+        var path: String?
+        var online: Bool
+        var resumes: Bool
+        var generation: Int
+    }
+
+    /// The first page of the picked directory's past conversations (from `.task`, whenever
+    /// the directory changes), or the next.
+    private func loadHistory(more: Bool) async {
+        let path = selectedAgent == agent ? selected?.path : nil
+        let key = (agent, path)
+        let asked = historyRequests.begin()
+        if !more {
+            history = PastConversations(conversations: [], cursor: nil)
+            historyError = nil
+            // What was picked in another directory can't be resumed here.
+            if resumed != nil { resumed = nil }
+        }
+        guard let path, host.resumeAgents.contains(agent), !historyRequests.unsupported else {
+            historyLoading = false
+            return
+        }
+        guard host.state == .online else {
+            historyLoading = false
+            historyError = String(localized: "Not connected to the Mac.")
+            return
+        }
+        historyLoading = true
+        defer { if historyRequests.isLatest(asked) { historyLoading = false } }
+        do {
+            let page = try await host.history(agent: key.0, path: path, cursor: more ? history.cursor : nil)
+            guard historyRequests.isLatest(asked), agent == key.0, selected?.path == path else { return }
+            let known = Set(history.conversations.map(\.id))
+            history.conversations += page.conversations.filter { !known.contains($0.id) }
+            history.cursor = page.cursor
+        } catch let failed as HostConnection.CommandFailed where failed.code == "unsupported" {
+            historyRequests.refused(asked)
+        } catch {
+            guard historyRequests.isLatest(asked) else { return }
+            historyError = error.userText
         }
     }
 
@@ -387,7 +512,8 @@ struct NewSessionView: View {
             else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
-                agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings)
+                agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
+                resume: resumed?.id)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
@@ -472,7 +598,9 @@ struct NewSessionView: View {
                 restore(attempt)
             }
             host.settledLaunch = SettledLaunch(
-                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request,
+                commandID: attempt.commandID,
+                refusal: LaunchRefusal.text(failed, for: attempt.request.resume == nil ? .start : .resume),
+                request: attempt.request,
                 attachmentsRefused: failed.code == "bad_attachment" ? true : nil)
             if failed.code == "bad_attachment" {
                 host.refusedAttachments.formUnion(attempt.request.attachments)
@@ -494,7 +622,7 @@ struct NewSessionView: View {
             if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
                 show(settled)
             } else {
-                self.error = LaunchRefusal.text(error, for: .start)
+                self.error = LaunchRefusal.text(error, for: attempt.request.resume == nil ? .start : .resume)
             }
         }
     }

@@ -15,17 +15,21 @@ struct LaunchRequest: Equatable {
     var attachments: [String]
     /// The model, effort and permission mode to start with; each left out is the agent's default.
     var settings: LaunchSettings
+    /// The agent's conversation to go on with (`resume`), in place of a new one.
+    var resume: String?
 
     init(
         agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
-        settings: LaunchSettings = LaunchSettings()
+        settings: LaunchSettings = LaunchSettings(), resume: String? = nil
     ) {
         self.agent = agent
         self.candidate = candidate
-        self.worktree = worktree && candidate.git
+        // A conversation goes on in its own directory.
+        self.worktree = worktree && candidate.git && resume == nil
         self.prompt = prompt
         self.attachments = attachments
         self.settings = settings
+        self.resume = resume
     }
 }
 
@@ -125,11 +129,12 @@ extension LaunchRequest {
     func same(as other: LaunchRequest) -> Bool {
         agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
             && prompt == other.prompt && attachments == other.attachments && settings == other.settings
+            && resume == other.resume
     }
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -143,7 +148,8 @@ extension LaunchRequest: Codable {
             settings: LaunchSettings(
                 model: try c.decodeIfPresent(String.self, forKey: .model),
                 effort: try c.decodeIfPresent(String.self, forKey: .effort),
-                mode: try c.decodeIfPresent(String.self, forKey: .mode)))
+                mode: try c.decodeIfPresent(String.self, forKey: .mode)),
+            resume: try c.decodeIfPresent(String.self, forKey: .resume))
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -158,6 +164,7 @@ extension LaunchRequest: Codable {
         try c.encodeIfPresent(settings.model, forKey: .model)
         try c.encodeIfPresent(settings.effort, forKey: .effort)
         try c.encodeIfPresent(settings.mode, forKey: .mode)
+        try c.encodeIfPresent(resume, forKey: .resume)
     }
 }
 
@@ -178,12 +185,34 @@ extension HostConnection {
         if models[agent] != list { models[agent] = list }
         let modes = LaunchSettings.permissionModes(data: result.data, agent: agent)
         if permissionModes[agent] != modes { permissionModes[agent] = modes }
+        let resumes = Self.resumes(data: result.data)
+        if resumes != resumeAgents.contains(agent) {
+            if resumes { resumeAgents.insert(agent) } else { resumeAgents.remove(agent) }
+        }
+    }
+
+    /// Whether the Mac on this connection resumes `agent`'s conversations, as its
+    /// `launch.models` says now; `resumeAgents` follows.
+    func takesResume(_ agent: Agent) async throws -> Bool {
+        let result = try await send(.launchModels(agent: agent))
+        let resumes = Self.resumes(data: result.data)
+        if resumes != resumeAgents.contains(agent) {
+            if resumes { resumeAgents.insert(agent) } else { resumeAgents.remove(agent) }
+        }
+        return resumes
     }
 
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
                      prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments,
-                     settings: request.settings)
+                     settings: request.settings, resume: request.resume)
+    }
+
+    /// Whether a `launch.models` result says the Mac lists and resumes the agent's
+    /// conversations (`resume`); an older Mac doesn't say.
+    nonisolated static func resumes(data: JSONValue?) -> Bool {
+        guard case .object(let fields)? = data else { return false }
+        return fields["resume"] == .bool(true)
     }
 
     /// Changes all the settings of the launched `session` (one left out is the agent's
@@ -202,11 +231,25 @@ extension HostConnection {
     /// Starts `request`; the launch id. What happens next arrives as `launch.updated`
     /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
     /// say), it starts nothing more and gets the same id.
+    ///
+    /// A resume goes only to a Mac that takes `resume` (one that doesn't would start a new
+    /// conversation instead): this connection is asked first (`launch.models`), and it is
+    /// sent only if no other connection came up meanwhile. Otherwise it fails as
+    /// `unsupported`, and nothing is sent.
     func launch(
         _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false,
         handedOff: @escaping @MainActor () -> Void = {}
     ) async throws -> String {
-        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt, handedOff: handedOff)
+        var allowed: @MainActor () -> Bool = { true }
+        if request.resume != nil {
+            let welcome = welcomes
+            guard try await takesResume(request.agent), welcome == welcomes else {
+                throw CommandFailed(code: "unsupported", message: nil)
+            }
+            allowed = { [weak self] in self?.welcomes == welcome }
+        }
+        let result = try await send(
+            Self.command(request), commandID: commandID, sentAt: sentAt, handedOff: handedOff, allowed: allowed)
         guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: nil)
         }
@@ -303,6 +346,8 @@ enum LaunchRefusal {
         case end
         case settings
         case remove
+        /// A launch that resumes a conversation; its refusals read as a start's otherwise.
+        case resume
 
         init?(_ op: DenreiKit.Command.Op) {
             switch op {
@@ -323,6 +368,21 @@ enum LaunchRefusal {
             return failed.code == "unsupported"
                 ? String(localized: "Update denrei for Mac to remove sessions from the list on this device.")
                 : failed.userText
+        }
+        if kind == .resume {
+            if failed.code == "unsupported" {
+                return String(localized: "Update denrei for Mac to resume conversations from this device.")
+            }
+            // The Mac's own words say why (open elsewhere, no such conversation, its
+            // directory gone, the history unreadable).
+            if failed.message != nil, ["busy", "not_found", "bad_request", "unavailable"].contains(failed.code) {
+                return failed.userText
+            }
+            switch failed.code {
+            case "busy": return String(localized: "This conversation is open on the Mac. Close it there to resume it here.")
+            case "not_found": return String(localized: "The Mac no longer has this conversation.")
+            default: return text(error, for: .start)
+            }
         }
         if failed.code == "not_launched", kind == .settings {
             return String(localized: "Only sessions started from the app have settings to change here.")

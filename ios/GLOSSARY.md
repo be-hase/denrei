@@ -22,6 +22,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Thinking (an agent) | 考え中 | While its turn runs with no tool running |
 | Stop, interrupt (a turn) | 停止 | |
 | End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
+| Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's section Resume a Conversation: 続きから; its first row New Conversation: 新しい会話 |
 | Remove from List (a session) | リストから削除 | Moves a disconnected session to Closed; unlike End (終了), it stops nothing on the Mac |
 | Launch | 起動 | A session the app started: アプリから起動 (not デバイスから起動) |
 | Connect, disconnect (a session) | 接続、接続解除 | The state Disconnected: 接続解除済み |
