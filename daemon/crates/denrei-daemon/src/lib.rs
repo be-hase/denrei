@@ -70,6 +70,7 @@ pub async fn run(
     // Claude Code's, and the agents' slash commands, likewise.
     engine.set_claude_catalog(Arc::new(launch::models::Catalog::claude(bins.clone())));
     engine.set_command_lists(Arc::new(launch::slash::Lists::new(bins.clone())));
+    engine.set_launch_bins(bins.clone());
     // Attachments: a private directory inside the data directory; files no attachment names
     // (an upload a crash cut short, one the purge missed) go now.
     match attach::ensure_dir(&paths.attachments()) {

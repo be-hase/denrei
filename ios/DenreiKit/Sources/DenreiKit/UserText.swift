@@ -566,6 +566,20 @@ public struct MacText: Hashable, Sendable {
         case "worktree_needs_git": LocalizedStringResource("a worktree needs a Git directory", bundle: kit)
         case "history_slow":
             LocalizedStringResource("reading the agent's history took too long", bundle: kit)
+        case "history_unreadable":
+            LocalizedStringResource("the agent's conversations couldn't be read", bundle: kit)
+        case "resume_bad_id": LocalizedStringResource("not a conversation id", bundle: kit)
+        case "resume_not_found": LocalizedStringResource("the agent has no such conversation", bundle: kit)
+        case "resume_other_dir":
+            LocalizedStringResource("the conversation ran in another directory, or its directory is gone", bundle: kit)
+        case "resume_running":
+            LocalizedStringResource("the conversation is open elsewhere; close it there first", bundle: kit)
+        case "resume_recent":
+            LocalizedStringResource(
+                "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later",
+                bundle: kit)
+        case "resume_no_worktree":
+            LocalizedStringResource("a resumed conversation goes on where it ran; leave the worktree off", bundle: kit)
         case "device_uploads_full":
             LocalizedStringResource("too many images are waiting to be sent from this device", bundle: kit)
         case "host_images_full":

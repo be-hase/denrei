@@ -186,6 +186,50 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and st.launches.get(2).state == Cancelled and instrState(3) == Discarded)
 
+  // A launch that resumes a conversation binds its session again once it has
+  // closed: the same session, a new epoch, and the prompt queued. Not while
+  // another launch of it is bound.
+  run resumeStarted =
+    launchTest
+      .then(send("d1", LaunchStart, false, V))   // 2
+      .then(receiveChannel("d1"))
+
+  run resumeWhileBoundTest = resumeStarted.then(launchBind(2, "s2", true).fail())
+
+  run resumeBindTest =
+    resumeStarted
+      .then(send("d1", End, false, { ...V, launch: 1 }))
+      .then(receiveChannel("d1"))
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed)
+      .then(launchBind(2, "s2", true))
+      .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").rc
+              and sess(st, "s2").epoch == 2 and sess(st, "s2").queue == List(2)
+              and st.launches.get(2).state == Bound)
+
+  // A launched session that ends at the PC takes its bound launch with it, so
+  // a resume of the conversation binds it again with no End from a device.
+  run resumeAfterSessionEndTest =
+    resumeStarted
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed and st.launches.get(1).state == Ended)
+      .then(launchBind(2, "s2", true))
+      .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").rc
+              and st.launches.get(2).state == Bound)
+
+  // A launched session closed for being idle and off keeps its launch until its
+  // process ends: its SessionEnd then ends the launch, and a resume binds.
+  run resumeAfterIdleCloseTest =
+    resumeStarted
+      .then(finishTurn("s2", false))
+      .then(rcOffPc("s2"))
+      .then(idleClose("s2"))
+      .expect(ok and sess(st, "s2").status == Closed and st.launches.get(1).state == Bound)
+      .then(localSessionEnd("s2"))
+      .expect(ok and st.launches.get(1).state == Ended)
+      .then(launchBind(2, "s2", true))
+      .expect(ok and st.launches.get(2).state == Bound)
+
   // session.close: refused while rc is on, while its launch runs and while its
   // turn is stopping; once the launch ended and the stop is over, it closes, and
   // an rc on opens it again. A turn still running at the PC doesn't keep it.

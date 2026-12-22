@@ -816,6 +816,17 @@ fn a_device_closes_a_disconnected_session() {
     let s = e.session(SID).unwrap();
     assert_eq!(s.status, SessionStatus::Active);
     assert!(s.rc);
+    // A retry of a close sent before it was opened again doesn't take it off the list
+    // once it is disconnected again.
+    assert!(
+        e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
+            .ok
+    );
+    let mut old = cmd(CommandOp::SessionClose { s: SID.into() });
+    old.sent_at = e.sessions[SID].rec.rc_epoch_at - 1;
+    assert_eq!(e.command("dev", &old).code.as_deref(), Some("old_epoch"));
+    assert_eq!(e.session(SID).unwrap().status, SessionStatus::Active);
+    assert!(close(&mut e).ok);
 }
 
 #[test]
@@ -1989,6 +2000,7 @@ mod fuzz;
 mod launch_settings;
 mod launching;
 mod overtaken;
+mod resuming;
 mod slash;
 mod tail;
 

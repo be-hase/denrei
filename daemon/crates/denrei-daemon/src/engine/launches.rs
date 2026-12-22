@@ -86,6 +86,10 @@ pub(super) struct Launch {
     /// open, is closed after a grace period unless a hook of it comes first. A later check
     /// replaces it only once that one has evidence of its own (in memory).
     pub gone_proven: Option<String>,
+    /// Claude Code: the runner's tasks for it that may still run `claude stop` with its
+    /// short id (a stop, a restart or wake, a check of an ended launch), counted as they are
+    /// handed to the runner and until each reports it is over (in memory).
+    pub claude_runs: u32,
 }
 
 /// A Claude Code session restarting: with new settings, with its own to wake it, or with its
@@ -219,6 +223,7 @@ fn new_launch(
         wake_fruitless: false,
         gone_check: None,
         gone_proven: None,
+        claude_runs: 0,
     }
 }
 
@@ -286,9 +291,29 @@ impl Engine {
     pub fn launch_reads_wanted(cmd: &Command) -> Option<(Agent, Option<String>)> {
         match &cmd.op {
             CommandOp::LaunchCandidates { agent, .. } => Some((*agent, None)),
-            CommandOp::LaunchStart { agent, path, .. } => Some((*agent, Some(path.clone()))),
+            CommandOp::LaunchStart { agent, path, .. }
+            | CommandOp::LaunchHistory { agent, path, .. } => Some((*agent, Some(path.clone()))),
             _ => None,
         }
+    }
+
+    /// What `cmd` needs read off the lock besides: the conversation `launch.start` resumes,
+    /// and the cursor of the `launch.history` page it asks for.
+    pub fn launch_history_wanted(cmd: &Command) -> (Option<String>, Option<Option<String>>) {
+        match &cmd.op {
+            CommandOp::LaunchStart { resume, .. } => (resume.clone(), None),
+            CommandOp::LaunchHistory { cursor, .. } => (None, Some(cursor.clone())),
+            _ => (None, None),
+        }
+    }
+
+    /// The agents' commands, for reads off the lock.
+    pub fn launch_bins(&self) -> Option<launch::Bins> {
+        self.launch_bins.clone()
+    }
+
+    pub fn set_launch_bins(&mut self, bins: launch::Bins) {
+        self.launch_bins = Some(bins);
     }
 
     /// Codex's model catalog, which `launch.models` reads again off the lock.
@@ -346,7 +371,29 @@ impl Engine {
     }
 
     pub(super) fn act(&mut self, a: Action) {
+        // What may run `claude stop` with a launch's short id holds its conversation until
+        // the runner says it is over (`launch_claude_run_done`).
+        let runs = match &a {
+            Action::Stop {
+                id,
+                agent: Agent::Claude,
+                short_id: Some(_),
+            }
+            | Action::ConfirmGone { id, .. }
+            | Action::Restart { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        if let Some(l) = runs.and_then(|id| self.launches.get_mut(&id)) {
+            l.claude_runs += 1;
+        }
         self.launch_actions.push(a);
+    }
+
+    /// A runner task of launch `id` that `act` counted in `claude_runs` is over.
+    pub fn launch_claude_run_done(&mut self, id: &str) {
+        if let Some(l) = self.launches.get_mut(id) {
+            l.claude_runs = l.claude_runs.saturating_sub(1);
+        }
     }
 
     /// Stops what launch `id` started, and keeps that to do until the runner reports it
@@ -473,6 +520,40 @@ impl Engine {
         }
     }
 
+    /// Session `sid` ended (its `SessionEnd`, or as one would close it): a launch still bound
+    /// to it is over, since its process ended with it. Nothing is stopped; a stop under way
+    /// stays to do. A Claude stop that failed (and isn't being tried again) has nothing
+    /// left to stop: the process it was for has ended, so it no longer keeps the session
+    /// busy. A resume of the conversation starts a launch of its own.
+    pub(super) fn launch_session_ended(&mut self, sid: &str) {
+        let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone()) else {
+            return;
+        };
+        let Some(l) = self.launches.get_mut(&id) else {
+            return;
+        };
+        let cleared = l.rec.agent == Agent::Claude
+            && l.rec.stop_pending
+            && l.stop_failed
+            && l.claude_runs == 0
+            && l.restart.is_none();
+        if cleared {
+            l.rec.stop_pending = false;
+            l.stop_failed = false;
+        }
+        if l.rec.state != LaunchState::Bound {
+            if cleared {
+                self.launch_changed(&id);
+            }
+            return;
+        }
+        l.rec.state = LaunchState::Ended;
+        l.rec.reason = Some(Text::session_closed());
+        l.wake = None;
+        l.woke = None;
+        self.launch_changed(&id);
+    }
+
     /// Codex: the session is a launch whose `exec` still runs.
     pub(super) fn exec_phase(&self, sid: &str) -> bool {
         self.launch_of(sid)
@@ -501,8 +582,12 @@ impl Engine {
                 l.rec.stop_pending = true;
                 l.leftover = true;
                 leftovers.push(left);
-            } else if rec.agent == Agent::Codex && rec.exec_pid.is_some() {
-                tracing::warn!(launch = %id, "an exec from before the restart can't be checked; left alone");
+            } else if rec.agent == Agent::Codex {
+                // Nothing of it is known to run: no `exec` was known to start (one cancelled
+                // while its start was checked, say), or the one known can't be checked.
+                if rec.exec_pid.is_some() {
+                    tracing::warn!(launch = %id, "an exec from before the restart can't be checked; left alone");
+                }
                 l.rec.exec_pid = None;
                 l.rec.stop_pending = false;
             }
@@ -806,6 +891,7 @@ impl Engine {
                 model,
                 effort,
                 mode,
+                resume,
             } => self.launch_start(
                 device,
                 device_id,
@@ -813,7 +899,9 @@ impl Engine {
                 reads,
                 (*agent, path, *worktree, prompt.as_deref(), attachments),
                 settings::of(model, effort, mode),
+                resume.as_deref(),
             ),
+            CommandOp::LaunchHistory { agent, .. } => self.launch_history(id, *agent, reads),
             CommandOp::SessionEnd { s, launch } => {
                 self.session_end(device, id, s.as_deref(), launch.as_deref())
             }
@@ -827,6 +915,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_start(
         &mut self,
         device: &str,
@@ -840,7 +929,8 @@ impl Engine {
             Option<&str>,
             &Vec<String>,
         ),
-        chosen: LaunchSettings,
+        mut chosen: LaunchSettings,
+        resume: Option<&str>,
     ) -> CommandResult {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
@@ -852,22 +942,35 @@ impl Engine {
         let Some(reads) = reads.filter(|r| r.agent == agent) else {
             return err(id, "unavailable", Text::history_slow());
         };
-        // Candidates are real paths: the one named is checked where it leads.
-        let resolved = reads.resolved.clone();
-        let Some(candidate) = resolved
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|real| {
-                reads
-                    .candidates
-                    .as_ref()
-                    .and_then(|c| c.iter().find(|c| &c.path == real))
-            })
-        else {
+        // Candidates are real paths: the one named is checked where it leads. A resume may
+        // name the agent-made worktree of a candidate its conversation ran in.
+        let Some(candidate) = reads.candidate() else {
             return err(id, "not_found", Text::not_a_candidate());
         };
         if worktree && !candidate.git {
             return err(id, "bad_request", Text::worktree_needs_git());
+        }
+        let mut cwd = candidate.path.clone();
+        // Claude Code: a conversation it keeps as a background session goes on with the
+        // options it was started with.
+        let mut saved_options = false;
+        if let Some(conv) = resume {
+            match self.resume_check(agent, conv, worktree, &reads) {
+                Ok((dir, saved)) => {
+                    cwd = dir;
+                    saved_options = saved;
+                }
+                Err((code, why)) => return err(id, code, why),
+            }
+            if saved_options {
+                chosen = self
+                    .launches
+                    .values()
+                    .filter(|l| l.rec.session_id.as_deref() == Some(&format!("claude:{conv}")))
+                    .max_by_key(|l| l.rec.created_at)
+                    .map(|l| l.rec.settings.clone())
+                    .unwrap_or_default();
+            }
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
         if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes, &catalog) {
@@ -883,7 +986,6 @@ impl Engine {
         if self.counting() >= self.cfg.max_launched {
             return err(id, "limit", Text::launches_full(self.cfg.max_launched));
         }
-        let cwd = candidate.path.clone();
         let mut launch_id = launch::new_id();
         while self.launches.contains_key(&launch_id) {
             launch_id = launch::new_id();
@@ -911,17 +1013,22 @@ impl Engine {
             secret: launch::new_secret(),
             attachments: attachments.to_vec(),
             // Codex: `exec` runs with them in its own app-server; the first wake gives them
-            // to the thread on the local one too.
-            settings_pending: agent == Agent::Codex && !chosen.is_default(),
+            // to the thread on the local one too. A resumed thread is given them there
+            // before its first turn.
+            settings_pending: agent == Agent::Codex && resume.is_none() && !chosen.is_default(),
             // What Codex runs with should its first switch fail: `exec` was given them, and
             // `manual`'s flags for `plan`, which only a wake sets.
-            prev_settings: launch::settings::launched_with(agent, &chosen),
+            prev_settings: match resume {
+                Some(_) => chosen.clone(),
+                None => launch::settings::launched_with(agent, &chosen),
+            },
             mode_unknown: false,
             settings: chosen.clone(),
             restarting: false,
             waking: false,
             restart_reason: None,
             restart_stopping: false,
+            resume: resume.map(str::to_owned),
             created_at: now,
             updated_at: now,
         };
@@ -933,6 +1040,29 @@ impl Engine {
         self.bind_attachments(attachments, None, Some(&launch_id));
         self.launch_changed(&launch_id);
         let secret = launch::Secret(self.launches[&launch_id].rec.secret.clone());
+        // A new conversation is named after its first instruction. A resumed one keeps its
+        // name: given again as it is, since Claude Code would otherwise name it after the
+        // check prompt; one that keeps its options as a background session takes no flag.
+        // Masked, then cut: Claude Code reports the name back as the session's title, and a
+        // cut inside a secret would leave a start the masker no longer matches.
+        let launch_name =
+            || launch::history::launch_title(&self.redactor.text(prompt.unwrap_or("")), &cwd);
+        let name = match (agent, resume) {
+            (Agent::Claude, None) => Some(launch_name()),
+            (Agent::Claude, Some(conv)) if !saved_options => Some(
+                reads
+                    .resume_title
+                    .as_deref()
+                    .and_then(|t| launch::history::clean_title(&self.redactor.text(t)))
+                    .or_else(|| {
+                        self.sessions
+                            .get(&format!("claude:{conv}"))
+                            .and_then(|s| s.rec.title.clone())
+                    })
+                    .unwrap_or_else(launch_name),
+            ),
+            _ => None,
+        };
         self.act(Action::Start {
             id: launch_id.clone(),
             secret,
@@ -942,10 +1072,148 @@ impl Engine {
             sandbox_flag: agent == Agent::Codex
                 && launch::settings::codex_sandbox_flag(&chosen, reads.sandbox_mode.as_deref()),
             settings: chosen,
+            resume: resume.map(str::to_owned),
+            saved_options,
+            name,
         });
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
         let mut r = CommandResult::ok(id, Some(Text::starting()));
         r.data = Some(json!({"launch": launch_id}));
+        r
+    }
+
+    /// Whether launch.start may resume conversation `conv` of `agent`: where it goes on, and
+    /// (Claude Code) whether it goes on with the options it keeps as a background session.
+    /// Refused while it may run: open in denrei (rc on, a launch of it starting or running,
+    /// or its stop still to do), or, for Claude Code, anything `claude agents` lists of it
+    /// that may run (a Codex thread is checked on Codex's local app-server as it starts).
+    fn resume_check(
+        &self,
+        agent: Agent,
+        conv: &str,
+        worktree: bool,
+        reads: &launch::Reads,
+    ) -> Result<(String, bool), (&'static str, Text)> {
+        if !launch::is_uuid(conv) {
+            return Err(("bad_request", Text::resume_bad_id()));
+        }
+        if worktree {
+            return Err(("bad_request", Text::resume_no_worktree()));
+        }
+        let dir = match &reads.resume {
+            None => return Err(("unavailable", Text::history_slow())),
+            Some(Err(why)) => return Err(("not_found", why.clone())),
+            Some(Ok(dir)) => dir.clone(),
+        };
+        if self.conversation_held(agent, conv, None) {
+            return Err(("busy", Text::resume_running()));
+        }
+        let mut saved = false;
+        if agent == Agent::Claude {
+            let Some(Some(out)) = &reads.agents else {
+                return Err(("unavailable", Text::history_unreadable()));
+            };
+            match launch::agents::in_use(out, conv, reads.service_gone) {
+                Some(false) => {}
+                Some(true) => return Err(("busy", Text::resume_running())),
+                None => return Err(("unavailable", Text::history_unreadable())),
+            }
+            saved = launch::agents::is_background(out, conv);
+        }
+        Ok((dir, saved))
+    }
+
+    /// Whether conversation `conv` of `agent` is open in denrei: its session is rc on, or a
+    /// launch of it (one that resumes it, or one bound to its session, whichever launch the
+    /// session now names) is starting or bound, or hasn't finished stopping what it
+    /// started. A cancelled resume's `claude stop` names the conversation's short id, which
+    /// a later resume of it has too, so the conversation stays held until that stop is done.
+    ///
+    /// A runner task that may run `claude stop` with the launch's short id (a stop, a
+    /// restart or wake, a check of an ended launch) holds it too until it is over
+    /// (`claude_runs`). `except`: a launch not counted (the one binding).
+    pub(super) fn conversation_held(&self, agent: Agent, conv: &str, except: Option<&str>) -> bool {
+        let sid = format!("{}:{conv}", agent.as_str());
+        self.rc_is_on(&sid)
+            || self.launches.values().any(|l| {
+                Some(l.rec.id.as_str()) != except
+                    && l.rec.agent == agent
+                    && (l.rec.resume.as_deref() == Some(conv)
+                        || l.rec.session_id.as_deref() == Some(sid.as_str()))
+                    && (matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound)
+                        || l.rec.stop_pending
+                        || l.rec.exec_pid.is_some()
+                        || l.leftover
+                        || l.claude_runs > 0)
+            })
+    }
+
+    /// `launch.history`: a page of the agent's past conversations in a candidate directory.
+    fn launch_history(
+        &self,
+        id: &str,
+        agent: Agent,
+        reads: Option<launch::Reads>,
+    ) -> CommandResult {
+        let Some(reads) = reads.filter(|r| r.agent == agent && r.candidates.is_some()) else {
+            return err(id, "unavailable", Text::history_slow());
+        };
+        let is_candidate = reads
+            .resolved
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|real| {
+                reads
+                    .candidates
+                    .as_ref()
+                    .is_some_and(|c| c.iter().any(|c| &c.path == real))
+            });
+        if !is_candidate {
+            return err(id, "not_found", Text::not_a_candidate());
+        }
+        let (page, next) = match reads.conversations {
+            None => return err(id, "unavailable", Text::history_slow()),
+            Some(Err(why)) => return err(id, "unavailable", why),
+            Some(Ok(None)) => return err(id, "bad_request", Text::bad_cursor()),
+            Some(Ok(Some(page))) => page,
+        };
+        // Claude Code: without its roster, no conversation can be shown as one that doesn't
+        // run.
+        let service_gone = reads.service_gone;
+        let agents = reads.agents.flatten();
+        if agent == Agent::Claude && !agents.as_deref().is_some_and(launch::agents::is_roster) {
+            return err(id, "unavailable", Text::history_unreadable());
+        }
+        let conversations = page
+            .into_iter()
+            .map(|p| {
+                let sid = format!("{}:{}", agent.as_str(), p.id);
+                let s = self.sessions.get(&sid);
+                let running = self.conversation_held(agent, &p.id, None)
+                    || agents.as_deref().is_some_and(|out| {
+                        launch::agents::in_use(out, &p.id, service_gone) == Some(true)
+                    });
+                // Masked, as the session's summary is: a title may be made of a prompt.
+                let title = s
+                    .and_then(|s| s.rec.label.as_deref())
+                    .or(p.title.as_deref())
+                    .or_else(|| s.and_then(|s| s.rec.title.as_deref()))
+                    .and_then(|t| launch::history::clean_title(&self.redactor.text(t)));
+                denrei_proto::Conversation {
+                    title,
+                    session: s.map(|_| sid.clone()),
+                    id: p.id,
+                    updated_at: p.updated_at,
+                    running,
+                }
+            })
+            .collect();
+        let data = denrei_proto::LaunchHistory {
+            conversations,
+            cursor: next,
+        };
+        let mut r = CommandResult::ok(id, None);
+        r.data = serde_json::to_value(data).ok();
         r
     }
 
@@ -1720,7 +1988,15 @@ impl Engine {
                                 .short_id
                                 .as_deref()
                                 .is_none_or(|s| claude_matches(sid, s)))
-                }) && !self.sessions.contains_key(sid);
+                        && match &l.rec.resume {
+                            // Only the conversation it resumes, while nothing else has it.
+                            Some(conv) => {
+                                sid == format!("{}:{conv}", agent.as_str())
+                                    && !self.conversation_held(agent, conv, Some(&id))
+                            }
+                            None => !self.sessions.contains_key(sid),
+                        }
+                });
                 if !fits {
                     tracing::info!(sid, launch = %id, "blocked an unexpected launch prompt");
                     return unexpected();
@@ -1824,9 +2100,18 @@ impl Engine {
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.to_owned());
         let rec = l.rec.clone();
+        // Masked before it is cut, as any title devices get.
+        let title = launch::history::launch_title(&self.redactor.text(&rec.prompt), &rec.cwd);
         let s = self.sessions.get_mut(sid).expect("connected");
         let epoch = s.rec.rc_epoch;
         s.rec.check_turn = true;
+        // A resumed session (one denrei knew, reopened) now runs as launched.
+        s.rec.surface = Surface::Launched;
+        // A new conversation is named after the launch's first instruction (Claude Code
+        // reports the same name in its hooks); a resumed one keeps its own.
+        if rec.resume.is_none() || s.rec.title.is_none() {
+            s.rec.title = Some(title);
+        }
         // Claude: until `claude --bg` names this session, devices can't send to it.
         s.provisional = agent == Agent::Claude && rec.short_id.is_none();
         s.launch = Some(launch_ref(&rec));
@@ -2327,10 +2612,27 @@ impl Engine {
         let (state, agent) = (l.rec.state, l.rec.agent);
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
+        let copied = agent == Agent::Claude
+            && known.is_none()
+            && rec.resume.as_deref().is_some_and(|uuid| {
+                short_id
+                    .as_deref()
+                    .is_some_and(|short| !uuid.starts_with(short))
+            });
         match state {
             // Ended or failed while the command ran: stop what it started.
             LaunchState::Cancelled | LaunchState::Failed | LaunchState::Ended => {
                 self.stop_launch(id);
+            }
+            // Claude, resuming: `--bg --resume` started a copy of the conversation (it ran
+            // meanwhile), which is stopped.
+            LaunchState::Starting if copied => {
+                tracing::warn!(launch = %id, "claude --bg --resume started a copy");
+                let l = self.launches.get_mut(id).expect("checked");
+                l.rec.state = LaunchState::Failed;
+                l.rec.reason = Some(Text::bg_copied());
+                self.stop_launch(id);
+                self.launch_changed(id);
             }
             // Claude, bound before `claude --bg` answered: is it the session it started?
             LaunchState::Bound if agent == Agent::Claude && known.is_none() => {
@@ -3275,6 +3577,9 @@ impl launch::Report for Reporter {
     fn wake_wanted(&self, id: &str, wake: &str) -> bool {
         let e = self.0.lock().unwrap_or_else(|e| e.into_inner());
         !e.stopped && e.launch_wake_wanted(id, wake)
+    }
+    fn claude_run_done(&self, id: &str) {
+        self.with(|e| e.launch_claude_run_done(id));
     }
     fn stopped(&self, id: &str) {
         self.with(|e| e.launch_stopped(id));

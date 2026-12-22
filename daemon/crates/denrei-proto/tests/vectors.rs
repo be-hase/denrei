@@ -870,10 +870,11 @@ fn relay_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, AppInfo, BackgroundTask, ClientMessage, Command, CommandOp,
-        CommandResult, CommandsList, Event, EventBody, Fit, Hello, HostInfo, LaunchInfo,
-        LaunchModels, LaunchRef, LaunchSettings, LaunchState, MIN_REVISION, NoticeLevel, Origin,
-        PromptCommand, PromptState, REVISION, Refused, Resume, ServerMessage, SessionStatus,
-        SessionSummary, SlashCommand, Subagent, Surface, Text, TurnState, Want, Welcome,
+        CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
+        LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
+        MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
+        ServerMessage, SessionStatus, SessionSummary, SlashCommand, Subagent, Surface, Text,
+        TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -907,6 +908,7 @@ fn message_vectors() -> Value {
                 agent: Agent::Claude,
                 cwd: "/Users/u/src/my-repo".into(),
                 label: None,
+                title: Some("write the release notes".into()),
                 surface: Surface::Launched,
                 rc: true,
                 status: SessionStatus::Active,
@@ -994,6 +996,7 @@ fn message_vectors() -> Value {
             model: chosen.model.clone(),
             effort: chosen.effort.clone(),
             mode: chosen.mode.clone(),
+            resume: None,
         }),
         "launch_start_defaults": cmd(CommandOp::LaunchStart {
             agent: Agent::Codex,
@@ -1004,7 +1007,50 @@ fn message_vectors() -> Value {
             model: None,
             effort: None,
             mode: None,
+            resume: None,
         }),
+        // Continues a past conversation (`id` of a `launch.history` entry).
+        "launch_start_resume": cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: "/Users/u/src/my-repo".into(),
+            worktree: false,
+            prompt: Some("now the changelog".into()),
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+            resume: Some("b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
+        }),
+        "launch_history": cmd(CommandOp::LaunchHistory {
+            agent: Agent::Codex,
+            path: "/Users/u/src/my-repo".into(),
+            cursor: Some("1797898867|019b2c4d-0000-7000-8000-000000000002".into()),
+        }),
+        "launch_history_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            data: serde_json::to_value(LaunchHistory {
+                conversations: vec![
+                    Conversation {
+                        id: "019b2c4d-0000-7000-8000-000000000002".into(),
+                        title: Some("Fix the login bug".into()),
+                        updated_at: 1_765_700_000_000,
+                        running: false,
+                        session: Some("codex:019b2c4d-0000-7000-8000-000000000002".into()),
+                    },
+                    Conversation {
+                        id: "019b2c4d-0000-7000-8000-000000000003".into(),
+                        title: None,
+                        updated_at: 1_765_600_000_000,
+                        running: true,
+                        session: None,
+                    },
+                ],
+                cursor: Some("1765600000|019b2c4d-0000-7000-8000-000000000003".into()),
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000001", None)
+        }))
+        .unwrap(),
         "launch_settings": cmd(CommandOp::LaunchSettings {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
             model: Some("gpt-5.2-codex".into()),
@@ -1054,6 +1100,7 @@ fn message_vectors() -> Value {
                     },
                 ],
             permission_modes: ["manual", "plan", "auto"].map(String::from).to_vec(),
+            resume: true,
         }),
         // Claude Code's list, as the daemon has it.
         "launch_models_claude_result": models_result(LaunchModels {
@@ -1069,6 +1116,7 @@ fn message_vectors() -> Value {
             permission_modes: ["manual", "acceptEdits", "plan", "auto", "dontAsk"]
                 .map(String::from)
                 .to_vec(),
+            resume: true,
         }),
         // Claude Code's own list, with the model its `default` entry resolves to marked.
         "launch_models_claude_default_result": models_result(LaunchModels {
@@ -1089,6 +1137,7 @@ fn message_vectors() -> Value {
                 },
             ],
             permission_modes: vec![],
+            resume: false,
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1122,6 +1171,7 @@ fn message_vectors() -> Value {
                 agent: Agent::Claude,
                 cwd: "/Users/u/src/my-repo".into(),
                 label: None,
+                title: None,
                 surface: Surface::Terminal,
                 rc: true,
                 status: SessionStatus::Active,

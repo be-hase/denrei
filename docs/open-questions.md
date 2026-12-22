@@ -1,6 +1,6 @@
 # Open questions
 
-When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-21: milestones M1 to M11 are built, and M12 is in progress ([09-roadmap](spec/09-roadmap.md)).
+When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-22: milestones M1 to M11 are built, and M12 is in progress ([09-roadmap](spec/09-roadmap.md)).
 
 | # | Question | Status |
 | --- | --- | --- |
@@ -23,6 +23,9 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
 | [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
 | [Q19](#q19-slash-commands-the-model-cant-run) | Slash commands the model can't run, in launched sessions | Open |
+| [Q20](#q20-new-settings-for-a-claude-background-session) | New settings for a Claude background session | Open |
+| [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Open |
+| [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Open |
 
 ## Questions
 
@@ -197,6 +200,31 @@ Can a session launched from a device run, as typed, a command its author keeps f
 - **How to check:** whether `claude --bg --resume <id> "/command"` runs the command, in a trusted directory. If it does, a restart could run it as `/compact` runs, but its prompt is then not the marked one that binds the session back, so binding needs another marker (one the hook client reads from the session's settings, or the session id during a restart). For Codex: whether a compaction (`thread/compact/start`) or review (`review/start`) turn on the local app server fires the plugin's hooks, so the daemon mirrors it and doesn't take it for a turn started at the PC.
 - **Status: Open.** Claude Code's custom commands and skills go through the model, and its `/compact` runs by `claude -p` between a restart's stop and resume ([02-agent-adapters](spec/02-agent-adapters.md#slash-commands)).
 
+### Q20. New settings for a Claude background session
+
+How can a launched Claude Code session take a new model, effort or permission mode?
+
+- **Impact:** Claude Code keeps the options a background session was started with, and `claude --bg --resume <id>` with any flag starts a copy of such a session under a new id, also when it is stopped and the flags are the ones it has. A restart for new settings passes them, so it starts a copy: the daemon stops the copy, the restart fails, and the session is set rc off ([02-agent-adapters](spec/02-agent-adapters.md#settings)). Wakes and compactions resume with no flag, and keep working.
+- **How to check:** whether `claude rm <short id>` (which takes the session off the background list, keeps its transcript, and deletes its worktree) followed by `claude --bg --resume <id> <settings>` continues the same id: on 2026-12-22 a conversation not on the list kept its id with flags. A worktree session can't go that way. Otherwise, whether Claude Code takes the settings inside the session (`/model`, `/effort`, the permission mode) from a resume without flags, or from a `--settings` file it reads again at each resume (it does read a rewritten one).
+- **Status: Open.** Checked with Claude Code 2.1.354.
+
+### Q21. Binding a launch without a check prompt
+
+Can a launched session be bound without the check prompt, so that its first prompt is the user's instruction?
+
+- **Impact:** every launch, and every restart and wake of a Claude Code session, runs a check turn: a short model call, a turn in the conversation's history, and the first prompt Codex shows for a launched thread. Claude Code's title for it no longer comes from the check prompt (`--name`, [02-agent-adapters](spec/02-agent-adapters.md#titles)).
+- **What holds:** the environment of the command that starts `claude --bg` reaches neither the session nor its hooks, and `--bg` ignores `--session-id`. An `env` block in a `--settings` file (or inline JSON) does reach the `SessionStart`, `UserPromptSubmit` and `Stop` hooks, and Bash tools. `claude --bg` with no prompt starts an idle session, and `SessionStart` (source `startup`) fires. So a per-launch settings file could carry the secret, and the session could bind at `SessionStart`.
+- **What stands in the way:** a resume with any flag starts a copy ([Q20](#q20-new-settings-for-a-claude-background-session)), so the settings file would have to keep one path for the session's life and be rewritten for each restart; a wake has no instruction of its own to resume with (an unsynced session keeps nothing queued), so it would still need a prompt; `SessionStart` carries no `permission_mode`, so the unsafe-mode check could only come at the first prompt; a Claude launch can bind before `--bg` names its session, and the instruction can't wait for that once it is the prompt; attachments would have to go on the command line; and for Codex, the first turn would run in `exec` with the approvals it routes there. The check turn is also what re-syncs a session in the lifecycle model.
+- **Status: Open.** Checked with Claude Code 2.1.354 on 2026-12-22.
+
+### Q22. Telling that Codex runs a thread elsewhere
+
+How can the daemon tell, before it resumes a Codex thread, that no process of Codex runs it?
+
+- **Impact:** a resume runs the thread on Codex's local app-server, and `thread/read` there says only whether that app-server runs a turn of it. A terminal at the Mac, a plain `codex exec` or the Codex app may hold the same thread in a process of its own, and the local app-server then reads its rollout and reports it `notLoaded` or `idle`. Two processes writing one rollout would interleave two conversations. The daemon refuses a thread whose rollout was written to in the last 2 minutes ([02-agent-adapters](spec/02-agent-adapters.md#resuming-a-conversation)), which is conservative but not sure: a turn of another process that writes nothing for longer (a long tool call, a question waiting at a terminal) isn't seen, and a thread that just ended can't be resumed for 2 minutes.
+- **How to check:** whether Codex records which process holds a thread (a lock on the rollout, a field of its state database, a status a `thread/list` on another app-server reports); whether its TUI and app connect to the local app-server daemon, so that its status would cover them; whether `codex exec resume` refuses a thread another process holds.
+- **Status: Open.** Seen with Codex CLI 0.179.0 on 2026-12-22.
+
 ## Checked behavior
 
 Hook behavior the implementation relies on, checked against real builds.
@@ -260,6 +288,21 @@ With a temporary `CODEX_HOME`, a placeholder API key and a hook that blocks the 
 - `codex queue --thread <id> --message <text> --resume` without a running local app-server queues the message, warns "could not resume thread … start a local daemon or specify a server with --remote" and exits 0. The message stays in Codex's queue and runs when the thread is next resumed.
 - `codex app-server daemon start` starts the local app-server (under `$CODEX_HOME`) when it isn't running. With it running, `codex queue … --resume` resumes a thread that `exec` started and ended, and runs the message as a user turn whose hooks (`SessionStart`, `UserPromptSubmit` with the message as `prompt`, the thread's id as `session_id`) are children of that app-server.
 - Hooks that aren't trusted don't run there (`--dangerously-bypass-hook-trust` applies only to the `exec` it is given to).
+
+### 2026-12-22, Claude Code 2.1.354: names and resumes
+
+- `claude agents --json --all` lists a background session whose process is still there, idle, as `state: done` with a `pid` and a `status` (`idle`); without `--all`, only those and the running ones are listed. One whose process has exited is `done` (or `stopped`) with neither.
+- `--name <title>` writes `custom-title` and `agent-name` records, and the hooks' input carries it as `session_title` (`SessionStart`, `UserPromptSubmit`; not `Stop`). The title Claude Code makes (`ai-title`) is written too, but the one named is what Claude Code shows. `--bg` then prints `backgrounded · <short id> · <title>`. The title records are written again as the session goes on, so the end of the transcript has the latest.
+- `claude --bg --resume <id>` of a session `claude agents` lists as a background one: with no other flag, it goes on under the same id ("woke session … with its saved options"), with the options it was started with, and reads a `--settings` file it was given again. With any flag it starts a copy under a new id, also with the same flags. Of a session that is running (an idle background one included), it starts a copy.
+- `claude --bg --resume <id> <flags>` of a conversation not on the background list goes on under the same id, and the session is a background one with those options from then on. A resume without `--name` keeps the conversation's `custom-title`, but Claude Code makes a new `ai-title` from the resume's prompt, and `claude agents` then shows that name.
+- `claude rm <short id>` takes a session off the list and keeps its transcript. `claude purge <path>` deletes a project's transcripts and its entry in `~/.claude.json`.
+
+### 2026-12-22, Codex CLI 0.179.0: past threads and resumes
+
+- `thread/list` (on a `codex app-server` over stdio) takes `cwd`, `limit`, `cursor`, `sortKey: "updated_at"`, `sourceKinds` (by default only interactive threads: `exec` ones need `exec` named) and `useStateDbOnly`. Each thread has `id`, `name`, `preview` (its first prompt), `updatedAt` (seconds), `cwd`, `status` and `ephemeral`; `nextCursor` is the next page's cursor. It answered in about 20 ms. Its protocol schema (`codex app-server generate-ts`) has `cwd` as a path or a list of paths, matching threads whose `cwd` is exactly one of them.
+- `thread/read` with `includeTurns: false` on the local app-server daemon reads a thread it hasn't loaded, and says whether one runs (`status.type`: `notLoaded`, `idle`, `systemError`, or `active` with `activeFlags`). Its `thread.path` is the rollout's path (marked unstable in the protocol). On a `codex app-server` over stdio, `thread/list` and `thread/read` give `notLoaded` for the threads that app-server hasn't loaded.
+- `thread/list` with a cursor that isn't one of its answers an error, code -32600, "invalid cursor: …".
+- `codex exec resume --remote unix:// --skip-git-repo-check <thread id> <prompt>` of a thread `codex exec` started goes on with the same thread (one rollout), on the local app-server daemon. `exec resume` takes no `-s`, `-C` or `--approve-for-me`.
 
 ### 2026-12-20, Claude Code 2.1.353: background tasks and subagents
 

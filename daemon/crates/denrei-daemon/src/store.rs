@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_prompt_commands.sql"),
     include_str!("../migrations/0025_restart_stops.sql"),
     include_str!("../migrations/0026_launch_mode_unknown.sql"),
+    include_str!("../migrations/0027_titles_and_resumes.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -122,6 +123,9 @@ pub struct SessionRec {
     pub transcript_offset: u64,
     /// The current turn is a launch's check turn: not mirrored, no tools.
     pub check_turn: bool,
+    /// The agent's own title for the session (Claude Code's session title, or the launch's
+    /// own), shown when the user hasn't renamed it (`label`).
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +227,8 @@ pub struct LaunchRec {
     /// Codex: a permission mode was sent to the thread and its answer never came, so the
     /// mode it runs may not be `prev_settings`'.
     pub mode_unknown: bool,
+    /// It continues a conversation: the agent's id of it (`launch.start` `resume`).
+    pub resume: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -390,9 +396,9 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking, restart_reason, restart_stopping, mode_unknown)
+                           waking, restart_reason, restart_stopping, mode_unknown, resume)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -444,7 +450,8 @@ impl Store {
                             l.waking,
                             l.restart_reason,
                             l.restart_stopping,
-                            l.mode_unknown
+                            l.mode_unknown,
+                            l.resume
                         ],
                     )?;
                 }
@@ -601,7 +608,7 @@ impl Store {
             "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
                     turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
-                    transcript_path, transcript_offset, check_turn
+                    transcript_path, transcript_offset, check_turn, title
              FROM sessions",
         )?;
         let rows = stmt.query_map([], session_from_row)?;
@@ -614,7 +621,7 @@ impl Store {
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
-                    restart_reason, restart_stopping, mode_unknown
+                    restart_reason, restart_stopping, mode_unknown, resume
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -667,6 +674,7 @@ impl Store {
                     mode: r.get(29)?,
                 },
                 mode_unknown: r.get(34)?,
+                resume: r.get(35)?,
             })
         })?;
         rows.collect()
@@ -1170,8 +1178,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
-           check_turn)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+           check_turn, title)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1180,7 +1188,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            approval_seq = excluded.approval_seq, last_active_at = excluded.last_active_at,
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
-           check_turn = excluded.check_turn",
+           check_turn = excluded.check_turn, title = excluded.title",
         params![
             s.id,
             s.agent.as_str(),
@@ -1208,6 +1216,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             s.transcript_path,
             s.transcript_offset as i64,
             s.check_turn,
+            s.title,
         ],
     )?;
     Ok(())
@@ -1242,6 +1251,7 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
         transcript_path: r.get(23)?,
         transcript_offset: r.get::<_, i64>(24)?.max(0) as u64,
         check_turn: r.get(25)?,
+        title: r.get(26)?,
     })
 }
 
@@ -1278,6 +1288,7 @@ mod tests {
             transcript_path: Some("/t".into()),
             transcript_offset: 99,
             check_turn: true,
+            title: Some("Fix the build".into()),
         }
     }
 

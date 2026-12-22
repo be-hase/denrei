@@ -318,7 +318,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts and while a Codex session compacts; `restart_reason?`, while it does for new settings or to compact: `settings` or `compact`, absent for a wake), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts and while a Codex session compacts; `restart_reason?`, while it does for new settings or to compact: `settings` or `compact`, absent for a wake), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -427,7 +427,8 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
-| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
+| `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?` | `path` must be one of the candidates; `resume` names a conversation to go on with. Returns `data.launch` ([Launching](#launching)) |
 | `launch.settings` | `s`, `model?`, `effort?`, `mode?` | Changes a launched session's settings while it is idle; what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
@@ -441,7 +442,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 A disconnected session (rc off) stays on devices' lists until the agent ends it (`SessionEnd`), it is idle for `offSessionCloseAfter`, or a device closes it with `session.close`:
 
 - It is taken while the session is rc off, whatever turn it still shows (a turn the daemon saw start and never saw end, its process gone). The session then closes as at its `SessionEnd`: the turn counts as ended, its approvals expire, and devices get its `session.updated` with `status: closed`. It stops nothing and changes nothing of the agent's conversation.
-- Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
+- Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); a close sent before the session was last opened (rc on, a resume), as a retry from before it may be (`old_epoch`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
 - A session already closed answers ok ("already closed").
 - Later hooks of the session leave it closed; an rc on in it opens it again ([03](03-session-lifecycle.md#transitions)).
 - Channel only. An older daemon answers `unsupported`.
@@ -505,7 +506,7 @@ Result codes:
 | `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
 | `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
 | `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
-| `rc_on`, `launch_active`, `busy` | `session.close` ([session.close](#sessionclose)) |
+| `rc_on`, `old_epoch`, `launch_active`, `busy` | `session.close` ([session.close](#sessionclose)) |
 | `bad_command`, `not_launched`, `unavailable`, `busy` | Slash commands ([Slash commands](#slash-commands)) |
 | `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
 
@@ -589,6 +590,13 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `not_a_candidate` | not a directory this agent was used in |
 | `worktree_needs_git` | a worktree needs a Git directory |
 | `history_slow` | reading the agent's history took too long |
+| `history_unreadable` | the agent's conversations couldn't be read |
+| `resume_bad_id` | not a conversation id |
+| `resume_not_found` | the agent has no such conversation |
+| `resume_other_dir` | the conversation ran in another directory, or its directory is gone |
+| `resume_running` | the conversation is open elsewhere; close it there first |
+| `resume_recent` | the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later |
+| `resume_no_worktree` | a resumed conversation goes on where it ran; leave the worktree off |
 | `bad_model` | not a model name denrei accepts |
 | `bad_effort` | not an effort level this agent takes |
 | `bad_mode` | not a permission mode denrei offers |
@@ -810,16 +818,17 @@ Devices start agent sessions on the host with these commands. How launches work 
 - `query` keeps the candidates whose path contains it, ignoring case.
 - A page holds at most 50 candidates, and at most 128 KiB encoded (but at least one). `cursor` is present when there are more, and is sent back as it is to get the next page; another value is `bad_request`.
 - Paths and names are not masked: they are the user's own directories.
-- If reading the agent's history takes too long, `launch.candidates` and `launch.start` answer `unavailable`.
+- If reading the agent's history takes too long, `launch.candidates`, `launch.history` and `launch.start` answer `unavailable`.
 
 **Start.** `launch.start` checks, in order:
 
 1. `agent` and `path`: `path` must be a candidate of that agent, where it leads (`not_found` otherwise);
 2. `worktree`: only for a `git` candidate (`bad_request` otherwise);
-3. `model`, `effort` and `mode` ([Settings](#settings-of-a-launched-session); `bad_setting` otherwise);
-4. `attachments` ([Attachments](#attachments));
-5. staleness (`stale`);
-6. the limit, `maxLaunched` (`limit`).
+3. `resume`, when present ([Resuming](#resuming));
+4. `model`, `effort` and `mode` ([Settings](#settings-of-a-launched-session); `bad_setting` otherwise);
+5. `attachments` ([Attachments](#attachments));
+6. staleness (`stale`);
+7. the limit, `maxLaunched` (`limit`).
 
 Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v7q2xa"}}`. A launch id is 8 characters of lowercase base32 (`a`–`z`, `2`–`7`).
 
@@ -845,6 +854,41 @@ A launch's `state`:
 - A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 - A launch bound before it was confirmed as the session it started is cancelled instead: Claude Code before `claude --bg` answered, also when rc was turned on at the PC since. The session only leaves the launch and goes rc off, and its turn isn't stopped.
 
+#### Past conversations
+
+`launch.history` lists the agent's own past conversations in a candidate directory and in the worktrees agents made of its repository, newest first, including those started at the Mac ([02-agent-adapters](02-agent-adapters.md#past-conversations)). It answers with `data`:
+
+```json
+{"conversations": [{"id": "019b2c4d-0000-7000-8000-000000000002", "title": "Fix the login bug",
+                    "updated_at": 1765700000000, "session": "codex:019b2c4d-0000-7000-8000-000000000002"},
+                   {"id": "019b2c4d-0000-7000-8000-000000000003", "updated_at": 1765600000000, "running": true}],
+ "cursor": "1765600000|019b2c4d-0000-7000-8000-000000000003"}
+```
+
+- `id` is the agent's conversation id (Claude Code's session id, Codex's thread id), which `launch.start` takes as `resume`.
+- `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. Absent when none is known; the app then shows when it was last used.
+- `updated_at` is when it was last written, in ms since the Unix epoch.
+- `running: true` when it may be running: rc on in denrei, a launch of it starting, bound or still stopping what it started (a `claude stop` by its short id included), or (Claude Code) something of it that `claude agents` lists as possibly running or a background process of it that is there, idle. Left out, it is `false`. Resuming one that runs is refused.
+- `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can show the two as one.
+- A page holds at most 25. `cursor` is present when there are more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
+- `path` must be a candidate of the agent, where it leads (`not_found`, `not_a_candidate`). When the agent's list can't be read, or for Claude Code whether its conversations run (`claude agents`), the answer is `unavailable` (`history_unreadable`, or `history_slow`).
+
+#### Resuming
+
+`launch.start` with `resume` (a conversation id from `launch.history`, or the agent's part of a session id: `b3372839-fda9-47d8-b7f2-3e6aa5b5761c` of `claude:b3372839-…`) starts a launch that goes on with that conversation ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)):
+
+```json
+{"t": "cmd", "id": "7", "op": "launch.start", "command_id": "…", "sent_at": 1765700000123,
+ "agent": "claude", "path": "/Users/u/src/my-repo", "resume": "b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+ "prompt": "now the changelog"}
+```
+
+- `path` is the candidate directory the conversation ran in, or whose agent-made worktree it ran in (a linked Git worktree of its repository under `.claude/worktrees/` or `$CODEX_HOME/worktrees/`); or that worktree itself (a session's `cwd` when it ran in one), which stands for the candidate it is a worktree of.
+- Refused: an id that isn't a UUID (`bad_request`, `resume_bad_id`), with `worktree` (`bad_request`, `resume_no_worktree`), a conversation the agent doesn't have (`not_found`, `resume_not_found`) or one of another directory (`not_found`, `resume_other_dir`), and one that runs or is held in denrei, an earlier launch of it still stopping what it started included (`busy`, `resume_running`). When whether it runs can't be read: `unavailable` (`history_unreadable`). A Codex thread is checked again as the launch starts, which fails with `resume_running`, `resume_recent` (its rollout was written to in the last 2 minutes) or `history_unreadable`.
+- Once bound, the launch's `session` is the conversation's own session id (`<agent>:<resume>`). A session the device already has is opened again, with its history: a new `session.connected`, the same `s`.
+- A Claude Code conversation that Claude Code keeps as a background session goes on with the options it has: the launch's `settings` are then those of its last launch, and `model`, `effort` and `mode` given are not used.
+- A daemon that doesn't know the field ignores it and starts a new conversation; `launch.models` says whether it takes it (`resume`, below).
+
 #### Models
 
 `launch.models` answers with the models of the agent's catalog, in its order:
@@ -859,6 +903,7 @@ A launch's `state`:
 - `efforts` are the effort levels the model takes (empty when the catalog lists none), and `default_effort`, one of them, is the one it runs with when none is chosen. Codex's own configuration on the Mac may still choose another model or effort for a session that leaves them out.
 - `default: true` marks the model the agent runs when none is chosen, when its catalog says which: Claude Code's own list marks the model its `default` entry resolves to ([02-agent-adapters](02-agent-adapters.md#models)), with no default effort known. At most one model has it; left out, it is `false`, and with no model marked the default is unknown.
 - For Codex, its own catalog as the daemon last read it; when it has never been read, `models` is an empty list, and a read that fails keeps the models read before. For Claude Code, the models it lists itself, as the daemon last read them; when they can't be read, the daemon's own list; and the config's list in place of both when it has one ([02-agent-adapters](02-agent-adapters.md#models)). With no models, the app offers Default and Other… only.
+- `resume: true` says the daemon takes `resume` in `launch.start` and answers `launch.history`. An older daemon leaves it out; the app then offers neither.
 - `permission_modes` are the permission modes the agent takes as `mode` ([Settings of a launched session](#settings-of-a-launched-session)), in the order to offer them, which is the agents' own apps' order: for Claude Code `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`; for Codex `manual`, `plan`, `auto`. A device shows them in this order. `bypassPermissions` is never listed. An older daemon leaves the field out; the app then offers Claude Code's five and none for Codex.
 - The answer may wait for the catalog to be read again: `codex debug models` has 10 seconds (Claude Code's, 15), its wait for a runner place included, and a request that comes during a read waits for that read. Commands sent after it on the channel wait for its answer, as for the other commands.
 
@@ -1047,7 +1092,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `approval.decide` | `digest` |
 | `turn.stop` | `gen` |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, launch commands (`launch.candidates`, `launch.history`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -1221,7 +1266,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |

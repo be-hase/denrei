@@ -165,6 +165,13 @@ fixed! {
     not_a_candidate = "not a directory this agent was used in";
     worktree_needs_git = "a worktree needs a Git directory";
     history_slow = "reading the agent's history took too long";
+    history_unreadable = "the agent's conversations couldn't be read";
+    resume_bad_id = "not a conversation id";
+    resume_not_found = "the agent has no such conversation";
+    resume_other_dir = "the conversation ran in another directory, or its directory is gone";
+    resume_running = "the conversation is open elsewhere; close it there first";
+    resume_recent = "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later";
+    resume_no_worktree = "a resumed conversation goes on where it ran; leave the worktree off";
     bad_model = "not a model name denrei accepts";
     bad_effort = "not an effort level this agent takes";
     bad_mode = "not a permission mode denrei offers";

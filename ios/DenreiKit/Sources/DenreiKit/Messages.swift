@@ -464,10 +464,16 @@ public struct Command: Encodable, Sendable {
         /// The models of `agent`'s own catalog: `data` reads with `AgentModel.list(data:)`
         /// (an empty list when the Mac has none).
         case launchModels(agent: Agent)
-        /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
+        /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it. With
+        /// `resume` (a `launch.history` entry's `id`), the session continues that
+        /// conversation instead of starting a new one.
         case launchStart(
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
-            settings: LaunchSettings = LaunchSettings())
+            settings: LaunchSettings = LaunchSettings(), resume: String? = nil)
+        /// The agent's past conversations in `path` (a candidate), newest first: `data` has
+        /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `session?`) and
+        /// `cursor?`. A Mac that doesn't know it answers `unsupported`.
+        case launchHistory(agent: Agent, path: String, cursor: String? = nil)
         /// The settings of a launched session, all of them (one left out is the agent's
         /// default), while it is idle. The result's `message` says what happens next.
         case launchSettings(session: String, settings: LaunchSettings)
@@ -511,7 +517,8 @@ public struct Command: Encodable, Sendable {
         /// images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .sessionClose, .attachBegin, .attachChunk,
+            case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
+                 .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
@@ -524,7 +531,7 @@ public struct Command: Encodable, Sendable {
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
-        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close",
+        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -586,7 +593,7 @@ public struct Command: Encodable, Sendable {
         case .launchModels(let agent):
             try c.put("launch.models", "op")
             try c.put(agent, "agent")
-        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
@@ -596,6 +603,12 @@ public struct Command: Encodable, Sendable {
             try c.put(settings.model, "model")
             try c.put(settings.effort, "effort")
             try c.put(settings.mode, "mode")
+            try c.put(resume, "resume")
+        case .launchHistory(let agent, let path, let cursor):
+            try c.put("launch.history", "op")
+            try c.put(agent, "agent")
+            try c.put(path, "path")
+            try c.put(cursor, "cursor")
         case .launchSettings(let s, let settings):
             try c.put("launch.settings", "op")
             try c.put(s, "s")
@@ -836,7 +849,10 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var id: String
     public var agent: Agent
     public var cwd: String
+    /// The user's name for it (`session.rename`).
     public var label: String?
+    /// The agent's own title for it: Claude Code's session title, or a launch's own.
+    public var title: String?
     public var surface: Surface
     /// Whether the session is connected to devices (remote control on).
     public var rc: Bool
@@ -873,6 +889,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         agent = c.get("agent", "")
         cwd = c.get("cwd", "")
         label = c.opt("label")
+        title = c.opt("title")
         surface = c.get("surface", "")
         rc = c.get("rc", false)
         status = c.get("status", "")

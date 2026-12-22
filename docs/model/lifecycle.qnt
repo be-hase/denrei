@@ -545,13 +545,14 @@ module lifecycle {
   // Close (session.close): a disconnected session (rc off) whose launch, if any,
   // no longer runs, and with no stop of denrei's under way, is closed as its
   // SessionEnd closes it (localSessionEnd): a turn it still shows counts as
-  // ended, and its approvals expire. Nothing is stopped.
+  // ended, and its approvals expire. Nothing is stopped. A close sent before the
+  // session's epoch began (a retry from before it was opened again) is refused.
   pure def handleClose(st: State, c: Cmd): State = {
     val s = c.session
     val ss = sess(st, s)
     val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
-    if (ss.status == Active and not(ss.rc) and ss.turn != Stopping and not(ss.stopRequested)
-        and not(ss.launch > 0 and Set(Starting, Bound).contains(L.state))) {
+    if (ss.status == Active and not(ss.rc) and inEpoch(ss, c) and ss.turn != Stopping
+        and not(ss.stopRequested) and not(ss.launch > 0 and Set(Starting, Bound).contains(L.state))) {
       val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
       recordEffect(setS(st1, s, { ...sess(st1, s),
         status: Closed, turn: Idle, stopWaiting: false, checkTurn: false, awaitingConfirm: false }), c)
@@ -1057,18 +1058,33 @@ module lifecycle {
   // until the check turn after its rebind ends, a SessionEnd is
   // the stopped process's and closes nothing; nor does one of a Codex settings
   // wake's `exec`; nor, after a daemon restart during a wake whose stop ran,
-  // one before the session re-syncs.
+  // one before the session re-syncs. A launch still bound to the session ends
+  // with it (its process ended), so it no longer keeps the conversation from a
+  // resume; a prompt it still held is dropped, as at purge. A SessionEnd of a
+  // session already closed (idleClose) only ends its bound launch.
   action localSessionEnd(s: str): bool = {
     val ss = sess(st, s)
+    val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
+    val st0 = if (ss.launch > 0 and L.state == Bound)
+      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
+               i => if (i.state == Held) { ...i, state: Discarded } else i)
+      else st
     // rc goes off: a wake left from before a daemon restart is over.
-    val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
-    all {
-      ss.status == Active,
-      not(endOfRestarted(st, s)),
-      not(execRunning(st, s)),
-      st' = setS(st1, s, { ...sess(st1, s),
-        status: Closed, rc: false, turn: Idle, stopWaiting: false,
-        stopRequested: false, checkTurn: false, awaitingConfirm: false }),
+    val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st0, s), s), s), s)
+    any {
+      all {
+        ss.status == Active,
+        not(endOfRestarted(st, s)),
+        not(execRunning(st, s)),
+        st' = setS(st1, s, { ...sess(st1, s),
+          status: Closed, rc: false, turn: Idle, stopWaiting: false,
+          stopRequested: false, checkTurn: false, awaitingConfirm: false }),
+      },
+      all {
+        ss.status == Closed,
+        ss.launch > 0 and L.state == Bound,
+        st' = st0,
+      },
     }
   }
 
@@ -1106,8 +1122,14 @@ module lifecycle {
   // ---------------------------------------------------------------------------
 
   // launchBind: the marked first prompt of a starting launch, for a session
-  // the daemon doesn't know yet. The session is created rc on (a new epoch)
-  // and its check turn runs. If the launch is known to have started this
+  // the daemon doesn't know yet, or (a launch that resumes a conversation) for
+  // that conversation's session, closed or rc off with no other launch of it
+  // starting or bound. The session is created, or opened again as by rc on
+  // (instructions of unknown delivery reported, approvals expired), rc on in a
+  // new epoch, and its check turn runs. The model lets any launch resume. (The
+  // daemon also refuses a resume at launch.start while an earlier launch of the
+  // conversation is still stopping what it started; the model has no agent
+  // processes, so that guard isn't in it.) If the launch is known to have started this
   // session (`confirmed`), its prompt is queued as the first instruction.
   // Otherwise (Claude: before `claude --bg` printed the short id) the prompt
   // stays held and devices' commands are refused as for an unsynced session
@@ -1117,14 +1139,19 @@ module lifecycle {
     val ss = sess(st, s)
     val t = st.now + 1
     val e = ss.epoch + 1
+    val st0 = expireApprovals(markUnknown(st, s), s)
     val st1 = if (confirmed)
-      setInstr({ ...st, now: t, queuedCount: inc(st.queuedCount, L.prompt) }, L.prompt,
+      setInstr({ ...st0, now: t, queuedCount: inc(st0.queuedCount, L.prompt) }, L.prompt,
                i => { ...i, session: s, epoch: e, state: Queued })
-      else setInstr({ ...st, now: t }, L.prompt, i => { ...i, session: s, epoch: e })
+      else setInstr({ ...st0, now: t }, L.prompt, i => { ...i, session: s, epoch: e })
+    val otherLaunch = st.launches.keys().exists(k =>
+      k != l and st.launches.get(k).session == s
+        and (st.launches.get(k).state == Starting or st.launches.get(k).state == Bound))
     all {
       st.now < MAX_TIME,
       L.state == Starting,
-      ss.status == NoSession,
+      ss.status == NoSession or ss.status == Closed or (ss.status == Active and not(ss.rc)),
+      not(otherLaunch),
       confirmed or L.claude,  // a Codex launch is known to have started its session
       st' = setS({ ...st1,
           launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true,
@@ -1894,6 +1921,9 @@ module lifecycle {
   val reachStopApplied: bool = SESSIONS.exists(s => st.stopsApplied.get(s).exists(p => p._7))
   val reachStopRequested: bool = SESSIONS.exists(s => sess(st, s).stopRequested)
   val reachLaunchBound: bool = LAUNCHES.exists(l => st.launches.get(l).everBound)
+  // A launch bound a session that already had an epoch: a resumed conversation.
+  val reachResumeBound: bool =
+    LAUNCHES.exists(l => st.launches.get(l).everBound and st.launches.get(l).boundEpoch > 1)
   val reachUnconfirmedBind: bool =
     LAUNCHES.exists(l => st.launches.get(l).state == Bound and not(st.launches.get(l).confirmed))
   val reachLaunchPromptDelivered: bool =

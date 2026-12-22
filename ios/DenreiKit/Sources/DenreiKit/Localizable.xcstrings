@@ -965,6 +965,16 @@
         }
       }
     },
+    "a resumed conversation goes on where it ran; leave the worktree off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再開した会話は元の場所で続きます。ワークツリーはオフにしてください"
+          }
+        }
+      }
+    },
     "a turn is running in it" : {
       "localizations" : {
         "ja" : {
@@ -1700,6 +1710,16 @@
         }
       }
     },
+    "not a conversation id" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話の ID ではありません"
+          }
+        }
+      }
+    },
     "not a cursor this command returned" : {
       "localizations" : {
         "ja" : {
@@ -2141,12 +2161,32 @@
         }
       }
     },
+    "the agent has no such conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントにその会話はありません"
+          }
+        }
+      }
+    },
     "the agent's commands couldn't be read" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "エージェントのコマンドを読み取れませんでした"
+          }
+        }
+      }
+    },
+    "the agent's conversations couldn't be read" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントの会話を読み込めませんでした"
           }
         }
       }
@@ -2177,6 +2217,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続が遅すぎて追いつけません"
+          }
+        }
+      }
+    },
+    "the conversation is open elsewhere; close it there first" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その会話は別の場所で開かれています。先にそちらで閉じてください"
+          }
+        }
+      }
+    },
+    "the conversation ran in another directory, or its directory is gone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その会話は別のディレクトリで行われたか、そのディレクトリがもうありません"
+          }
+        }
+      }
+    },
+    "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その会話は直近2分以内に書き込まれていて、別の場所で開かれているかもしれません。そちらで閉じるか、しばらくしてからもう一度試してください"
           }
         }
       }

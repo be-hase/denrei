@@ -30,7 +30,13 @@ process's `SessionEnd` doesn't close it, it binds back, and the next instruction
 Claude Code retires the session while its `Stop` hook waits (the hook is killed, `claude stop`
 can't confirm the stop, and the service's roster names a supervisor that is gone): the next
 instruction is queued and wakes it, and is delivered. Retired again and ended, the session gets
-no `SessionEnd`, and the daemon closes it itself.
+no `SessionEnd`, and the daemon closes it itself. Each closed session is then listed among its
+directory's past conversations (Codex's from `thread/list` on `codex app-server --disable hooks`,
+Claude's from its transcript, with its title) and resumed: Codex through `thread/read` on the
+local app-server (a thread whose rollout was written to in the last 2 minutes is refused first)
+and `codex exec resume --remote`, Claude Code with `claude --bg --resume <id>`
+and no flags, as a background session that keeps its options. Each binds back as the same
+session and gets its first instruction.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
@@ -332,6 +338,18 @@ elif AGENT == "codex" and a == ["app-server", "--disable", "hooks"]:
         say = lambda v: (print(json.dumps(v)), sys.stdout.flush())
         if m.get("method") == "initialize":
             say({"id": m["id"], "result": {"userAgent": "fake"}})
+        elif m.get("method") == "thread/list":
+            # launch.history: the threads Codex's index has for the directory.
+            record(thread_list=m["params"])
+            threads = [json.load(open(os.path.join(STATE, n))) | {"id": n} for n in os.listdir(STATE)
+                       if len(n) == 36 and n.count("-") == 4]
+            # A path, or a list of them (the directory and its agents' worktrees).
+            dirs = m["params"]["cwd"]
+            dirs = dirs if isinstance(dirs, list) else [dirs]
+            say({"id": m["id"], "result": {"data": [
+                {"id": t["id"], "name": None, "preview": "add a test", "updatedAt": 1797898867,
+                 "cwd": t["cwd"], "ephemeral": False} for t in threads if t["cwd"] in dirs],
+                "nextCursor": None}})
         elif m.get("method") == "thread/start":
             record(review_thread=m["params"])
             say({"id": m["id"], "result": {"thread": {"id": "review-thread"}}})
@@ -394,6 +412,18 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             send({"id": m["id"], "result": {"model": "gpt-test", "reasoningEffort": "low",
                                             "thread": {"id": m["params"]["threadId"],
                                                        "status": {"type": "idle"}}}})
+        elif method == "thread/read":
+            record(read=m["params"])
+            # Its rollout, as Codex gives it (`path`): the daemon checks when it was written.
+            thread = m["params"]["threadId"]
+            sessions = os.path.join(os.environ.get("CODEX_HOME", ""), "sessions")
+            path = None
+            for root, _, files in os.walk(sessions):
+                for name in files:
+                    if name.endswith(f"-{thread}.jsonl"):
+                        path = os.path.join(root, name)
+            send({"id": m["id"], "result": {"thread": {"id": thread, "path": path,
+                                                       "status": {"type": "notLoaded"}}}})
         elif method == "thread/settings/update":
             record(settings_update=m["params"])
             send({"id": m["id"], "result": {}})
@@ -533,7 +563,8 @@ def main(work):
         run = wait_for(log, lambda r: r.get("argv", [None])[0] == "--bg", "claude --bg")
         assert run["cwd"] == repo, run
         assert run["argv"][:-1] == ["--bg", "--model", "opus", "--effort", "high",
-                                    "--permission-mode", "plan"], run
+                                    "--permission-mode", "plan", "--name",
+                                    "write the release notes"], run
         # The marker carries the launch's secret, not the id devices see.
         assert is_marker(run["argv"][-1], claude_id), run
         bound = wait_for(log, lambda r: r.get("hook") == "UserPromptSubmit" and r["agent"] == "claude",
@@ -801,6 +832,49 @@ def main(work):
             raise SystemExit("/close was refused as busy throughout")
         print("/close took the ended Codex session off the list")
 
+        # Resume: the thread is listed in its directory, and a launch continues it, as the
+        # same session.
+        thread = session.split(":", 1)[1]
+        rollout = os.path.join(codex_home, "sessions", "2026", "12", "22",
+                               f"rollout-2026-12-22T00-00-00-{thread}.jsonl")
+        os.makedirs(os.path.dirname(rollout), exist_ok=True)
+        with open(rollout, "w") as f:
+            f.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": repo}}) + "\n")
+        # Written to just now, it might be open elsewhere: the resume fails, and the launch
+        # says why.
+        send("/history codex 1")
+        until(lambda l: l.strip().startswith("1. "), "the Codex history")
+        send("/resume codex 1 1 more tests")
+        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
+        recent_id = line.split()[1]
+        line = until(lambda l: f"launch {recent_id} (codex) failed" in l, "the refused Codex resume")
+        assert "last 2 minutes" in line, line
+        print("a Codex thread written to in the last 2 minutes wasn't resumed")
+        # Last written a while ago.
+        old = time.time() - 10 * 60
+        os.utime(rollout, (old, old))
+        send("/history codex 1")
+        line = until(lambda l: l.strip().startswith("1. "), "the Codex history")
+        assert line.strip() == f"1. {thread} add a test [{session}]", line
+        listed = [r for r in records(log) if "thread_list" in r][-1]["thread_list"]
+        assert listed["cwd"] == repo and "exec" in listed["sourceKinds"], listed
+        send("/resume codex 1 1 more tests")
+        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
+        resumed_id = line.split()[1]
+        line = until(lambda l: f"] launch {resumed_id} " in l and " bound:" in l, "the resumed binding")
+        assert f"→ {session};" in line, line
+        run = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"] and
+                       is_marker(r["argv"][-1], resumed_id), "codex exec resume of the launch")
+        assert run["argv"][:-1] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
+                                    thread], run
+        assert run["cwd"] == repo, run
+        assert [r for r in records(log) if r.get("read") == {"threadId": thread, "includeTurns": False}]
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] more tests", "the resumed instruction")
+        assert got["agent"] == "codex", got
+        send(f"/end {resumed_id}")
+        until(lambda l: f"] launch {resumed_id} " in l and " ended:" in l, "the resumed launch's end")
+        print("a closed Codex session was listed and resumed as the same session, and got its instruction")
+
         # A restart of the daemon: the Stop hook that waited returns, and the session is
         # idle, unsynced, with no hook to come. An instruction wakes it: `claude agents` shows
         # it blocked, its transcript shows the turn ended, so it is stopped and resumed, binds
@@ -924,6 +998,32 @@ def main(work):
             while "closing the session of an ended launch" not in daemon.log_text():
                 time.sleep(0.2)
         print("the session of a retired launch was closed once it was ended")
+
+        # Resume the closed Claude session: listed with its title, continued under its own
+        # id with the options Claude Code keeps for it (no flags).
+        uuid_ = sid.split(":", 1)[1] if ":" in sid else sid
+        with open(os.path.join(state, uuid_ + ".override"), "w") as f:
+            f.write("stopped")
+        transcript = os.path.join(claude_home, "projects", "p1", f"{uuid_}.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": repo, "message": {"content": "first"}}) + "\n")
+            f.write(json.dumps({"type": "custom-title", "customTitle": "Release work"}) + "\n")
+        send("/candidates claude")
+        until(lambda l: l.strip().startswith("1."), "the Claude candidates again")
+        send("/history claude 1")
+        line = until(lambda l: l.strip().startswith("1. "), "the Claude history")
+        assert line.strip() == f"1. {uuid_} Release work [claude:{uuid_}]", line
+        send("/resume claude 1 1 pick it up")
+        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Claude resume's launch")
+        resumed_id = line.split()[1]
+        line = until(lambda l: f"] launch {resumed_id} " in l and " bound:" in l, "the Claude resume binding")
+        run = [r for r in claude_runs("--bg") if is_marker(r["argv"][-1], resumed_id)][-1]
+        assert run["argv"][:-1] == ["--bg", "--resume", uuid_], run
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] pick it up", "the resumed Claude instruction")
+        assert got["sid"] == uuid_, got
+        send(f"/end {resumed_id}")
+        until(lambda l: f"] launch {resumed_id} " in l and " ended:" in l, "the resumed Claude launch's end")
+        print("a closed Claude session was listed with its title and resumed, and got its instruction")
 
         send("/end abcdefgh")
         until(lambda l: "error (no_session)" in l, "an unknown launch refused")

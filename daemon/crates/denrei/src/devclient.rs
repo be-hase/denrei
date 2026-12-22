@@ -64,6 +64,10 @@ commands:
                       list the models the agent's catalog offers, with their effort levels
   /launch <claude|codex> <n|path> [-w] [model=..] [effort=..] [mode=..] [prompt]
                       launch a session there (n from /candidates; -w: in a worktree)
+  /history <claude|codex> <n|path> [cursor]
+                      list the agent's past conversations there (n from /candidates)
+  /resume <claude|codex> <n|path> <n|id> [model=..] [effort=..] [mode=..] [prompt]
+                      launch a session that continues a past conversation (n from /history)
   /settings [model=..] [effort=..] [mode=..]
                       change the selected launched session's settings (left out: default)
   /commands           list the selected session's slash commands, and how each runs
@@ -92,6 +96,8 @@ struct State {
     candidates: Vec<String>,
     /// The agent the candidates were asked for.
     candidates_of: Option<denrei_proto::Agent>,
+    /// The ids of the last past conversations listed.
+    conversations: Vec<String>,
     launches: BTreeMap<String, denrei_proto::LaunchInfo>,
     /// Uploads that go with the next instruction or launch.
     staged: Vec<String>,
@@ -552,6 +558,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         approvals: HashMap::new(),
         candidates: Vec::new(),
         candidates_of: None,
+        conversations: Vec::new(),
         launches: welcome
             .launches
             .iter()
@@ -814,6 +821,34 @@ async fn download(
     }
 }
 
+/// The directory `target` names: a path, or the number of one of the last candidates of
+/// `agent` listed.
+fn candidate_arg(
+    st: &State,
+    agent: denrei_proto::Agent,
+    target: &str,
+    usage: &str,
+) -> Option<String> {
+    match target.parse::<usize>() {
+        Ok(_) if st.candidates_of != Some(agent) => {
+            println!("/candidates {} first", agent.as_str());
+            None
+        }
+        Ok(n) => match st.candidates.get(n.wrapping_sub(1)) {
+            Some(p) => Some(p.clone()),
+            None => {
+                println!("no candidate {n}; /candidates first");
+                None
+            }
+        },
+        Err(_) if !target.is_empty() => Some(target.to_owned()),
+        Err(_) => {
+            println!("usage: {usage}");
+            None
+        }
+    }
+}
+
 /// Shows what a result carries: candidates, or the id of a new launch.
 fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
     let Some(data) = data else { return };
@@ -834,6 +869,40 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
         }
         if data.get("cursor").is_some() {
             println!("  (more; narrow it down with a query)");
+        }
+    }
+    if let Some(list) = data.get("conversations").and_then(|c| c.as_array()) {
+        st.conversations.clear();
+        for c in list {
+            let text = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            st.conversations.push(text("id").to_owned());
+            let mut notes = Vec::new();
+            if c.get("running").and_then(|r| r.as_bool()) == Some(true) {
+                notes.push("running".to_owned());
+            }
+            if let Some(s) = c.get("session").and_then(|s| s.as_str()) {
+                notes.push(s.to_owned());
+            }
+            let title = c
+                .get("title")
+                .and_then(|t| t.as_str())
+                .unwrap_or("(untitled)");
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", notes.join(", "))
+            };
+            println!(
+                "  {:>2}. {} {title}{notes}",
+                st.conversations.len(),
+                text("id")
+            );
+        }
+        if st.conversations.is_empty() {
+            println!("  (no conversations)");
+        }
+        if let Some(c) = data.get("cursor").and_then(|c| c.as_str()) {
+            println!("  (more: cursor {c})");
         }
     }
     if let Some(list) = data.get("models").and_then(|m| m.as_array()) {
@@ -1033,25 +1102,12 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
         "/launch" => {
             let mut words = rest.splitn(3, ' ');
             let agent = agent_arg(words.next().unwrap_or(""))?;
-            let target = words.next().unwrap_or("");
-            let path = match target.parse::<usize>() {
-                Ok(_) if st.candidates_of != Some(agent) => {
-                    println!("/candidates {} first", agent.as_str());
-                    return None;
-                }
-                Ok(n) => match st.candidates.get(n.wrapping_sub(1)) {
-                    Some(p) => p.clone(),
-                    None => {
-                        println!("no candidate {n}; /candidates first");
-                        return None;
-                    }
-                },
-                Err(_) if !target.is_empty() => target.to_owned(),
-                Err(_) => {
-                    println!("usage: /launch <claude|codex> <n|path> [-w] [prompt]");
-                    return None;
-                }
-            };
+            let path = candidate_arg(
+                st,
+                agent,
+                words.next().unwrap_or(""),
+                "/launch <claude|codex> <n|path> [-w] [prompt]",
+            )?;
             let mut prompt = words.next().unwrap_or("").trim();
             let worktree = prompt == "-w" || prompt.starts_with("-w ");
             if worktree {
@@ -1067,6 +1123,55 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 model: settings.model,
                 effort: settings.effort,
                 mode: settings.mode,
+                resume: None,
+            }))
+        }
+        "/history" => {
+            let mut words = rest.split_whitespace();
+            let agent = agent_arg(words.next().unwrap_or(""))?;
+            let path = candidate_arg(
+                st,
+                agent,
+                words.next().unwrap_or(""),
+                "/history <claude|codex> <n|path> [cursor]",
+            )?;
+            Some(Op::Cmd(CommandOp::LaunchHistory {
+                agent,
+                path,
+                cursor: words.next().map(str::to_owned),
+            }))
+        }
+        "/resume" => {
+            let mut words = rest.splitn(4, ' ');
+            let agent = agent_arg(words.next().unwrap_or(""))?;
+            let usage = "/resume <claude|codex> <n|path> <n|id> [prompt]";
+            let path = candidate_arg(st, agent, words.next().unwrap_or(""), usage)?;
+            let which = words.next().unwrap_or("");
+            let conv = match which.parse::<usize>() {
+                Ok(n) => match st.conversations.get(n.wrapping_sub(1)) {
+                    Some(id) => id.clone(),
+                    None => {
+                        println!("no conversation {n}; /history first");
+                        return None;
+                    }
+                },
+                Err(_) if !which.is_empty() => which.to_owned(),
+                Err(_) => {
+                    println!("usage: {usage}");
+                    return None;
+                }
+            };
+            let (settings, prompt) = take_settings(words.next().unwrap_or("").trim());
+            Some(Op::Cmd(CommandOp::LaunchStart {
+                agent,
+                path,
+                worktree: false,
+                prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
+                attachments: std::mem::take(&mut st.staged),
+                model: settings.model,
+                effort: settings.effort,
+                mode: settings.mode,
+                resume: Some(conv),
             }))
         }
         "/settings" => {

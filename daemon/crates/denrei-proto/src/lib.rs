@@ -323,8 +323,13 @@ pub struct SessionSummary {
     pub id: String,
     pub agent: Agent,
     pub cwd: String,
+    /// The user's name for the session (`session.rename`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The agent's own title for it: Claude Code's session title, or a launch's own. A
+    /// device shows `label`, else this, else the directory's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub surface: Surface,
     pub rc: bool,
     pub status: SessionStatus,
@@ -442,6 +447,37 @@ pub struct LaunchModels {
     pub models: Vec<AgentModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_modes: Vec<String>,
+    /// The daemon lists the agent's past conversations (`launch.history`) and resumes them
+    /// (`launch.start` `resume`). An older daemon sends none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resume: bool,
+}
+
+/// A past conversation of an agent (`launch.history`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Conversation {
+    /// The agent's id: what `resume` of `launch.start` takes.
+    pub id: String,
+    /// Its title, as the agent has it; absent when it has none denrei can show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// When it was last written (ms since the epoch).
+    pub updated_at: i64,
+    /// It may be running now (it can't be resumed then).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub running: bool,
+    /// denrei's session for it, when denrei has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// The `data` of a `launch.history` result: a page of conversations, newest first, and the
+/// cursor of the next page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchHistory {
+    pub conversations: Vec<Conversation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// A slash command a session offers (`commands.list`, docs/spec/05-protocol.md#commands-list).
@@ -952,6 +988,19 @@ pub enum CommandOp {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
+        /// The agent's id of a conversation to continue (a Claude Code session id, a Codex
+        /// thread id) instead of starting a new one (docs/spec/05-protocol.md#launchstart).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
+    },
+    /// The agent's past conversations in a candidate directory, newest first
+    /// (docs/spec/05-protocol.md#launchhistory).
+    #[serde(rename = "launch.history")]
+    LaunchHistory {
+        agent: Agent,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
     },
     /// Changes the settings of a session launched from a device, while it is idle: all
     /// of them, each one left out being the agent's default.
@@ -1027,6 +1076,7 @@ impl CommandOp {
         "launch.candidates",
         "launch.models",
         "launch.start",
+        "launch.history",
         "launch.settings",
         "attach.begin",
         "attach.chunk",

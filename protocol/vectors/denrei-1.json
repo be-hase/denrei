@@ -436,6 +436,38 @@
       "t": "event",
       "worktree": false
     },
+    "launch_history": {
+      "agent": "codex",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "cursor": "1797898867|019b2c4d-0000-7000-8000-000000000002",
+      "id": "7",
+      "op": "launch.history",
+      "path": "/Users/u/src/my-repo",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_history_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "conversations": [
+          {
+            "id": "019b2c4d-0000-7000-8000-000000000002",
+            "session": "codex:019b2c4d-0000-7000-8000-000000000002",
+            "title": "Fix the login bug",
+            "updated_at": 1765700000000
+          },
+          {
+            "id": "019b2c4d-0000-7000-8000-000000000003",
+            "running": true,
+            "updated_at": 1765600000000
+          }
+        ],
+        "cursor": "1765600000|019b2c4d-0000-7000-8000-000000000003"
+      },
+      "id": "7",
+      "ok": true,
+      "t": "result"
+    },
     "launch_models": {
       "agent": "codex",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -492,7 +524,8 @@
           "plan",
           "auto",
           "dontAsk"
-        ]
+        ],
+        "resume": true
       },
       "id": "7",
       "ok": true,
@@ -532,7 +565,8 @@
           "manual",
           "plan",
           "auto"
-        ]
+        ],
+        "resume": true
       },
       "id": "7",
       "ok": true,
@@ -580,6 +614,17 @@
       "sent_at": 1765700000123,
       "t": "cmd",
       "worktree": true
+    },
+    "launch_start_resume": {
+      "agent": "claude",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.start",
+      "path": "/Users/u/src/my-repo",
+      "prompt": "now the changelog",
+      "resume": "b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
     },
     "launch_updated": {
       "agent": "claude",
@@ -824,6 +869,7 @@
       "surface": "launched",
       "synced": true,
       "t": "event",
+      "title": "write the release notes",
       "turn": "idle"
     },
     "session_defaults": {
@@ -845,6 +891,7 @@
       "surface": "launched",
       "synced": true,
       "t": "event",
+      "title": "write the release notes",
       "turn": "idle"
     },
     "session_disconnected": {
@@ -886,6 +933,7 @@
       "surface": "launched",
       "synced": true,
       "t": "event",
+      "title": "write the release notes",
       "turn": "idle"
     },
     "session_running": {
@@ -1932,6 +1980,48 @@
         "code": "history_slow"
       },
       "english": "reading the agent's history took too long"
+    },
+    {
+      "detail": {
+        "code": "history_unreadable"
+      },
+      "english": "the agent's conversations couldn't be read"
+    },
+    {
+      "detail": {
+        "code": "resume_bad_id"
+      },
+      "english": "not a conversation id"
+    },
+    {
+      "detail": {
+        "code": "resume_not_found"
+      },
+      "english": "the agent has no such conversation"
+    },
+    {
+      "detail": {
+        "code": "resume_other_dir"
+      },
+      "english": "the conversation ran in another directory, or its directory is gone"
+    },
+    {
+      "detail": {
+        "code": "resume_running"
+      },
+      "english": "the conversation is open elsewhere; close it there first"
+    },
+    {
+      "detail": {
+        "code": "resume_recent"
+      },
+      "english": "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later"
+    },
+    {
+      "detail": {
+        "code": "resume_no_worktree"
+      },
+      "english": "a resumed conversation goes on where it ran; leave the worktree off"
     },
     {
       "detail": {

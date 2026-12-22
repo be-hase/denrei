@@ -354,6 +354,18 @@ import Testing
             "launch_start")
         try expectCommand(.launchStart(agent: .codex, path: "/Users/u/src/my-repo", worktree: true), "launch_start_defaults")
         try expectCommand(
+            .launchStart(
+                agent: .claude, path: "/Users/u/src/my-repo", prompt: "now the changelog",
+                resume: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c"),
+            "launch_start_resume")
+        try expectCommand(
+            .launchHistory(
+                agent: .codex, path: "/Users/u/src/my-repo",
+                cursor: "1797898867|019b2c4d-0000-7000-8000-000000000002"),
+            "launch_history")
+        #expect(Command.Op.launchHistory(agent: .claude, path: "/x").channelOnly)
+        #expect(Command.channelOnlyOps.contains("launch.history"))
+        try expectCommand(
             .launchSettings(
                 session: "codex:019b2c4d-0000-7000-8000-000000000002",
                 settings: LaunchSettings(model: "gpt-5.2-codex", effort: "xhigh")),
@@ -588,12 +600,14 @@ import Testing
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
             #expect(summary.launchSettings.isDefault == !restarting)
             #expect(summary.background.isEmpty && summary.subagents.isEmpty && !summary.resumesByItself)
+            #expect(summary.title == "write the release notes" && summary.label == nil)
         }
 
         guard case .event(let event) = try ServerMessage(json: message("session_running")),
               case .sessionUpdated(let running) = event.body
         else { Issue.record("session_running isn't a session.updated event"); return }
         #expect(running.surface == .terminal && running.turn == .idle && running.launchID == nil)
+        #expect(running.title == nil)
         #expect(running.background == [
             BackgroundTask(
                 id: "a1e745a84c9b23f96", kind: "subagent", description: "Look for the config loader",

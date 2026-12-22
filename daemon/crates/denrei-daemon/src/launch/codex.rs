@@ -20,7 +20,7 @@ pub const COMPACT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How often a compaction looks whether it is still wanted.
 const CANCEL_POLL: Duration = Duration::from_millis(500);
 
-fn client() -> Value {
+pub(super) fn client() -> Value {
     json!({"name": "denrei", "version": env!("CARGO_PKG_VERSION")})
 }
 
@@ -370,22 +370,144 @@ async fn compact_in_time(
     if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
         return Err(Text::session_moved());
     }
+    start_local(bin, cwd).await?;
+    let mut c = Compaction::new(thread);
+    over_proxy(bin, cwd, &mut c, cancel).await
+}
+
+/// Makes sure Codex's local app-server runs (`codex app-server daemon start`, which does
+/// nothing when it already does), from `cwd`.
+async fn start_local(bin: &Path, cwd: &str) -> Result<(), Text> {
     let mut start = tokio::process::Command::new(bin);
     start
         .args(["app-server", "daemon", "start"])
         .current_dir(cwd);
     match super::run_command(start).await {
-        Ok((true, _, _)) => {}
+        Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => {
             let why = super::last_line(&err)
                 .map(Text::plain)
                 .unwrap_or_else(Text::it_failed);
-            return Err(Text::app_server_failed(&why));
+            Err(Text::app_server_failed(&why))
         }
-        Err(e) => return Err(Text::app_server_failed(&Text::plain(e.to_string()))),
+        Err(e) => Err(Text::app_server_failed(&Text::plain(e.to_string()))),
     }
-    let mut c = Compaction::new(thread);
-    over_proxy(bin, cwd, &mut c, cancel).await
+}
+
+/// How long the check that a thread to resume runs no turn has, once Codex's local
+/// app-server runs.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How recently a thread's rollout may have been written for it to be resumed: a process
+/// other than Codex's local app-server (a terminal at the Mac, a plain `codex exec`, the
+/// Codex app) may run it, and only the rollout it writes to shows that.
+pub const RECENT_WRITE: Duration = Duration::from_secs(2 * 60);
+
+/// The exchange that reads whether a thread may run a turn, on Codex's local app-server:
+/// `initialize`, then `thread/read` (without its turns), which changes nothing. Only a
+/// status the app-server gives as `idle` or `notLoaded` is taken as idle, and then only if
+/// the thread's rollout (`path`) wasn't written to in the last `RECENT_WRITE`: another
+/// process may hold the thread, which the local app-server doesn't know of.
+pub struct ThreadIdle<'a> {
+    pub thread: &'a str,
+}
+
+/// Whether the regular file at `path` (not followed if it is a link) was modified within
+/// `window` of now. `None`: it can't be told (no such file, or not a regular file).
+pub fn written_within(path: &Path, window: Duration) -> Option<bool> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    // A time ahead of the clock counts as now.
+    Some(
+        std::time::SystemTime::now()
+            .duration_since(modified)
+            .map_or(true, |age| age < window),
+    )
+}
+
+/// What `thread/read`'s `thread` says of a thread to resume.
+fn idle_result(thread: Option<&Value>) -> Result<(), Text> {
+    let status = thread
+        .and_then(|t| t.pointer("/status/type"))
+        .and_then(Value::as_str);
+    match status {
+        Some("active") => return Err(Text::resume_running()),
+        Some("idle" | "notLoaded") => {}
+        // `systemError`, or a status not known here: whether it runs can't be told.
+        _ => return Err(Text::history_unreadable()),
+    }
+    let path = thread.and_then(|t| t.get("path")).and_then(Value::as_str);
+    match path.map(|p| written_within(Path::new(p), RECENT_WRITE)) {
+        Some(Some(false)) => Ok(()),
+        Some(Some(true)) => Err(Text::resume_recent()),
+        _ => Err(Text::history_unreadable()),
+    }
+}
+
+impl Exchange for ThreadIdle<'_> {
+    fn start(&self) -> String {
+        request(
+            0,
+            "initialize",
+            json!({"clientInfo": client(), "capabilities": null}),
+        )
+    }
+
+    fn on(&mut self, v: &Value) -> Next {
+        if let (Some(id), Some(_)) = (v.get("id"), v.get("method")) {
+            return Next::Send(vec![
+                json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32601, "message": "denrei answers no requests"}})
+                .to_string(),
+            ]);
+        }
+        let Some(id) = v.get("id").and_then(Value::as_u64) else {
+            return Next::Send(Vec::new());
+        };
+        if let Some(e) = v.get("error") {
+            let step = if id == 0 { "initialize" } else { "thread/read" };
+            return Next::Done(Err(rpc_error(step, e)));
+        }
+        match id {
+            0 => Next::Send(vec![
+                json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
+                request(
+                    1,
+                    "thread/read",
+                    json!({"threadId": self.thread, "includeTurns": false}),
+                ),
+            ]),
+            1 => Next::Done(idle_result(v.pointer("/result/thread"))),
+            _ => Next::Send(Vec::new()),
+        }
+    }
+}
+
+/// Before a launch resumes Codex thread `thread` in `cwd` on Codex's local app-server
+/// (which holds the threads that denrei's wakes resumed): that the app-server runs, and
+/// that the thread runs no turn there and its rollout wasn't written to lately
+/// (`ThreadIdle`).
+pub async fn ready_to_resume(
+    bin: &Path,
+    cwd: &str,
+    thread: &str,
+    cancel: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<(), Text> {
+    if !super::is_uuid(thread) {
+        return Err(Text::thread_not_uuid());
+    }
+    if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
+        return Err(Text::session_moved());
+    }
+    start_local(bin, cwd).await?;
+    let mut c = ThreadIdle { thread };
+    match tokio::time::timeout(IDLE_TIMEOUT, over_proxy(bin, cwd, &mut c, cancel)).await {
+        Ok(r) => r,
+        Err(_) => Err(Text::command_slow()),
+    }
 }
 
 /// An exchange with Codex's local app-server: its first message, then what it does next

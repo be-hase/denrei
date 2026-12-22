@@ -36,6 +36,7 @@ const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 pub mod agents;
 pub mod codex;
 pub mod git;
+pub mod history;
 pub mod models;
 pub mod settings;
 pub mod slash;
@@ -208,12 +209,44 @@ fn head_lines(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The `cwd` of the first record of a Claude transcript that has one.
+/// The `cwd` of the first record of a Claude transcript that has one, among its first
+/// lines (read up to that record only).
 fn claude_cwd(path: &Path) -> Option<String> {
-    head_lines(path).iter().find_map(|l| {
-        let v: serde_json::Value = serde_json::from_str(l).ok()?;
-        v.get("cwd")?.as_str().map(str::to_owned)
-    })
+    let file = open_regular(path)?;
+    BufReader::new(file.take(MAX_HEAD))
+        .lines()
+        .take(MAX_LINES)
+        .map_while(Result::ok)
+        .find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(&l).ok()?;
+            v.get("cwd")?.as_str().map(str::to_owned)
+        })
+}
+
+/// What is in directory `dir`: its directories, or its regular files, that are what they
+/// are and not links to one (the kind is read without following a link). Listed from the
+/// root of an agent's history down, it keeps the reads inside that root.
+fn entries(dir: &Path, dirs: bool) -> Vec<PathBuf> {
+    let Ok(list) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    list.flatten()
+        .filter(|e| {
+            e.file_type()
+                .is_ok_and(|t| if dirs { t.is_dir() } else { t.is_file() })
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// `entries` of `root`, the root of an agent's history (`projects`, `sessions`), when that
+/// root is a directory and not a link to one (read without following a link). A root that
+/// is a link may lead anywhere, so it holds nothing.
+fn root_entries(root: &Path, dirs: bool) -> Vec<PathBuf> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if meta.is_dir() => entries(root, dirs),
+        _ => Vec::new(),
+    }
 }
 
 /// The `cwd` of a Codex rollout's `session_meta`.
@@ -227,49 +260,49 @@ fn codex_cwd(path: &Path) -> Option<String> {
     })
 }
 
-/// Claude: for each project, the directory of its newest transcript.
-fn claude_history(loc: &Locations) -> Vec<(String, i64)> {
-    let Ok(projects) = std::fs::read_dir(loc.claude.join("projects")) else {
-        return Vec::new();
-    };
+/// Claude: each project directory, with the directory of its newest transcript and when
+/// that was written.
+fn claude_projects(loc: &Locations) -> Vec<(PathBuf, String, i64)> {
     let mut out = Vec::new();
-    for project in projects.flatten() {
-        let Ok(files) = std::fs::read_dir(project.path()) else {
-            continue;
-        };
-        let newest = files
-            .flatten()
-            .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
+    for project in root_entries(&loc.claude.join("projects"), true) {
+        let newest = entries(&project, false)
+            .into_iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
             .filter_map(|f| {
-                let meta = f.metadata().ok()?;
-                meta.is_file().then(|| (mtime_ms(&meta), f.path()))
+                let meta = std::fs::symlink_metadata(&f).ok()?;
+                meta.is_file().then(|| (mtime_ms(&meta), f))
             })
             .max();
         if let Some((at, path)) = newest
             && let Some(cwd) = claude_cwd(&path)
         {
-            out.push((cwd, at));
+            out.push((project, cwd, at));
         }
     }
     out
 }
 
-/// Codex: the directories of the newest rollouts.
-fn codex_history(loc: &Locations) -> Vec<(String, i64)> {
+/// Claude: for each project, the directory of its newest transcript.
+fn claude_history(loc: &Locations) -> Vec<(String, i64)> {
+    claude_projects(loc)
+        .into_iter()
+        .map(|(_, cwd, at)| (cwd, at))
+        .collect()
+}
+
+/// Codex: the newest rollouts, at most `MAX_ROLLOUTS`, newest first.
+fn codex_rollouts(loc: &Locations) -> Vec<PathBuf> {
     // sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl: names sort by time.
-    fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map(|d| d.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
+    fn sorted(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
         v.sort();
         v.reverse();
         v
     }
     let mut files = Vec::new();
-    'outer: for year in sorted_dirs(&loc.codex.join("sessions")) {
-        for month in sorted_dirs(&year) {
-            for day in sorted_dirs(&month) {
-                for f in sorted_dirs(&day) {
+    'outer: for year in sorted(root_entries(&loc.codex.join("sessions"), true)) {
+        for month in sorted(entries(&year, true)) {
+            for day in sorted(entries(&month, true)) {
+                for f in sorted(entries(&day, false)) {
                     if f.extension().is_some_and(|e| e == "jsonl") {
                         files.push(f);
                         if files.len() >= MAX_ROLLOUTS {
@@ -281,6 +314,11 @@ fn codex_history(loc: &Locations) -> Vec<(String, i64)> {
         }
     }
     files
+}
+
+/// Codex: the directories of the newest rollouts.
+fn codex_history(loc: &Locations) -> Vec<(String, i64)> {
+    codex_rollouts(loc)
         .iter()
         .filter_map(|f| {
             let meta = std::fs::symlink_metadata(f).ok()?;
@@ -400,9 +438,43 @@ pub struct Reads {
     /// `launch.candidates`: the page asked for, made off the lock too (`None` inside: not a
     /// cursor of these candidates).
     pub page: Option<Option<(Vec<Candidate>, Option<String>)>>,
+    /// `launch.start` with `resume`: the directory the conversation goes on in, or why it
+    /// can't.
+    pub resume: Option<Result<String, Text>>,
+    /// Claude Code, for `resume`: the conversation's title as its transcript has it.
+    pub resume_title: Option<String>,
+    /// `launch.start` with `resume` whose path isn't a candidate: the candidate it stands
+    /// for, the path being a worktree an agent made of that candidate's repository.
+    pub resume_candidate: Option<String>,
+    /// `launch.history`: the page asked for (`None` inside: not a cursor of this list), or
+    /// why it couldn't be read.
+    pub conversations: Option<Result<Option<HistoryPage>, Text>>,
+    /// Claude Code, for `resume` and `launch.history`: what `claude agents --json --all`
+    /// printed (`None` inside: it couldn't be read).
+    pub agents: Option<Option<Vec<u8>>>,
+    /// `launch.history`: the worktrees agents made of the directory's repository, whose
+    /// conversations are listed with the directory's (`history::agent_worktrees`).
+    pub worktrees: Vec<String>,
+    /// Claude Code, read right after `agents`: its background service is known gone
+    /// (`claude_service_gone`), so no background process runs.
+    pub service_gone: bool,
 }
 
+/// A page of past conversations, and the cursor of the next.
+pub type HistoryPage = (Vec<history::Past>, Option<String>);
+
 impl Reads {
+    /// The candidate the command's path is, where it leads: the path itself, or for a
+    /// resume, the candidate whose agent-made worktree it is (`resume_candidate`).
+    pub fn candidate(&self) -> Option<&Candidate> {
+        let real = self.resolved.as_ref()?.as_ref().ok()?;
+        let all = self.candidates.as_ref()?;
+        all.iter().find(|c| &c.path == real).or_else(|| {
+            let stands_for = self.resume_candidate.as_ref()?;
+            all.iter().find(|c| &c.path == stands_for)
+        })
+    }
+
     /// Makes the page `query` and `cursor` ask for.
     pub fn paged(mut self, query: Option<&str>, cursor: Option<&str>) -> Self {
         self.page = self
@@ -462,6 +534,40 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
             return None;
         }
         return Some(common);
+    }
+    None
+}
+
+/// The root of the linked worktree directory `dir` is in: the nearest directory at or
+/// above it that has a `.git`, when that `.git` is a file naming a worktree record of a
+/// repository (`<common>/worktrees/<name>`, with a `commondir`) whose `gitdir` names that
+/// `.git` back. `None` for the main work tree, a directory merely below one, a repository
+/// made with `--separate-git-dir`, or outside Git.
+pub fn linked_worktree_root(dir: &Path) -> Option<PathBuf> {
+    for d in dir.ancestors() {
+        let git = d.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&git) else {
+            continue;
+        };
+        if !meta.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        open_regular(&git)?
+            .take(4096)
+            .read_to_string(&mut text)
+            .ok()?;
+        let named = text
+            .lines()
+            .next()?
+            .strip_prefix("gitdir:")?
+            .trim()
+            .to_owned();
+        let record = d.join(named).canonicalize().ok()?;
+        open_regular(&record.join("commondir"))?;
+        // `common_git_dir` checks the record and that it names this `.git` back.
+        common_git_dir(d)?;
+        return Some(d.to_owned());
     }
     None
 }
@@ -548,6 +654,55 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         sandbox_mode,
         git_dir,
         page: None,
+        resume: None,
+        resume_title: None,
+        resume_candidate: None,
+        conversations: None,
+        agents: None,
+        worktrees: Vec::new(),
+        service_gone: false,
+    }
+}
+
+impl Reads {
+    /// What `launch.start` with `resume` (the conversation's id), or Claude Code's
+    /// `launch.history` (its `cursor`), reads besides, in the directory named (resolved).
+    /// Blocking.
+    pub fn with_history(
+        mut self,
+        resume: Option<&str>,
+        history: Option<Option<&str>>,
+        loc: &Locations,
+    ) -> Self {
+        let Some(Ok(dir)) = self.resolved.clone() else {
+            return self;
+        };
+        if let Some(id) = resume {
+            let candidates = self.candidates.as_deref().unwrap_or_default();
+            if !candidates.iter().any(|c| c.path == dir) {
+                self.resume_candidate = history::worktree_candidate(&dir, candidates, loc);
+            }
+            let recorded = match self.agent {
+                Agent::Claude => history::claude_transcript(loc, id).map(|path| {
+                    self.resume_title = history::claude_title(&path);
+                    claude_cwd(&path)
+                }),
+                Agent::Codex => history::codex_conversation_cwd(loc, id),
+            };
+            self.resume = Some(match recorded {
+                None => Err(Text::resume_not_found()),
+                Some(None) => Err(Text::resume_other_dir()),
+                Some(Some(cwd)) => history::resume_dir(&cwd, &dir, loc),
+            });
+        }
+        if let Some(cursor) = history {
+            self.worktrees = history::agent_worktrees(&dir, loc);
+            if self.agent == Agent::Claude {
+                self.conversations =
+                    Some(Ok(history::claude_page(loc, &dir, &self.worktrees, cursor)));
+            }
+        }
+        self
     }
 }
 
@@ -618,6 +773,13 @@ pub enum Action {
         sandbox_flag: bool,
         /// The device's model, effort and mode, checked.
         settings: LaunchSettings,
+        /// The conversation it continues (a Claude Code session id, a Codex thread id).
+        resume: Option<String>,
+        /// Claude Code: the session goes on with the options it was started with, which a
+        /// background session keeps (`--bg --resume` with any flag starts a copy).
+        saved_options: bool,
+        /// Claude Code: the session's name (`--name`), for a new conversation.
+        name: Option<String>,
     },
     /// Stops what launch `id` started: `claude stop <short id>`, or the `exec` process.
     Stop {
@@ -722,6 +884,9 @@ pub struct Leftover {
 pub trait Report: Send + Sync + 'static {
     /// Whether launch `id` is still to be started (it may have been ended meanwhile).
     fn wanted(&self, id: &str) -> bool;
+    /// An action of launch `id` that may run `claude stop` with its short id (`Stop` of a
+    /// Claude launch with one, `Restart`, `ConfirmGone`) is over, whatever it did.
+    fn claude_run_done(&self, id: &str);
     /// Whether wake `wake` of launch `id` is still the one in flight.
     fn wake_wanted(&self, id: &str, wake: &str) -> bool;
     /// `claude --bg` succeeded (with its short id), or `exec` started (with its identity).
@@ -816,6 +981,35 @@ pub struct Bins {
 }
 
 impl Bins {
+    /// What `claude agents --json --all` prints (`None`: no `claude`, or it failed), for
+    /// the conversations `launch.history` lists and the one `launch.start` resumes. It
+    /// needs no terminal and starts nothing.
+    pub async fn claude_agents(&self) -> Option<Vec<u8>> {
+        let bin = self.get(Agent::Claude)?;
+        models::run_in_place(&bin, &["agents", "--json", "--all"], agents::TIMEOUT)
+            .await
+            .inspect_err(|e| tracing::info!(error = %e, "claude agents failed"))
+            .ok()
+    }
+
+    /// Whether Claude Code's background service is known gone (`claude_service_gone`).
+    pub fn claude_service_gone(&self) -> bool {
+        claude_service_gone(&self.claude_config)
+    }
+
+    /// Codex's threads in `dir` (`launch.history`); `None`: Codex rejected the cursor.
+    pub async fn codex_threads(
+        &self,
+        dir: &str,
+        worktrees: &[String],
+        cursor: Option<&str>,
+    ) -> Result<Option<HistoryPage>, Text> {
+        let Some(bin) = self.get(Agent::Codex) else {
+            return Err(Text::command_not_found("codex"));
+        };
+        history::codex_threads(&bin, dir, worktrees, cursor).await
+    }
+
     fn get(&self, agent: Agent) -> Option<PathBuf> {
         let configured = match agent {
             Agent::Claude => self.claude.as_deref(),
@@ -965,6 +1159,23 @@ impl Runner {
     }
 
     async fn act(&self, a: Action) {
+        // Told once it is over, however it ends: until then the conversation is held.
+        struct RunDone(Arc<dyn Report>, String);
+        impl Drop for RunDone {
+            fn drop(&mut self) {
+                self.0.claude_run_done(&self.1);
+            }
+        }
+        let _done = match &a {
+            Action::Stop {
+                id,
+                agent: Agent::Claude,
+                short_id: Some(_),
+            }
+            | Action::ConfirmGone { id, .. }
+            | Action::Restart { id, .. } => Some(RunDone(self.report.clone(), id.clone())),
+            _ => None,
+        };
         match a {
             Action::Start {
                 id,
@@ -974,6 +1185,9 @@ impl Runner {
                 worktree,
                 sandbox_flag,
                 settings,
+                resume,
+                saved_options,
+                name,
             } => {
                 let report = self.report.clone();
                 let timer = id.clone();
@@ -995,12 +1209,26 @@ impl Runner {
                         .start_failed(&id, Text::command_not_found(agent.as_str()), None);
                     return;
                 };
-                match agent {
-                    Agent::Claude => {
-                        self.start_claude(&id, &secret.0, &bin, &cwd, worktree, &settings)
-                            .await
+                match (agent, resume) {
+                    (Agent::Claude, resume) => {
+                        let mut cmd = tokio::process::Command::new(&bin);
+                        cmd.arg("--bg");
+                        if let Some(uuid) = &resume {
+                            cmd.args(["--resume", uuid]);
+                        }
+                        if worktree {
+                            cmd.arg("--worktree");
+                        }
+                        if !saved_options {
+                            cmd.args(settings::claude_args(&settings));
+                        }
+                        if let Some(name) = &name {
+                            cmd.args(["--name", name]);
+                        }
+                        cmd.arg(launch_prompt(&secret.0)).current_dir(&cwd);
+                        self.start_claude(&id, &secret.0, cmd).await
                     }
-                    Agent::Codex => {
+                    (Agent::Codex, None) => {
                         let mut cmd = tokio::process::Command::new(&bin);
                         cmd.args(["exec", "--skip-git-repo-check"]);
                         if worktree {
@@ -1014,6 +1242,38 @@ impl Runner {
                             .arg("-C")
                             .arg(&cwd)
                             .arg(launch_prompt(&secret.0));
+                        self.run_exec(&id, &secret.0, cmd, &cwd, None).await
+                    }
+                    // A thread denrei's wakes may have resumed on Codex's local app-server
+                    // is held there: the launch's turn runs there too, as a settings wake's.
+                    (Agent::Codex, Some(thread)) => {
+                        let report = self.report.clone();
+                        let lid = id.clone();
+                        let cancel = move || !report.wanted(&lid);
+                        if let Err(why) = codex::ready_to_resume(&bin, &cwd, &thread, &cancel).await
+                        {
+                            self.report.start_failed(&id, why, None);
+                            return;
+                        }
+                        if settings.mode.is_some()
+                            && let Err(f) =
+                                codex::apply_mode(&bin, &cwd, &thread, &settings, &cancel, &|| {})
+                                    .await
+                        {
+                            self.report.start_failed(&id, f.why, None);
+                            return;
+                        }
+                        let mut cmd = tokio::process::Command::new(&bin);
+                        cmd.args([
+                            "exec",
+                            "resume",
+                            "--remote",
+                            "unix://",
+                            "--skip-git-repo-check",
+                        ])
+                        .args(settings::codex_args(&settings))
+                        .arg(&thread)
+                        .arg(launch_prompt(&secret.0));
                         self.run_exec(&id, &secret.0, cmd, &cwd, None).await
                     }
                 }
@@ -1654,11 +1914,15 @@ impl Runner {
                 .restart_failed(id, token, Text::session_moved(), true, false);
             return;
         }
+        // A background session keeps the options it was started with, and `--bg --resume`
+        // with any flag starts a copy: a wake and `/compact` give none (its settings are
+        // those it keeps); new settings need theirs.
         let mut cmd = tokio::process::Command::new(&bin);
-        cmd.args(["--bg", "--resume", uuid])
-            .args(settings::claude_args(settings))
-            .arg(launch_prompt(secret))
-            .current_dir(cwd);
+        cmd.args(["--bg", "--resume", uuid]);
+        if !wake && compact.is_none() {
+            cmd.args(settings::claude_args(settings));
+        }
+        cmd.arg(launch_prompt(secret)).current_dir(cwd);
         let resumed = run_unthrottled(cmd).await;
         drop(slot);
         match resumed {
@@ -1787,23 +2051,8 @@ impl Runner {
         Err(Some(Text::claude_stop_failed(&Text::it_failed())))
     }
 
-    async fn start_claude(
-        &self,
-        id: &str,
-        secret: &str,
-        bin: &Path,
-        cwd: &str,
-        worktree: bool,
-        settings: &LaunchSettings,
-    ) {
-        let mut cmd = tokio::process::Command::new(bin);
-        cmd.arg("--bg");
-        if worktree {
-            cmd.arg("--worktree");
-        }
-        cmd.args(settings::claude_args(settings))
-            .arg(launch_prompt(secret))
-            .current_dir(cwd);
+    /// Runs launch `id`'s `claude --bg` (`cmd`) and reports what it started.
+    async fn start_claude(&self, id: &str, secret: &str, cmd: tokio::process::Command) {
         match run_command(cmd).await {
             Ok((true, out, _)) => match short_id(&out) {
                 Some(short) => self.report.started(id, Some(short), None),
@@ -2612,6 +2861,7 @@ mod tests {
         fn wanted(&self, _: &str) -> bool {
             true
         }
+        fn claude_run_done(&self, _: &str) {}
         fn wake_wanted(&self, _: &str, _: &str) -> bool {
             true
         }
@@ -2924,9 +3174,8 @@ mod tests {
             slash::NO_HOOKS,
             "/compact keep the API decisions",
         ]);
-        let mut resume = vec!["--bg", "--resume", uuid];
-        resume.extend(flags);
-        resume.push(prompt.as_str());
+        // The background session keeps its options: the resume gives none.
+        let resume = vec!["--bg", "--resume", uuid, prompt.as_str()];
         assert_eq!(
             runs(&log),
             [
@@ -3470,6 +3719,9 @@ mod tests {
             worktree: false,
             sandbox_flag: true,
             settings: settings.clone(),
+            resume: None,
+            saved_options: false,
+            name: None,
         })
         .await;
         let prompt = launch_prompt(&secret);
@@ -3564,6 +3816,9 @@ mod tests {
                 // A config's full access doesn't keep a chosen mode from its sandbox.
                 sandbox_flag: settings::codex_sandbox_flag(&settings, Some("danger-full-access")),
                 settings,
+                resume: None,
+                saved_options: false,
+                name: None,
             })
             .await;
             let prompt = launch_prompt(&secret);

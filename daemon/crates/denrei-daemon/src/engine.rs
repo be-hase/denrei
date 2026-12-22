@@ -444,6 +444,7 @@ impl Session {
             agent: self.rec.agent,
             cwd: self.rec.cwd.clone(),
             label: self.rec.label.clone(),
+            title: self.rec.title.clone(),
             surface: self.rec.surface,
             rc: self.rec.rc,
             status: self.rec.status,
@@ -602,6 +603,8 @@ pub struct Engine {
     launch_tx: Option<mpsc::UnboundedSender<crate::launch::Action>>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
+    /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
+    launch_bins: Option<crate::launch::Bins>,
     /// The command being run: when its channel received it, and the channel's clock offset
     /// (`set_command_clock`).
     command_clock: Option<(i64, i64)>,
@@ -997,6 +1000,7 @@ impl Engine {
             launch_actions: Vec::new(),
             launch_tx: None,
             launch_reads: None,
+            launch_bins: None,
             command_clock: None,
             locations: crate::launch::Locations::from_env(),
             codex_models: std::sync::Arc::new(crate::launch::models::Catalog::none()),
@@ -1866,7 +1870,14 @@ impl Engine {
         if self.stopped {
             return HookReply::Done(None);
         }
+        // Claude Code names the session in its hooks' input: one set with `/rename` or
+        // `--name`, or one it made.
+        let titled = session_key(call.agent, &call.input)
+            .zip(s_str(&call.input, "session_title").map(str::to_owned));
         let reply = self.hook_inner(call);
+        if let Some((sid, title)) = titled {
+            self.note_title(&sid, &title);
+        }
         self.commit();
         // A launch confirmed but not stored isn't confirmed.
         if self.store_failed
@@ -1878,6 +1889,22 @@ impl Engine {
             ));
         }
         reply
+    }
+
+    /// Keeps the title the agent reports for session `sid` (masked, then cleaned up), and
+    /// devices get it when it changes. Masked before it is cut: the agent may have made it
+    /// of a prompt.
+    fn note_title(&mut self, sid: &str, title: &str) {
+        let Some(title) = crate::launch::history::clean_title(&self.redactor.text(title)) else {
+            return;
+        };
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.rec.title.as_deref() != Some(title.as_str()) {
+            s.rec.title = Some(title);
+            self.dirty.insert(sid.to_owned());
+        }
     }
 
     fn hook_inner(&mut self, call: HookCall) -> HookReply {
@@ -2970,6 +2997,7 @@ impl Engine {
                 transcript_path: None,
                 transcript_offset: 0,
                 check_turn: false,
+                title: None,
             };
             self.sessions.insert(sid.to_owned(), Session::new(rec));
         }
@@ -4245,10 +4273,13 @@ impl Engine {
             return;
         };
         if s.rec.status == SessionStatus::Closed {
+            // Closed before (idle and off for too long): its process ends only now.
+            self.launch_session_ended(sid);
             return;
         }
         let was_on = s.rec.rc;
         self.launch_rc_off(sid);
+        self.launch_session_ended(sid);
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
         self.discard_queue(sid, Text::session_ended());
@@ -4275,7 +4306,7 @@ impl Engine {
     /// no stop of denrei's under way (of its turn, or of its launch's process), is closed as its `SessionEnd` would close it: a turn
     /// it still shows counts as ended, and its approvals expire. Nothing is stopped: the
     /// agent's conversation stays, and an rc on in it opens it again.
-    fn close_from_device(&mut self, sid: &str, id: &str) -> CommandResult {
+    fn close_from_device(&mut self, sid: &str, id: &str, sent_at: i64) -> CommandResult {
         let Some(s) = self.sessions.get(sid) else {
             return CommandResult::err(id, "no_session", Text::unknown_session());
         };
@@ -4284,6 +4315,11 @@ impl Engine {
         }
         if s.rec.rc {
             return CommandResult::err(id, "rc_on", Text::close_rc_on());
+        }
+        // A close sent before the session was last opened (rc on, a resume) was for the
+        // conversation as it was then; a retry of it must not take this one off the list.
+        if self.on_daemon_clock(sent_at) < s.rec.rc_epoch_at {
+            return CommandResult::err(id, "old_epoch", Text::reconnected_since_sent());
         }
         if self.launch_running(sid) {
             return CommandResult::err(id, "launch_active", Text::close_launch_active());
@@ -4644,6 +4680,7 @@ impl Engine {
         match &cmd.op {
             CommandOp::LaunchCandidates { .. }
             | CommandOp::LaunchStart { .. }
+            | CommandOp::LaunchHistory { .. }
             | CommandOp::LaunchSettings { .. }
             | CommandOp::SessionEnd { .. } => self.launch_command(device, device_id, cmd),
             CommandOp::AttachBegin {
@@ -4871,7 +4908,7 @@ impl Engine {
                 self.dirty.insert(sid.clone());
                 CommandResult::ok(id, None)
             }
-            CommandOp::SessionClose { s: sid } => self.close_from_device(sid, id),
+            CommandOp::SessionClose { s: sid } => self.close_from_device(sid, id, cmd.sent_at),
         }
     }
 
@@ -5158,6 +5195,7 @@ impl Engine {
             .map(|mut s| {
                 s.cwd = self.redactor.text(&s.cwd);
                 s.label = s.label.map(|l| self.redactor.text(&l));
+                s.title = s.title.map(|t| self.redactor.text(&t));
                 s
             })
             .collect();

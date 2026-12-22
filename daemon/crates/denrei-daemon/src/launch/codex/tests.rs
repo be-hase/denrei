@@ -270,3 +270,59 @@ fn a_mode_goes_to_the_thread_with_its_model() {
     );
     assert!(!c.maybe_applied());
 }
+
+#[test]
+fn a_thread_to_resume_must_be_known_idle_and_not_written_lately() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    std::fs::write(&rollout, "{}\n").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(10 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&rollout)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let path = rollout.to_str().unwrap();
+    let read = |status: Value, path: Value| {
+        let mut c = ThreadIdle {
+            thread: "01a29b1c-2614-7d71-9349-f4a87b8c52f6",
+        };
+        let _ = c.on(&json!({"id": 0, "result": {}}));
+        match c.on(&json!({"id": 1, "result": {"thread": {"status": status, "path": path}}})) {
+            Next::Done(r) => r,
+            n => panic!("{n:?}"),
+        }
+    };
+    assert_eq!(read(json!({"type": "notLoaded"}), json!(path)), Ok(()));
+    assert_eq!(read(json!({"type": "idle"}), json!(path)), Ok(()));
+    assert_eq!(
+        read(json!({"type": "active", "activeFlags": []}), json!(path)),
+        Err(Text::resume_running())
+    );
+    // A status not known to be idle, or none: it can't be told.
+    for status in [
+        json!({"type": "systemError"}),
+        json!({"type": "new"}),
+        json!(null),
+    ] {
+        assert_eq!(read(status, json!(path)), Err(Text::history_unreadable()));
+    }
+    // Without its rollout, or one that isn't a regular file, it can't be told either.
+    assert_eq!(
+        read(json!({"type": "idle"}), json!(null)),
+        Err(Text::history_unreadable())
+    );
+    let link = dir.path().join("link.jsonl");
+    std::os::unix::fs::symlink(&rollout, &link).unwrap();
+    assert_eq!(
+        read(json!({"type": "idle"}), json!(link.to_str().unwrap())),
+        Err(Text::history_unreadable())
+    );
+    // Written to lately: another process may run it.
+    std::fs::write(&rollout, "{}\n{}\n").unwrap();
+    assert_eq!(
+        read(json!({"type": "notLoaded"}), json!(path)),
+        Err(Text::resume_recent())
+    );
+}

@@ -577,19 +577,58 @@ async fn launch_reads(
 ) -> Option<crate::launch::Reads> {
     let (agent, path) = Engine::launch_reads_wanted(cmd)?;
     let page = Engine::launch_page_wanted(cmd);
-    let loc = lock(engine).launch_locations();
-    bounded_read(
+    let (resume, history) = Engine::launch_history_wanted(cmd);
+    let (loc, bins) = {
+        let e = lock(engine);
+        (e.launch_locations(), e.launch_bins())
+    };
+    let (want_resume, want_history) = (resume.is_some(), history.clone());
+    let mut reads = bounded_read(
         format!("history:{}", agent.as_str()),
         HISTORY_TIMEOUT,
         move || {
-            let reads = crate::launch::read(agent, path.as_deref(), &loc);
+            let reads = crate::launch::read(agent, path.as_deref(), &loc).with_history(
+                resume.as_deref(),
+                history.as_ref().map(|c| c.as_deref()),
+                &loc,
+            );
             match page {
                 Some((query, cursor)) => reads.paged(query.as_deref(), cursor.as_deref()),
                 None => reads,
             }
         },
     )
-    .await
+    .await?;
+    // What the agents say of their conversations: whether one runs (Claude Code), or the
+    // list itself (Codex). Bounded in time on their own.
+    // Only for a candidate: the engine refuses any other directory.
+    let dir = reads.candidate().map(|c| c.path.clone());
+    if let (Some(bins), Some(dir)) = (bins, dir) {
+        match agent {
+            Agent::Claude if want_resume || want_history.is_some() => {
+                reads.agents = Some(bins.claude_agents().await);
+                reads.service_gone = bins.claude_service_gone();
+            }
+            Agent::Codex => {
+                if let Some(cursor) = want_history {
+                    // A cursor longer than any Codex gives isn't one of its.
+                    reads.conversations = if cursor
+                        .as_ref()
+                        .is_some_and(|c| c.len() > crate::launch::history::MAX_CURSOR)
+                    {
+                        Some(Ok(None))
+                    } else {
+                        Some(
+                            bins.codex_threads(&dir, &reads.worktrees, cursor.as_deref())
+                                .await,
+                        )
+                    };
+                }
+            }
+            Agent::Claude => {}
+        }
+    }
+    Some(reads)
 }
 
 /// Image work at once (decoding is heavy): uploads checked, agent images made.
@@ -1925,6 +1964,7 @@ async fn offlock_command(
                     .iter()
                     .map(|m| (*m).to_owned())
                     .collect(),
+                resume: true,
             };
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();
@@ -2110,6 +2150,7 @@ fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
         denrei_proto::CommandOp::LaunchCandidates { .. }
         | denrei_proto::CommandOp::LaunchModels { .. }
         | denrei_proto::CommandOp::LaunchStart { .. }
+        | denrei_proto::CommandOp::LaunchHistory { .. }
         | denrei_proto::CommandOp::LaunchSettings { .. }
         | denrei_proto::CommandOp::SessionEnd { .. } => true,
         denrei_proto::CommandOp::SessionCommand { name, .. } => name == "compact",
@@ -2195,7 +2236,7 @@ enum Prepared {
     /// What the engine is handed with the command.
     Reads {
         check: Option<BaseCheck>,
-        launch: Option<crate::launch::Reads>,
+        launch: Option<Box<crate::launch::Reads>>,
     },
 }
 
@@ -2237,7 +2278,7 @@ fn prepare(
             catalog_reads(&engine, &cmd).await;
             let sender = (name.as_str(), paired_id.as_deref());
             command_reads(&engine, &cmd, received, Some(clock_offset), sender).await;
-            launch_reads(&engine, &cmd).await
+            launch_reads(&engine, &cmd).await.map(Box::new)
         };
         Prepared::Reads { check, launch }
     }
@@ -2264,7 +2305,7 @@ fn answer(
         Prepared::Reads { check, launch } => (check, launch),
     };
     e.set_base_check(check);
-    e.set_launch_reads(launch);
+    e.set_launch_reads(launch.map(|r| *r));
     e.set_command_clock(Some((received, clock_offset)));
     let result = if cmd.id.as_deref().is_some_and(too_long) {
         // Too long to echo back in a result that must fit one record.

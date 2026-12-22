@@ -64,8 +64,29 @@ impl Lab {
 
     /// Runs a launch command as the control socket does, reading the history first.
     pub(super) fn command(&self, e: &mut Engine, c: &Command) -> CommandResult {
-        let reads = Engine::launch_reads_wanted(c)
-            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &self.locations()));
+        self.command_seeing(e, c, b"[]")
+    }
+
+    /// As `command`, with what `claude agents --json --all` prints.
+    pub(super) fn command_seeing(
+        &self,
+        e: &mut Engine,
+        c: &Command,
+        agents: &[u8],
+    ) -> CommandResult {
+        let (resume, history) = Engine::launch_history_wanted(c);
+        let reads = Engine::launch_reads_wanted(c).map(|(agent, path)| {
+            let mut r = crate::launch::read(agent, path.as_deref(), &self.locations())
+                .with_history(
+                    resume.as_deref(),
+                    history.as_ref().map(|c| c.as_deref()),
+                    &self.locations(),
+                );
+            if agent == Agent::Claude && (resume.is_some() || history.is_some()) {
+                r.agents = Some(Some(agents.to_vec()));
+            }
+            r
+        });
         e.set_launch_reads(reads);
         e.command("phone", c)
     }
@@ -88,6 +109,7 @@ impl Lab {
                 model: None,
                 effort: None,
                 mode: None,
+                resume: None,
             }),
         )
     }
@@ -245,6 +267,9 @@ fn a_claude_launch_binds_and_gets_its_prompt() {
             worktree: false,
             sandbox_flag: false,
             settings: Default::default(),
+            resume: None,
+            saved_options: false,
+            name: Some("fix the build".into()),
         }]
     );
     // The prompt waits with the launch: nothing is queued before it is bound.
@@ -403,6 +428,7 @@ fn launch_start_checks() {
             model: None,
             effort: None,
             mode: None,
+            resume: None,
         })
     };
     assert_eq!(
@@ -422,6 +448,7 @@ fn launch_start_checks() {
             model: None,
             effort: None,
             mode: None,
+            resume: None,
         })
     };
     // Without a place for them, then without them.
@@ -999,6 +1026,7 @@ fn the_same_command_starts_one_launch() {
         model: None,
         effort: None,
         mode: None,
+        resume: None,
     });
     let first = launch_id(&lab.command(&mut e, &c));
     e.take_launch_actions();
@@ -1779,6 +1807,7 @@ fn a_launch_binds_only_in_its_directory() {
         model: None,
         effort: None,
         mode: None,
+        resume: None,
     });
     let wid = launch_id(&lab.command(&mut e, &wt));
     let dir = format!("{}/.claude/worktrees/w1", lab.repo);
@@ -1842,6 +1871,7 @@ fn staleness_is_measured_on_the_daemon_clock() {
             model: None,
             effort: None,
             mode: None,
+            resume: None,
         });
         c.sent_at = sent_at;
         c
@@ -2173,6 +2203,7 @@ fn a_launch_s_images_go_with_its_first_instruction() {
             model: None,
             effort: None,
             mode: None,
+            resume: None,
         });
         let reads = Engine::launch_reads_wanted(&c)
             .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
@@ -2278,6 +2309,7 @@ fn device_start(lab: &Lab, e: &mut Engine, d: &crate::relay::tests::Device, path
         model: None,
         effort: None,
         mode: None,
+        resume: None,
     });
     let reads = Engine::launch_reads_wanted(&c)
         .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
