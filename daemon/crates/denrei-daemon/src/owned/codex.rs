@@ -135,6 +135,9 @@ const RECONNECT: [Duration; 5] = [
     Duration::from_secs(16),
 ];
 
+/// Reads of which turn runs that may fail in a row before the run goes.
+const RECONCILE_TRIES: u32 = 3;
+
 /// What the driver hears from its helpers.
 enum Event {
     /// The `Stop` waiter's signal.
@@ -194,6 +197,24 @@ enum Call {
         turn_gen: i64,
     },
     Unsubscribe,
+}
+
+impl Owner {
+    fn as_str(self) -> &'static str {
+        match self {
+            Owner::Ours => "ours",
+            Owner::Mac => "mac",
+            _ => "unsure",
+        }
+    }
+
+    fn parse(s: &str) -> Owner {
+        match s {
+            "ours" => Owner::Ours,
+            "mac" => Owner::Mac,
+            _ => Owner::Unsure,
+        }
+    }
 }
 
 /// Who started a turn.
@@ -312,9 +333,18 @@ struct Thread {
     /// The turns that ended last, by Codex's id: a late word of one (its completion, or the
     /// answer to the `turn/start` that began it) brings none of them back.
     ended: std::collections::VecDeque<String>,
-    /// The turn followed is one kept from before the connection was lost: another turn
-    /// Codex names before a read of the thread's turns says which runs means it is over.
-    kept: bool,
+    /// A read of which turn runs (`Call::Running`) is under way: what Codex sends meanwhile
+    /// (`held`) is handled once it is answered, so the turn the read names is known first.
+    reconciling: bool,
+    held: Vec<Value>,
+    /// Reads of which turn runs that failed in a row: past `RECONCILE_TRIES` the run goes.
+    reads_failed: u32,
+    /// A stop that came while the turn wasn't known yet (`reconciling`): sent once it is.
+    pending_stop: Option<i64>,
+    /// The id and owner of the turn the engine was last told the session shows.
+    told_turn: Option<(String, Owner)>,
+    /// The engine was told a turn has run in the thread.
+    told_ran: bool,
     /// Tool items under way: the tool and input their `PreToolUse` named.
     items: HashMap<String, (String, Value)>,
     /// Patches of file changes, by item id (an approval of one shows it).
@@ -380,7 +410,12 @@ pub(super) async fn drive(
         answered: HashMap::new(),
         parked: Vec::new(),
         ended: std::collections::VecDeque::new(),
-        kept: false,
+        reconciling: false,
+        held: Vec::new(),
+        reads_failed: 0,
+        pending_stop: None,
+        told_turn: None,
+        told_ran: false,
         items: HashMap::new(),
         patches: HashMap::new(),
         ev_tx,
@@ -665,6 +700,7 @@ impl Thread {
     /// it can be stopped, and told whose it is (`command_id`: the daemon's instruction it
     /// may be).
     fn read_running(&mut self, command_id: Option<String>) {
+        self.reconciling = true;
         let turns = self.turns;
         self.call(
             "thread/turns/list",
@@ -687,6 +723,64 @@ impl Thread {
             self.read_running(command_id);
         }
         true
+    }
+
+    /// The read of which turn runs is answered: what came meanwhile is handled now, and a
+    /// stop that waited for the turn to be known is sent.
+    async fn reconciled(&mut self) {
+        self.reconciling = false;
+        self.sync_turn();
+        if let Some(turn_gen) = self.pending_stop.take() {
+            self.interrupt(turn_gen);
+        }
+        for v in std::mem::take(&mut self.held) {
+            Box::pin(self.message(v)).await;
+        }
+    }
+
+    /// The read of which turn runs wasn't answered, or with an error: it is read again a few
+    /// times, then the run goes, so a turn denrei can't tell never holds the queue.
+    async fn reconcile_failed(&mut self, command_id: Option<String>) {
+        self.reads_failed += 1;
+        if self.reads_failed < RECONCILE_TRIES {
+            return self.read_running(command_id);
+        }
+        self.reads_failed = 0;
+        self.fail(Text::codex_no_answer());
+    }
+
+    /// The engine stores which turn the session shows, by Codex's id, and that a turn has run.
+    fn sync_turn(&mut self) {
+        if !self.bound {
+            return;
+        }
+        if self.ran && !self.told_ran {
+            self.told_ran = true;
+            self.e().codex_ran(&self.sid);
+        }
+        if self.reconciling {
+            return;
+        }
+        let now = self
+            .turn
+            .as_ref()
+            .filter(|t| t.shown && t.owner != Owner::Unknown)
+            .and_then(|t| Some((t.id.clone()?, t.owner)));
+        let gone = self.turn.is_none();
+        if now.is_none() && !gone {
+            // Not known yet: what is stored stays until it is, or the turn is over.
+            return;
+        }
+        if now == self.told_turn {
+            return;
+        }
+        self.told_turn = now.clone();
+        let (sid, run) = (self.sid.clone(), self.run);
+        self.e().codex_turn_known(
+            &sid,
+            run,
+            now.as_ref().map(|(i, o)| (i.as_str(), o.as_str())),
+        );
     }
 
     /// Ends the run for a fault, reported as its end.
@@ -739,6 +833,16 @@ impl Thread {
 
     async fn message(&mut self, v: Value) {
         let method = v.get("method").and_then(Value::as_str).map(str::to_owned);
+        if self.reconciling && method.is_some() {
+            // After the read of which turn runs.
+            self.held.push(v);
+            return;
+        }
+        self.dispatch(v, method).await;
+        self.sync_turn();
+    }
+
+    async fn dispatch(&mut self, v: Value, method: Option<String>) {
         match (v.get("id").cloned(), method) {
             (Some(id), Some(method)) => {
                 let params = v.get("params").cloned().unwrap_or(Value::Null);
@@ -769,9 +873,8 @@ impl Thread {
         match (call, r) {
             (Call::Init, Ok(r)) => self.initialized(&r),
             (Call::Init, Err(why)) => self.fail(Text::plain(format!("initialize: {why}"))),
-            (Call::Read | Call::Resume, Ok(_)) if self.dir_moved().is_some() => {
-                // Opened while the directory changed: not the session's.
-                let why = self.dir_moved().expect("checked");
+            (Call::Read | Call::Resume, Ok(r)) if let Some(why) = self.open_dir_refused(&r) => {
+                // Opened while the directory changed, or in another one: not the session's.
                 self.fail(why);
             }
             (Call::Read, Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
@@ -815,15 +918,12 @@ impl Thread {
                 self.thread = thread.to_owned();
                 // The directory Codex names (or the one asked for) must still be the one
                 // checked, the same path or not.
-                let cwd = r
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&self.cwd)
-                    .to_owned();
-                if self.dir.is_none() || crate::launch::dir_identity(&cwd) != self.dir {
-                    return self.fail(Text::dir_changed(&cwd));
+                if let Some(why) = self.open_dir_refused(&r) {
+                    return self.fail(why);
                 }
-                self.cwd = cwd;
+                if let Some(cwd) = r.get("cwd").and_then(Value::as_str) {
+                    self.cwd = cwd.to_owned();
+                }
                 // A configuration denrei doesn't send instructions to fails the launch before
                 // it binds.
                 if let Err(why) = self.unsafe_thread() {
@@ -1045,28 +1145,29 @@ impl Thread {
                 if self.stale_read(turns, command_id.clone()) => {}
             (Call::Running { command_id, .. }, r) => {
                 let Ok(r) = r else {
-                    // Not told: nothing of the turn waits on it.
-                    return self.turn_is(Owner::Unsure).await;
+                    return self.reconcile_failed(command_id).await;
                 };
-                self.kept = false;
+                self.reads_failed = 0;
                 let latest = r.pointer("/data/0").cloned();
+                let latest_id = latest
+                    .as_ref()
+                    .and_then(|t| t.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let running = latest
-                    .clone()
-                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"));
+                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"))
+                    .filter(|_| !latest_id.as_ref().is_some_and(|i| self.ended.contains(i)));
                 let Some(running) = running else {
-                    // None runs any more (and nothing began or ended since the read was sent):
-                    // the turn followed is over, and a late word of the latest is past.
-                    if let Some(id) = latest
-                        .as_ref()
-                        .and_then(|t| t.get("id"))
-                        .and_then(Value::as_str)
-                    {
+                    // None runs any more: the turn followed is over, and a late word of the
+                    // latest is past.
+                    if let Some(id) = &latest_id {
                         self.note_ended(id);
                     }
                     self.turn_is(Owner::Unsure).await;
-                    return self.turn_over(None).await;
+                    self.turn_over(None).await;
+                    return self.reconciled().await;
                 };
-                let id = running.get("id").and_then(Value::as_str).map(str::to_owned);
+                let id = latest_id;
                 // Its first message names the client that started it.
                 let first = running
                     .get("items")
@@ -1085,15 +1186,25 @@ impl Thread {
                     _ => Owner::Mac,
                 };
                 let prompt = first.map(user_text);
-                if self
-                    .turn
-                    .as_ref()
-                    .is_some_and(|t| t.id.is_some() && t.id != id)
-                {
-                    // Not the turn the driver knew of, which is over: it ends in the session,
-                    // and the one that runs is followed as a turn of its own.
+                // The turn followed stays the one the session shows only if it is this one:
+                // known by this id, or not known by any and the instruction's (or maybe).
+                let same = self.turn.as_ref().is_some_and(|t| match &t.id {
+                    Some(known) => id.as_ref() == Some(known),
+                    None => matches!(owner, Owner::Ours | Owner::Unsure),
+                });
+                if same {
+                    if let Some(t) = self.turn.as_mut() {
+                        t.id = id;
+                        if t.prompt.is_none() {
+                            t.prompt = prompt;
+                        }
+                    }
+                    self.turn_is(owner).await;
+                } else {
+                    // Another turn: the one followed ended (how isn't known), and this one
+                    // is a turn of its own, never under the one before's generation.
                     self.turn_over(None).await;
-                    self.turn_started(id.clone());
+                    self.turn_started(id);
                     if let Some(t) = self.turn.as_mut() {
                         t.owner = Owner::Unknown;
                         t.shown = false;
@@ -1103,18 +1214,8 @@ impl Thread {
                     if self.turn.as_ref().is_some_and(|t| !t.shown) {
                         self.ensure_shown(prompt).await;
                     }
-                    return;
                 }
-                match self.turn.as_mut() {
-                    Some(t) => {
-                        t.id = id;
-                        if t.prompt.is_none() {
-                            t.prompt = prompt;
-                        }
-                    }
-                    None => return,
-                }
-                self.turn_is(owner).await;
+                self.reconciled().await;
             }
             (Call::Interrupt { turn_gen }, r) => {
                 if let Err(why) = r {
@@ -1151,11 +1252,7 @@ impl Thread {
                 Call::Init | Call::Read | Call::Resume | Call::Start | Call::Recover { .. } => {
                     self.fail(Text::codex_no_answer())
                 }
-                Call::Running { .. } => {
-                    // The turn stays followed; a turn not told yet is left to the Mac, so
-                    // nothing of it waits on the answer.
-                    self.turn_is(Owner::Unsure).await;
-                }
+                Call::Running { command_id, .. } => self.reconcile_failed(command_id).await,
                 // A later offer's read has the say.
                 Call::Check { offer, .. } if offer != self.offers => {}
                 Call::Check { .. } => {
@@ -1202,8 +1299,11 @@ impl Thread {
     async fn opened(&mut self, active: bool) {
         self.open = true;
         if !active {
-            // A turn followed before the connection was lost is over.
-            self.turn = None;
+            // A turn followed before the connection was lost is over: a late word of it is
+            // past.
+            if let Some(id) = self.turn.take().and_then(|t| t.id) {
+                self.note_ended(&id);
+            }
         }
         self.idle_since = Some(Instant::now());
         let path = self.path.clone();
@@ -1231,28 +1331,38 @@ impl Thread {
                 });
                 self.turn_over(None).await;
             }
-            CodexStart::Mirror { shown } => {
+            CodexStart::Mirror { shown, known } => {
                 self.idle_since = None;
-                // The turn followed before the connection was lost keeps its id and owner
-                // until the read of the turn that runs says it is another one (the Mac's
-                // then). One not known of is the Mac's: its requests are shown, and one a
-                // device can't answer is left to the Mac.
-                let known = self
-                    .turn
-                    .take()
-                    .filter(|t| t.id.is_some() && t.owner != Owner::Unknown);
-                self.kept = known.is_some();
-                self.turn = Some(match known {
+                // The turn followed before (as this run knew it, or as the engine stored it
+                // across a restart) stays the one the session shows only if the read of the
+                // turn that runs names it by its id; one known by none is the instruction's
+                // only if its first message names it. Anything else is a turn of its own.
+                let kept = self.turn.take().or_else(|| {
+                    known.map(|(id, owner)| Turn {
+                        id: Some(id),
+                        owner: Owner::parse(&owner),
+                        shown,
+                        last_text: None,
+                        prompt: None,
+                    })
+                });
+                let turn = match kept {
                     Some(t) => Turn { shown, ..t },
                     None => Turn {
                         id: None,
-                        owner: Owner::Mac,
+                        owner: Owner::Unknown,
                         shown,
                         last_text: None,
                         prompt: None,
                     },
-                });
-                self.read_running(None);
+                };
+                let command = if turn.id.is_none() {
+                    self.sent.clone()
+                } else {
+                    None
+                };
+                self.turn = Some(turn);
+                self.read_running(command);
             }
         }
     }
@@ -1409,6 +1519,21 @@ impl Thread {
         }
         self.starting = Some(d.command_id);
         self.idle_since = None;
+    }
+
+    /// Why an answer that opens the thread (`r`) doesn't open it in the session's directory,
+    /// if it doesn't: the directory checked must still be there, and each directory Codex
+    /// names the thread's (its answer's `cwd` and the thread's) must be that one, by identity.
+    fn open_dir_refused(&self, r: &Value) -> Option<Text> {
+        if let Some(why) = self.dir_moved() {
+            return Some(why);
+        }
+        [r.get("cwd"), r.pointer("/thread/cwd")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|cwd| self.dir.is_none() || crate::launch::dir_identity(cwd) != self.dir)
+            .map(Text::dir_changed)
     }
 
     /// Why the session's directory is no longer the one the run checked, if it isn't: the
@@ -1569,13 +1694,16 @@ impl Thread {
         let read_ok = p.get("model").is_none_or(|m| t.get("model") == Some(m))
             && p.get("effort")
                 .is_none_or(|e| t.get("reasoningEffort") == Some(e))
-            && normal(read_cwd) == normal(&self.cwd)
-            && read_envs.iter().all(|e| self.dir_only(e));
+            && self.is_session_dir(read_cwd)
+            && self.envs_as_set(p, read_envs);
         let Some(now) = &self.reported else {
             return Some(Text::compact_settings_unverified());
         };
         let same = |k: &str| p.get(k).is_none_or(|v| now.get(k) == Some(v));
-        let cwd = now.get("cwd").and_then(Value::as_str).and_then(normal) == normal(&self.cwd);
+        let cwd = now
+            .get("cwd")
+            .and_then(Value::as_str)
+            .is_some_and(|c| self.is_session_dir(c));
         // Every field set, as it was set.
         let fields = |want: Option<&Value>, got: Option<&Value>| {
             want.is_none_or(|w| {
@@ -1597,7 +1725,7 @@ impl Thread {
         let envs = now
             .get("environments")
             .and_then(Value::as_array)
-            .is_some_and(|envs| envs.iter().all(|e| self.dir_only(e)));
+            .is_some_and(|envs| self.envs_as_set(p, envs));
         let ok = read_ok
             && cwd
             && sandbox
@@ -1610,14 +1738,43 @@ impl Thread {
         (!ok).then(Text::compact_settings_changed)
     }
 
-    /// Environment `env` works in the session's directory and names no other workspace.
-    fn dir_only(&self, env: &Value) -> bool {
-        let cwd = env.get("cwd").and_then(Value::as_str).and_then(normal);
-        let roots = env.get("runtimeWorkspaceRoots").and_then(Value::as_array);
-        cwd == normal(&self.cwd)
-            && roots.is_none_or(|rs| {
-                rs.iter()
-                    .all(|r| r.as_str().and_then(|r| inside(r, &self.cwd)) == Some(true))
+    /// Whether `cwd` is the session's directory: its path, and the directory checked.
+    fn is_session_dir(&self, cwd: &str) -> bool {
+        normal(cwd).is_some()
+            && normal(cwd) == normal(&self.cwd)
+            && self.dir.is_some()
+            && crate::launch::dir_identity(cwd) == self.dir
+    }
+
+    /// Whether environments `got` are the ones settings `p` set: the same ids, each in the
+    /// session's directory with it as its only workspace root.
+    fn envs_as_set(&self, p: &Value, got: &[Value]) -> bool {
+        let id = |e: &Value| {
+            e.get("environmentId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let mut want: Vec<Option<String>> = p
+            .get("environments")
+            .and_then(Value::as_array)
+            .map(|w| w.iter().map(id).collect())
+            .unwrap_or_default();
+        let mut have: Vec<Option<String>> = got.iter().map(id).collect();
+        want.sort();
+        have.sort();
+        want == have
+            && have.iter().all(Option::is_some)
+            && got.iter().all(|e| {
+                let cwd = e.get("cwd").and_then(Value::as_str);
+                let roots = e.get("runtimeWorkspaceRoots").and_then(Value::as_array);
+                cwd.is_some_and(|c| self.is_session_dir(c))
+                    && roots.is_some_and(|rs| {
+                        !rs.is_empty()
+                            && rs.iter().all(|r| {
+                                r.as_str().and_then(normal).is_some()
+                                    && r.as_str().and_then(normal) == normal(&self.cwd)
+                            })
+                    })
             })
     }
 
@@ -1770,6 +1927,12 @@ impl Thread {
     async fn request(&mut self, id: Value, method: &str, p: &Value) {
         let thread = p.get("threadId").and_then(Value::as_str);
         if thread.is_some_and(|t| t != self.thread) {
+            return;
+        }
+        let turn = p.get("turnId").and_then(Value::as_str);
+        if turn.is_some_and(|t| self.ended.iter().any(|e| e == t)) {
+            // Of a turn that is over (Codex resolves its requests with it): the other
+            // clients' to answer, if it still waits.
             return;
         }
         let owner = if p.get("turnId").is_some() {
@@ -1973,6 +2136,14 @@ impl Thread {
         if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
             return;
         }
+        let turn = p
+            .get("turnId")
+            .or_else(|| p.pointer("/turn/id"))
+            .and_then(Value::as_str);
+        if turn.is_some_and(|t| self.ended.iter().any(|e| e == t)) {
+            // Of a turn that is over: past.
+            return;
+        }
         if let Some(turn) = p.get("turnId").and_then(Value::as_str) {
             self.note_turn(turn);
         }
@@ -1997,22 +2168,6 @@ impl Thread {
             "turn/completed" => {
                 let turn = p.get("turn").cloned().unwrap_or(Value::Null);
                 let id = turn.get("id").and_then(Value::as_str);
-                if id.is_some_and(|i| self.ended.iter().any(|e| e == i)) {
-                    // Over already.
-                    return;
-                }
-                if self.kept
-                    && let Some(i) = id
-                    && self
-                        .turn
-                        .as_ref()
-                        .is_some_and(|t| t.id.as_deref().is_some_and(|k| k != i))
-                {
-                    // A turn that ran while the daemon wasn't connected ended: the one kept
-                    // from before is over too.
-                    self.note_ended(i);
-                    return self.turn_over(None).await;
-                }
                 let current = match &self.turn {
                     Some(t) => t.id.is_none() || t.id.as_deref() == id,
                     // A turn the driver never saw start (begun before the thread was opened).
@@ -2133,10 +2288,13 @@ impl Thread {
     /// Codex answered the daemon's `turn/start` with turn `id`.
     async fn turn_named(&mut self, id: Option<String>) {
         self.ran = true;
+        if id.as_ref().is_some_and(|i| self.ended.contains(i)) {
+            // Over already (its completion came before the answer): it tells nothing of the
+            // turn that runs now, if one does.
+            return;
+        }
         self.ours_turn = id.clone();
         match self.turn.as_mut() {
-            // Over already (its completion came before the answer): nothing runs.
-            None if id.as_ref().is_some_and(|i| self.ended.contains(i)) => {}
             None => {
                 self.turn = Some(Turn {
                     id,
@@ -2363,7 +2521,6 @@ impl Thread {
             return;
         };
         self.turns += 1;
-        self.kept = false;
         if let Some(id) = &t.id {
             self.note_ended(id);
         }
@@ -2411,6 +2568,12 @@ impl Thread {
 
     /// A stop of turn `turn_gen`: the turn is interrupted, if it is still the one running.
     fn interrupt(&mut self, turn_gen: i64) {
+        if self.reconciling && self.turn.as_ref().is_none_or(|t| t.id.is_none()) {
+            // Sent once the turn that runs is known, if it is still this one. A turn known
+            // by its id is stopped by it, which stops no other.
+            self.pending_stop = Some(turn_gen);
+            return;
+        }
         if !self.e().owned_interrupt_due(&self.sid, turn_gen) {
             return;
         }
@@ -2464,6 +2627,11 @@ impl Thread {
     fn lost(&mut self) {
         self.tx = None;
         self.open = false;
+        // What came on the connection is gone with it; a stop waiting for the turn to be
+        // known is told to have failed below with the others.
+        self.reconciling = false;
+        self.held.clear();
+        self.reads_failed = 0;
         // A stop that may not have reached Codex is told to have failed, so the device can
         // ask again; the turn goes on as far as denrei knows.
         let stops: Vec<i64> = self
@@ -2473,6 +2641,7 @@ impl Thread {
                 Call::Interrupt { turn_gen } if *turn_gen >= 0 => Some(*turn_gen),
                 _ => None,
             })
+            .chain(self.pending_stop.take())
             .collect();
         self.calls.clear();
         for turn_gen in stops {

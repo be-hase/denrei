@@ -332,6 +332,10 @@ CREATE TABLE launches (
   dir_dev        INTEGER,                  -- Codex: the directory its thread runs in, from its bind: device,
   dir_ino        INTEGER,                  -- ... inode
   dir_path       TEXT,                     -- ... and canonical path; every later open checks it is still there
+  codex_turn     TEXT,                     -- Codex: the id of the turn the session shows, as the daemon last knew it,
+  codex_turn_gen INTEGER,                  -- ... the session's turn generation it is,
+  codex_turn_owner TEXT,                   -- ... and whose it is: ours | mac | unsure; after a restart the turn running keeps that generation only if Codex names it by this id
+  turn_ran       INTEGER NOT NULL,         -- Codex: a turn has run in the thread, so Codex can open it again; a new thread without one is asked of Codex at a restart
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );

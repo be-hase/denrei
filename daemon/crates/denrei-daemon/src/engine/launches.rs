@@ -732,6 +732,8 @@ impl Engine {
             dir: (agent == Agent::Codex)
                 .then(|| reads.dir_of(&cwd))
                 .flatten(),
+            codex_turn: None,
+            turn_ran: false,
             created_at: now,
             updated_at: now,
         };

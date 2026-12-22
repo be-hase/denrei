@@ -1420,19 +1420,22 @@ async fn a_turn_the_mac_began_while_the_connection_was_lost_is_a_turn_of_its_own
 }
 
 #[tokio::test]
-async fn a_turn_that_ends_before_the_read_of_the_turns_comes_back_ends_the_one_kept() {
+async fn a_turn_that_ends_before_the_read_of_the_turns_comes_back_ends_after_it() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (c, _) = rig.running("first", "t1").await;
     drop(c);
+    let before = lock(&rig.engine).session_turn_gen(SID);
     let (mut c, lid) = reconnected_active(&mut rig).await;
-    // t1 ended while the connection was lost; the Mac's t9 ends before the read is answered.
+    // t1 ended while the connection was lost; the Mac's t9 ends before the read, which saw
+    // it running, is answered. Its end is handled after the read: t9 is a turn of its own.
     c.completed("t9");
-    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
-        .await;
     c.reply(
         &lid,
         json!({"data": [{"id": "t9", "status": "inProgress", "items": []}], "nextCursor": null}),
     );
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before + 1);
     assert!(rig.send("next").ok);
     let p = c.turn("t2").await;
     assert_eq!(p["input"][0]["text"], "next");
@@ -1562,49 +1565,61 @@ async fn a_thread_started_in_a_directory_put_at_the_path_meanwhile_isnt_bound() 
 }
 
 #[tokio::test]
-async fn after_a_restart_a_thread_no_turn_ran_in_ends_its_launch() {
-    let (dir, root, repo, rollout, db) = lab_with_db();
-    let keep = tempfile::tempdir().unwrap();
-    let mut rig = Rig::with(
-        keep,
-        root.clone(),
-        repo.clone(),
-        rollout.clone(),
-        Duration::from_secs(600),
-        Some(&db),
-    );
-    let id = rig.launch("");
-    let mut c = rig.conn().await;
-    c.hello("0.179.0").await;
-    // Codex names the rollout it will write with the first turn.
-    let unwritten = root.join("codex/sessions/2026/12/15/rollout-unwritten.jsonl");
-    c.started(&rig.repo.clone(), unwritten.to_str().unwrap())
-        .await;
-    rig.until("bound", |e| e.session(SID).is_some()).await;
-    lock(&rig.engine).stop_owned_driver();
-    let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
-    drop(rig);
-    let mut rig = Rig::with(
-        dir,
-        root,
-        repo,
-        rollout,
-        Duration::from_secs(600),
-        Some(&db),
-    );
-    let info = lock(&rig.engine).launch_info(&id).unwrap();
-    assert_eq!(info.state, LaunchState::Ended);
-    assert_eq!(
-        info.reason.as_deref(),
-        Some(Text::codex_thread_never_ran().english())
-    );
-    assert!(!lock(&rig.engine).session(SID).unwrap().rc);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(300), rig.conns.recv())
-            .await
-            .is_err()
-    );
-    rig.driver.abort();
+async fn after_a_restart_a_thread_no_turn_is_known_to_have_run_in_is_asked_for() {
+    for ran in [false, true] {
+        let (dir, root, repo, rollout, db) = lab_with_db();
+        let keep = tempfile::tempdir().unwrap();
+        let mut rig = Rig::with(
+            keep,
+            root.clone(),
+            repo.clone(),
+            rollout.clone(),
+            Duration::from_secs(600),
+            Some(&db),
+        );
+        let id = rig.launch("");
+        let mut c = rig.conn().await;
+        c.hello("0.179.0").await;
+        // Codex names the rollout it will write with the first turn.
+        let unwritten = root.join("codex/sessions/2026/12/15/rollout-unwritten.jsonl");
+        c.started(&rig.repo.clone(), unwritten.to_str().unwrap())
+            .await;
+        rig.until("bound", |e| e.session(SID).is_some()).await;
+        lock(&rig.engine).stop_owned_driver();
+        let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+        drop(rig);
+        let mut rig = Rig::with(
+            dir,
+            root,
+            repo,
+            rollout,
+            Duration::from_secs(600),
+            Some(&db),
+        );
+        // Whether a turn ran (the Mac's, while denrei was down) is Codex's to say.
+        let mut c = rig.conn().await;
+        c.hello("0.179.0").await;
+        let (rid, _) = c.call("thread/resume").await;
+        if ran {
+            c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+            rig.until("open", |e| e.session(SID).unwrap().rc).await;
+            let info = lock(&rig.engine).launch_info(&id).unwrap();
+            assert_ne!(info.state, LaunchState::Ended);
+        } else {
+            c.fail(&rid, &format!("no rollout found for thread id {THREAD}"));
+            rig.until("the launch ends", |e| {
+                e.launch_info(&id).unwrap().state == LaunchState::Ended
+            })
+            .await;
+            let info = lock(&rig.engine).launch_info(&id).unwrap();
+            assert_eq!(
+                info.reason.as_deref(),
+                Some(Text::codex_thread_never_ran().english())
+            );
+            assert!(!lock(&rig.engine).session(SID).unwrap().rc);
+        }
+        rig.driver.abort();
+    }
 }
 
 #[tokio::test]
@@ -1683,16 +1698,27 @@ async fn after_a_daemon_restart_a_turn_under_way_is_followed_again() {
         Duration::from_secs(600),
         Some(&db),
     );
+    let before = lock(&rig.engine).session_turn_gen(SID);
     let mut c = rig.conn().await;
     c.hello("0.179.0").await;
     let (rid, _) = c.call("thread/resume").await;
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    let (lid, _) = c.call("thread/turns/list").await;
+    // What comes before the read is answered waits for it.
     c.reply_text("t1", "finished");
     c.completed("t1");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t1", "status": "inProgress", "items": []}], "nextCursor": null}),
+    );
     rig.until("the turn ends", |e| {
         e.session(SID).unwrap().turn == TurnState::Idle
     })
     .await;
+    // It ended as the turn stored by its id, not as a turn of its own.
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before);
     rig.driver.abort();
 }
 
@@ -2906,4 +2932,343 @@ fn a_command_that_failed_or_exited_non_zero_is_not_shown_as_succeeded() {
         crate::diff::tool_excerpt("Bash", &r).as_deref(),
         Some("Operation not permitted")
     );
+}
+
+#[tokio::test]
+async fn compact_isnt_sent_when_the_thread_works_in_other_environments() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let other = other.to_str().unwrap().to_owned();
+    for change in [
+        "id",
+        "no roots",
+        "another root",
+        "another environment",
+        "reported",
+    ] {
+        let mut events = lock(&rig.engine).subscribe();
+        let r = rig.command(CommandOp::SessionCommand {
+            s: SID.into(),
+            name: "compact".into(),
+            args: None,
+        });
+        assert!(r.ok, "{r:?}");
+        c.check("idle").await;
+        let (id, p) = c.call("thread/settings/update").await;
+        let mut reported = reported(&p);
+        let mut read = verified(&rig.repo);
+        let env =
+            json!({"environmentId": "local", "cwd": rig.repo, "runtimeWorkspaceRoots": [rig.repo]});
+        match change {
+            "id" => read["environments"][0]["environmentId"] = json!("remote"),
+            "no roots" => {
+                read["environments"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("runtimeWorkspaceRoots");
+            }
+            "another root" => {
+                read["environments"][0]["runtimeWorkspaceRoots"] = json!([rig.repo, other]);
+            }
+            "another environment" => {
+                read["environments"] = json!([env, {"environmentId": "other", "cwd": other,
+                    "runtimeWorkspaceRoots": [other]}]);
+            }
+            _ => reported["environments"][0]["environmentId"] = json!("remote"),
+        }
+        c.note(
+            "thread/settings/updated",
+            json!({"threadId": THREAD, "threadSettings": reported}),
+        );
+        c.reply(&id, json!({}));
+        c.check_thread(read).await;
+        let states = discarded(&mut events).await;
+        assert_eq!(states.last(), Some(&PromptState::Discarded), "{change}");
+        assert!(!c.answered(-1).await);
+        assert!(
+            !c.skipped
+                .iter()
+                .any(|m| m["method"] == "thread/compact/start"),
+            "{change}: {:?}",
+            c.skipped
+        );
+        c.skipped.clear();
+    }
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_thread_opened_in_another_directory_than_the_one_checked_isnt_followed() {
+    for start in [false, true] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().canonicalize().unwrap();
+        let other = other.to_str().unwrap().to_owned();
+        let mut events = lock(&rig.engine).subscribe();
+        let id = rig.launch_with("first", None, !start);
+        let mut c = rig.conn().await;
+        c.hello("0.179.0").await;
+        if start {
+            // Codex reports the thread's own directory elsewhere.
+            let (sid, _) = c.call("thread/start").await;
+            let mut a = thread_answer(&rig.repo, &rig.rollout, "idle");
+            a["thread"]["cwd"] = json!(other);
+            c.reply(&sid, a);
+        } else {
+            c.check("idle").await;
+            let (rid, _) = c.call("thread/resume").await;
+            c.reply(&rid, thread_answer(&other, &rig.rollout, "idle"));
+        }
+        if start {
+            rig.until("the launch failed", |e| {
+                e.launch_info(&id).unwrap().state == LaunchState::Failed
+            })
+            .await;
+            let info = lock(&rig.engine).launch_info(&id).unwrap();
+            assert!(
+                info.reason.as_deref().unwrap_or("").contains("directory"),
+                "{info:?}"
+            );
+            assert!(lock(&rig.engine).session(SID).is_none());
+        } else {
+            // The instruction is dropped, with why.
+            let states = discarded(&mut events).await;
+            assert_eq!(states.last(), Some(&PromptState::Discarded));
+        }
+        assert!(!c.answered(-1).await);
+        assert!(c.skipped.iter().all(|m| m["method"] != "turn/start"));
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_request_of_the_turn_the_read_finds_waits_for_it_and_is_shown() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    let old = lock(&rig.engine).session_turn_gen(SID);
+    drop(c);
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    // t1 ended while the connection was lost; the Mac's t9 asks before the read is answered.
+    c.ask(
+        70,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": THREAD, "turnId": "t9", "itemId": "c9", "command": "make"}),
+    );
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t9", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "u9", "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}]}],
+            "nextCursor": null}),
+    );
+    rig.until("the approval is shown", |e| {
+        e.session(SID).unwrap().turn == TurnState::AwaitingApproval
+    })
+    .await;
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), old + 1);
+    let r = decide(&rig, 1, Decision::Allow);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(c.answer(70).await, json!({"decision": "accept"}));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn word_of_a_turn_the_read_found_over_brings_nothing_back() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    drop(c);
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    // The Mac's t9 ran and ended while the connection was lost; its word comes after.
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t9", "status": "completed", "items": []}], "nextCursor": null}),
+    );
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    let before = lock(&rig.engine).session_turn_gen(SID);
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t9", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t9", "item": {"type": "userMessage", "id": "u9",
+            "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}}),
+    );
+    c.ask(
+        71,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": THREAD, "turnId": "t9", "itemId": "c9", "command": "make"}),
+    );
+    c.completed("t9");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.turn(), TurnState::Idle);
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before);
+    // The queue goes on.
+    assert!(rig.send("next").ok);
+    let p = c.turn("t2").await;
+    assert_eq!(p["input"][0]["text"], "next");
+    rig.until("the turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before + 1);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_late_answer_for_a_turn_over_doesnt_tell_whose_the_next_is() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("second").ok);
+    c.check("idle").await;
+    let (sid, p) = c.call("turn/start").await;
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t2", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
+    );
+    c.completed("t2");
+    // The Mac's m3 starts before the answer for t2 comes; the answer tells nothing of it.
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "m3", "status": "inProgress"}}),
+    );
+    c.reply(
+        &sid,
+        json!({"turn": {"id": "t2", "status": "inProgress", "items": []}}),
+    );
+    c.ask(
+        72,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": THREAD, "turnId": "m3", "itemId": "c3", "command": "make"}),
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_ne!(rig.turn(), TurnState::AwaitingApproval);
+    // Its own first message does.
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "m3", "item": {"type": "userMessage", "id": "u3",
+            "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}}),
+    );
+    rig.until("the approval is shown", |e| {
+        e.session(SID).unwrap().turn == TurnState::AwaitingApproval
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_stop_of_a_turn_not_named_yet_waits_for_the_read_of_the_turns() {
+    for ours in [true, false] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let (mut c, _) = rig.running("first", "t1").await;
+        c.completed("t1");
+        rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+            .await;
+        assert!(rig.send("second").ok);
+        c.check("idle").await;
+        let (_, p) = c.call("turn/start").await;
+        let client = p["clientUserMessageId"].clone();
+        rig.until("the turn runs", |e| {
+            e.session(SID).unwrap().turn == TurnState::Running
+        })
+        .await;
+        let old = lock(&rig.engine).session_turn_gen(SID);
+        // The connection is lost before Codex names the turn.
+        drop(c);
+        let (mut c, lid) = reconnected_active(&mut rig).await;
+        let r = stop(&rig, Some(old));
+        assert!(r.ok, "{r:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+        // The instruction's turn (by its first message), or another one: the Mac's.
+        let (id, client) = if ours {
+            ("t2", client)
+        } else {
+            ("m2", json!("tui"))
+        };
+        c.reply(
+            &lid,
+            json!({"data": [{"id": id, "status": "inProgress", "items": [{"type": "userMessage",
+                "id": "u2", "clientId": client, "content": [{"type": "text", "text": "second"}]}]}],
+                "nextCursor": null}),
+        );
+        if ours {
+            let (_, ip) = c.call("turn/interrupt").await;
+            assert_eq!(ip["turnId"], "t2");
+            assert_eq!(lock(&rig.engine).session_turn_gen(SID), old);
+        } else {
+            rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > old)
+                .await;
+            assert!(!c.answered(-1).await);
+            assert!(
+                c.skipped.iter().all(|m| m["method"] != "turn/interrupt"),
+                "{:?}",
+                c.skipped
+            );
+        }
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn after_a_restart_a_turn_stored_by_another_id_than_the_one_running_is_a_turn_of_its_own() {
+    let (dir, root, repo, rollout, db) = lab_with_db();
+    let keep = tempfile::tempdir().unwrap();
+    let mut rig = Rig::with(
+        keep,
+        root.clone(),
+        repo.clone(),
+        rollout.clone(),
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let (_c, _) = rig.running("long job", "t1").await;
+    lock(&rig.engine).stop_owned_driver();
+    let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+    drop(rig);
+    let mut rig = Rig::with(
+        dir,
+        root,
+        repo,
+        rollout,
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let before = lock(&rig.engine).session_turn_gen(SID);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    let (lid, _) = c.call("thread/turns/list").await;
+    // t1 ended while denrei was down, and the Mac began t7.
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t7", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "u7", "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}]}],
+            "nextCursor": null}),
+    );
+    rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > before)
+        .await;
+    // A stop of the turn stored reaches nothing.
+    let r = stop(&rig, Some(before));
+    assert!(!r.ok, "{r:?}");
+    c.completed("t7");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    rig.driver.abort();
 }

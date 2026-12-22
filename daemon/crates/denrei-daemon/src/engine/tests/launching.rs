@@ -456,11 +456,14 @@ fn launches_after_a_restart() {
         let starting = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
         e.take_owned_actions();
         let bound = resident_codex(&lab, &mut e, &rollout);
+        e.take_owned_actions();
+        e.codex_ran(CSID);
         (starting, bound)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // A thread Codex hadn't started is the launch's failure; one that waits stays bound, and
-    // waits on Codex's app-server for the next instruction: nothing is opened for it.
+    // A thread Codex hadn't started is the launch's failure; one a turn ran in that waits
+    // stays bound, and waits on Codex's app-server for the next instruction: nothing is
+    // opened for it.
     assert_eq!(e.launches[&starting].rec.state, LaunchState::Failed);
     assert_eq!(
         e.launches[&starting].rec.reason.as_ref().map(Text::english),
@@ -475,6 +478,31 @@ fn launches_after_a_restart() {
         Some(format!("codex resume {THREAD}"))
     );
     assert_eq!(e.welcome_launches().len(), 1);
+}
+
+/// After a restart, a new thread no turn is known to have run in is opened, so Codex says
+/// whether one ran (at the Mac, while the daemon was down); it isn't ended on a guess.
+#[test]
+fn after_a_restart_a_thread_no_turn_is_known_to_have_run_in_is_opened() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let rollout = lab_rollout(&lab);
+    let bound = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        resident_codex(&lab, &mut e, &rollout)
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
+    assert!(e.session(CSID).unwrap().rc);
+    let opened = e.take_owned_actions();
+    assert!(
+        opened
+            .iter()
+            .any(|a| matches!(a, crate::owned::OwnedAction::Open(o) if o.sid == CSID)),
+        "{opened:?}"
+    );
 }
 
 #[test]

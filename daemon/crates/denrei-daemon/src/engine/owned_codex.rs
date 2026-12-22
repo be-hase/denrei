@@ -19,8 +19,12 @@ pub enum CodexStart {
     /// wasn't subscribed): it is over, as at a `Stop`.
     EndTurn,
     /// The thread runs a turn: it is followed until it ends. `shown`: the session shows a
-    /// turn running already.
-    Mirror { shown: bool },
+    /// turn running already. `known`: Codex's id of that turn and whose it is, as stored
+    /// for the turn the session shows (none when it shows none, or the id wasn't known).
+    Mirror {
+        shown: bool,
+        known: Option<(String, String)>,
+    },
     /// The run is no longer the session's: it goes.
     Gone,
 }
@@ -234,8 +238,13 @@ impl Engine {
             }
             self.dirty.insert(sid.to_owned());
         }
+        let known = self.owned_launch(sid).and_then(|l| {
+            let (id, generation, owner) = l.rec.codex_turn.clone()?;
+            let shows = self.sessions.get(sid)?.rec.turn_gen;
+            (turn && generation == shows).then_some((id, owner))
+        });
         let r = if active {
-            CodexStart::Mirror { shown: turn }
+            CodexStart::Mirror { shown: turn, known }
         } else if turn {
             CodexStart::EndTurn
         } else {
@@ -243,6 +252,35 @@ impl Engine {
         };
         self.commit();
         r
+    }
+
+    /// Run `run` of owned Codex session `sid` knows the turn the session shows by Codex's id
+    /// `id` (whose: `owner`), or none (`None`): stored with the generation it is, so a restart
+    /// keeps that generation only for the turn Codex names so.
+    pub fn codex_turn_known(&mut self, sid: &str, run: u64, id: Option<(&str, &str)>) {
+        let generation = self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen);
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.run == run) else {
+            return;
+        };
+        let now = id.map(|(i, o)| (i.to_owned(), generation, o.to_owned()));
+        if l.rec.codex_turn == now {
+            return;
+        }
+        l.rec.codex_turn = now;
+        let rec = Box::new(l.rec.clone());
+        self.ops.push(StoreOp::Launch(rec));
+        self.commit();
+    }
+
+    /// A turn has run in owned Codex session `sid`'s thread: Codex has a rollout of it.
+    pub fn codex_ran(&mut self, sid: &str) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| !l.rec.turn_ran) else {
+            return;
+        };
+        l.rec.turn_ran = true;
+        let rec = Box::new(l.rec.clone());
+        self.ops.push(StoreOp::Launch(rec));
+        self.commit();
     }
 
     /// The settings the next turn of owned Codex session `sid` runs with, and whether
