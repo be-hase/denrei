@@ -422,6 +422,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.rc_off` | `s` | Turns rc off for the session |
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
+| `session.close` | `s` | Takes a disconnected session off the list: it closes, and nothing stops. See [session.close](#sessionclose) |
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
@@ -434,6 +435,16 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `attach.discard` | `attachment_id` | Drops an upload of this device that no instruction or launch has used: its record and file go, and it no longer counts toward the limits. An unknown id (also one already discarded, or another device's) is ok too; a used one is `bad_attachment` |
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
+
+#### session.close
+
+A disconnected session (rc off) stays on devices' lists until the agent ends it (`SessionEnd`), it is idle for `offSessionCloseAfter`, or a device closes it with `session.close`:
+
+- It is taken while the session is rc off, whatever turn it still shows (a turn the daemon saw start and never saw end, its process gone). The session then closes as at its `SessionEnd`: the turn counts as ended, its approvals expire, and devices get its `session.updated` with `status: closed`. It stops nothing and changes nothing of the agent's conversation.
+- Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
+- A session already closed answers ok ("already closed").
+- Later hooks of the session leave it closed; an rc on in it opens it again ([03](03-session-lifecycle.md#transitions)).
+- Channel only. An older daemon answers `unsupported`.
 
 #### prompt.send
 
@@ -494,6 +505,7 @@ Result codes:
 | `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
 | `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
 | `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
+| `rc_on`, `launch_active`, `busy` | `session.close` ([session.close](#sessionclose)) |
 | `bad_command`, `not_launched`, `unavailable`, `busy` | Slash commands ([Slash commands](#slash-commands)) |
 | `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
 
@@ -527,6 +539,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `cancelled` | cancelled |
 | `ended` | ended |
 | `already_ended` | already ended |
+| `closed` | closed |
+| `already_closed` | already closed |
 | `starting` | starting |
 | `discarded` | discarded |
 | `delivering` | delivering |
@@ -567,6 +581,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `file_changed` | the file changed since this request was shown; answer it at the PC |
 | `old_turn` | the turn this stop was meant for has ended |
 | `end_not_launched` | only sessions launched from a device can be ended |
+| `close_rc_on` | the session is connected; turn it off first |
+| `close_launch_active` | it runs as launched from a device; end it instead |
+| `close_busy` | the session is being stopped; try again once it has stopped |
 | `settings_not_launched` | only sessions launched from a device have settings to change |
 | `bad_cursor` | not a cursor this command returned |
 | `not_a_candidate` | not a directory this agent was used in |
@@ -1030,7 +1047,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `approval.decide` | `digest` |
 | `turn.stop` | `gen` |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, launch commands (`launch.candidates`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -1204,7 +1221,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |

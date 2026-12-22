@@ -434,6 +434,11 @@ import Testing
         #expect(user.command == PromptCommand(name: "hello", args: "Carol"))
 
         try expectCommand(.sessionCommand(session: s, name: "compact", args: "keep the API decisions"), "session_command")
+        try expectCommand(.sessionClose(session: "codex:019b2c4d-0000-7000-8000-000000000002"), "session_close")
+        guard case .result(let refused) = try ServerMessage(json: message("session_close_refused"))
+        else { Issue.record("session_close_refused isn't a result"); return }
+        #expect(!refused.ok && refused.code == "launch_active")
+        #expect(refused.message?.userText == "it runs as launched from a device; end it instead")
         guard case .result(let ran) = try ServerMessage(json: message("session_command_result"))
         else { Issue.record("session_command_result isn't a result"); return }
         #expect(ran.ok && ran.message?.userText == "compacting")

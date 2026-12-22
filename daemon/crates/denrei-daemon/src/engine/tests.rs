@@ -762,6 +762,63 @@ fn session_end_closes() {
 }
 
 #[test]
+fn a_device_closes_a_disconnected_session() {
+    let mut e = engine();
+    let close = |e: &mut Engine| e.command("dev", &cmd(CommandOp::SessionClose { s: SID.into() }));
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::SessionClose {
+            s: "claude:nope".into(),
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("no_session"));
+    let _w = on_and_wait(&mut e);
+    assert_eq!(close(&mut e).code.as_deref(), Some("rc_on"));
+    assert!(
+        e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
+            .ok
+    );
+    // A stop to be confirmed keeps it; a turn that still shows running doesn't, and
+    // counts as ended.
+    e.sessions.get_mut(SID).unwrap().rec.turn = TurnState::Stopping;
+    assert_eq!(close(&mut e).code.as_deref(), Some("busy"));
+    e.sessions.get_mut(SID).unwrap().rec.turn = TurnState::Running;
+    let mut events = e.subscribe();
+    let r = close(&mut e);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.message.as_deref(), Some(Text::closed().english()));
+    let s = e.session(SID).unwrap();
+    assert_eq!(s.status, SessionStatus::Closed);
+    assert_eq!(s.turn, TurnState::Idle);
+    assert!(!s.rc);
+    assert!(e.summaries().is_empty());
+    // Devices learn it as for a `SessionEnd`: the session, now closed.
+    assert!(drain(&mut events).iter().any(|b| matches!(b,
+        EventBody::SessionUpdated(session) if session.status == SessionStatus::Closed)));
+    assert_eq!(
+        close(&mut e).message.as_deref(),
+        Some(Text::already_closed().english())
+    );
+    // The agent's later hooks leave it closed; an rc on opens it again.
+    hook(&mut e, "SessionStart", json!({"source": "resume"}));
+    assert_eq!(
+        done(hook(
+            &mut e,
+            "UserPromptSubmit",
+            json!({"prompt": "hi", "prompt_id": "p9"})
+        )),
+        None
+    );
+    assert_eq!(done(hook(&mut e, "Stop", json!({}))), None);
+    assert_eq!(e.session(SID).unwrap().status, SessionStatus::Closed);
+    let on = json!({"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p10"});
+    assert!(done(hook(&mut e, "UserPromptExpansion", on)).is_some());
+    let s = e.session(SID).unwrap();
+    assert_eq!(s.status, SessionStatus::Active);
+    assert!(s.rc);
+}
+
+#[test]
 fn restart_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");

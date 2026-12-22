@@ -4271,6 +4271,36 @@ impl Engine {
         self.set_turn(sid, TurnState::Idle, None);
     }
 
+    /// `session.close`: a session that is rc off, with no launch of it still running and
+    /// no stop of denrei's under way (of its turn, or of its launch's process), is closed as its `SessionEnd` would close it: a turn
+    /// it still shows counts as ended, and its approvals expire. Nothing is stopped: the
+    /// agent's conversation stays, and an rc on in it opens it again.
+    fn close_from_device(&mut self, sid: &str, id: &str) -> CommandResult {
+        let Some(s) = self.sessions.get(sid) else {
+            return CommandResult::err(id, "no_session", Text::unknown_session());
+        };
+        if s.rec.status == SessionStatus::Closed {
+            return CommandResult::ok(id, Some(Text::already_closed()));
+        }
+        if s.rec.rc {
+            return CommandResult::err(id, "rc_on", Text::close_rc_on());
+        }
+        if self.launch_running(sid) {
+            return CommandResult::err(id, "launch_active", Text::close_launch_active());
+        }
+        // A stop of the turn, or of the launch's process (End's), still under way.
+        if s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+            || self.launch_stop_pending(sid)
+        {
+            return CommandResult::err(id, "busy", Text::close_busy());
+        }
+        tracing::info!(sid, "closed from a device");
+        self.launch_session_closed(sid);
+        self.on_session_end(sid);
+        CommandResult::ok(id, Some(Text::closed()))
+    }
+
     // ---------------------------------------------------------------- device commands
 
     /// A command from a client that isn't a paired device (the local development client).
@@ -4841,6 +4871,7 @@ impl Engine {
                 self.dirty.insert(sid.clone());
                 CommandResult::ok(id, None)
             }
+            CommandOp::SessionClose { s: sid } => self.close_from_device(sid, id),
         }
     }
 

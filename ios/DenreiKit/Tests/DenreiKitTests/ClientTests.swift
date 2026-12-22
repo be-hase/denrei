@@ -382,7 +382,8 @@ import Testing
         #expect(sent["command"] as? NSDictionary == ["name": "a"] as NSDictionary)
         #expect(Command.Op.commandsList(session: "claude:x").channelOnly)
         #expect(Command.Op.sessionCommand(session: "claude:x", name: "usage").channelOnly)
-        #expect(Command.channelOnlyOps.isSuperset(of: ["commands.list", "session.command"]))
+        #expect(Command.channelOnlyOps.isSuperset(of: ["commands.list", "session.command", "session.close"]))
+        #expect(Command.Op.sessionClose(session: "s").channelOnly)
         #expect(!Command.Op.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")).channelOnly)
     }
 

@@ -592,6 +592,39 @@ fn end_stops_the_session_and_the_agent() {
     assert_eq!(r.code.as_deref(), Some("not_launched"));
 }
 
+#[test]
+fn a_launch_still_running_is_ended_rather_than_closed() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let id = resident_codex(&lab, &mut e, &rollout);
+    let close =
+        |e: &mut Engine| e.command("phone", &cmd(CommandOp::SessionClose { s: CSID.into() }));
+    assert!(
+        e.command("phone", &cmd(CommandOp::SessionRcOff { s: CSID.into() }))
+            .ok
+    );
+    assert_eq!(close(&mut e).code.as_deref(), Some("launch_active"));
+    let end = cmd(CommandOp::SessionEnd {
+        s: Some(CSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &end).ok);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
+    // Its launch ended, nothing closes it by itself: the device does.
+    assert_eq!(e.session(CSID).unwrap().status, SessionStatus::Active);
+    // While a stop of what it started is still to report (a Claude launch's, say), it
+    // isn't closed: the stop may fail, and End is to be tried again.
+    e.launches.get_mut(&id).unwrap().rec.stop_pending = true;
+    assert_eq!(close(&mut e).code.as_deref(), Some("busy"));
+    e.launches.get_mut(&id).unwrap().rec.stop_pending = false;
+    e.take_launch_actions();
+    let r = close(&mut e);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.session(CSID).unwrap().status, SessionStatus::Closed);
+    assert!(e.take_launch_actions().is_empty());
+}
+
 /// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one).
 pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
     let mut input = json!({"session_id": THREAD, "turn_id": "01a27876-ce8e-7e90-9f2d-c0beee775766",

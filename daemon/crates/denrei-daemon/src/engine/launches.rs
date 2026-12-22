@@ -451,6 +451,28 @@ impl Engine {
         self.launches.get(id)
     }
 
+    /// The session's launch is starting or bound: ending it is `session.end`'s.
+    pub(super) fn launch_running(&self, sid: &str) -> bool {
+        self.launch_of(sid)
+            .is_some_and(|l| matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound))
+    }
+
+    /// The session's launch has its process still to stop (End's stop not yet reported).
+    pub(super) fn launch_stop_pending(&self, sid: &str) -> bool {
+        self.launch_of(sid).is_some_and(|l| l.rec.stop_pending)
+    }
+
+    /// Session `sid` was closed from a device: a wake of its launch whose turn was still to
+    /// show running is over, and its timeout touches nothing.
+    pub(super) fn launch_session_closed(&mut self, sid: &str) {
+        let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone()) else {
+            return;
+        };
+        if let Some(l) = self.launches.get_mut(&id) {
+            l.woke = None;
+        }
+    }
+
     /// Codex: the session is a launch whose `exec` still runs.
     pub(super) fn exec_phase(&self, sid: &str) -> bool {
         self.launch_of(sid)

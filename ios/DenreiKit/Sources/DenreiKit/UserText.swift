@@ -448,6 +448,10 @@ public struct MacText: Hashable, Sendable {
         case "restarting": LocalizedStringResource("restarting", bundle: kit, comment: "A launched session's new settings")
         case "next_turn": LocalizedStringResource("applies from the next turn", bundle: kit)
         case "unchanged": LocalizedStringResource("unchanged", bundle: kit, comment: "A launched session's settings")
+        case "closed":
+            LocalizedStringResource("closed", bundle: kit, comment: "A session taken off the list (session.close)")
+        case "already_closed":
+            LocalizedStringResource("already closed", bundle: kit, comment: "A session taken off the list (session.close)")
         // What running a slash command does.
         case "command_running": LocalizedStringResource("running; what it says follows in the session", bundle: kit)
         case "compacting": LocalizedStringResource("compacting", bundle: kit, comment: "A launched session's conversation")
@@ -551,6 +555,12 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the turn this stop was meant for has ended", bundle: kit)
         case "end_not_launched":
             LocalizedStringResource("only sessions launched from a device can be ended", bundle: kit)
+        case "close_rc_on":
+            LocalizedStringResource("the session is connected; turn it off first", bundle: kit)
+        case "close_launch_active":
+            LocalizedStringResource("it runs as launched from a device; end it instead", bundle: kit)
+        case "close_busy":
+            LocalizedStringResource("the session is being stopped; try again once it has stopped", bundle: kit)
         case "bad_cursor": LocalizedStringResource("not a cursor this command returned", bundle: kit)
         case "not_a_candidate": LocalizedStringResource("not a directory this agent was used in", bundle: kit)
         case "worktree_needs_git": LocalizedStringResource("a worktree needs a Git directory", bundle: kit)

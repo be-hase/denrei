@@ -186,6 +186,36 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and st.launches.get(2).state == Cancelled and instrState(3) == Discarded)
 
+  // session.close: refused while rc is on, while its launch runs and while its
+  // turn is stopping; once the launch ended and the stop is over, it closes, and
+  // an rc on opens it again. A turn still running at the PC doesn't keep it.
+  run closeTest =
+    launchTest
+      .then(send("d1", Close, false, { ...V, session: "s2" }))   // 2: rc on
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Active)
+      .then(rcOffPc("s2"))
+      .then(send("d1", Close, false, { ...V, session: "s2" }))   // 3: its launch runs
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Active and st.launches.get(1).state == Bound)
+      .then(rcOn("s2"))
+      .then(send("d1", End, false, { ...V, launch: 1 }))   // 4
+      .then(receiveChannel("d1"))
+      .then(send("d1", Close, false, { ...V, session: "s2" }))   // 5: stopping
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").turn == Stopping)
+      .then(stopConfirmed("s2", false, true))
+      .then(send("d1", Close, false, { ...V, session: "s2" }))   // 6
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Closed and st.effects.get(6) == 1)
+      .then(rcOn("s2"))
+      .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").rc)
+      .then(rcOffPc("s2"))
+      .then(localTurnStart("s2"))
+      .then(send("d1", Close, false, { ...V, session: "s2" }))   // 7: its turn runs
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Closed and sess(st, "s2").turn == Idle)
+
   // Claude: the first prompt binds before `claude --bg` printed the short id.
   // The prompt stays held and devices are refused until the bind is confirmed.
   run unconfirmedBindTest =

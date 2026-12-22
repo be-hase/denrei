@@ -54,7 +54,7 @@ module lifecycle {
   // Claude launch bound before `claude --bg` answered, until it is confirmed).
   type InstrState = Held | Queued | Delivered | Discarded | Unknown
   type LaunchState = Unused | Starting | Bound | Failed | Cancelled | Ended
-  type Op = Prompt | Stop | Decide | RcOff | End | LaunchStart | Settings
+  type Op = Prompt | Stop | Decide | RcOff | End | Close | LaunchStart | Settings
   // A Claude launch restarting with new settings: `claude stop` not yet done,
   // or done (the process is stopped) and `claude --bg --resume` under way.
   type RestartPhase = NoRestart | BeforeStop | AfterStop
@@ -542,6 +542,22 @@ module lifecycle {
     } else st
   }
 
+  // Close (session.close): a disconnected session (rc off) whose launch, if any,
+  // no longer runs, and with no stop of denrei's under way, is closed as its
+  // SessionEnd closes it (localSessionEnd): a turn it still shows counts as
+  // ended, and its approvals expire. Nothing is stopped.
+  pure def handleClose(st: State, c: Cmd): State = {
+    val s = c.session
+    val ss = sess(st, s)
+    val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
+    if (ss.status == Active and not(ss.rc) and ss.turn != Stopping and not(ss.stopRequested)
+        and not(ss.launch > 0 and Set(Starting, Bound).contains(L.state))) {
+      val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
+      recordEffect(setS(st1, s, { ...sess(st1, s),
+        status: Closed, turn: Idle, stopWaiting: false, checkTurn: false, awaitingConfirm: false }), c)
+    } else st
+  }
+
   pure def handleLaunchStart(st: State, c: Cmd): State = {
     val count = countingLaunches(st)
     val free = LAUNCHES.filter(l => st.launches.get(l).state == Unused)
@@ -608,12 +624,14 @@ module lifecycle {
     else if (not(authorized(st, c.device))) st
     else {
       val st1 = { ...st, seen: st.seen.put(c.id, st.now) }
-      if (st.now - c.sentAt > STALE) st1  // rejected: stale
+      // rejected: stale (session.close isn't, as it stops nothing)
+      if (st.now - c.sentAt > STALE and c.op != Close) st1
       else if (c.op == Prompt) handlePrompt(st1, c, viaSealed)
       else if (c.op == Stop) handleStop(st1, c, viaSealed)
       else if (c.op == Decide) handleDecide(st1, c, checkOk)
       else if (c.op == RcOff) handleRcOff(st1, c)
       else if (c.op == End) handleEnd(st1, c)
+      else if (c.op == Close) handleClose(st1, c)
       else if (c.op == Settings) handleSettings(st1, c)
       else handleLaunchStart(st1, c)
     }
@@ -678,7 +696,8 @@ module lifecycle {
   action deviceSend(d: str, op: Op, sealed: bool): bool = {
     val on = SESSIONS.filter(x => sess(st, x).status == Active and sess(st, x).rc)
     val live = LAUNCHES.filter(x => Set(Starting, Bound).contains(st.launches.get(x).state))
-    nondet s = (if (on.size() > 0) on else SESSIONS).oneOf()
+    // session.close is for a session that is rc off.
+    nondet s = (if (on.size() > 0 and op != Close) on else SESSIONS).oneOf()
     nondet l = (if (live.size() > 0) live.union(Set(0)) else LAUNCHES.union(Set(0))).oneOf()
     val ss = sess(st, s)
     // Half the time the device is up to date; otherwise any of its fields may
@@ -1550,7 +1569,7 @@ module lifecycle {
     nondet s = SESSIONS.oneOf()
     nondet l = LAUNCHES.oneOf()
     nondet d = DEVICES.oneOf()
-    nondet op = Set(Prompt, Stop, Decide, RcOff, End, LaunchStart, Settings).oneOf()
+    nondet op = Set(Prompt, Stop, Decide, RcOff, End, Close, LaunchStart, Settings).oneOf()
     nondet sealed = Set(true, false).oneOf()
     nondet flag = Set(true, false).oneOf()
     nondet flag2 = Set(true, false).oneOf()

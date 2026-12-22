@@ -910,6 +910,11 @@ pub enum CommandOp {
     SessionRcOff { s: String },
     #[serde(rename = "session.rename")]
     SessionRename { s: String, label: String },
+    /// Takes a disconnected session (rc off, with no launch of it still running and no stop
+    /// under way) off the list: closed as its `SessionEnd` would close it, a turn it still
+    /// shows included, with nothing stopped.
+    #[serde(rename = "session.close")]
+    SessionClose { s: String },
     /// Ends a launched session (`s`) or a launch (`launch`).
     #[serde(rename = "session.end")]
     SessionEnd {
@@ -1017,6 +1022,7 @@ impl CommandOp {
         "turn.stop",
         "session.rc_off",
         "session.rename",
+        "session.close",
         "session.end",
         "launch.candidates",
         "launch.models",

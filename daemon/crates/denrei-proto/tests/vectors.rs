@@ -4,6 +4,9 @@
 //! `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file. Every
 //! other implementation (the iOS app) checks itself against the same file.
 
+// The application messages are one `json!`, deeper than the default limit.
+#![recursion_limit = "256"]
+
 use data_encoding::HEXLOWER;
 use denrei_proto::fingerprint;
 use denrei_proto::handshake::{
@@ -1257,6 +1260,19 @@ fn message_vectors() -> Value {
                     args: "Carol".into(),
                 }),
             },
+        }))
+        .unwrap(),
+        // Takes a disconnected session off the list; refused while its launch runs.
+        "session_close": cmd(CommandOp::SessionClose {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+        }),
+        "session_close_refused": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            ..CommandResult::err(
+                "0193b2c4-0000-7000-8000-000000000001",
+                "launch_active",
+                Text::close_launch_active(),
+            )
         }))
         .unwrap(),
         "session_command": cmd(CommandOp::SessionCommand {

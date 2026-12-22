@@ -56,6 +56,7 @@ commands:
   /deny [reason]      deny it
   /stop               stop the current turn
   /off                turn rc off for the selected session
+  /close              take the selected session, rc off and idle, off the list (closed)
   /rename <label>     set the session's label
   /candidates <claude|codex> [query]
                       list directories a session can be launched in
@@ -1016,6 +1017,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             })
         }),
         "/off" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionRcOff { s })),
+        "/close" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionClose { s })),
         "/candidates" => {
             let (agent, query) = rest.split_once(' ').unwrap_or((rest, ""));
             let agent = agent_arg(agent)?;

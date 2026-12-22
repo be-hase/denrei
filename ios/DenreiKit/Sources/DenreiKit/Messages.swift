@@ -453,6 +453,11 @@ public struct Command: Encodable, Sendable {
         case turnStop(session: String, gen: Int64? = nil)
         case sessionRcOff(session: String)
         case sessionRename(session: String, label: String)
+        /// Takes a disconnected session (rc off, with no launch of it still running) off the
+        /// list, even one whose turn still shows running: it closes as at its `SessionEnd`,
+        /// and nothing on the Mac stops. Refused while a stop of it is under way. A Mac that
+        /// doesn't know it answers `unsupported`.
+        case sessionClose(session: String)
         /// Recent directories of `agent` (docs/spec/05-protocol.md#launching): the result's
         /// `data` reads as `LaunchCandidates`.
         case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
@@ -502,11 +507,12 @@ public struct Command: Encodable, Sendable {
         }
 
         /// Commands that go only over a channel, never in a sealed message: launches,
-        /// uploads and downloads, and an instruction with images.
+        /// uploads and downloads, taking a session off the list, and an instruction with
+        /// images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
-                 .attachGet, .vocabGet, .commandsList, .sessionCommand:
+            case .launchCandidates, .launchModels, .launchStart, .launchSettings, .sessionEnd, .sessionClose, .attachBegin, .attachChunk,
+                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
@@ -518,7 +524,7 @@ public struct Command: Encodable, Sendable {
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
-        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command",
+        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -569,6 +575,9 @@ public struct Command: Encodable, Sendable {
             try c.put("session.rename", "op")
             try c.put(s, "s")
             try c.put(label, "label")
+        case .sessionClose(let s):
+            try c.put("session.close", "op")
+            try c.put(s, "s")
         case .launchCandidates(let agent, let query, let cursor):
             try c.put("launch.candidates", "op")
             try c.put(agent, "agent")

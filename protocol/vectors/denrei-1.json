@@ -759,6 +759,25 @@
       "ok": false,
       "t": "result"
     },
+    "session_close": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "session.close",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "session_close_refused": {
+      "code": "launch_active",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "code": "close_launch_active"
+      },
+      "id": "7",
+      "message": "it runs as launched from a device; end it instead",
+      "ok": false,
+      "t": "result"
+    },
     "session_command": {
       "args": "keep the API decisions",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -1724,6 +1743,18 @@
     },
     {
       "detail": {
+        "code": "closed"
+      },
+      "english": "closed"
+    },
+    {
+      "detail": {
+        "code": "already_closed"
+      },
+      "english": "already closed"
+    },
+    {
+      "detail": {
         "code": "unknown_session"
       },
       "english": "unknown session"
@@ -1853,6 +1884,24 @@
         "code": "end_not_launched"
       },
       "english": "only sessions launched from a device can be ended"
+    },
+    {
+      "detail": {
+        "code": "close_rc_on"
+      },
+      "english": "the session is connected; turn it off first"
+    },
+    {
+      "detail": {
+        "code": "close_launch_active"
+      },
+      "english": "it runs as launched from a device; end it instead"
+    },
+    {
+      "detail": {
+        "code": "close_busy"
+      },
+      "english": "the session is being stopped; try again once it has stopped"
     },
     {
       "detail": {

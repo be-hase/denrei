@@ -131,6 +131,8 @@ fixed! {
     command_running = "running; what it says follows in the session";
     compacting = "compacting";
     unchanged = "unchanged";
+    closed = "closed";
+    already_closed = "already closed";
 
     // Why a command was refused.
     unknown_session = "unknown session";
@@ -155,6 +157,9 @@ fixed! {
     file_changed = "the file changed since this request was shown; answer it at the PC";
     old_turn = "the turn this stop was meant for has ended";
     end_not_launched = "only sessions launched from a device can be ended";
+    close_rc_on = "the session is connected; turn it off first";
+    close_launch_active = "it runs as launched from a device; end it instead";
+    close_busy = "the session is being stopped; try again once it has stopped";
     settings_not_launched = "only sessions launched from a device have settings to change";
     bad_cursor = "not a cursor this command returned";
     not_a_candidate = "not a directory this agent was used in";

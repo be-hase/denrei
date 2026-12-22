@@ -788,6 +788,18 @@ def main(work):
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
         print("End ended the Codex launch")
+        # Its launch ended, the session stays disconnected until the device takes it off the
+        # list; a stop still under way refuses that for a moment.
+        for _ in range(20):
+            send("/close")
+            line = until(lambda l: l.strip() == "ok: closed" or "error (busy)" in l,
+                         "the result of /close", 10)
+            if line.strip() == "ok: closed":
+                break
+            time.sleep(0.5)
+        else:
+            raise SystemExit("/close was refused as busy throughout")
+        print("/close took the ended Codex session off the list")
 
         # A restart of the daemon: the Stop hook that waited returns, and the session is
         # idle, unsynced, with no hook to come. An instruction wakes it: `claude agents` shows

@@ -1015,6 +1015,17 @@
         }
       }
     },
+    "already closed" : {
+      "comment" : "A session taken off the list (session.close)",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終了済みです"
+          }
+        }
+      }
+    },
     "already ended" : {
       "localizations" : {
         "ja" : {
@@ -1251,6 +1262,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "claude stop: %@"
+          }
+        }
+      }
+    },
+    "closed" : {
+      "comment" : "A session taken off the list (session.close)",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リストから削除しました"
           }
         }
       }
@@ -1544,6 +1566,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで承認か回答を待っている可能性があります"
+          }
+        }
+      }
+    },
+    "it runs as launched from a device; end it instead" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリから起動したセッションとして動いています。リストから削除せずに終了してください"
           }
         }
       }
@@ -2516,6 +2548,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションを停止しているところです"
+          }
+        }
+      }
+    },
+    "the session is being stopped; try again once it has stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを停止しています。停止してからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "the session is connected; turn it off first" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションは接続中です。先に接続を解除してください"
           }
         }
       }
