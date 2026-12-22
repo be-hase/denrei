@@ -257,6 +257,12 @@ extension SessionModel {
         return true
     }
 
+    /// Whether a device may take it off the list (`session.close`), which moves it to Closed:
+    /// one in Disconnected it can't End (whose launch, if any, has ended).
+    func removable(in host: HostConnection) -> Bool {
+        summary.section == .disconnected && !endable(in: host)
+    }
+
     /// A launched session still open: it has settings a device may change.
     var hasSettings: Bool { summary.surface == .launched && summary.status != .closed }
 
@@ -296,6 +302,7 @@ enum LaunchRefusal {
         case start
         case end
         case settings
+        case remove
 
         init?(_ op: DenreiKit.Command.Op) {
             switch op {
@@ -303,6 +310,7 @@ enum LaunchRefusal {
             case .launchStart: self = .start
             case .launchSettings: self = .settings
             case .sessionEnd: self = .end
+            case .sessionClose: self = .remove
             default: return nil
             }
         }
@@ -310,6 +318,12 @@ enum LaunchRefusal {
 
     static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
+        // Taking a session off the list reads as any other command, but on an older Mac.
+        if kind == .remove {
+            return failed.code == "unsupported"
+                ? String(localized: "Update denrei for Mac to remove sessions from the list on this device.")
+                : failed.userText
+        }
         if failed.code == "not_launched", kind == .settings {
             return String(localized: "Only sessions started from the app have settings to change here.")
         }

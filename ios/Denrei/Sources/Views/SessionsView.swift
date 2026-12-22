@@ -84,6 +84,7 @@ struct SessionsView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .swipeActions(allowsFullSwipe: false) { actions(for: s) }
+                                .contextMenu { menu(for: s) }
                             }
                         }
                     } header: {
@@ -230,9 +231,9 @@ struct SessionsView: View {
         }
     }
 
-    /// The swipe buttons, from the edge: Disconnect, Rename, End. Their order never changes, so a
-    /// button that doesn't apply leaves the others where they were, and none runs on a full
-    /// swipe. Stop is in the session's own screen.
+    /// The swipe buttons, from the edge: Disconnect, Rename, then End or Remove from List.
+    /// Their order never changes, so a button that doesn't apply leaves the others where they
+    /// were, and none runs on a full swipe. Stop is in the session's own screen.
     @ViewBuilder
     private func actions(for s: SessionModel) -> some View {
         if s.summary.rc {
@@ -244,7 +245,31 @@ struct SessionsView: View {
         }
         if s.endable(in: host) {
             Button("End", role: .destructive) { ending = s }
+        } else if s.removable(in: host) {
+            Button("Remove from List", role: .destructive) { remove(s) }
         }
+    }
+
+    /// The same, held down: with their symbols, in reading order.
+    @ViewBuilder
+    private func menu(for s: SessionModel) -> some View {
+        Button("Rename", systemImage: "pencil") {
+            newLabel = s.title
+            renaming = s
+        }
+        if s.summary.rc {
+            Button("Disconnect", systemImage: "bolt.horizontal.circle") { disconnecting = s }
+        }
+        if s.endable(in: host) {
+            Button("End", systemImage: "xmark.circle", role: .destructive) { ending = s }
+        } else if s.removable(in: host) {
+            Button("Remove from List", systemImage: "trash", role: .destructive) { remove(s) }
+        }
+    }
+
+    /// Takes a disconnected session off the list: it moves to Closed as the Mac says.
+    private func remove(_ s: SessionModel) {
+        run(.sessionClose(session: s.id))
     }
 
     /// How a disconnected session is connected again: at the Mac, with the agent's command.

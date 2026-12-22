@@ -274,6 +274,25 @@ final class Screens: XCTestCase {
         try check(app, "30c-mode-sheet-codex")
     }
 
+    /// A disconnected session's swipe and menu: Remove from List.
+    @MainActor func test31RemoveFromList() throws {
+        let app = launch("sessions")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+        let row = app.staticTexts["playground"].firstMatch
+        _ = row.waitForExistence(timeout: 3)
+        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        row.press(forDuration: 1.2)
+        sleep(1)
+        try check(app, "31b-sessions-remove-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        sleep(1)
+        row.swipeLeft()
+        sleep(1)
+        try check(app, "31-sessions-remove-swipe")
+    }
+
     /// The composer's field, by its placeholder: idle, or with a turn running.
     @MainActor private func composerField(_ app: XCUIApplication) -> XCUIElement {
         let placeholders = japanese ? ["指示を入力", "キューに追加する指示"] : ["Type an instruction", "Instruction to queue"]

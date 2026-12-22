@@ -3578,6 +3578,16 @@
         }
       }
     },
+    "Remove from List" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リストから削除"
+          }
+        }
+      }
+    },
     "Remove image" : {
       "localizations" : {
         "ja" : {
@@ -5242,6 +5252,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスからこの操作をするには、denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac to remove sessions from the list on this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macをアップデートすると、このデバイスでセッションをリストから削除できます。"
           }
         }
       }

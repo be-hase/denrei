@@ -171,6 +171,14 @@ struct SessionView: View {
                     Button("End Session", systemImage: "xmark.circle", role: .destructive) { confirmingEnd = true }
                         .disabled(host.state != .online)
                 }
+            } else if session.removable(in: host) {
+                ToolbarItem(placement: .secondaryAction) {
+                    // Off the list: it moves to Closed, and this screen shows it as such.
+                    Button("Remove from List", systemImage: "trash", role: .destructive) {
+                        run(.sessionClose(session: session.id))
+                    }
+                    .disabled(host.state != .online)
+                }
             }
         }
         .sheet(isPresented: $openOnMac) {
