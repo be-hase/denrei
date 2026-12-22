@@ -388,6 +388,7 @@ proptest! {
                 turn_gen: None,
                 base: None,
                 arrival: None,
+                owned: false,
             });
         }
     }
@@ -416,6 +417,7 @@ proptest! {
             turn_gen: None,
             base: None,
             arrival: None,
+            owned: false,
         });
     }
 }
@@ -513,6 +515,7 @@ fn a_codex_session_gets_turned_on() {
         turn_gen: None,
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(e.session("codex:s1").is_some_and(|s| s.rc));
 }

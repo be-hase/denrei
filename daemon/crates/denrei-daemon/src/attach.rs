@@ -121,6 +121,8 @@ pub struct ReadCheck {
     pub by_id: bool,
     /// The attachment file whose identity `target` has, as it is at its own name.
     pub stored: Option<FileStat>,
+    /// The lookup didn't finish in time: only the path's text was checked.
+    pub late: bool,
 }
 
 impl ReadCheck {

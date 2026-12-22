@@ -742,7 +742,9 @@ async fn read_check(
     .await;
     let Some(mut check) = check else {
         // Nothing found in time: what the path's text says.
-        return crate::attach::ReadCheck::by_name(&given, cwd.as_deref(), &dir);
+        let mut check = crate::attach::ReadCheck::by_name(&given, cwd.as_deref(), &dir);
+        check.late = true;
+        return check;
     };
     let stored = check
         .target
@@ -950,106 +952,11 @@ async fn handle(
         LocalRequest::Hook {
             agent,
             event,
-            mut input,
+            input,
             plugin,
         } => {
-            // When and in which turn the hook arrived, before anything is read for it.
-            let arrival = crate::engine::next_arrival();
-            let turn_gen = {
-                let mut e = lock(&engine);
-                e.plugin_hook(agent, plugin.as_ref().and_then(Value::as_str), arrival);
-                e.of_parent_turn(agent, &mut input);
-                e.hook_turn_gen_for(agent, &event, &input)
-            };
-            let EditReads {
-                diff,
-                diff_token,
-                base,
-            } = edit_reads(&engine, agent, &event, &input).await;
-            let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
-                let mut e = lock(&engine);
-                (
-                    e.sandbox_wanted(agent, &event, &input),
-                    e.transcript_wanted(agent, &event, &input),
-                    e.last_prompt_wanted(agent, &event, &input),
-                    e.image_wanted(agent, &event, &input),
-                    e.read_check_dir(),
-                )
-            };
-            let (sandbox, transcript) =
-                tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
-            // A Stop that may end a launch's check turn from before a restart: the last
-            // prompt of its transcript says whether it does.
-            let last_prompt = match want_last_prompt {
-                Some(path) => bounded_read(
-                    format!("transcript:{path}"),
-                    TRANSCRIPT_TIMEOUT,
-                    move || crate::transcript::last_exchange(&path).0,
-                )
-                .await
-                .flatten(),
-                None => None,
-            };
-            // A prompt that may bind a launch: where its session runs.
-            let bind_dir = match Engine::bind_read_wanted(&event, &input) {
-                Some(cwd) => {
-                    let given = cwd.clone();
-                    // A read that doesn't finish binds nothing (not read again under the lock).
-                    let read = bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
-                        crate::launch::bind_dir(&cwd)
-                    })
-                    .await;
-                    Some(read.unwrap_or(crate::launch::BindDir {
-                        given,
-                        real: None,
-                        git: None,
-                    }))
-                }
-                None => None,
-            };
-            // A tool that reads a file: which file it is (denrei's attachments are their
-            // session's alone).
-            let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
-                (Some((given, cwd)), Some((dir, dir_id))) => {
-                    Some(read_check(&engine, given, cwd, dir.clone(), *dir_id).await)
-                }
-                _ => None,
-            };
-            // An image the tool read or returned: a copy made and written off the lock.
-            let image = match (want_image, attachments) {
-                (Some(source), Some((dir, dir_id))) => Some(agent_image(source, dir, dir_id).await),
-                _ => None,
-            };
-            let (reply, unused) = {
-                let mut e = lock(&engine);
-                e.set_hook_bind_dir(bind_dir);
-                e.set_hook_last_prompt(last_prompt);
-                e.set_hook_read(read_check);
-                e.set_hook_image(image);
-                let reply = e.hook(HookCall {
-                    agent,
-                    event,
-                    input,
-                    diff,
-                    diff_token,
-                    sandbox,
-                    transcript,
-                    turn_gen,
-                    base,
-                    arrival: Some(arrival),
-                });
-                e.set_hook_bind_dir(None);
-                e.set_hook_last_prompt(None);
-                e.set_hook_read(None);
-                let unused = e.take_unused_image().zip(e.attachments_dir());
-                (reply, unused)
-            };
-            if let Some((file, dir)) = unused {
-                let _ = tokio::task::spawn_blocking(move || {
-                    crate::attach::remove_files(&dir, &[file]);
-                })
-                .await;
-            }
+            let plugin = plugin.as_ref().and_then(Value::as_str).map(str::to_owned);
+            let reply = run_hook(&engine, agent, event, input, plugin.as_deref(), false).await;
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
         LocalRequest::Cli { cmd, args } => {
@@ -1084,6 +991,120 @@ async fn handle(
         }
         LocalRequest::Ack { .. } => Ok(()),
     }
+}
+
+/// Runs a hook call: what it needs read off the lock, then the engine. `owned`: made by the
+/// daemon from the stream of a Claude Code process it runs (`owned.rs`), not sent by a hook.
+pub(crate) async fn run_hook(
+    engine: &SharedEngine,
+    agent: Agent,
+    event: String,
+    mut input: Value,
+    plugin: Option<&str>,
+    owned: bool,
+) -> HookReply {
+    let engine = engine.clone();
+    // When and in which turn the hook arrived, before anything is read for it.
+    let arrival = crate::engine::next_arrival();
+    let turn_gen = {
+        let mut e = lock(&engine);
+        if !owned {
+            e.plugin_hook(agent, plugin, arrival);
+        }
+        e.of_parent_turn(agent, &mut input);
+        e.hook_turn_gen_for(agent, &event, &input)
+    };
+    let EditReads {
+        diff,
+        diff_token,
+        base,
+    } = edit_reads(&engine, agent, &event, &input).await;
+    let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
+        let mut e = lock(&engine);
+        (
+            e.sandbox_wanted(agent, &event, &input),
+            e.transcript_wanted(agent, &event, &input),
+            e.last_prompt_wanted(agent, &event, &input),
+            e.image_wanted(agent, &event, &input),
+            e.read_check_dir(),
+        )
+    };
+    let (sandbox, transcript) =
+        tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
+    // A Stop that may end a launch's check turn from before a restart: the last
+    // prompt of its transcript says whether it does.
+    let last_prompt = match want_last_prompt {
+        Some(path) => bounded_read(
+            format!("transcript:{path}"),
+            TRANSCRIPT_TIMEOUT,
+            move || crate::transcript::last_exchange(&path).0,
+        )
+        .await
+        .flatten(),
+        None => None,
+    };
+    // A prompt that may bind a launch: where its session runs.
+    let bind_dir = match Engine::bind_read_wanted(&event, &input) {
+        Some(cwd) => {
+            let given = cwd.clone();
+            // A read that doesn't finish binds nothing (not read again under the lock).
+            let read = bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
+                crate::launch::bind_dir(&cwd)
+            })
+            .await;
+            Some(read.unwrap_or(crate::launch::BindDir {
+                given,
+                real: None,
+                git: None,
+            }))
+        }
+        None => None,
+    };
+    // A tool that reads a file: which file it is (denrei's attachments are their
+    // session's alone).
+    let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
+        (Some((given, cwd)), Some((dir, dir_id))) => {
+            Some(read_check(&engine, given, cwd, dir.clone(), *dir_id).await)
+        }
+        _ => None,
+    };
+    // An image the tool read or returned: a copy made and written off the lock.
+    let image = match (want_image, attachments) {
+        (Some(source), Some((dir, dir_id))) => Some(agent_image(source, dir, dir_id).await),
+        _ => None,
+    };
+    let (reply, unused) = {
+        let mut e = lock(&engine);
+        e.set_hook_bind_dir(bind_dir);
+        e.set_hook_last_prompt(last_prompt);
+        e.set_hook_read(read_check);
+        e.set_hook_image(image);
+        let reply = e.hook(HookCall {
+            agent,
+            event,
+            input,
+            diff,
+            diff_token,
+            sandbox,
+            transcript,
+            turn_gen,
+            base,
+            arrival: Some(arrival),
+            owned,
+        });
+        e.set_hook_bind_dir(None);
+        e.set_hook_last_prompt(None);
+        e.set_hook_read(None);
+        let unused = e.take_unused_image().zip(e.attachments_dir());
+        (reply, unused)
+    };
+    if let Some((file, dir)) = unused {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::attach::remove_files(&dir, &[file]);
+        })
+        .await;
+    }
+    reply
 }
 
 async fn result(wr: &mut OwnedWriteHalf, output: Option<Value>) -> anyhow::Result<()> {
@@ -1149,13 +1170,13 @@ async fn stop_wait(
                 Some(WaitSignal::Release) | None => return result(wr, None).await,
             },
             _ = sleep_until(deadline.into()) => {
-                lock(engine).stop_wait_ended(&sid, waiter, false);
+                lock(engine).stop_wait_ended(&sid, waiter);
                 return result(wr, None).await;
             }
             line = lines.next() => {
                 if !matches!(line, Ok(Some(_))) {
                     // The hook process went away (Esc at the PC).
-                    lock(engine).stop_wait_ended(&sid, waiter, true);
+                    lock(engine).stop_wait_ended(&sid, waiter);
                     return Ok(());
                 }
             }

@@ -7,14 +7,17 @@ module lifecycle_test {
   import lifecycle.* from "./lifecycle"
 
   // A command's fields, all optional ones left out.
+  // A launch.start is a Codex one.
   pure val V: View = {
     session: "s1", launch: 1, epoch: -1, afterAt: -1, gen: -1,
-    n: 0, digest: -1, allow: true, claude: true, settings: 1,
+    n: 0, digest: -1, allow: true, claude: false, settings: 1, interrupt: false,
   }
 
   val ok: bool = allInvariants
 
   def instrState(id: int): InstrState = st.instrs.get(id).state
+
+  def L1: Launch = st.launches.get(1)
 
   // rc on, and the one-line turn after `on` ends: the Stop hook waits.
   run onAndWaitingTest =
@@ -139,15 +142,15 @@ module lifecycle_test {
       .expect(ok and noQueuedAfterStop and instrState(1) == Discarded and sess(st, "s1").queue == List(3)
               and sess(st, "s1").turn == Stopping)
 
-  // A device launches a session: starting, then bound by its marked first
-  // prompt. The prompt is queued at the bind and delivered only after the
-  // check turn.
+  // A device launches a Codex session: starting, then bound by its marked
+  // first prompt. The prompt is queued at the bind and delivered only after
+  // the check turn.
   run launchTest =
     init
       .then(send("d1", LaunchStart, false, V))
       .then(receiveChannel("d1"))
       .expect(ok and st.launches.get(1).state == Starting and instrState(1) == Held)
-      .then(launchBind(1, "s2", true))
+      .then(launchBind(1, "s2"))
       .expect(ok and sess(st, "s2").checkTurn and sess(st, "s2").queue == List(1)
               and st.launches.get(1).state == Bound)
       .then(finishTurn("s2", false))
@@ -161,7 +164,7 @@ module lifecycle_test {
       .then(send("d1", LaunchStart, false, V))
       .then(send("d1", LaunchStart, false, V))
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .then(launchBind(1, "s1", true))
+      .then(launchBind(1, "s1"))
       .then(receiveChannel("d1"))
       .expect(ok and countingLaunches(st) == 2 and st.launches.get(3).state == Unused)
       // rc off of the bound one frees a place.
@@ -194,7 +197,7 @@ module lifecycle_test {
       .then(send("d1", LaunchStart, false, V))   // 2
       .then(receiveChannel("d1"))
 
-  run resumeWhileBoundTest = resumeStarted.then(launchBind(2, "s2", true).fail())
+  run resumeWhileBoundTest = resumeStarted.then(launchBind(2, "s2").fail())
 
   run resumeBindTest =
     resumeStarted
@@ -202,7 +205,7 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(localSessionEnd("s2"))
       .expect(ok and sess(st, "s2").status == Closed)
-      .then(launchBind(2, "s2", true))
+      .then(launchBind(2, "s2"))
       .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").rc
               and sess(st, "s2").epoch == 2 and sess(st, "s2").queue == List(2)
               and st.launches.get(2).state == Bound)
@@ -213,7 +216,7 @@ module lifecycle_test {
     resumeStarted
       .then(localSessionEnd("s2"))
       .expect(ok and sess(st, "s2").status == Closed and st.launches.get(1).state == Ended)
-      .then(launchBind(2, "s2", true))
+      .then(launchBind(2, "s2"))
       .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").rc
               and st.launches.get(2).state == Bound)
 
@@ -227,7 +230,7 @@ module lifecycle_test {
       .expect(ok and sess(st, "s2").status == Closed and st.launches.get(1).state == Bound)
       .then(localSessionEnd("s2"))
       .expect(ok and st.launches.get(1).state == Ended)
-      .then(launchBind(2, "s2", true))
+      .then(launchBind(2, "s2"))
       .expect(ok and st.launches.get(2).state == Bound)
 
   // session.close: refused while rc is on, while its launch runs and while its
@@ -259,54 +262,6 @@ module lifecycle_test {
       .then(send("d1", Close, false, { ...V, session: "s2" }))   // 7: its turn runs
       .then(receiveChannel("d1"))
       .expect(ok and sess(st, "s2").status == Closed and sess(st, "s2").turn == Idle)
-
-  // Claude: the first prompt binds before `claude --bg` printed the short id.
-  // The prompt stays held and devices are refused until the bind is confirmed.
-  run unconfirmedBindTest =
-    init
-      .then(send("d1", LaunchStart, false, V))   // 1
-      .then(receiveChannel("d1"))
-      .then(launchBind(1, "s2", false))
-      .expect(ok and instrState(1) == Held and sess(st, "s2").awaitingConfirm)
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .expect(ok and not(st.instrs.keys().contains(2)))
-      .then(launchConfirm(1))
-      .expect(ok and instrState(1) == Queued and sess(st, "s2").queue == List(1))
-
-  // The short id names another session: the bound one goes rc off, the launch
-  // fails and its prompt is dropped.
-  run mismatchTest =
-    init
-      .then(send("d1", LaunchStart, false, V))
-      .then(receiveChannel("d1"))
-      .then(launchBind(1, "s2", false))
-      .then(launchMismatch(1))
-      .expect(ok and st.launches.get(1).state == Failed and instrState(1) == Discarded
-              and not(sess(st, "s2").rc))
-
-  // End by session of a launch bound but not confirmed: cancelled, its
-  // session only leaves it and goes rc off.
-  run endUnconfirmedTest =
-    init
-      .then(send("d1", LaunchStart, false, V))
-      .then(receiveChannel("d1"))
-      .then(launchBind(1, "s2", false))
-      .then(send("d1", End, false, { ...V, session: "s2", launch: 0 }))
-      .then(receiveChannel("d1"))
-      .expect(ok and st.launches.get(1).state == Cancelled and not(sess(st, "s2").rc)
-              and sess(st, "s2").turn == Running and sess(st, "s2").launch == 0)
-
-  // A session bound by a launch not yet confirmed ends and is purged: the
-  // launch ends and its held prompt is dropped.
-  run purgeUnconfirmedTest =
-    init
-      .then(send("d1", LaunchStart, false, V))
-      .then(receiveChannel("d1"))
-      .then(launchBind(1, "s2", false))
-      .then(localSessionEnd("s2"))
-      .then(purge("s2"))
-      .expect(ok and st.launches.get(1).state == Ended and instrState(1) == Discarded)
 
   // An End by launch sent before the session's current epoch began is rejected.
   run endOldEpochTest =
@@ -460,7 +415,7 @@ module lifecycle_test {
       .then(send("d2", LaunchStart, false, V))  // 2: launch 1
       .then(send("d2", LaunchStart, false, V))  // 3: launch 2
       .then(receiveChannel("d2")).then(receiveChannel("d2")).then(receiveChannel("d2"))
-      .then(launchBind(1, "s2", true))
+      .then(launchBind(1, "s2"))
       .then(send("d1", Prompt, false, V))       // 4
       .then(receiveChannel("d1"))
       .then(revoke("d2"))
@@ -480,347 +435,24 @@ module lifecycle_test {
       .then(stopConfirmed("s1", false, false))
       .then(localSessionEnd("s1"))
       .then(purge("s1"))
-      .then(launchBind(1, "s1", true))
+      .then(launchBind(1, "s1"))
       .expect(ok and sess(st, "s1").queue == List(1))
-
-  // A Claude launch bound before its short id arrived, and its device revoked
-  // then: the launch stays bound, and loses its held prompt; the confirmation
-  // queues nothing.
-  run revokeDuringUnconfirmedBindTest =
-    init
-      .then(send("d2", LaunchStart, false, V))   // 1
-      .then(receiveChannel("d2"))
-      .then(launchBind(1, "s2", false))
-      .then(revoke("d2"))
-      .expect(ok and instrState(1) == Discarded and st.launches.get(1).state == Bound)
-      .then(launchConfirm(1))
-      .expect(ok and instrState(1) == Discarded and sess(st, "s2").queue == List())
 
   // ------------------------------------------------------- launch settings
 
-  def L1: Launch = st.launches.get(1)
-
-  // A Claude launch bound to s2, its prompt delivered and its turn over: idle,
-  // its Stop hook waiting.
-  run claudeIdleTest =
-    launchTest
-      .then(finishTurn("s2", false))
-      .expect(ok and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting)
-
-  // launch.settings restarts it. An instruction sent meanwhile is queued and
-  // not delivered, though the Stop hook still waits; the stopped process's
-  // SessionEnd closes nothing. The resumed session binds back in the same
-  // epoch, with the new settings, and its check turn's Stop delivers what was
-  // queued.
-  run restartQueuedTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .expect(ok and L1.restart == BeforeStop and L1.settings == 0)
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
-      .then(receiveChannel("d1"))
-      .expect(ok and instrState(3) == Queued and st.instrs.get(3).restart == 1
-              and sess(st, "s2").stopWaiting)
-
-  run restartHoldsDeliveryTest = restartQueuedTest.then(deliver("s2").fail())
-
-  // `claude stop` ran; the Stop hook's wait ends with the process.
-  run restartStoppedTest =
-    restartQueuedTest
-      .then(restartStopped(1))
-      .then(stopWaitEnds("s2"))
-      .expect(ok and L1.restart == AfterStop and not(sess(st, "s2").stopWaiting))
-
-  run restartSessionEndTest = restartStoppedTest.then(localSessionEnd("s2").fail())
-
-  // Before its stop ran, the session's SessionEnd is its own end: the session
-  // closes, and the restart is withdrawn.
-  run restartSessionEndBeforeStopTest =
-    restartQueuedTest
-      .then(localSessionEnd("s2"))
-      .expect(ok and sess(st, "s2").status == Closed and L1.restart == NoRestart
-              and reachRestartWithdrawn)
-
-  run claudeRestartTest =
-    restartStoppedTest
-      .then(launchRebind(1))
-      .expect(ok and L1.settings == 1 and L1.restart == NoRestart and sess(st, "s2").epoch == 1
-              and sess(st, "s2").checkTurn and sess(st, "s2").queue == List(3) and reachRebound)
-      .then(finishTurn("s2", false))
-      .then(deliver("s2"))
-      .expect(ok and instrState(3) == Delivered and reachDeliveredAfterRebind)
-
-  // `claude stop` fails: the session keeps its settings, and the waiting Stop
-  // hook gets what was queued.
-  run restartStopFailsTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
-      .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .then(restartStopFails(1))
-      .expect(ok and L1.settings == 0 and reachRestartKept)
-      .then(deliver("s2"))
-      .expect(ok and instrState(3) == Delivered)
-
-  // The resume fails past the stop: rc off, what was queued discarded, and no
-  // rebind; only rc on at the PC (a new epoch) connects it again.
-  run restartFailsAfterStopTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
-      .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .then(restartStopped(1))
-      .then(restartFails(1))
-      .expect(ok and not(sess(st, "s2").rc) and instrState(3) == Discarded and L1.lostEpoch == 1
-              and L1.settings == 0 and reachRestartFailed and L1.restart == NoRestart)
-      .then(rcOn("s2"))
-      .expect(ok and sess(st, "s2").epoch == 2)
-
-  // rc off withdraws the restart: after rc on again, the resumed session
-  // can't bind back into the new epoch.
-  run rcOffWithdrawsRestartTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .then(restartStopped(1))
-      .then(rcOffPc("s2"))
-      .expect(ok and L1.restart == NoRestart)
-      .then(rcOn("s2"))
-      .then(launchRebind(1).fail())
-
-  // End during a restart: the launch ends, and the restart is withdrawn
-  // with rc off.
-  run endWithdrawsRestartTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(send("d1", End, false, { ...V, launch: 1 }))            // 3
-      .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .expect(ok and L1.state == Ended and L1.restart == NoRestart and not(sess(st, "s2").rc))
-
-  // rc on again at the PC while the restart is under way: a new epoch, the
-  // queue discarded, the restart withdrawn.
-  run rcOnWithdrawsRestartTest =
-    restartStoppedTest
-      .then(rcOn("s2"))
-      .expect(ok and sess(st, "s2").rc and sess(st, "s2").epoch == 2 and L1.restart == NoRestart
-              and instrState(3) == Discarded and reachRestartWithdrawn)
-
-  // A daemon restart during the check turn after a rebind: the daemon no
-  // longer knows the launch was bound back, so a SessionEnd closes the
-  // session.
-  run reboundForgottenTest =
-    restartStoppedTest
-      .then(launchRebind(1))
-      .then(restart)
-      .then(localSessionEnd("s2"))
-      .expect(ok and sess(st, "s2").status == Closed)
-
-  // A daemon restart during a restart whose stop ran: rc off.
-  run daemonRestartDuringRestartTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .then(restartStopped(1))
-      .then(restart)
-      .expect(ok and L1.restart == NoRestart and not(sess(st, "s2").rc))
-
-  // One before its stop ran: nothing was stopped, and the session runs on
-  // with rc on (unsynced, as after any daemon restart).
-  run daemonRestartBeforeRestartStopTest =
-    claudeIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .then(restart)
-      .expect(ok and L1.restart == NoRestart and sess(st, "s2").rc
-              and not(sess(st, "s2").synced) and reachRestartKept)
-
-  // ------------------------------------------------------- Claude wakes
-
-  // The daemon restarts: the idle Claude session is unsynced, and an
-  // instruction is refused. A wake restarts it with its own settings; the
-  // rebind's check turn re-syncs it, and the next instruction is delivered.
-  run claudeUnsyncedTest =
-    claudeIdleTest
-      .then(restart)
-      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced))
-      .then(confirm("d1"))
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 2: refused
-      .then(receiveChannel("d1"))
-      .expect(ok and st.seen.keys().contains(2) and not(st.instrs.keys().contains(2)))
-
-  run claudeWakeTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .expect(ok and L1.restart == BeforeStop and L1.wake and L1.restartTo == L1.settings)
-      .then(restartStopped(1))
-      .then(launchRebind(1))
-      .expect(ok and sess(st, "s2").synced and sess(st, "s2").checkTurn and sess(st, "s2").epoch == 1
-              and L1.restart == NoRestart and reachWakeRebound)
-      .then(finishTurn("s2", false))
-      .then(confirm("d1"))
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 3
-      .then(receiveChannel("d1"))
-      .then(deliver("s2"))
-      .expect(ok and instrState(3) == Delivered)
-
-  // Not while a Stop hook waits, nor during a restart with new settings.
-  run claudeWakeNotWhileWaitingTest =
-    claudeIdleTest
-      .then(claudeWake(1).fail())
-
-  run claudeWakeNotDuringRestartTest =
-    restartQueuedTest
-      .then(claudeWake(1).fail())
-
-  // A Stop hook's wait ended with nothing to take, and an instruction comes:
-  // queued, held by the wake, delivered after its rebind.
-  run claudeWakeQueuedTest =
-    claudeIdleTest
-      .then(stopWaitEnds("s2"))
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))     // 2
-      .then(receiveChannel("d1"))
-      .expect(ok and instrState(2) == Queued)
-      .then(claudeWake(1))
-      .expect(ok and st.instrs.get(2).restart == L1.restartId and not(sess(st, "s2").stopWaiting))
-      .then(restartStopped(1))
-      .then(launchRebind(1))
-      .then(finishTurn("s2", false))
-      .then(deliver("s2"))
-      .expect(ok and instrState(2) == Delivered and reachDeliveredAfterWake)
-
-  // A daemon restart during a wake forgets it: rc stays on, unsynced, and
-  // what it resumed can't bind back; another wake can follow.
-  run claudeWakeForgottenTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(restart)
-      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced) and L1.restart == NoRestart
-              and not(L1.wakeLeft) and reachWakeForgotten)
-
-  run claudeWakeForgottenNoRebindTest = claudeWakeForgottenTest.then(launchRebind(1).fail())
-
-  run claudeWakeAgainTest =
-    claudeWakeForgottenTest
-      .then(claudeWake(1))
-      .expect(ok and L1.restart == BeforeStop)
-
-  // A daemon restart once the wake's stop ran: the session stays rc on, its
-  // old process's SessionEnd closes nothing, and the resumed session binds
-  // back.
-  run claudeWakeLeftTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(restartStopped(1))
-      .then(restart)
-      .expect(ok and sess(st, "s2").rc and not(sess(st, "s2").synced) and L1.wakeLeft)
-
-  run claudeWakeLeftNoEndTest = claudeWakeLeftTest.then(localSessionEnd("s2").fail())
-
-  run claudeWakeLeftReboundTest =
-    claudeWakeLeftTest
-      .then(launchRebind(1))
-      .expect(ok and sess(st, "s2").synced and not(L1.wakeLeft) and reachWakeLeftRebound)
-
-  // Once the session re-synced, its end closes it, and the left wake is over.
-  run claudeWakeLeftEndsTest =
-    claudeWakeLeftTest
-      .then(localTurnStart("s2"))
-      .then(finishTurn("s2", false))
-      .then(localSessionEnd("s2"))
-      .expect(ok and sess(st, "s2").status == Closed and not(L1.wakeLeft))
-
-  // Nothing may have been resumed: the next wake tries again, and keeps the
-  // left one: the old process's end still closes nothing.
-  run claudeWakeLeftAgainTest =
-    claudeWakeLeftTest
-      .then(claudeWake(1))
-      .expect(ok and L1.restart == BeforeStop and L1.wakeLeft)
-
-  run claudeWakeLeftAgainNoEndTest = claudeWakeLeftAgainTest.then(localSessionEnd("s2").fail())
-
-  // Refused before its stop: the left wake still stands.
-  run claudeWakeLeftAgainKeptTest =
-    claudeWakeLeftAgainTest
-      .then(restartStopFails(1))
-      .expect(ok and L1.restart == NoRestart and L1.wakeLeft)
-      .then(localSessionEnd("s2").fail())
-
-  // What the left wake resumed binds back while the retry checks the agent:
-  // the retry is withdrawn (kept), and the left wake is bound back.
-  run claudeWakeLeftAgainReboundTest =
-    claudeWakeLeftAgainTest
-      .then(launchRebind(1))
-      .expect(ok and sess(st, "s2").synced and L1.restart == NoRestart and not(L1.wakeLeft)
-              and reachWakeLeftRebound
-              and st.restartEnds.get(L1.restartId) == "kept")
-
-  // A daemon restart after the rebind, before the check turn ended: still
-  // stored as waking, so the old process's end closes nothing.
-  run claudeWakeReboundRestartTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(restartStopped(1))
-      .then(launchRebind(1))
-      .then(restart)
-      .expect(ok and L1.wakeLeft and not(sess(st, "s2").synced) and sess(st, "s2").rc)
-      .then(localSessionEnd("s2").fail())
-
-  // Once the check turn ended, a daemon restart leaves nothing stored.
-  run claudeWakeOverRestartTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(restartStopped(1))
-      .then(launchRebind(1))
-      .then(finishTurn("s2", false))
-      .then(restart)
-      .expect(ok and not(L1.wakeLeft))
-
-  // A turn that starts before the wake's stop runs: the stop isn't let run,
-  // and the wake ends before it.
-  run claudeWakeTurnSinceTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(localTurnStart("s2"))
-      .then(restartStopped(1).fail())
-
-  run claudeWakeWithdrawnTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(localTurnStart("s2"))
-      .then(restartStopFails(1))
-      .expect(ok and L1.restart == NoRestart and sess(st, "s2").rc)
-
-  // A turn the daemon last saw running stays running across a daemon restart;
-  // the session is unsynced, and a wake may come (the agent may have ended it).
-  run restartKeepsRunningTurnTest =
-    claudeIdleTest
-      .then(localTurnStart("s2"))
-      .then(restart)
-      .expect(ok and sess(st, "s2").turn == Running and not(sess(st, "s2").synced))
-      .then(claudeWake(1))
-      .expect(ok and L1.restart == BeforeStop)
-
-  // A wake that fails past the stop: rc off, as for a restart.
-  run claudeWakeFailsTest =
-    claudeUnsyncedTest
-      .then(claudeWake(1))
-      .then(restartStopped(1))
-      .then(restartFails(1))
-      .expect(ok and not(sess(st, "s2").rc) and L1.lostEpoch == 1)
-
-  // Not while a turn runs (busy).
+  // Codex: not while a turn runs (busy).
   run settingsBusyTest =
     launchTest
       .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
       .then(receiveChannel("d1"))
-      .expect(ok and L1.restart == NoRestart and not(st.effects.keys().contains(2)))
+      .expect(ok and L1.settings == 0 and not(st.effects.keys().contains(2)))
 
   // A Codex launch bound to s2, its prompt delivered and its turn over.
   run codexIdleTest =
     init
       .then(send("d1", LaunchStart, false, { ...V, claude: false }))   // 1
       .then(receiveChannel("d1"))
-      .then(launchBind(1, "s2", true))
+      .then(launchBind(1, "s2"))
       .then(finishTurn("s2", false))
       .then(deliver("s2"))
       .then(finishTurn("s2", false))
@@ -920,12 +552,1115 @@ module lifecycle_test {
       .then(rcOffPc("s2"))
       .then(codexSettingsTurn(1).fail())
 
+  // ------------------------------------------- Claude Code: the daemon's process
+
+  // A Claude launch.start for s2 (a new conversation, or the one it resumes).
+  pure val C: View = { ...V, session: "s2", claude: true }
+
+  // A Claude launch binds at once: its session is created rc on and synced,
+  // with no check turn, and the launch's prompt is queued. The daemon's
+  // process is asked for; it starts, and waits for the prompt, its first turn.
+  run claudeLaunchStarting =
+    init
+      .then(send("d1", LaunchStart, false, C))   // 1
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Bound and L1.owned and L1.held == Daemon and L1.runs == 1
+              and L1.starting and L1.latestRun == 1
+              and sess(st, "s2").rc and sess(st, "s2").synced and not(sess(st, "s2").checkTurn)
+              and sess(st, "s2").queue == List(1) and not(sess(st, "s2").stopWaiting)
+              and instrState(1) == Queued)
+
+  run claudeNotStartedTest = claudeLaunchStarting.then(deliver("s2").fail())
+
+  run claudeLaunchTest =
+    claudeLaunchStarting
+      .then(ownedStarts(1, true))
+      .expect(ok and not(L1.starting) and st.live.get("s2") == 1 and sess(st, "s2").stopWaiting)
+      .then(deliver("s2"))
+      .expect(ok and instrState(1) == Delivered and sess(st, "s2").turn == Running)
+
+  // Its turn over, the process waits for the next instruction, and takes it
+  // as it comes.
+  run claudeIdleTest =
+    claudeLaunchTest
+      .then(finishTurn("s2", false))
+      .expect(ok and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting and L1.held == Daemon)
+
+  run claudeNextTest =
+    claudeIdleTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered and st.instrs.get(2).process == 1)
+
+  // The session has no PC: no turn, rc on or end from a process at the Mac,
+  // and the process's wait has no end of its own.
+  run claudeNoPcTurnTest = claudeIdleTest.then(localTurnStart("s2").fail())
+  run claudeNoRcOnTest = claudeIdleTest.then(rcOn("s2").fail())
+  run claudeNoSessionEndTest = claudeIdleTest.then(localSessionEnd("s2").fail())
+  run claudeNoWaitEndTest = claudeIdleTest.then(stopWaitEnds("s2").fail())
+
+  // A stop interrupts the turn; the process's `result` ends it, and it waits.
+  run claudeStopTest =
+    claudeLaunchTest
+      .then(send("d1", Stop, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").turn == Stopping)
+      .then(stopConfirmed("s2", false, false))
+      .expect(ok and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting)
+
+  // Idle for `release_after`: the daemon lets go of the process, which is
+  // `releasing` until it has exited, and then `released`. The session stays
+  // rc on, and an instruction starts a process again, which takes it.
+  run claudeReleasingTest =
+    claudeIdleTest
+      .then(ownedIdle("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Released and st.live.get("s2") == 1
+              and not(sess(st, "s2").stopWaiting) and sess(st, "s2").rc and reachReleasedIdle)
+
+  run claudeReleasedTest =
+    claudeReleasingTest
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0 and reachReleasingExit
+              and not(reachReleasedNotice))
+
+  // A process let go of exits while a terminal at the Mac, unseen by the
+  // watcher, has the conversation open: the read before `released` finds
+  // it, and the Mac has it, with no notice.
+  run claudeReleaseExitFoundOpenTest =
+    claudeIdleTest
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and reachFoundOpen
+              and not(reachReleasedNotice) and st.freeTold == Set())
+
+  // A release of a conversation shown `released` reads the records first:
+  // open elsewhere, `mac` with no command; unreadable, `releasing` until the
+  // watcher's next look.
+  run claudeReleaseAgainFoundOpenTest =
+    claudeReleasedTest
+      .then(macTerminal("s2"))
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Mac and st.freeTold == Set() and st.effects.get(2) == 1)
+
+  run claudeReleaseAgainUnreadableTest =
+    claudeReleasedTest
+      .then(recordsReadable("s2"))
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Released and L1.unscanned and L1.releaseAsked and st.freeTold == Set()
+              and not(shownReleased(st, "s2")))
+      .then(recordsReadable("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and shownReleased(st, "s2") and st.freeTold == Set(("s2", true)) and reachReleasedNotice)
+
+  // A process that ends by itself: the records are read before `released`.
+  // Another process has the conversation open, it is the Mac's; they can't
+  // be read, it is shown `releasing` until the watcher looks.
+  run claudeOwnGoneFoundOpenTest =
+    claudeIdleTest
+      .then(macTerminal("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and reachFoundOpen and st.live.get("s2") == 0
+              and st.notices.contains(("s2", "session.exited")))
+
+  run claudeOwnGoneUnreadableTest =
+    claudeIdleTest
+      .then(recordsReadable("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and L1.unscanned and reachUnreadable and not(shownReleased(st, "s2")))
+      .then(recordsReadable("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and shownReleased(st, "s2"))
+
+  // The check right before a start can't read the records: nothing starts,
+  // what is queued is dropped, and the conversation is shown `releasing`.
+  run claudeStartUnreadableTest =
+    claudeReleasedTest
+      .then(recordsReadable("s2"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Released and L1.unscanned and not(L1.starting) and st.live.get("s2") == 0
+              and instrState(2) == Discarded and reachStartUnreadable and not(shownReleased(st, "s2")))
+
+  run claudeStartAgainTest =
+    claudeReleasedTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and instrState(2) == Queued and L1.held == Daemon and L1.runs == 2 and L1.starting
+              and L1.latestRun == 2 and L1.firstRun == 1)
+      .then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered and reachDeliveredAfterRelease)
+
+  // A process started for an instruction that doesn't start: what is queued
+  // is dropped, and the next instruction tries again.
+  run claudeStartFailsTest =
+    claudeReleasedTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, false))
+      .expect(ok and instrState(2) == Discarded and L1.held == Released and sess(st, "s2").rc
+              and st.notices.contains(("s2", "session.exited")) and st.live.get("s2") == 0)
+
+  // An open approval keeps the process however long it waits; its wait
+  // running out denies it, and the turn goes on. One devices can't show is
+  // denied at once, and nothing is recorded.
+  run claudeApprovalKeepsTest =
+    claudeLaunchTest
+      .then(permissionRequest("s2", true))
+      .then(ownedIdle("s2").fail())
+
+  run claudeApprovalTimeoutTest =
+    claudeLaunchTest
+      .then(permissionRequest("s2", true))
+      .then(approvalDeviceClose("s2"))
+      .expect(ok and st.approvals.get(1).state == Denied and sess(st, "s2").turn == Running)
+
+  // An allow whose last check fails (the files changed): nothing to hand it
+  // back to, so it is denied, and the turn goes on.
+  run claudeAllowCheckFailsTest =
+    claudeLaunchTest
+      .then(permissionRequest("s2", true))
+      .then(send("d1", Decide, false, { ...C, n: 1, digest: digestOf(1) }))
+      .then(receiveChannelWith("d1", false))
+      .expect(ok and st.approvals.get(1).state == Denied and sess(st, "s2").turn == Running)
+
+  run claudeUnshownApprovalTest = claudeLaunchTest.then(permissionRequest("s2", false).fail())
+
+  // session.release while idle: what is queued is dropped, and the process
+  // goes. `releasing` until it has exited: a release again answers
+  // `releasing`, with no command for the Mac. Once it has exited, devices get
+  // `session.released`, and a release again `released`, with the command.
+  run releaseIdleTest =
+    claudeIdleTest
+      .then(send("d1", Prompt, false, C))    // 2: queued, not yet delivered
+      .then(send("d1", Release, false, C))   // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.releaseAsked and instrState(2) == Discarded and reachRelease
+              and st.freeTold == Set())
+      .then(send("d1", Release, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and st.effects.get(4) == 1 and st.freeTold == Set())
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and not(L1.releaseAsked) and reachReleasedNotice
+              and st.freeTold == Set(("s2", true)))
+      .then(send("d1", Release, false, C))   // 5
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Released and st.effects.get(5) == 1)
+
+  // session.release during a turn: instructions are refused (busy) until the
+  // turn ends; then the process goes, and devices are told once it is gone.
+  run releaseAfterTurnTest =
+    claudeLaunchTest
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.releaseAfterTurn and L1.held == Daemon and st.effects.get(2) == 1)
+      .then(send("d1", Prompt, false, C))    // 3: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(3)))
+      .then(finishTurn("s2", false))
+      .expect(ok and L1.held == Releasing and not(L1.releaseAfterTurn) and not(sess(st, "s2").stopWaiting)
+              and reachReleaseAfterTurn)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and reachReleasedNotice)
+
+  // With `interrupt`: the turn is stopped (its open approval denied) and the
+  // process let go of at once. The interrupted turn's Stop still comes, and
+  // waits for nothing; the exit then frees the conversation.
+  run releaseInterruptTest =
+    claudeLaunchTest
+      .then(permissionRequest("s2", true))
+      .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and sess(st, "s2").turn == Stopping
+              and st.approvals.get(1).state == Denied and reachReleaseInterrupt)
+      .then(stopConfirmed("s2", false, false))
+      .expect(ok and sess(st, "s2").turn == Idle and not(sess(st, "s2").stopWaiting) and L1.held == Releasing)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and reachReleasedNotice)
+
+  // A process that exits with its interrupted turn unreported: the turn is
+  // over as it exits.
+  run releaseInterruptExitTest =
+    claudeLaunchTest
+      .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and reachReleasedNotice)
+
+  // An instruction while the process is being let go of: queued, and the
+  // next process is asked for at once (held `daemon` again; the release asked
+  // for is done with). It starts only once the one being let go of has
+  // exited, and that exit, of an older run, changes nothing else.
+  run releaseThenInstruction =
+    claudeIdleTest
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(send("d1", Prompt, false, C))    // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.starting and L1.latestRun == 2 and not(L1.releaseAsked)
+              and st.live.get("s2") == 1 and sess(st, "s2").queue == List(3) and reachStartWhileReleasing)
+
+  run releaseThenInstructionWaitsTest = releaseThenInstruction.then(ownedStarts(1, true).fail())
+  run releaseThenInstructionNoDeliveryTest = releaseThenInstruction.then(deliver("s2").fail())
+
+  // The old run exits while its replacement waits, and the replacement is
+  // found open at the Mac before it starts: no process of the daemon's is
+  // left for the conversation. After End and the Mac closing it, nothing
+  // holds it, and a killed daemon leaves nothing behind.
+  run releaseThenInstructionAtMacEndTest =
+    releaseThenInstruction
+      .then(macTerminal("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and reachStaleExit and st.live.get("s2") == 0)
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and not(L1.starting) and instrState(3) == Discarded)
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Mac)
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Released and shownReleased(st, "s2"))
+      .then(restartKilled(true))
+      .expect(ok and L1.held == Released and not(L1.leftover) and not(L1.leftoverDue) and not(reachLeftover))
+
+  run releaseThenInstructionTest =
+    releaseThenInstruction
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and st.live.get("s2") == 0
+              and sess(st, "s2").queue == List(3) and reachStaleExit and not(reachReleasedNotice))
+      .then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered and st.instrs.get(3).process == 2 and st.live.get("s2") == 2)
+
+  // The same after an interrupted release, the interrupted turn still
+  // stopping: a release again lets go at once (the turn is the old
+  // process's), and the next process, which hadn't started, starts only to
+  // go. Devices are told when it has exited.
+  run releaseTwiceWhileStartingTest =
+    claudeLaunchTest
+      .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
+      .then(receiveChannel("d1"))
+      .then(send("d1", Prompt, false, C))    // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.starting and sess(st, "s2").turn == Stopping)
+      .then(send("d1", Release, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.starting and not(L1.releaseAfterTurn) and instrState(3) == Discarded)
+      .then(stopConfirmed("s2", false, false))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Releasing and L1.starting and reachStaleExit)
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Releasing and st.live.get("s2") == 2 and not(sess(st, "s2").stopWaiting))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and reachReleasedNotice and st.freeTold == Set(("s2", true)))
+
+  // Let go of before its process started (the instruction's process was
+  // still to start): it starts only to go, or doesn't start.
+  run releaseBeforeStartTest =
+    claudeReleasedTest
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(send("d1", Release, false, C))   // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.starting and st.live.get("s2") == 0)
+      .then(ownedStarts(1, false))
+      .expect(ok and L1.held == Released and reachReleasedNotice and not(L1.starting))
+
+  // Opened at the Mac while the process is idle: it goes at once, what is
+  // queued is dropped, and instructions are refused (at_mac), while the
+  // process is ending too. Once it has exited, the session shows `mac`.
+  run macOpenIdleTest =
+    claudeIdleTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and instrState(2) == Discarded and reachAtMac)
+      .then(send("d1", Prompt, false, C))   // 3: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(3)))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and reachReleasedToMac)
+
+  // Closed there: released, and the next instruction resumes it.
+  run macCloseTest =
+    macOpenIdleTest
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Released)
+      .then(send("d1", Prompt, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(4) == Delivered and L1.runs == 2)
+
+  // The watcher sees only what the Mac has open.
+  run macOpensOnlyWhenOpenTest = claudeIdleTest.then(macOpens("s2").fail())
+  run macClosesOnlyWhenClosedTest = macOpenIdleTest.then(macCloses("s2").fail())
+
+  // Opened at the Mac once let go of: the session shows it.
+  run macOpenReleasedTest =
+    claudeReleasedTest.then(macTerminal("s2")).then(macOpens("s2")).expect(ok and L1.held == Mac)
+
+  // Opened at the Mac while the process is being let go of: the conversation
+  // goes to the Mac once it has exited. A device that asked for the release
+  // isn't told it is free (it isn't); a release then answers with the
+  // command, as the session shows `mac`. Closed there again before the exit:
+  // released.
+  run macOpenWhileReleasingTest =
+    claudeIdleTest
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
+      .then(send("d1", Prompt, false, C))    // 3: refused (at_mac)
+      .then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(3)))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and not(reachReleasedNotice))
+      .then(send("d1", Release, false, C))   // 4: `mac`, with no command
+      .then(receiveChannel("d1"))
+      .expect(ok and st.effects.get(4) == 1 and st.freeTold == Set())
+
+  run macCloseWhileReleasingTest =
+    claudeIdleTest
+      .then(ownedIdle("s2"))
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Released)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released)
+
+  // An instruction for a conversation the Mac has open, which the daemon
+  // hasn't seen yet: queued, but right before the process starts the daemon
+  // reads the session records, and nothing starts. The session shows `mac`
+  // and what is queued is dropped.
+  run instructionWhileMacOpenTest =
+    claudeReleasedTest
+      .then(macTerminal("s2"))
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and instrState(2) == Discarded and st.live.get("s2") == 0
+              and not(L1.starting) and reachOpenElsewhere)
+
+  // The same for a process let go of before it started: the Mac has it.
+  run releaseBeforeStartAtMacTest =
+    claudeReleasedTest
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(send("d1", Release, false, C))   // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and not(reachReleasedNotice))
+
+  // Opened at the Mac while the next process waits for the one being let go
+  // of: the watcher tells the daemon's process (it knows its pid) from the
+  // terminal's, the next process, idle, goes at once, and it doesn't start:
+  // the session shows `mac`.
+  run macOpenWhileStartingTest =
+    claudeIdleTest
+      .then(ownedIdle("s2"))
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and L1.starting and instrState(2) == Discarded)
+      .then(ownedExited("s2"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and st.live.get("s2") == 0)
+
+  // Opened at the Mac during a turn: the turn goes on, devices are told, and
+  // instructions are refused (settings still change in place). A release
+  // asked for meanwhile waits for the turn too. When the turn ends, the
+  // process goes, and the session shows `mac` once it has exited.
+  run macOpenMidTurnTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.macOpen and L1.held == Daemon and sess(st, "s2").turn == Running
+              and st.notices.contains(("s2", "session.at_mac")))
+      .then(send("d1", Prompt, false, C))     // 2: refused
+      .then(send("d1", Settings, false, C))   // 3
+      .then(send("d1", Release, false, C))    // 4
+      .then(receiveChannel("d1")).then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(2)) and L1.settings == 1 and L1.releaseAfterTurn)
+      .then(finishTurn("s2", false))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and not(L1.macOpen)
+              and not(L1.releaseAfterTurn) and reachMacAfterTurn)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and not(reachReleasedNotice))
+
+  // Opened at the Mac during a turn and closed there before it ended: the
+  // daemon keeps the process, and it waits for the next instruction.
+  run macOpenCloseMidTurnTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and not(L1.macOpen) and L1.held == Daemon)
+      .then(finishTurn("s2", false))
+      .expect(ok and L1.held == Daemon and sess(st, "s2").stopWaiting)
+
+  // Opened at the Mac during a turn, and the process ends by itself before
+  // the turn does: the Mac has the conversation.
+  run ownedExitAtMacTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and not(L1.macOpen) and sess(st, "s2").turn == Idle)
+
+  // Settings change in place, during a turn too: the launch shows them at
+  // once, and the process takes them. A refusal shows the settings the
+  // process runs with.
+  run claudeSettingsTest =
+    claudeLaunchTest
+      .then(send("d1", Settings, false, C))                      // 2: 1, during the turn
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.settings == 1 and L1.changes == List((1, 0)))
+      .then(ownedSettingsTaken(1))
+      .expect(ok and L1.taken == 1 and reachClaudeSettingsMidTurn)
+      .then(send("d1", Settings, false, { ...C, settings: 2 }))  // 3
+      .then(receiveChannel("d1"))
+      .then(ownedSettingsRefused(1))
+      .expect(ok and L1.settings == 1 and reachClaudeSettingsRefused)
+
+  // Two changes before the process answers the first: the first refused, the
+  // second taken. The launch shows the second throughout.
+  run claudeSettingsTwiceTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, C))                      // 2: 1
+      .then(send("d1", Settings, false, { ...C, settings: 2 }))  // 3: 2
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(ownedSettingsRefused(1))
+      .expect(ok and L1.settings == 2)
+      .then(ownedSettingsTaken(1))
+      .expect(ok and L1.settings == 2 and L1.taken == 2)
+
+  // With no process the settings are stored, and the next one starts with them.
+  run claudeSettingsReleasedTest =
+    claudeReleasedTest
+      .then(send("d1", Settings, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.settings == 1 and L1.changes == List())
+      .then(send("d1", Prompt, false, C))     // 3
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.taken == 1 and L1.held == Daemon)
+
+  // The process ends by itself during a turn: the turn is over, its approval
+  // closes, devices are told, rc stays on, and the next instruction starts it
+  // again.
+  run ownedExitTest =
+    claudeLaunchTest
+      .then(permissionRequest("s2", true))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and sess(st, "s2").rc
+              and st.approvals.get(1).state == Expired and reachOwnedExit
+              and st.notices.contains(("s2", "session.exited")))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.runs == 2 and instrState(2) == Queued)
+
+  // A daemon restart during a turn: the conversation is let go of, the turn is
+  // over and reported interrupted, and the session stays rc on and synced. The
+  // next instruction resumes it.
+  run ownedRestartTest =
+    claudeLaunchTest
+      .then(restart)
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and sess(st, "s2").synced
+              and sess(st, "s2").rc and reachTurnInterrupted and instrState(1) == Unknown
+              and st.live.get("s2") == 0)
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered and L1.runs == 2)
+
+  // A daemon restart while the process is being let go of: the process ended
+  // with the daemon, so the conversation is let go of. One that was going to
+  // the Mac is `released` too, and the watcher sees it at the Mac again.
+  run restartWhileReleasingTest =
+    claudeIdleTest
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(restart)
+      .expect(ok and L1.held == Released and not(L1.releaseAsked) and st.live.get("s2") == 0
+              and reachRestartReleasing)
+
+  // What the daemon saw of the terminal is gone with the restart: the
+  // conversation is let go of but not shown `released` (it is `unscanned`)
+  // until the watcher has looked, and finds it open there.
+  run restartWhileReleasingToMac =
+    claudeIdleTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(restart)
+      .expect(ok and L1.held == Released and L1.unscanned and st.live.get("s2") == 0
+              and st.seenOpen.get("s2") and not(st.looked.get("s2")) and not(shownReleased(st, "s2")))
+
+  run restartWhileReleasingToMacTest =
+    restartWhileReleasingToMac
+      .then(macOpens("s2").fail())
+
+  run restartWhileReleasingToMacScanTest =
+    restartWhileReleasingToMac
+      .then(ownedScan("s2"))
+      .expect(ok and L1.held == Mac and not(L1.unscanned) and reachScanned)
+      .then(ownedScan("s2").fail())
+
+  // Closed there before the watcher looks: the conversation is let go of.
+  run restartClosedBeforeScanTest =
+    restartWhileReleasingToMac
+      .then(macTerminal("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and L1.held == Released and shownReleased(st, "s2") and not(st.seenOpen.get("s2")))
+
+  // A release before the watcher looked answers `releasing`, with no
+  // command for the Mac; devices get `session.released` once it has looked.
+  run restartReleaseBeforeScan =
+    claudeIdleTest
+      .then(restart)
+      .then(confirm("d1"))
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Released and L1.releaseAsked and st.freeTold == Set() and reachReleaseUnscanned)
+
+  run restartReleaseBeforeScanTest =
+    restartReleaseBeforeScan
+      .then(ownedScan("s2"))
+      .expect(ok and not(L1.releaseAsked) and reachScanReleased and st.freeTold == Set(("s2", true)))
+
+  // The watcher finds it open at the Mac: the release is done, with no
+  // notice.
+  run restartReleaseBeforeScanAtMacTest =
+    restartReleaseBeforeScan
+      .then(macTerminal("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and not(reachReleasedNotice) and st.freeTold == Set())
+
+  // A process that starts scans the conversation too: the check right
+  // before it read the session records.
+  run restartInstructionScansTest =
+    claudeIdleTest
+      .then(restart)
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.unscanned and L1.starting)
+      .then(ownedStarts(1, true))
+      .expect(ok and not(L1.unscanned) and st.looked.get("s2") and L1.held == Daemon)
+
+  // Found open at the Mac right before a start: nothing starts, the session
+  // shows `mac`, and the watcher still has to look.
+  run restartOpenAtStartTest =
+    claudeIdleTest
+      .then(restart)
+      .then(macTerminal("s2"))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and L1.unscanned and st.seenOpen.get("s2"))
+      .then(macTerminal("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and L1.held == Released and not(L1.unscanned) and shownReleased(st, "s2"))
+
+  // A restart while the next process waits to start: it never starts, and
+  // what was queued for it is dropped.
+  run restartWhileStartingTest =
+    releaseThenInstruction
+      .then(restart)
+      .expect(ok and L1.held == Released and not(L1.starting) and st.live.get("s2") == 0
+              and instrState(3) == Discarded)
+
+  // A bound Claude launch that ran as a background session of an earlier
+  // version: ended at the daemon's start, and its session set rc off.
+  action initLegacy: bool =
+    st' = { ...LAUNCHED,
+            launches: LAUNCHED.launches.set(1,
+              { ...LAUNCHED.launches.get(1), owned: false, held: Released, runs: 0, latestRun: 0, firstRun: 0 }),
+            live: LAUNCHED.live.set("s1", 0) }
+
+  run legacyLaunchTest =
+    initLegacy
+      .expect(ok)
+      .then(restart)
+      .expect(ok and L1.state == Ended and sess(st, "s1").status == Active and not(sess(st, "s1").rc))
+
+  // End: the turn is stopped, rc off, the launch ends and its process is let
+  // go of: the conversation is `releasing` until the process has exited.
+  // What the process still sends goes on as any agent's hooks.
+  run claudeEndTest =
+    claudeLaunchTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Releasing and L1.releasingTo == Released
+              and not(sess(st, "s2").rc) and sess(st, "s2").turn == Stopping and st.live.get("s2") == 1)
+      .then(stopConfirmed("s2", false, false))
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed)
+
+  // A process of a launch that ended exits with its interrupted turn
+  // unreported: the conversation is free, and the turn is over.
+  run claudeEndExitTest =
+    claudeLaunchTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and reachEndedExit and reachEndedFree)
+
+  // rc off from the process itself (`/clear`): the launch ends too, and the
+  // conversation is free once the process has exited.
+  run claudeClearTest =
+    claudeIdleTest
+      .then(rcOffPc("s2"))
+      .expect(ok and L1.state == Ended and L1.held == Releasing and not(sess(st, "s2").rc))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0)
+
+  // End of a conversation let go of already: `released` at once.
+  run claudeEndReleasedTest =
+    claudeReleasedTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Released)
+
+  // End of one being let go of to the Mac: it stays so, and goes to the Mac
+  // once the process has exited.
+  run claudeEndWhileReleasingTest =
+    claudeIdleTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Releasing and L1.releasingTo == Mac)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac)
+
+  // End of a conversation open at the Mac: it stays the Mac's, with no
+  // command for the Mac, until the watcher sees it closed there (it follows
+  // the ended launch while its session shows it).
+  run claudeEndAtMacTest =
+    claudeIdleTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac)
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Mac and reachEndedAtMac and st.seenOpen.get("s2"))
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Released and not(st.seenOpen.get("s2")))
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Mac)
+
+  // End during a turn while the conversation is open at the Mac: the
+  // process goes, and the conversation then is the Mac's.
+  run claudeEndMacOpenTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.macOpen)
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac)
+
+  // A release with `interrupt` while the conversation is open at the Mac:
+  // the process goes, to the Mac.
+  run releaseInterruptAtMacTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and not(reachReleasedNotice) and st.freeTold == Set())
+
+  // End while the next process waits to start: `releasing` until that one
+  // has started only to go and exited, or didn't start.
+  run claudeEndWhileStarting =
+    releaseThenInstruction
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Releasing and L1.starting and instrState(3) == Discarded)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Releasing and L1.starting)
+
+  run claudeEndWhileStartingTest =
+    claudeEndWhileStarting
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Releasing and st.live.get("s2") == 2 and not(sess(st, "s2").stopWaiting))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0)
+
+  run claudeEndNotStartedTest =
+    claudeEndWhileStarting
+      .then(ownedStarts(1, false))
+      .expect(ok and L1.held == Released and not(L1.starting) and st.live.get("s2") == 0)
+
+  // A resume binds the session again at once, in a new epoch; not while
+  // another launch of it is bound, nor while the process of one that ended
+  // is still being let go of. Its process then starts.
+  run claudeResumeWhileReleasingTest =
+    claudeEndTest
+      .then(send("d1", LaunchStart, false, C))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Unused and not(st.effects.keys().contains(3)))
+
+  run claudeResumed =
+    claudeEndTest
+      .then(ownedExited("s2"))
+      .then(send("d1", LaunchStart, false, C))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Bound and sess(st, "s2").epoch == 2
+              and sess(st, "s2").queue == List(3) and st.launches.get(2).held == Daemon and reachResumeBound
+              and st.launches.get(2).starting and st.launches.get(2).latestRun == 2)
+
+  run claudeResumeTest =
+    claudeResumed
+      .then(ownedStarts(2, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered)
+
+  run claudeResumeWhileBoundTest =
+    claudeLaunchTest
+      .then(send("d1", LaunchStart, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Unused and not(st.effects.keys().contains(2)))
+
+  // The exit of an ended launch's process leaves its session alone once the
+  // session has moved on: here turned on again at the Mac, with a turn and an
+  // approval of its own.
+  run lateExitAfterRcOnTest =
+    claudeLaunchTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(stopConfirmed("s2", false, false))
+      .then(rcOn("s2"))
+      .then(permissionRequest("s2", true))
+      .then(ownedExited("s2"))
+      .expect(ok and sess(st, "s2").turn == AwaitingApproval and st.approvals.get(1).state == Pending)
+
+  // A daemon that was killed during a turn: its process may still run. Known
+  // by its pid and start time, it is a leftover: the conversation is
+  // `releasing` until the driver has ended it. The turn is over and reported
+  // interrupted, as at any restart. A release meanwhile answers `releasing`;
+  // devices are told once the leftover is gone.
+  run killedRestart =
+    claudeLaunchTest
+      .then(restartKilled(true))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Released and L1.leftover
+              and L1.latestRun == 0 and st.live.get("s2") == 0 and sess(st, "s2").turn == Idle
+              and sess(st, "s2").synced and reachTurnInterrupted and reachLeftover)
+
+  run killedRestartRelease =
+    killedRestart
+      .then(confirm("d1"))
+      .then(send("d1", Release, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.releaseAsked and st.freeTold == Set())
+
+  // Settling reads the session records before it shows `released`.
+  run killedRestartTest =
+    killedRestartRelease
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and not(L1.leftover) and reachLeftoverGone and not(L1.unscanned)
+              and not(L1.releaseAsked) and reachReleasedNotice and st.freeTold == Set(("s2", true)))
+      .then(ownedScan("s2").fail())
+
+  // The records can't be read: `releasing` until the watcher's next look,
+  // which waits for them to be readable.
+  run killedRestartUnreadable =
+    killedRestartRelease
+      .then(recordsReadable("s2"))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and L1.unscanned and L1.releaseAsked and reachUnreadable
+              and not(reachReleasedNotice) and st.freeTold == Set() and not(shownReleased(st, "s2")))
+
+  run killedRestartUnreadableWaitsTest = killedRestartUnreadable.then(ownedScan("s2").fail())
+
+  run killedRestartUnreadableTest =
+    killedRestartUnreadable
+      .then(recordsReadable("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and reachScanReleased and not(L1.releaseAsked) and st.freeTold == Set(("s2", true)))
+
+  // Another process has the conversation open when it settles: the Mac's,
+  // with no notice.
+  run killedRestartFoundOpenTest =
+    killedRestartRelease
+      .then(macTerminal("s2"))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and reachFoundOpen
+              and not(reachReleasedNotice) and st.freeTold == Set())
+
+  // One the driver couldn't end isn't the daemon's any more: the
+  // conversation is the Mac's.
+  // One the driver couldn't end (or couldn't tell is that process) holds the
+  // conversation: `leftover`, with its pid and start time kept. Instructions
+  // are refused, a release answers `leftover` with no command, End leaves it
+  // so, and a resume is refused. A later check that finds it gone frees the
+  // conversation.
+  run killedRestartStays =
+    killedRestart
+      .then(leftoverDone(1, false))
+      .expect(ok and L1.held == Leftover and L1.leftover and not(L1.leftoverDue) and reachLeftoverStays
+              and not(st.terminal.get("s2")))
+
+  run killedRestartStaysOnceTest = killedRestartStays.then(leftoverDone(1, false).fail())
+
+  run killedRestartStaysTest =
+    killedRestartStays
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))    // 2: refused (busy)
+      .then(send("d1", Release, false, C))   // 3: `leftover`, with no command
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(2)) and st.effects.get(3) == 1 and st.freeTold == Set()
+              and L1.held == Leftover and not(L1.starting))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and not(L1.leftover) and reachLeftoverGoneLater and not(L1.unscanned))
+      .then(send("d1", Release, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and st.freeTold == Set(("s2", true)))
+
+  run killedRestartStaysEndTest =
+    killedRestartStays
+      .then(confirm("d1"))
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Ended and L1.held == Leftover and not(sess(st, "s2").rc))
+      .then(send("d1", LaunchStart, false, C))   // 3: refused, the conversation is held
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Unused)
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released)
+      .then(send("d1", LaunchStart, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Bound)
+
+  // A further restart deals with it again.
+  run killedRestartStaysRestartTest =
+    killedRestartStays
+      .then(restart)
+      .expect(ok and L1.held == Releasing and L1.leftover and L1.leftoverDue)
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and reachLeftoverGone)
+
+  // An instruction meanwhile is queued, and asks for no process: it waits
+  // for the leftover to be dealt with. Gone, it starts a process, which takes
+  // it.
+  run killedRestartInstruction =
+    killedRestart
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and not(L1.starting) and L1.latestRun == 0 and L1.leftoverDue
+              and sess(st, "s2").queue == List(2) and reachQueuedForLeftover)
+
+  run killedRestartInstructionWaitsTest = killedRestartInstruction.then(ownedStarts(1, true).fail())
+
+  run killedRestartInstructionTest =
+    killedRestartInstruction
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterLeftover and not(reachReleasedNotice))
+      .then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered)
+
+  // Not ended: the conversation is held by the leftover, and the instruction
+  // is dropped.
+  run killedRestartInstructionStaysTest =
+    killedRestartInstruction
+      .then(leftoverDone(1, false))
+      .expect(ok and L1.held == Leftover and instrState(2) == Discarded and not(L1.starting))
+
+  // Opened at the Mac meanwhile: the instruction is dropped once the
+  // leftover is gone, and the Mac has the conversation.
+  run killedRestartInstructionMacTest =
+    killedRestartInstruction
+      .then(macTerminal("s2"))
+      .then(ownedScan("s2"))
+      .expect(ok and L1.releasingTo == Mac and not(L1.unscanned))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Mac and instrState(2) == Discarded and not(L1.starting))
+
+  // A release meanwhile drops what is queued; an instruction after it is
+  // the one that counts (the release is done with).
+  run killedRestartReleaseThenInstructionTest =
+    killedRestart
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(send("d1", Release, false, C))   // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and instrState(2) == Discarded and L1.releaseAsked)
+      .then(send("d1", Prompt, false, C))    // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and not(L1.releaseAsked) and sess(st, "s2").queue == List(4))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Daemon and not(reachReleasedNotice) and st.freeTold == Set())
+
+  // Killed, with a process whose start time isn't known: it isn't signalled.
+  // The conversation is `released`, and the process runs on as one that
+  // isn't the daemon's; right before the next start it is found open there.
+  run killedRestartUnknownTest =
+    claudeIdleTest
+      .then(restartKilled(false))
+      .expect(ok and L1.held == Released and not(L1.leftover) and st.terminal.get("s2"))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Mac and instrState(2) == Discarded)
+
+  // A leftover of a launch that ended (the daemon was killed after End,
+  // before the process exited): `releasing` until it is dealt with.
+  run killedAfterEndTest =
+    claudeEndTest
+      .then(restartKilled(true))
+      .expect(ok and L1.state == Ended and L1.held == Releasing and L1.leftover)
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and not(L1.leftover))
+
+  // A resume is refused while the leftover isn't known to be gone, and binds
+  // once it is.
+  run killedAfterEndResumeTest =
+    claudeEndTest
+      .then(restartKilled(true))
+      .then(confirm("d1"))
+      .then(send("d1", LaunchStart, false, C))   // 3: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Unused)
+      .then(leftoverDone(1, true))
+      .then(send("d1", LaunchStart, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .then(ownedStarts(2, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(4) == Delivered and L1.held == Released)
+
+  // A leftover not yet dealt with at a further restart is one again.
+  run leftoverAcrossRestartsTest =
+    killedRestart
+      .then(restart)
+      .expect(ok and L1.leftover and L1.held == Releasing)
+
+  // ------------------------------------------- offering and claiming an instruction
+
+  // The driver of the daemon's process is offered the queued instruction,
+  // and claims it: delivered. It isn't offered again meanwhile.
+  run claudeOffered =
+    claudeIdleTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(ownedOffer("s2"))
+      .expect(ok and sess(st, "s2").offered == 2 and instrState(2) == Queued and sess(st, "s2").stopWaiting)
+
+  run claudeOfferOnceTest = claudeOffered.then(ownedOffer("s2").fail())
+  run claudeOfferNoDeliverTest = claudeOffered.then(deliver("s2").fail())
+
+  run claudeClaimTest =
+    claudeOffered
+      .then(ownedClaim("s2"))
+      .expect(ok and instrState(2) == Delivered and sess(st, "s2").turn == Running and sess(st, "s2").offered == 0)
+
+  // A stop between the offer and the claim drops what is queued: the claim
+  // fails, and the waiter with it. The driver waits again, and the next
+  // instruction is delivered.
+  run claudeStopBeforeClaimTest =
+    claudeOffered
+      .then(send("d1", Stop, false, C))     // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and instrState(2) == Discarded)
+      .then(ownedClaim("s2"))
+      .expect(ok and not(sess(st, "s2").stopWaiting) and sess(st, "s2").rewaitRun == 1 and reachClaimFailed)
+      .then(send("d1", Prompt, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .then(deliver("s2").fail())
+
+  run claudeRewaitTest =
+    claudeOffered
+      .then(send("d1", Stop, false, C))     // 3
+      .then(receiveChannel("d1"))
+      .then(ownedClaim("s2"))
+      .then(send("d1", Prompt, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .then(ownedRewait("s2"))
+      .expect(ok and sess(st, "s2").stopWaiting and sess(st, "s2").rewaitRun == 0 and reachRewaited)
+      .then(ownedOffer("s2"))
+      .then(ownedClaim("s2"))
+      .expect(ok and instrState(4) == Delivered)
+
+  // A release during the offer counts the process busy: the instruction is
+  // dropped, and the process is to go after its turn. The claim fails, and
+  // with no turn coming the driver lets the process go as it waits again.
+  run claudeReleaseBeforeClaimTest =
+    claudeOffered
+      .then(send("d1", Release, false, C))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.releaseAfterTurn and instrState(2) == Discarded)
+      .then(ownedClaim("s2"))
+      .expect(ok and L1.releaseAfterTurn and L1.held == Daemon)
+      .then(ownedRewait("s2"))
+      .expect(ok and L1.held == Releasing and not(L1.releaseAfterTurn) and reachReleaseAfterTurn)
+
+  // The conversation opened at the Mac during the offer: the claim still
+  // delivers it, and the process goes to the Mac when that turn ends.
+  run claudeMacBeforeClaimTest =
+    claudeOffered
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.macOpen and L1.held == Daemon)
+      .then(ownedClaim("s2"))
+      .expect(ok and instrState(2) == Delivered)
+      .then(finishTurn("s2", false))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
+
+  // ...and if a stop withdrew it, the process goes to the Mac as its driver
+  // waits again.
+  run claudeMacStopBeforeClaimTest =
+    claudeOffered
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(send("d1", Stop, false, C))     // 3
+      .then(receiveChannel("d1"))
+      .then(ownedClaim("s2"))
+      .then(ownedRewait("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and not(L1.macOpen))
+
+  // A claim of a process let go of meanwhile fails, and its driver doesn't
+  // wait again.
+  run claudeClaimAfterLetGoTest =
+    claudeOffered
+      .then(send("d1", Release, false, { ...C, interrupt: true }))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing)
+      .then(ownedClaim("s2"))
+      .then(ownedRewait("s2"))
+      .expect(ok and L1.held == Releasing and not(sess(st, "s2").stopWaiting))
+
   // ------------------------------------------------- an earlier reading of 03
 
   // Restart step 2 as an earlier wording could be read: a session that had
   // stop_requested keeps it, though its approval expires. 03 now says it
   // becomes Stopping.
-  action restartLiterally: bool = st' = restartState(st, true)
+  action restartLiterally: bool = st' = restartState(st, true, false, false)
 
   run restartKeepingStopRequestedTest =
     init
@@ -936,4 +1671,27 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(restartLiterally)
       .expect(not(unsyncedInert) and not(awaitingIffPending))
+
+  // ------------------------------------------- settings put back as they were
+
+  // A refusal that puts back the settings the launch showed before that
+  // change, whatever came after it: with a second change sent before the
+  // first is refused, the launch then shows settings the process doesn't run
+  // with once the second is taken.
+  action ownedSettingsRefusedLiterally(l: int): bool = {
+    val L = st.launches.get(l)
+    all {
+      L.changes.length() > 0,
+      st' = setL(st, l, { ...L, settings: L.changes.head()._2, changes: L.changes.tail() }),
+    }
+  }
+
+  run claudeSettingsRefusedLiterallyTest =
+    claudeIdleTest
+      .then(send("d1", Settings, false, C))                      // 2: 1
+      .then(send("d1", Settings, false, { ...C, settings: 2 }))  // 3: 2
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(ownedSettingsRefusedLiterally(1))
+      .then(ownedSettingsTaken(1))
+      .expect(not(settingsRollback) and L1.settings == 0 and L1.taken == 2)
 }

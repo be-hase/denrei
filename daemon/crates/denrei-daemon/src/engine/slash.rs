@@ -62,7 +62,7 @@ impl Engine {
     }
 
     /// The session's agent and directory, if instruction `cmd` (with `command`) would be
-    /// taken were its command checked: its session connected, synced and not provisional,
+    /// taken were its command checked: its session connected and synced,
     /// and the instruction fresh, no replay, and admissible as sent (`epoch` and
     /// `after_seq`, a stop from the same sender, its images). `received` is when it came;
     /// `offset` the channel's clock offset, `None` for a sealed command (its own window);
@@ -90,7 +90,7 @@ impl Engine {
             return None;
         }
         let s = self.sessions.get(sid)?;
-        if s.rec.status != SessionStatus::Active || !s.rec.rc || !s.rec.synced || s.provisional {
+        if s.rec.status != SessionStatus::Active || !s.rec.rc || !s.rec.synced {
             return None;
         }
         let sent = match offset {
@@ -160,6 +160,8 @@ impl Engine {
     /// `session.command`: built-in `name` the daemon runs for session `sid`.
     pub(super) fn session_command(
         &mut self,
+        device: &str,
+        device_id: Option<&str>,
         cmd: &Command,
         sid: &str,
         name: &str,
@@ -201,34 +203,9 @@ impl Engine {
                 err("bad_request", Text::command_needs_args())
             }
             (Agent::Claude, "compact") => {
-                let lid = lid.expect("launched");
-                if let Some(why) = self.launch_busy(&lid, sid, Text::busy_running()) {
-                    return err("busy", why);
-                }
-                // Stopped, a background task the session left running would end with it.
-                if self
-                    .sessions
-                    .get(sid)
-                    .is_some_and(|s| !s.background.is_empty())
-                {
-                    return err("busy", Text::busy_background());
-                }
-                // The settings it resumes with must still be allowed (unsafe modes may have
-                // been turned off since the launch).
-                let settings = self.launches[&lid].rec.settings.clone();
-                if let Err(why) = crate::launch::settings::check(
-                    Agent::Claude,
-                    &settings,
-                    self.cfg.allow_unsafe_modes,
-                    &[],
-                ) {
-                    return err("bad_setting", why);
-                }
-                if !self.begin_restart(&lid, sid, settings, false, Some(args.trim().to_owned())) {
-                    return err("unsynced", Text::unsynced());
-                }
-                tracing::info!(sid, launch = %lid, "compacting a launched session");
-                CommandResult::ok(id, Some(Text::compacting()))
+                // The process the daemon runs compacts the conversation as an instruction.
+                let owner = Self::owner_of(device, device_id);
+                self.owned_compact(cmd, sid, device, &owner, args.trim())
             }
             _ => {
                 // `/context` and `/btw` read the Claude session they are for.

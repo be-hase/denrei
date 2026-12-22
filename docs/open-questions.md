@@ -23,9 +23,10 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
 | [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
 | [Q19](#q19-slash-commands-the-model-cant-run) | Slash commands the model can't run, in launched sessions | Open |
-| [Q20](#q20-new-settings-for-a-claude-background-session) | New settings for a Claude background session | Open |
-| [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Open |
+| [Q20](#q20-new-settings-for-a-claude-background-session) | New settings for a Claude background session | Resolved 2026-12-22: the daemon runs device sessions and changes settings in place ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)) |
+| [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Resolved 2026-12-22 for Claude Code ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)); open for Codex |
 | [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Open |
+| [Q23](#q23-claude-code-session-records-that-cant-be-read) | Claude Code session records that can't be read | Open |
 
 ## Questions
 
@@ -198,7 +199,7 @@ Can a session launched from a device run, as typed, a command its author keeps f
 
 - **Impact:** such commands are listed on the device but can't be run from it (`run: none`, `user_only`); Codex's compaction and review aren't offered.
 - **How to check:** whether `claude --bg --resume <id> "/command"` runs the command, in a trusted directory. If it does, a restart could run it as `/compact` runs, but its prompt is then not the marked one that binds the session back, so binding needs another marker (one the hook client reads from the session's settings, or the session id during a restart). For Codex: whether a compaction (`thread/compact/start`) or review (`review/start`) turn on the local app server fires the plugin's hooks, so the daemon mirrors it and doesn't take it for a turn started at the PC.
-- **Status: Open.** Claude Code's custom commands and skills go through the model, and its `/compact` runs by `claude -p` between a restart's stop and resume ([02-agent-adapters](spec/02-agent-adapters.md#slash-commands)).
+- **Status: Open.** Claude Code's custom commands and skills go through the model. Its `/compact` is an instruction to the process the daemon runs for a launched session, which runs it as typed ([02-agent-adapters](spec/02-agent-adapters.md#slash-commands)); that process could run other commands the same way, which isn't offered yet. (Amended 2026-12-22.)
 
 ### Q20. New settings for a Claude background session
 
@@ -206,7 +207,7 @@ How can a launched Claude Code session take a new model, effort or permission mo
 
 - **Impact:** Claude Code keeps the options a background session was started with, and `claude --bg --resume <id>` with any flag starts a copy of such a session under a new id, also when it is stopped and the flags are the ones it has. A restart for new settings passes them, so it starts a copy: the daemon stops the copy, the restart fails, and the session is set rc off ([02-agent-adapters](spec/02-agent-adapters.md#settings)). Wakes and compactions resume with no flag, and keep working.
 - **How to check:** whether `claude rm <short id>` (which takes the session off the background list, keeps its transcript, and deletes its worktree) followed by `claude --bg --resume <id> <settings>` continues the same id: on 2026-12-22 a conversation not on the list kept its id with flags. A worktree session can't go that way. Otherwise, whether Claude Code takes the settings inside the session (`/model`, `/effort`, the permission mode) from a resume without flags, or from a `--settings` file it reads again at each resume (it does read a rewritten one).
-- **Status: Open.** Checked with Claude Code 2.1.354.
+- **Status: Resolved on 2026-12-22 for sessions launched or resumed from a device.** The daemon runs them in a `claude -p` stream-json process of its own, which takes a new model, effort and permission mode in place (`set_model`, `apply_flag_settings`, `set_permission_mode`), with no restart and no copy ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md), [02-agent-adapters](spec/02-agent-adapters.md#settings)). Checked with Claude Code 2.1.354.
 
 ### Q21. Binding a launch without a check prompt
 
@@ -215,7 +216,7 @@ Can a launched session be bound without the check prompt, so that its first prom
 - **Impact:** every launch, and every restart and wake of a Claude Code session, runs a check turn: a short model call, a turn in the conversation's history, and the first prompt Codex shows for a launched thread. Claude Code's title for it no longer comes from the check prompt (`--name`, [02-agent-adapters](spec/02-agent-adapters.md#titles)).
 - **What holds:** the environment of the command that starts `claude --bg` reaches neither the session nor its hooks, and `--bg` ignores `--session-id`. An `env` block in a `--settings` file (or inline JSON) does reach the `SessionStart`, `UserPromptSubmit` and `Stop` hooks, and Bash tools. `claude --bg` with no prompt starts an idle session, and `SessionStart` (source `startup`) fires. So a per-launch settings file could carry the secret, and the session could bind at `SessionStart`.
 - **What stands in the way:** a resume with any flag starts a copy ([Q20](#q20-new-settings-for-a-claude-background-session)), so the settings file would have to keep one path for the session's life and be rewritten for each restart; a wake has no instruction of its own to resume with (an unsynced session keeps nothing queued), so it would still need a prompt; `SessionStart` carries no `permission_mode`, so the unsafe-mode check could only come at the first prompt; a Claude launch can bind before `--bg` names its session, and the instruction can't wait for that once it is the prompt; attachments would have to go on the command line; and for Codex, the first turn would run in `exec` with the approvals it routes there. The check turn is also what re-syncs a session in the lifecycle model.
-- **Status: Open.** Checked with Claude Code 2.1.354 on 2026-12-22.
+- **Status: Resolved on 2026-12-22 for Claude Code; open for Codex.** A Claude Code launch runs in the daemon's own process under an id the daemon chose (`--session-id`), so it binds as it starts, and its first input is the user's instruction ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)). Codex launches keep the check prompt.
 
 ### Q22. Telling that Codex runs a thread elsewhere
 
@@ -224,6 +225,14 @@ How can the daemon tell, before it resumes a Codex thread, that no process of Co
 - **Impact:** a resume runs the thread on Codex's local app-server, and `thread/read` there says only whether that app-server runs a turn of it. A terminal at the Mac, a plain `codex exec` or the Codex app may hold the same thread in a process of its own, and the local app-server then reads its rollout and reports it `notLoaded` or `idle`. Two processes writing one rollout would interleave two conversations. The daemon refuses a thread whose rollout was written to in the last 2 minutes ([02-agent-adapters](spec/02-agent-adapters.md#resuming-a-conversation)), which is conservative but not sure: a turn of another process that writes nothing for longer (a long tool call, a question waiting at a terminal) isn't seen, and a thread that just ended can't be resumed for 2 minutes.
 - **How to check:** whether Codex records which process holds a thread (a lock on the rollout, a field of its state database, a status a `thread/list` on another app-server reports); whether its TUI and app connect to the local app-server daemon, so that its status would cover them; whether `codex exec resume` refuses a thread another process holds.
 - **Status: Open.** Seen with Codex CLI 0.179.0 on 2026-12-22.
+
+### Q23. Claude Code session records that can't be read
+
+Does Claude Code ever leave a record in `sessions/` that can't be read for long: one that names no process, or one of a live process that isn't JSON?
+
+- **Impact:** right before it starts a process for a conversation, the daemon counts such a record as one that may have the conversation open at the Mac, and starts nothing until it can be read ([02-agent-adapters](spec/02-agent-adapters.md#where-a-claude-code-conversation-is)). A record that stays that way would stop every start of the daemon's, with "Claude Code's session records couldn't be read", until it is removed. Being written as it is read is covered by reading again (three reads, 100 ms apart).
+- **How to check:** how Claude Code writes a record (in place or by renaming a temporary file, and that file's name), and whether a process killed while writing it leaves a partial file; whether files other than `<pid>.json` appear there.
+- **Status: Open.** Raised on 2026-12-22, with Claude Code 2.1.354.
 
 ## Checked behavior
 
@@ -296,6 +305,19 @@ With a temporary `CODEX_HOME`, a placeholder API key and a hook that blocks the 
 - `claude --bg --resume <id>` of a session `claude agents` lists as a background one: with no other flag, it goes on under the same id ("woke session … with its saved options"), with the options it was started with, and reads a `--settings` file it was given again. With any flag it starts a copy under a new id, also with the same flags. Of a session that is running (an idle background one included), it starts a copy.
 - `claude --bg --resume <id> <flags>` of a conversation not on the background list goes on under the same id, and the session is a background one with those options from then on. A resume without `--name` keeps the conversation's `custom-title`, but Claude Code makes a new `ai-title` from the resume's prompt, and `claude agents` then shows that name.
 - `claude rm <short id>` takes a session off the list and keeps its transcript. `claude purge <path>` deletes a project's transcripts and its entry in `~/.claude.json`.
+
+### 2026-12-22, Claude Code 2.1.354: the daemon's own process
+
+Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch directory, with Haiku:
+
+- `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio --session-id <id> --name <title>` starts with no check turn; the first user message is the first turn. It writes a session record `sessions/<pid>.json` with the daemon's child's own `pid`, the `sessionId`, `kind: interactive` and `entrypoint: sdk-cli`, and removes it as it exits.
+- A `can_use_tool` request carries `tool_use_id` and `permission_suggestions`; an allow with `updatedInput` runs the tool. `set_permission_mode` and `set_model` are answered in place.
+- An `interrupt` ends a turn under way with an error `result`; the process stays.
+- `--resume <id>` (no `--fork-session`) goes on in the same transcript under the same id. The process reports its first turn (`system`/`init`) 0.11 to 0.15 seconds after it is started; a one-line instruction is answered in a median 1.2 seconds by a process started for it, against 0.5 seconds by one already running (four of each).
+- `claude -p --resume <id> --fork-session --no-session-persistence` (the runs of `/context` and `/btw`) writes session records under new session ids, not the conversation's, and no transcript.
+- `initialize` is answered within about 100 ms, before any user message, with `claude_code_version`, `current_permission_mode` and `pid`, but not the model. `system`/`init` comes only with a user message, once per turn. `--permission-mode bypassPermissions` takes effect in print mode with no other flag.
+- A `PreToolUse` hook callback registered through `initialize` with no matcher is called for every tool call: for a `Read` in the project directory that Claude Code allows by itself, and in `bypassPermissions` too. Its input has `session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`, `tool_name`, `tool_input` and `tool_use_id`. An answer with `permissionDecision: "deny"` (or `decision: "block"`) blocks the call, with its reason in the tool's result; `continue: false` doesn't.
+- After the daemon closes an idle process's input, the process has exited and its session record is gone about 0.5 seconds later, also right after an `interrupt`.
 
 ### 2026-12-22, Codex CLI 0.179.0: past threads and resumes
 

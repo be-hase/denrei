@@ -457,6 +457,7 @@
             "updated_at": 1765700000000
           },
           {
+            "at_mac": true,
             "id": "019b2c4d-0000-7000-8000-000000000003",
             "running": true,
             "updated_at": 1765600000000
@@ -629,7 +630,7 @@
     "launch_updated": {
       "agent": "claude",
       "at": 1765700000789,
-      "attach_hint": "claude attach b3372839",
+      "attach_hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "device": "iPhone",
       "kind": "launch.updated",
@@ -851,7 +852,8 @@
       "kind": "session.updated",
       "last_seq": 12,
       "launch": {
-        "attach_hint": "claude attach b3372839",
+        "attach_hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+        "held": "daemon",
         "id": "k3v7q2xa",
         "restart_reason": "compact",
         "restarting": true,
@@ -880,7 +882,8 @@
       "kind": "session.updated",
       "last_seq": 12,
       "launch": {
-        "attach_hint": "claude attach b3372839",
+        "attach_hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+        "held": "released",
         "id": "k3v7q2xa"
       },
       "queue": 1,
@@ -907,6 +910,15 @@
       "seq": 15,
       "t": "event"
     },
+    "session_release": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "interrupt": true,
+      "op": "session.release",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
     "session_restarting": {
       "agent": "claude",
       "at": 1765700000456,
@@ -915,7 +927,8 @@
       "kind": "session.updated",
       "last_seq": 12,
       "launch": {
-        "attach_hint": "claude attach b3372839",
+        "attach_hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+        "held": "daemon",
         "id": "k3v7q2xa",
         "restart_reason": "settings",
         "restarting": true,
@@ -1803,6 +1816,12 @@
     },
     {
       "detail": {
+        "code": "queued_starting"
+      },
+      "english": "queued; starting Claude Code to deliver it"
+    },
+    {
+      "detail": {
         "code": "unknown_session"
       },
       "english": "unknown session"
@@ -1920,6 +1939,48 @@
         "code": "file_changed"
       },
       "english": "the file changed since this request was shown; answer it at the PC"
+    },
+    {
+      "detail": {
+        "code": "mode_not_allowed"
+      },
+      "english": "this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again"
+    },
+    {
+      "detail": {
+        "code": "releasing"
+      },
+      "english": "denrei is letting go of the conversation; continue it at the Mac once it says it has"
+    },
+    {
+      "detail": {
+        "code": "release_after_turn"
+      },
+      "english": "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has"
+    },
+    {
+      "detail": {
+        "code": "unsafe_start"
+      },
+      "english": "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it"
+    },
+    {
+      "detail": {
+        "code": "no_answer"
+      },
+      "english": "Claude Code didn't answer"
+    },
+    {
+      "detail": {
+        "code": "file_changed_denied"
+      },
+      "english": "the file changed since this request was shown, so it was denied"
+    },
+    {
+      "detail": {
+        "code": "wait_ended_denied"
+      },
+      "english": "the wait for this request ended, so it was denied"
     },
     {
       "detail": {
@@ -2106,6 +2167,18 @@
         "code": "busy_background"
       },
       "english": "a background task is running; try again when it has finished"
+    },
+    {
+      "detail": {
+        "code": "busy_releasing"
+      },
+      "english": "denrei lets go of this conversation when its turn ends; send it again once the conversation is free"
+    },
+    {
+      "detail": {
+        "code": "open_at_mac"
+      },
+      "english": "the conversation is open at the Mac; close it there, then send again"
     },
     {
       "detail": {
@@ -2382,6 +2455,18 @@
         "code": "resume_failed"
       },
       "english": "the session couldn't be resumed"
+    },
+    {
+      "detail": {
+        "code": "conversation_cleared"
+      },
+      "english": "the conversation was cleared, and goes on as a new session"
+    },
+    {
+      "detail": {
+        "code": "ran_in_background"
+      },
+      "english": "it ran as a background session, which denrei doesn't drive; resume the conversation to go on"
     },
     {
       "detail": {
@@ -2745,6 +2830,24 @@
     },
     {
       "detail": {
+        "code": "claude_settings_taken"
+      },
+      "english": "Claude Code runs with the new settings."
+    },
+    {
+      "detail": {
+        "code": "opened_at_mac"
+      },
+      "english": "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there."
+    },
+    {
+      "detail": {
+        "code": "turn_interrupted"
+      },
+      "english": "The turn was interrupted: the denrei daemon restarted."
+    },
+    {
+      "detail": {
         "code": "codex_settings_changed"
       },
       "english": "The new settings apply from Codex's next turn."
@@ -2867,6 +2970,95 @@
         "why": "too_large"
       },
       "english": "Approval needed at the PC (too large to show on a device): Write: notes.md"
+    },
+    {
+      "detail": {
+        "code": "approval_unshown",
+        "summary": "Write: notes.md",
+        "why": "too_large"
+      },
+      "english": "Denied a request devices can't show (too large to show on a device): Write: notes.md"
+    },
+    {
+      "detail": {
+        "code": "released",
+        "hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+      },
+      "english": "denrei let go of the conversation; continue it at the Mac with claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+    },
+    {
+      "detail": {
+        "code": "let_go"
+      },
+      "english": "denrei let go of the conversation; you can continue it at the Mac"
+    },
+    {
+      "detail": {
+        "code": "claude_too_old",
+        "minimum": "2.1.354",
+        "version": "2.1.300"
+      },
+      "english": "Claude Code 2.1.300 is older than 2.1.354, the oldest denrei runs; update Claude Code"
+    },
+    {
+      "detail": {
+        "code": "dir_changed",
+        "path": "/Users/u/app"
+      },
+      "english": "the conversation's directory isn't the one it ran in any more (/Users/u/app); resume it from a new session"
+    },
+    {
+      "detail": {
+        "code": "claude_not_started",
+        "reason": {
+          "code": "records_unreadable"
+        }
+      },
+      "english": "Claude Code didn't start (Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac); send the instruction again to try once more"
+    },
+    {
+      "detail": {
+        "code": "leftover_running",
+        "pid": "4242"
+      },
+      "english": "a Claude Code process denrei ran before it restarted may still run this conversation (pid 4242), and denrei couldn't end it; end it at the Mac, then send again"
+    },
+    {
+      "detail": {
+        "code": "claude_settings_refused",
+        "reason": "unknown model"
+      },
+      "english": "Claude Code didn't take the new settings (unknown model). It keeps running with its previous settings."
+    },
+    {
+      "detail": {
+        "code": "claude_settings_refused",
+        "reason": {
+          "code": "no_answer"
+        }
+      },
+      "english": "Claude Code didn't take the new settings (Claude Code didn't answer). It keeps running with its previous settings."
+    },
+    {
+      "detail": {
+        "code": "interrupt_failed",
+        "reason": "no turn to interrupt"
+      },
+      "english": "Claude Code didn't stop the turn (no turn to interrupt); it goes on"
+    },
+    {
+      "detail": {
+        "code": "claude_not_started",
+        "reason": "exit status 1"
+      },
+      "english": "Claude Code didn't start (exit status 1); send the instruction again to try once more"
+    },
+    {
+      "detail": {
+        "code": "claude_exited",
+        "reason": "exit status 1"
+      },
+      "english": "Claude Code ended (exit status 1). The next instruction starts it again."
     },
     {
       "detail": {

@@ -1,0 +1,1747 @@
+//! Claude Code sessions the daemon runs itself (docs/spec/02-agent-adapters.md#claude-code-1):
+//! a launch from a device runs its conversation in a `claude -p` process of the daemon's,
+//! which `crate::owned` drives and reports back through the methods here. The conversation
+//! is in one place at a time: the daemon's process (`Held::Daemon`, and `Releasing` while
+//! that process ends), nowhere (`Released`: the next instruction starts the process again),
+//! or the Mac (`Mac`: instructions are refused until it is closed there).
+
+use denrei_proto::{LaunchSettings, LaunchState, Text};
+
+use super::*;
+use crate::owned::{OwnedAction, Spawn};
+
+/// Where an owned conversation is (`LaunchRef::held`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// The daemon's process runs it, or is starting.
+    Daemon,
+    /// The daemon lets go of it: its process is ending (`Launch::releasing_to` says where
+    /// the conversation goes once it is gone). Not yet safe to open elsewhere.
+    Releasing,
+    /// No process runs it: the next instruction starts one.
+    Released,
+    /// It is open at the Mac, in a process that isn't the daemon's.
+    Mac,
+    /// A process the daemon ran before it was restarted may still run it, and the daemon
+    /// couldn't end it (or couldn't tell it is still that process). Nothing is started for
+    /// it, and nothing opens it at the Mac, until that process is gone.
+    Leftover,
+}
+
+impl Held {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Releasing => "releasing",
+            Self::Released => "released",
+            Self::Mac => "mac",
+            Self::Leftover => "leftover",
+        }
+    }
+}
+
+/// What the Mac-side watcher compares for each owned conversation (`owned_watch_list`).
+#[derive(Debug, Clone)]
+pub struct Watched {
+    pub sid: String,
+    pub conversation: String,
+    /// The daemon's own process for it, which doesn't count as open at the Mac.
+    pub pid: Option<u32>,
+    /// The engine has it open at the Mac (held `Mac`, or opened there during a turn or
+    /// while its process ends).
+    pub at_mac: bool,
+    /// Not looked for since a restart (`owned_scanned`).
+    pub unscanned: bool,
+}
+
+/// The hint that continues an owned conversation at the Mac.
+pub(super) fn resume_hint(sid: &str) -> Option<String> {
+    let uuid = sid.strip_prefix("claude:")?;
+    Some(format!("claude --resume {uuid}"))
+}
+
+impl Engine {
+    /// Hands the engine the queue of the owned processes' driver (`crate::owned`).
+    pub fn set_owned_driver(&mut self, tx: mpsc::UnboundedSender<OwnedAction>) {
+        self.owned_tx = Some(tx);
+        self.send_owned_actions();
+    }
+
+    /// The daemon stops: the driver's queue closes, and with it the processes.
+    pub fn stop_owned_driver(&mut self) {
+        self.owned_tx = None;
+    }
+
+    pub(super) fn send_owned_actions(&mut self) {
+        let Some(tx) = &self.owned_tx else {
+            return;
+        };
+        for a in self.owned_actions.drain(..) {
+            let _ = tx.send(a);
+        }
+    }
+
+    /// The driver's actions so far (tests).
+    #[cfg(test)]
+    pub fn take_owned_actions(&mut self) -> Vec<OwnedAction> {
+        std::mem::take(&mut self.owned_actions)
+    }
+
+    /// The launch of owned session `sid`, bound to it.
+    pub(super) fn owned_launch(&self, sid: &str) -> Option<&launches::Launch> {
+        let id = &self.sessions.get(sid)?.launch.as_ref()?.id;
+        self.launches.get(id).filter(|l| {
+            l.rec.owned
+                && l.rec.state == LaunchState::Bound
+                && l.rec.session_id.as_deref() == Some(sid)
+        })
+    }
+
+    pub(super) fn owned_launch_mut(&mut self, sid: &str) -> Option<&mut launches::Launch> {
+        let id = self.sessions.get(sid)?.launch.as_ref()?.id.clone();
+        self.launches.get_mut(&id).filter(|l| {
+            l.rec.owned
+                && l.rec.state == LaunchState::Bound
+                && l.rec.session_id.as_deref() == Some(sid)
+        })
+    }
+
+    /// Owned session `sid`'s launch, bound or since ended, while the session still shows
+    /// it: where its conversation is is followed for as long as a device may be shown it.
+    fn owned_place_mut(&mut self, sid: &str) -> Option<&mut launches::Launch> {
+        let id = self.sessions.get(sid)?.launch.as_ref()?.id.clone();
+        self.launches.get_mut(&id).filter(|l| {
+            l.rec.owned
+                && matches!(l.rec.state, LaunchState::Bound | LaunchState::Ended)
+                && l.rec.session_id.as_deref() == Some(sid)
+        })
+    }
+
+    /// Whether session `sid` is one the daemon runs (its launch is bound and owned).
+    pub(super) fn is_owned(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some()
+    }
+
+    /// Whether owned session `sid`'s conversation is open at the Mac, or goes there once
+    /// the daemon's process is gone.
+    pub(super) fn owned_at_mac(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| {
+            l.held == Held::Mac || (l.held == Held::Releasing && l.releasing_to == Held::Mac)
+        })
+    }
+
+    /// Where owned session `sid`'s conversation is.
+    pub(super) fn held(&self, sid: &str) -> Option<Held> {
+        self.owned_launch(sid).map(|l| l.held)
+    }
+
+    /// `launch.start` of Claude Code: launch `lid` (stored, starting) is bound at once to
+    /// the session of its conversation, a new one or the one it resumes, its instruction is
+    /// queued there, and its process starts. `title`: the session's name.
+    pub(super) fn owned_launch_start(&mut self, lid: &str, title: String) {
+        let rec = self.launches[lid].rec.clone();
+        let conversation = rec.resume.clone().unwrap_or_else(new_conversation);
+        let sid = format!("claude:{conversation}");
+        // A worktree's directory is known once Claude Code runs in it (`owned_init`).
+        let transcript = match &rec.resume {
+            Some(_) => crate::launch::history::claude_transcript(&self.locations, &conversation)
+                .and_then(|p| p.to_str().map(str::to_owned)),
+            None if rec.worktree => None,
+            None => crate::launch::history::claude_transcript_path(&self.locations, &rec.cwd, &sid),
+        };
+        let input = json!({
+            "session_id": conversation,
+            "cwd": rec.cwd,
+            "transcript_path": transcript,
+        });
+        self.hook_transcript = None;
+        self.connect_turn(
+            Agent::Claude,
+            &sid,
+            &input,
+            None,
+            Origin::Device,
+            Surface::Launched,
+            false,
+        );
+        // Mirrored from where the conversation is now: a resumed one's past isn't new.
+        let offset = match (&rec.resume, &transcript) {
+            (Some(_), Some(p)) => transcript::len(p),
+            _ => 0,
+        };
+        let l = self.launches.get_mut(lid).expect("stored");
+        l.rec.state = LaunchState::Bound;
+        l.rec.session_id = Some(sid.clone());
+        let r = launches::launch_ref(&l.rec, l.held);
+        let s = self.sessions.get_mut(&sid).expect("connected");
+        s.rec.transcript_offset = offset;
+        s.rec.surface = Surface::Launched;
+        if rec.resume.is_none() || s.rec.title.is_none() {
+            s.rec.title = Some(title);
+        }
+        s.launch = Some(r);
+        let epoch = s.rec.rc_epoch;
+        self.dirty.insert(sid.clone());
+        self.launches.get_mut(lid).expect("stored").bind_epoch = epoch;
+        tracing::info!(sid, launch = %lid, "launch bound");
+        self.queue_launch_prompt(lid);
+        self.owned_open(&sid);
+        // Said bound once its process is starting (held by the daemon, so with no command
+        // for the Mac), or as it is if none starts.
+        if self
+            .launches
+            .get(lid)
+            .is_some_and(|l| l.held != Held::Daemon)
+        {
+            self.launch_changed(lid);
+        }
+    }
+
+    /// Starts the process of owned session `sid` (it is released): what is queued is
+    /// delivered once it runs.
+    pub(super) fn owned_open(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let cwd = s.rec.cwd.clone();
+        let title = s.rec.title.clone();
+        let allow_unsafe = self.cfg.allow_unsafe_modes;
+        let Some(l) = self.owned_launch(sid) else {
+            return;
+        };
+        if !matches!(l.held, Held::Released | Held::Releasing) {
+            return;
+        }
+        // Started in the mode the launch has, always named: never the one Claude Code's
+        // own configuration would pick. One no longer allowed (`attach.allow_unsafe_modes`
+        // turned off since) starts nothing.
+        let mut settings = l.rec.settings.clone();
+        if settings.mode.as_deref() == Some(crate::launch::settings::UNSAFE_MODE) && !allow_unsafe {
+            self.discard_queue(sid, Text::mode_not_allowed());
+            self.commit();
+            return;
+        }
+        settings.mode.get_or_insert_with(|| "manual".to_owned());
+        self.owned_last_run += 1;
+        let run = self.owned_last_run;
+        let l = self.owned_launch_mut(sid).expect("checked");
+        l.held = Held::Daemon;
+        l.run = run;
+        // It starts with the settings as saved.
+        l.setting_answered = l.setting_sent;
+        if l.first_run == 0 {
+            l.first_run = run;
+        }
+        // Taken back before it was let go of: no device waits to hear it was.
+        l.release_asked = false;
+        l.release_after_turn = false;
+        l.mac_open = false;
+        // A conversation Claude Code has begun is resumed, never started anew under its id:
+        // if it can't be resumed, the process says so.
+        let started = l.rec.owned_started || l.rec.resume.is_some();
+        let spawn = Spawn {
+            sid: sid.to_owned(),
+            run,
+            conversation: sid.strip_prefix("claude:").unwrap_or("").to_owned(),
+            cwd,
+            // The worktree is made by the first start only: later ones run in it.
+            worktree: l.rec.worktree && !started,
+            resume: started,
+            name: title.filter(|_| !started),
+            settings,
+            allow_unsafe,
+        };
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        tracing::info!(
+            sid,
+            run = spawn.run,
+            resume = spawn.resume,
+            "starting Claude Code"
+        );
+        self.owned_actions.push(OwnedAction::Open(spawn));
+    }
+
+    /// Lets owned session `sid`'s process go (`to`: where the conversation is then). What
+    /// waits for it (its `Stop` waiter) ends; an interrupt goes first when `interrupt`.
+    fn owned_close(&mut self, sid: &str, to: Held, interrupt: bool) {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        let was = l.held;
+        // A conversation known to be open at the Mac stays the Mac's, whatever the daemon's
+        // reason to let go: it is never free while a process the daemon doesn't run has it.
+        let to = if l.mac_open
+            || was == Held::Mac
+            || (was == Held::Releasing && l.releasing_to == Held::Mac)
+        {
+            Held::Mac
+        } else {
+            to
+        };
+        // The process goes first: until it is gone, the conversation isn't free.
+        l.held = if matches!(was, Held::Daemon | Held::Releasing) {
+            l.releasing_to = to;
+            Held::Releasing
+        } else {
+            to
+        };
+        l.release_after_turn = false;
+        l.mac_open = false;
+        let (lid, run, now) = (l.rec.id.clone(), l.run, l.held);
+        if was == Held::Daemon {
+            self.release_waiter(sid);
+            self.owned_actions.push(OwnedAction::Close {
+                sid: sid.to_owned(),
+                run,
+                interrupt,
+            });
+            tracing::info!(sid, to = to.as_str(), "letting Claude Code go");
+        }
+        if was != now {
+            self.launch_changed(&lid);
+        }
+    }
+
+    /// A launch's session ends or goes rc off: its process goes.
+    pub(super) fn owned_stop(&mut self, lid: &str) {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        if !l.rec.owned {
+            return;
+        }
+        let was = l.held;
+        // A process that runs is let go of first: until it is gone, the conversation isn't
+        // free (`owned_exited`).
+        // Where the conversation is stays as it is: one open at the Mac stays the Mac's (no
+        // command) until the watcher sees it closed there.
+        match was {
+            Held::Daemon => {
+                l.held = Held::Releasing;
+                l.releasing_to = if l.mac_open {
+                    Held::Mac
+                } else {
+                    Held::Released
+                };
+            }
+            Held::Releasing | Held::Leftover | Held::Released | Held::Mac => {}
+        }
+        l.release_after_turn = false;
+        l.release_asked = false;
+        l.mac_open = false;
+        if matches!(was, Held::Daemon | Held::Releasing)
+            && let Some(sid) = l.rec.session_id.clone()
+        {
+            let run = l.run;
+            self.owned_actions.push(OwnedAction::Close {
+                sid,
+                run,
+                interrupt: true,
+            });
+        }
+    }
+
+    /// The driver started run `run` of session `sid`'s process (`pid`). Returns what the
+    /// process does first: wait for an instruction, or take the one queued.
+    pub fn owned_started(&mut self, sid: &str, run: u64, pid: Option<u32>) -> HookReply {
+        let current = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon);
+        if !current {
+            return HookReply::Done(None);
+        }
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.pid = pid;
+            l.ready_run = run;
+            // Started: the check right before found no other process with it open.
+            l.unscanned = false;
+            let lid = l.rec.id.clone();
+            self.launch_changed(&lid);
+        }
+        let reply = self.owned_wait(sid);
+        self.commit();
+        reply
+    }
+
+    /// The driver started run `run` of session `sid`'s process as `pid`, started at `start`
+    /// (as `crate::launch::proc_start` gives it), which is stored: a daemon killed before
+    /// the process ends ends it at its next start, if it is still that process.
+    pub fn owned_spawned(&mut self, sid: &str, run: u64, pid: Option<u32>, start: Option<String>) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.run == run) else {
+            return;
+        };
+        l.pid = pid;
+        l.rec.exec_pid = pid.map(i64::from);
+        l.rec.exec_start = start;
+        l.exec_run = run;
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// Right before run `run` of session `sid` started, another process had the
+    /// conversation open (a terminal at the Mac): it is the Mac's, and what is queued goes.
+    pub fn owned_open_elsewhere(&mut self, sid: &str, run: u64) {
+        // The launch the run was of, bound or since ended.
+        let Some(l) = self.launches.values_mut().find(|l| {
+            l.rec.owned
+                && l.rec.session_id.as_deref() == Some(sid)
+                && l.run == run
+                && run > 0
+                && matches!(l.held, Held::Daemon | Held::Releasing)
+        }) else {
+            return;
+        };
+        // Nothing started: what is stored of an earlier run's process (gone before this
+        // start was tried) is gone too.
+        if l.exec_run != run {
+            l.rec.exec_pid = None;
+            l.rec.exec_start = None;
+            l.pid = None;
+        }
+        if l.rec.state != LaunchState::Bound {
+            // An ended launch's process, started only to go: nothing started, and the
+            // conversation is the Mac's.
+            l.held = Held::Mac;
+            let lid = l.rec.id.clone();
+            self.launch_changed(&lid);
+            self.commit();
+            return;
+        }
+        // Being let go of already (released before it started): it is the Mac's all the
+        // same, and nothing is left to wait for.
+        l.held = Held::Mac;
+        l.mac_open = false;
+        l.release_after_turn = false;
+        l.release_asked = false;
+        let lid = l.rec.id.clone();
+        self.release_waiter(sid);
+        self.discard_queue(sid, Text::open_at_mac());
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// Whether the current process of owned session `sid` is busy: a turn of its own runs
+    /// or stops, or an instruction is being given to it. A turn the session still shows of a
+    /// process being let go of, while the next one is still to start, doesn't count: that
+    /// one's end isn't waited for.
+    fn owned_busy(&self, sid: &str) -> bool {
+        let current = self.owned_launch(sid).is_some_and(|l| l.ready_run == l.run);
+        current
+            && self.sessions.get(sid).is_some_and(|s| {
+                s.turn_active()
+                    || s.rec.turn == TurnState::Stopping
+                    || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
+            })
+    }
+
+    /// Whether the interrupt of a stop of turn `turn_gen` is still due: that turn runs, or
+    /// stops, in owned session `sid`.
+    pub fn owned_interrupt_due(&self, sid: &str, turn_gen: i64) -> bool {
+        self.sessions.get(sid).is_some_and(|s| {
+            s.rec.turn_gen == turn_gen && (s.turn_active() || s.rec.turn == TurnState::Stopping)
+        })
+    }
+
+    /// Claude Code refused the interrupt of a stop of turn `turn_gen`: the turn goes on.
+    pub fn owned_interrupt_failed(&mut self, sid: &str, turn_gen: i64, why: Text) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.rec.turn_gen != turn_gen || s.rec.turn != TurnState::Stopping {
+            return;
+        }
+        tracing::warn!(sid, %why, "Claude Code didn't take the interrupt");
+        s.rec.stop_requested = false;
+        self.dirty.insert(sid.to_owned());
+        self.set_turn(sid, TurnState::Running, None);
+        self.refresh_turn(sid);
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "turn.stop_failed",
+                Text::interrupt_failed(&why),
+                None,
+            ),
+        );
+        self.commit();
+    }
+
+    /// Instruction `command_id`, given to owned session `sid`'s process, was written to its
+    /// input: delivered.
+    pub fn owned_written(&mut self, sid: &str, command_id: &str) {
+        // Kept until now: a hook of the turn it started may have come first.
+        let current = self
+            .owned_place_mut(sid)
+            .is_some_and(|l| l.unacked.remove(command_id).is_some());
+        if current {
+            self.emit(
+                sid,
+                EventBody::prompt_state(command_id.to_owned(), PromptState::Delivered, None, None),
+            );
+            self.commit();
+        }
+    }
+
+    /// Instruction `command_id` couldn't be written to owned session `sid`'s process (its
+    /// input closed first): it may not have arrived.
+    pub fn owned_unwritten(&mut self, sid: &str, command_id: &str) {
+        let ours = self
+            .owned_place_mut(sid)
+            .is_some_and(|l| l.unacked.remove(command_id).is_some());
+        if !ours {
+            return;
+        }
+        let current = self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.delivery_command_id.as_deref() == Some(command_id));
+        if current {
+            self.report_unknown_delivery(sid);
+        } else {
+            // One the next has been taken after already.
+            self.emit(
+                sid,
+                EventBody::prompt_state(
+                    command_id.to_owned(),
+                    PromptState::Unknown,
+                    Some(Text::may_not_have_arrived()),
+                    None,
+                ),
+            );
+        }
+        self.commit();
+    }
+
+    /// The instruction offered to run `run` of owned session `sid` was withdrawn before it
+    /// was taken (a stop, between the offer and the claim): the process waits again, or
+    /// takes what is queued now, while it is still the daemon's current one and idle.
+    pub fn owned_rewait(&mut self, sid: &str, run: u64) -> HookReply {
+        let current = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon && l.ready_run == run);
+        let idle = self.sessions.get(sid).is_some_and(|s| {
+            !s.turn_active() && s.rec.turn != TurnState::Stopping && s.waiter.is_none()
+        });
+        if !current || !idle {
+            return HookReply::Done(None);
+        }
+        // One kept for a turn that was to end (a release, or the Mac, while the offer stood):
+        // no turn comes, so it goes now, as at a turn's end.
+        if self.owned_turn_over(sid, Some(run)) {
+            self.commit();
+            return HookReply::Done(None);
+        }
+        let r = self.owned_wait(sid);
+        self.commit();
+        r
+    }
+
+    /// Owned session `sid` waits for an instruction, with no turn ending (its process just
+    /// started): a waiter that no time ends, or the instruction queued.
+    fn owned_wait(&mut self, sid: &str) -> HookReply {
+        if !self.rc_is_on(sid) {
+            return HookReply::Done(None);
+        }
+        self.release_waiter(sid);
+        let id = self.next_id();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let deadline = Instant::now() + OWNED_WAIT;
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return HookReply::Done(None);
+        };
+        s.waiter = Some(Waiter {
+            id,
+            tx,
+            deadline,
+            delivering: None,
+            turn: None,
+        });
+        match self.take_for_delivery(sid) {
+            Some(d) => HookReply::Deliver(d),
+            None => HookReply::StopWait(StopWait {
+                sid: sid.to_owned(),
+                waiter: id,
+                rx,
+                deadline,
+            }),
+        }
+    }
+
+    /// A `Stop` of owned session `sid` is being handled: whether its process goes now (a
+    /// release asked for, or the conversation opened at the Mac during the turn), in place
+    /// of waiting for the next instruction. `run`: the run of the process that reported it;
+    /// one let go of already waits for nothing either.
+    pub(super) fn owned_turn_over(&mut self, sid: &str, run: Option<u64>) -> bool {
+        let Some(l) = self.owned_launch(sid) else {
+            return false;
+        };
+        if l.held != Held::Daemon || run.is_some_and(|r| r != l.run) {
+            return true;
+        }
+        if l.mac_open {
+            self.discard_queue(sid, Text::open_at_mac());
+            self.owned_close(sid, Held::Mac, false);
+            return true;
+        }
+        if l.release_after_turn {
+            self.discard_queue(sid, Text::busy_releasing());
+            self.owned_close(sid, Held::Released, false);
+            return true;
+        }
+        false
+    }
+
+    /// Run `run` of session `sid`'s process ended. `why`: it ended on its own (not let go),
+    /// with this reason.
+    pub fn owned_exited(&mut self, sid: &str, run: u64, why: Option<Text>) {
+        // Its driver has accounted for its writes (`owned_written`, `owned_unwritten`) first.
+        for l in self
+            .launches
+            .values_mut()
+            .filter(|l| l.rec.owned && l.rec.session_id.as_deref() == Some(sid))
+        {
+            l.unacked.retain(|_, r| *r != run);
+        }
+        // Its process is gone, on every path below: nothing is known to run under its pid
+        // (a resume isn't refused for it, and a restart doesn't look for it).
+        let gone: Vec<String> = self
+            .launches
+            .values_mut()
+            .filter(|l| {
+                l.rec.owned
+                    && l.rec.session_id.as_deref() == Some(sid)
+                    && l.exec_run == run
+                    && run > 0
+                    && l.rec.exec_pid.is_some()
+            })
+            .map(|l| {
+                l.rec.exec_pid = None;
+                l.rec.exec_start = None;
+                l.pid = None;
+                l.rec.id.clone()
+            })
+            .collect();
+        for lid in &gone {
+            self.launch_changed(lid);
+        }
+        if !gone.is_empty() {
+            self.commit();
+        }
+        if self
+            .owned_launch(sid)
+            .is_some_and(|l| l.first_run <= run && run < l.run && run > 0)
+        {
+            // A run let go of while the next one waited to start: a turn it hadn't ended is
+            // over (the next run starts once this one has exited).
+            let turn = self
+                .sessions
+                .get(sid)
+                .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
+            if turn {
+                self.set_turn(sid, TurnState::Idle, None);
+                self.commit();
+            }
+            return;
+        }
+        // The launch the run was of, bound or since ended.
+        let Some(l) = self.launches.values_mut().find(|l| {
+            l.rec.owned && l.rec.session_id.as_deref() == Some(sid) && l.run == run && run > 0
+        }) else {
+            return;
+        };
+        l.pid = None;
+        l.rec.exec_pid = None;
+        l.rec.exec_start = None;
+        let lid = l.rec.id.clone();
+        let bound = l.rec.state == LaunchState::Bound;
+        let held = bound.then_some(l.held);
+        let bind_epoch = l.bind_epoch;
+        if !bound && l.held == Held::Releasing {
+            // An ended launch's process is gone: the conversation is free.
+            l.held = l.releasing_to;
+            self.owned_tell_released(&lid);
+            self.launch_changed(&lid);
+            self.commit();
+        }
+        if matches!(held, Some(Held::Released | Held::Mac)) {
+            // Told already.
+            return;
+        }
+        if !bound
+            && self
+                .sessions
+                .get(sid)
+                .is_none_or(|s| s.rec.rc || s.rec.rc_epoch != bind_epoch)
+        {
+            // An ended launch's process, gone only after its session was opened again (at
+            // the Mac, or by a resume): what the session has now isn't this process's.
+            return;
+        }
+        if held == Some(Held::Daemon) && why.is_none() {
+            // Let go by the driver itself: the daemon stops. The next start finds the turn
+            // that was under way, if one was, and says it was interrupted (`recover_owned`).
+            tracing::info!(sid, "Claude Code ended with the daemon");
+            return;
+        }
+        self.release_waiter(sid);
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.inflight.clear();
+            s.background.clear();
+            s.subagents.clear();
+            s.rec.stop_requested = false;
+            self.dirty.insert(sid.to_owned());
+        }
+        let turn = self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
+        if held == Some(Held::Daemon) {
+            // It ended without being let go: what it was given isn't known to be done.
+            let why = why.unwrap_or_else(Text::it_failed);
+            tracing::warn!(sid, %why, "Claude Code ended on its own");
+            let mut at_mac = false;
+            if let Some(l) = self.owned_launch_mut(sid) {
+                // Nothing is left to let go of after the turn; a conversation already open
+                // at the Mac is the Mac's.
+                at_mac = l.mac_open;
+                l.held = if at_mac { Held::Mac } else { Held::Released };
+                l.release_after_turn = false;
+                l.mac_open = false;
+                // Looked for again before it is shown free.
+                let id = l.rec.id.clone();
+                self.owned_check_free(&id);
+                at_mac |= self.launches.get(&id).is_some_and(|l| l.held == Held::Mac);
+            }
+            let reason = if at_mac {
+                Text::open_at_mac()
+            } else {
+                Text::claude_not_started(&why)
+            };
+            self.discard_queue(sid, reason);
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "session.exited",
+                    Text::claude_exited(&why),
+                    None,
+                ),
+            );
+            if let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) {
+                self.launch_changed(&lid);
+            }
+        }
+        if held == Some(Held::Releasing) {
+            // Gone: the conversation is free, or the Mac's.
+            let l = self.launches.get_mut(&lid).expect("found");
+            l.held = l.releasing_to;
+            tracing::info!(sid, held = l.held.as_str(), "Claude Code let go of");
+            self.owned_tell_released(&lid);
+        }
+        self.launch_changed(&lid);
+        if turn {
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+        self.commit();
+    }
+
+    /// Claude Code took back request `key` of owned session `sid` (`control_cancel_request`:
+    /// its turn was interrupted, say). There is no terminal to hand it to: it closes.
+    pub fn owned_approval_cancelled(&mut self, sid: &str, key: u64) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if let Some(pos) = s.allowing.iter().position(|a| a.key == key) {
+            s.allowing.remove(pos);
+        }
+        let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
+            self.commit();
+            return;
+        };
+        let a = s.approvals.remove(pos);
+        if let Some(n) = a.n {
+            let mut rec = Self::approval_rec(sid, &a, "expired");
+            rec.device_open = false;
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::Expired,
+                    by: None,
+                },
+            );
+        }
+        self.show_next_approval(sid);
+        self.refresh_turn(sid);
+        self.commit();
+    }
+
+    /// Interrupts the turn of owned session `sid`'s process.
+    pub(super) fn owned_interrupt(&mut self, sid: &str) {
+        let Some(l) = self.owned_launch(sid) else {
+            return;
+        };
+        if l.held == Held::Daemon {
+            let run = l.run;
+            let turn_gen = self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen);
+            self.owned_actions.push(OwnedAction::Interrupt {
+                sid: sid.to_owned(),
+                run,
+                turn_gen,
+            });
+        }
+    }
+
+    /// Owned session `sid` went rc off: its process goes, and its launch ends.
+    pub(super) fn owned_rc_off(&mut self, sid: &str, reason: &Text) {
+        let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) else {
+            return;
+        };
+        self.owned_stop(&lid);
+        let l = self.launches.get_mut(&lid).expect("bound");
+        l.rec.state = LaunchState::Ended;
+        if l.rec.reason.is_none() {
+            l.rec.reason = Some(reason.clone());
+        }
+        self.launch_changed(&lid);
+    }
+
+    /// The driver's timer: owned session `sid` has been idle for `release_after`. Its
+    /// process goes if nothing waits in it.
+    pub fn owned_idle(&mut self, sid: &str, run: u64) {
+        let Some(l) = self.owned_launch(sid) else {
+            return;
+        };
+        if l.run != run || l.held != Held::Daemon {
+            return;
+        }
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let busy = s.turn_active()
+            || s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+            || !s.approvals.is_empty()
+            || !s.queue.is_empty()
+            || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
+            || !s.background.is_empty();
+        if busy {
+            return;
+        }
+        tracing::info!(sid, "Claude Code was idle; letting it go");
+        self.owned_close(sid, Held::Released, false);
+        self.commit();
+    }
+
+    /// The processes the daemon runs for its owned launches, as far as it knows them.
+    pub fn owned_pids(&self) -> Vec<u32> {
+        self.launches
+            .values()
+            .filter(|l| l.rec.owned)
+            .filter_map(|l| l.pid)
+            .collect()
+    }
+
+    /// The conversations the Mac-side watcher looks for.
+    pub fn owned_watch_list(&self) -> Vec<Watched> {
+        self.launches
+            .values()
+            // Bound, or ended while its session still shows it: a device is shown where the
+            // conversation is either way.
+            .filter(|l| {
+                l.rec.owned
+                    && (l.rec.state == LaunchState::Bound
+                        || (l.rec.state == LaunchState::Ended
+                            && l.rec.session_id.as_deref().is_some_and(|sid| {
+                                self.sessions
+                                    .get(sid)
+                                    .and_then(|s| s.launch.as_ref())
+                                    .map(|r| r.id.as_str())
+                                    == Some(l.rec.id.as_str())
+                            })))
+            })
+            // A process left from before a restart is followed by itself (`owned_stuck`).
+            .filter(|l| l.held != Held::Leftover)
+            // A process of the daemon's whose pid isn't known yet can't be told apart.
+            .filter(|l| !(l.held == Held::Daemon && l.pid.is_none()))
+            .filter_map(|l| {
+                let sid = l.rec.session_id.clone()?;
+                Some(Watched {
+                    conversation: sid.strip_prefix("claude:")?.to_owned(),
+                    sid,
+                    pid: l.pid,
+                    at_mac: l.held == Held::Mac
+                        || l.mac_open
+                        || (l.held == Held::Releasing && l.releasing_to == Held::Mac),
+                    unscanned: l.unscanned,
+                })
+            })
+            .collect()
+    }
+
+    /// The watcher saw owned session `sid`'s conversation open at the Mac (`open`), or no
+    /// longer.
+    pub fn owned_mac(&mut self, sid: &str, open: bool) {
+        let Some(l) = self.owned_place_mut(sid) else {
+            return;
+        };
+        let (held, mac_open) = (l.held, l.mac_open);
+        match (held, open) {
+            (Held::Daemon, true) if !mac_open => {
+                let busy = self.owned_busy(sid);
+                if busy {
+                    // The turn goes on; the process goes when it ends.
+                    tracing::info!(sid, "opened at the Mac during a turn");
+                    if let Some(l) = self.owned_launch_mut(sid) {
+                        l.mac_open = true;
+                    }
+                    self.emit(
+                        sid,
+                        EventBody::notice(
+                            NoticeLevel::Warn,
+                            "session.at_mac",
+                            Text::opened_at_mac(),
+                            None,
+                        ),
+                    );
+                } else {
+                    tracing::info!(sid, "opened at the Mac");
+                    self.discard_queue(sid, Text::open_at_mac());
+                    self.owned_close(sid, Held::Mac, false);
+                }
+            }
+            (Held::Daemon, false) if mac_open => {
+                // Closed at the Mac before the turn ended: the daemon keeps it.
+                tracing::info!(sid, "closed at the Mac during a turn");
+                if let Some(l) = self.owned_launch_mut(sid) {
+                    l.mac_open = false;
+                }
+            }
+            (Held::Releasing, open) => {
+                // Its process is still ending: the conversation goes where it now is.
+                if let Some(l) = self.owned_place_mut(sid) {
+                    l.releasing_to = if open { Held::Mac } else { Held::Released };
+                }
+            }
+            (Held::Released, true) => {
+                if let Some(l) = self.owned_place_mut(sid) {
+                    l.held = Held::Mac;
+                    let lid = l.rec.id.clone();
+                    self.launch_changed(&lid);
+                }
+            }
+            (Held::Mac, false) => {
+                // What was written at the Mac isn't the next turn's to mirror.
+                let len = self
+                    .sessions
+                    .get(sid)
+                    .and_then(|s| s.rec.transcript_path.clone())
+                    .map(|p| transcript::len(&p));
+                if let Some(s) = self.sessions.get_mut(sid)
+                    && let Some(len) = len
+                {
+                    s.rec.transcript_offset = len;
+                    s.tail_hold = None;
+                    self.dirty.insert(sid.to_owned());
+                }
+                if let Some(l) = self.owned_place_mut(sid) {
+                    l.held = Held::Released;
+                    l.mac_open = false;
+                    let lid = l.rec.id.clone();
+                    self.launch_changed(&lid);
+                }
+            }
+            _ => {}
+        }
+        self.commit();
+    }
+
+    /// Claude Code began a turn in owned session `sid` (`system/init`): where it runs, and
+    /// its permission mode.
+    pub fn owned_init(&mut self, sid: &str, run: u64, cwd: Option<&str>, mode: Option<&str>) {
+        if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
+            let path = crate::launch::history::claude_transcript_path(&self.locations, cwd, sid);
+            if let Some(s) = self.sessions.get_mut(sid)
+                && (s.rec.cwd != cwd || s.rec.transcript_path.is_none())
+            {
+                s.rec.cwd = cwd.to_owned();
+                if s.rec.transcript_path.is_none() || s.rec.transcript_offset == 0 {
+                    s.rec.transcript_path = path;
+                }
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        if let Some(mode) = mode {
+            self.owned_mode(sid, run, mode);
+        }
+        // Begun: a later process resumes it.
+        if let Some(l) = self.owned_launch_mut(sid)
+            && !l.rec.owned_started
+        {
+            l.rec.owned_started = true;
+            let lid = l.rec.id.clone();
+            self.launch_changed(&lid);
+        }
+        self.commit();
+    }
+
+    /// Run `run` of Claude Code reported its permission mode: the launch's settings say so
+    /// (an approved plan switches it, for one). A process being let go of, or gone, says
+    /// nothing of what the next one runs with.
+    pub fn owned_mode(&mut self, sid: &str, run: u64, mode: &str) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+        else {
+            return;
+        };
+        // A change of it asked and not yet answered: what is reported may be from before it,
+        // and the answer says what the process runs with.
+        let i = crate::owned::Setting::Mode.index();
+        if l.setting_sent[i] > l.setting_answered[i] {
+            return;
+        }
+        let now = match mode {
+            // Claude Code's own name for denrei's `manual`.
+            "default" => match l.rec.settings.mode.as_deref() {
+                None | Some("manual") => return,
+                Some(_) => "manual",
+            },
+            m if crate::launch::settings::CLAUDE_MODES.contains(&m) => m,
+            // Unsafe modes are caught by the hooks' check; others aren't named in settings.
+            _ => return,
+        };
+        if l.rec.settings.mode.as_deref() == Some(now) {
+            return;
+        }
+        l.rec.settings.mode = Some(now.to_owned());
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// Claude Code named owned session `sid` (`/rename`, or its own title).
+    pub fn owned_title(&mut self, sid: &str, title: &str) {
+        self.note_title(sid, title);
+        self.commit();
+    }
+
+    /// Assistant text the process wrote outside the transcript's mirror (an
+    /// `AskUserQuestion`'s questions, put as text).
+    pub fn owned_text(&mut self, sid: &str, text: &str) {
+        if !self.rc_is_on(sid) || text.trim().is_empty() {
+            return;
+        }
+        let markdown = self.clip(&self.redactor.text(text), MAX_EVENT_TEXT);
+        self.emit(
+            sid,
+            EventBody::MessageAssistant {
+                is_final: false,
+                markdown,
+            },
+        );
+        self.commit();
+    }
+
+    /// `/compact` compacted owned session `sid`'s conversation, from `before` tokens to
+    /// `after`.
+    pub fn owned_compacted(&mut self, sid: &str, before: Option<u64>, after: Option<u64>) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let text = match (before, after) {
+            (Some(b), Some(a)) => Text::compacted(b, a),
+            _ => Text::compacted_plain(),
+        };
+        self.emit(
+            sid,
+            EventBody::notice(NoticeLevel::Info, "command.compacted", text, None),
+        );
+        self.commit();
+    }
+
+    /// Claude Code went on as a new conversation (`/clear`): the session it was is over.
+    pub fn owned_reset(&mut self, sid: &str) {
+        let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) else {
+            return;
+        };
+        tracing::info!(sid, "the conversation was cleared");
+        self.owned_stop(&lid);
+        self.rc_off(sid, Origin::Pc, Text::conversation_cleared());
+        if let Some(l) = self.launches.get_mut(&lid) {
+            l.rec.state = LaunchState::Ended;
+            l.rec.reason = Some(Text::conversation_cleared());
+        }
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// Claude Code didn't take a setting: the launch's goes back to `back`, the value the
+    /// process runs with (`None`: a later change of it is still to be answered).
+    pub fn owned_settings_failed(
+        &mut self,
+        sid: &str,
+        run: u64,
+        setting: crate::owned::Setting,
+        seq: u64,
+        back: Option<Option<String>>,
+        why: Text,
+    ) {
+        // Only the current process's word counts: one being let go of, or gone, says
+        // nothing of what the next start runs with.
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+        else {
+            return;
+        };
+        let i = setting.index();
+        l.setting_answered[i] = l.setting_answered[i].max(seq);
+        // Only the latest change of the setting goes back: a later one stands.
+        if l.setting_seqs[setting.index()] == seq {
+            l.setting_refused[setting.index()] = true;
+            if let Some(value) = back {
+                setting.set(&mut l.rec.settings, value);
+            }
+        }
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.settings_failed",
+                Text::claude_settings_refused(&why),
+                Some(lid),
+            ),
+        );
+        self.commit();
+    }
+
+    /// Run `run` of owned session `sid` took change `seq` of `setting`, to `value`. The
+    /// launch's settings already say so, unless the latest change of it was refused: what
+    /// the process took then is what it runs with, and is kept.
+    pub fn owned_settings_taken(
+        &mut self,
+        sid: &str,
+        run: u64,
+        setting: crate::owned::Setting,
+        seq: u64,
+        value: Option<String>,
+    ) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+        else {
+            return;
+        };
+        let i = setting.index();
+        l.setting_answered[i] = l.setting_answered[i].max(seq);
+        // The latest change, or one after which the latest was refused: what the process runs
+        // with is what is saved.
+        let stands = l.setting_seqs[i] == seq || l.setting_refused[i];
+        if !stands || setting.get(&l.rec.settings) == value {
+            return;
+        }
+        setting.set(&mut l.rec.settings, value);
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// `launch.settings` of owned session `sid`: in place, between turns or during one.
+    pub(super) fn owned_settings(
+        &mut self,
+        command_id: &str,
+        lid: &str,
+        sid: &str,
+        new: LaunchSettings,
+    ) -> CommandResult {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return CommandResult::err(command_id, "not_launched", Text::settings_not_launched());
+        };
+        let prev = std::mem::replace(&mut l.rec.settings, new.clone());
+        // Numbered, so that the answer to an earlier change of a setting never undoes this
+        // one (`owned_settings_failed`).
+        l.settings_seq += 1;
+        let seq = l.settings_seq;
+        for s in crate::owned::Setting::ALL {
+            if s.get(&new) != s.get(&prev) {
+                l.setting_seqs[s.index()] = seq;
+                l.setting_refused[s.index()] = false;
+            }
+        }
+        let (held, run) = (l.held, l.run);
+        if held == Held::Daemon {
+            for s in crate::owned::Setting::ALL {
+                if s.get(&new) != s.get(&prev) {
+                    l.setting_sent[s.index()] = seq;
+                }
+            }
+        }
+        self.launch_changed(lid);
+        if held == Held::Daemon {
+            self.owned_actions.push(OwnedAction::Settings {
+                sid: sid.to_owned(),
+                run,
+                settings: new,
+                prev,
+                seq,
+            });
+        }
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Info,
+                "launch.settings_changed",
+                Text::claude_settings_taken(),
+                Some(lid.to_owned()),
+            ),
+        );
+        tracing::info!(sid, launch = %lid, "launch settings changed");
+        CommandResult::ok(command_id, Some(Text::claude_settings_taken()))
+    }
+
+    /// `session.release`: the daemon lets owned session `sid`'s process go, now if it is
+    /// idle, else when its turn ends (or now, `interrupt`ing the turn).
+    pub(super) fn session_release(
+        &mut self,
+        command_id: &str,
+        sid: &str,
+        interrupt: bool,
+        sent_at: i64,
+    ) -> CommandResult {
+        if !self.sessions.contains_key(sid) {
+            return CommandResult::err(command_id, "no_session", Text::unknown_session());
+        }
+        // As devices are shown it: one not looked for since a restart is answered once the
+        // watcher has (`owned_scanned`).
+        let Some(held) = self.owned_launch(sid).map(|l| l.shown_held()) else {
+            return CommandResult::err(command_id, "not_launched", Text::end_not_launched());
+        };
+        if let Err(mut r) = self.check_live(sid, sent_at) {
+            r.command_id = command_id.to_owned();
+            return r;
+        }
+        // Free as far as the daemon knows: the records are read again before the command is
+        // given.
+        let held = if held == Held::Released
+            && let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone())
+        {
+            self.owned_check_free(&lid);
+            let now = self.launches[&lid].shown_held();
+            if now != held {
+                self.launch_changed(&lid);
+            }
+            now
+        } else {
+            held
+        };
+        // The command that opens it at the Mac is given only once the daemon's process is
+        // gone (in the result, or in the summary then), and never while it is open there
+        // already.
+        match held {
+            Held::Released => {
+                let hint = resume_hint(sid).unwrap_or_default();
+                let mut r = CommandResult::ok(command_id, Some(Text::released(&hint)));
+                r.data = Some(json!({"held": held.as_str(), "attach_hint": hint}));
+                return r;
+            }
+            Held::Mac | Held::Leftover => {
+                let text = match held {
+                    Held::Mac => Text::open_at_mac(),
+                    _ => self.owned_leftover_text(sid),
+                };
+                let mut r = CommandResult::ok(command_id, Some(text));
+                r.data = Some(json!({"held": held.as_str()}));
+                return r;
+            }
+            Held::Daemon | Held::Releasing => {}
+        }
+        let waiting = |text: Text| {
+            let mut r = CommandResult::ok(command_id, Some(text));
+            r.data = Some(json!({"held": held.as_str()}));
+            r
+        };
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.release_asked = true;
+        }
+        if held == Held::Releasing {
+            // What was queued for the next process goes, as it would from the process.
+            self.discard_queue(sid, Text::busy_releasing());
+            return waiting(Text::releasing());
+        }
+        let busy = self.owned_busy(sid);
+        self.discard_queue(sid, Text::busy_releasing());
+        if busy && !interrupt {
+            if let Some(l) = self.owned_launch_mut(sid) {
+                l.release_after_turn = true;
+            }
+            return waiting(Text::release_after_turn());
+        }
+        // A turn stopped as Stop stops one has been interrupted already; one that couldn't be
+        // is interrupted as the process is let go of.
+        let stopped = busy && self.stop_turn("denrei", sid, command_id).ok;
+        self.owned_close(sid, Held::Released, busy && !stopped);
+        let mut r = waiting(Text::releasing());
+        r.data = Some(json!({"held": Held::Releasing.as_str()}));
+        r
+    }
+
+    /// Why an instruction to owned session `sid` can't be taken now, if it can't.
+    pub(super) fn owned_refusal(&self, command_id: &str, sid: &str) -> Option<CommandResult> {
+        let l = self.owned_launch(sid)?;
+        if l.held == Held::Leftover {
+            return Some(CommandResult::err(
+                command_id,
+                "busy",
+                self.owned_leftover_text(sid),
+            ));
+        }
+        if l.held == Held::Mac
+            || l.mac_open
+            || (l.held == Held::Releasing && l.releasing_to == Held::Mac)
+        {
+            return Some(CommandResult::err(
+                command_id,
+                "at_mac",
+                Text::open_at_mac(),
+            ));
+        }
+        if l.release_after_turn {
+            return Some(CommandResult::err(
+                command_id,
+                "busy",
+                Text::busy_releasing(),
+            ));
+        }
+        None
+    }
+
+    /// An instruction was queued for owned session `sid`: a process that isn't running
+    /// starts. Whether one was started.
+    pub(super) fn owned_queued(&mut self, sid: &str) -> bool {
+        // One whose process is still ending starts again once it is gone.
+        if !matches!(self.held(sid), Some(Held::Released | Held::Releasing)) {
+            return false;
+        }
+        // A process left from before a restart is dealt with first: the instruction waits
+        // for that, and starts a process only if it is gone (`owned_leftovers_settled`).
+        if self.owned_leftover_due(sid) {
+            // Taken back before it was let go of, as a start does: no device waits to hear it
+            // was.
+            if let Some(l) = self.owned_launch_mut(sid) {
+                l.release_asked = false;
+            }
+        } else {
+            self.owned_open(sid);
+        }
+        true
+    }
+
+    /// Whether a process of conversation `sid` left from before a restart is still to be
+    /// dealt with by the driver.
+    fn owned_leftover_due(&self, sid: &str) -> bool {
+        self.launches.values().any(|l| {
+            l.rec.owned
+                && l.rec.session_id.as_deref() == Some(sid)
+                && l.held == Held::Releasing
+                && l.run == 0
+                && l.pid.is_some()
+        })
+    }
+
+    /// Claude Code `/compact` (`session.command`) of owned session `sid`: queued as an
+    /// instruction, which the process runs as the command when it is next idle. Its
+    /// `compact_boundary` then says how far it compacted (`owned_compacted`).
+    pub(super) fn owned_compact(
+        &mut self,
+        cmd: &Command,
+        sid: &str,
+        device: &str,
+        owner: &str,
+        args: &str,
+    ) -> CommandResult {
+        let id = cmd.command_id.as_str();
+        if self.held(sid).is_none() {
+            return CommandResult::err(id, "not_launched", Text::command_launched_only());
+        }
+        if let Some(r) = self.owned_refusal(id, sid) {
+            return r;
+        }
+        let limit = self.cfg.queue_limit;
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if s.queue.len() >= limit {
+            return CommandResult::err(id, "queue_full", Text::queue_full(s.queue.len()));
+        }
+        let command = denrei_proto::PromptCommand {
+            name: "compact".to_owned(),
+            args: args.to_owned(),
+        };
+        let p = PromptRec {
+            command_id: id.to_owned(),
+            session_id: sid.to_owned(),
+            device_id: device.to_owned(),
+            text: command.text(Agent::Claude),
+            attachments: Vec::new(),
+            sent_at: cmd.sent_at,
+            received_at: now_ms(),
+            state: PromptRowState::Queued,
+            owner: owner.to_owned(),
+            command: Some(command),
+        };
+        s.queue.push_back(p.clone());
+        let position = s.queue.len();
+        let waiting = s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
+        if let Some(w) = &s.waiter {
+            let _ = w.tx.send(WaitSignal::Wake);
+        }
+        self.dirty.insert(sid.to_owned());
+        self.ops.push(StoreOp::Prompt(p));
+        self.emit(
+            sid,
+            EventBody::prompt_state(id.to_owned(), PromptState::Queued, None, Some(position)),
+        );
+        if !waiting {
+            self.owned_queued(sid);
+        }
+        tracing::info!(sid, "compacting an owned session");
+        CommandResult::ok(id, Some(Text::compacting()))
+    }
+
+    /// Daemon restart, for owned launch `lid` (bound or not): a process the previous daemon
+    /// ran for it, which a daemon that was killed couldn't end, may still run. One known by
+    /// its pid and start time is let go of: it holds the conversation until the driver has
+    /// ended it (`owned_leftover_done`), before any start of it. One not known that well
+    /// isn't signalled; where the conversation is is checked right before the next start,
+    /// as always.
+    pub(super) fn owned_leftover(&mut self, lid: &str) {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        l.held = Held::Released;
+        let pid = l.rec.exec_pid.and_then(|p| u32::try_from(p).ok());
+        match (pid, l.rec.exec_start.clone()) {
+            (Some(pid), Some(start)) => {
+                l.held = Held::Releasing;
+                l.releasing_to = Held::Released;
+                // Its own record isn't the Mac's.
+                l.pid = Some(pid);
+                self.owned_actions.push(OwnedAction::Leftover {
+                    launch: lid.to_owned(),
+                    pid,
+                    start,
+                });
+            }
+            (pid, _) => {
+                if pid.is_some() {
+                    tracing::warn!(launch = %lid, "a Claude Code process from before the restart can't be checked; left alone");
+                }
+                l.rec.exec_pid = None;
+                l.rec.exec_start = None;
+            }
+        }
+        self.launch_changed(lid);
+    }
+
+    /// Right before launch `lid`'s conversation is shown free (and the command for the Mac
+    /// given): Claude Code's session records are read again, as before a start, rather than
+    /// trust the watcher's last look. Another process with it open: it is the Mac's. Records
+    /// that can't be read: it isn't shown free until the watcher has read them
+    /// (`owned_scanned`).
+    fn owned_check_free(&mut self, lid: &str) {
+        let Some(l) = self.launches.get(lid) else {
+            return;
+        };
+        if !(l.rec.owned && l.held == Held::Released && !l.unscanned) {
+            return;
+        }
+        let Some(conversation) = l
+            .rec
+            .session_id
+            .as_deref()
+            .and_then(|s| s.strip_prefix("claude:"))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let dir = self.locations.claude.join("sessions");
+        let ours = self.owned_pids();
+        let open = crate::owned::open_elsewhere(&dir, &conversation, &ours);
+        let l = self.launches.get_mut(lid).expect("checked");
+        match open {
+            Some(false) => {}
+            Some(true) => {
+                tracing::info!(launch = %lid, "the conversation is open at the Mac");
+                l.held = Held::Mac;
+                l.mac_open = false;
+            }
+            None => l.unscanned = true,
+        }
+    }
+
+    /// Launch `lid`'s conversation is free, if it is: a device that asked for it is told so,
+    /// once (`session.released`). Not while it isn't known to be (not looked for since a
+    /// restart): the watcher tells it then. The notice carries no command, which would go
+    /// stale in the timeline: the command is the session's, as it is now (`attach_hint`).
+    fn owned_tell_released(&mut self, lid: &str) {
+        self.owned_check_free(lid);
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        if l.held == Held::Released && l.unscanned {
+            return;
+        }
+        let asked = std::mem::take(&mut l.release_asked);
+        if !asked || l.held != Held::Released {
+            return;
+        }
+        let bound = l.rec.state == LaunchState::Bound;
+        let Some(sid) = l.rec.session_id.clone().filter(|_| bound) else {
+            return;
+        };
+        self.emit(
+            &sid,
+            EventBody::notice(NoticeLevel::Info, "session.released", Text::let_go(), None),
+        );
+    }
+
+    /// The watcher looked for owned session `sid`'s conversation for the first time since a
+    /// restart, and found no other process with it open: it is shown where it is.
+    pub fn owned_scanned(&mut self, sid: &str) {
+        let Some(l) = self.owned_place_mut(sid) else {
+            return;
+        };
+        if !l.unscanned {
+            return;
+        }
+        l.unscanned = false;
+        let lid = l.rec.id.clone();
+        self.owned_tell_released(&lid);
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// The driver ended process `pid` left from before a restart for launch `lid`, or found
+    /// it gone (`gone`), or couldn't end it. One it couldn't end is a process that isn't the
+    /// daemon's any more: the conversation is the Mac's while it runs.
+    pub fn owned_leftover_done(&mut self, lid: &str, pid: u32, gone: bool) {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        if gone {
+            if l.rec.exec_pid == Some(i64::from(pid)) {
+                l.rec.exec_pid = None;
+                l.rec.exec_start = None;
+            }
+        } else if matches!(l.held, Held::Releasing | Held::Leftover) && l.run == 0 {
+            // Still there: it stays known by its pid and start time, so the conversation
+            // stays held, and the driver looks again (`owned_stuck`).
+            l.held = Held::Leftover;
+        }
+        let sid = l.rec.session_id.clone();
+        tracing::info!(launch = %lid, pid, gone, "a Claude Code process from before the restart is dealt with");
+        self.launch_changed(lid);
+        if let Some(sid) = sid {
+            self.owned_leftovers_settled(&sid, pid);
+        }
+        self.commit();
+    }
+
+    /// The launches of conversation `sid` held for a leftover (`pid`, just dealt with) go
+    /// where they were going once no leftover of it is still to be dealt with, or stay held
+    /// (`Leftover`) while one the driver couldn't end may run. One started again meanwhile
+    /// (that start waited for this) is left as it is.
+    fn owned_leftovers_settled(&mut self, sid: &str, pid: u32) {
+        let ours = |l: &launches::Launch| l.rec.owned && l.rec.session_id.as_deref() == Some(sid);
+        for l in self.launches.values_mut().filter(|l| ours(l)) {
+            if l.pid == Some(pid) {
+                l.pid = None;
+            }
+        }
+        let waiting =
+            |l: &launches::Launch| matches!(l.held, Held::Releasing | Held::Leftover) && l.run == 0;
+        // A leftover the driver hasn't reported on yet.
+        let pending = self.launches.values().any(|l| {
+            ours(l) && l.held == Held::Releasing && l.run == 0 && l.rec.exec_pid.is_some()
+        });
+        if pending {
+            return;
+        }
+        // One it couldn't end holds the conversation for all of them.
+        let stuck = self
+            .launches
+            .values()
+            .any(|l| ours(l) && l.held == Held::Leftover && l.rec.exec_pid.is_some());
+        let held: Vec<String> = self
+            .launches
+            .values()
+            .filter(|l| ours(l) && waiting(l))
+            .map(|l| l.rec.id.clone())
+            .collect();
+        for id in held {
+            let l = self.launches.get_mut(&id).expect("listed");
+            l.held = if stuck {
+                Held::Leftover
+            } else {
+                l.releasing_to
+            };
+            self.owned_tell_released(&id);
+            self.launch_changed(&id);
+        }
+        // What was queued meanwhile waited for this: it starts a process once the leftover
+        // is gone, and is dropped with why while one the driver couldn't end may run.
+        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
+        if queued {
+            match self.held(sid) {
+                Some(Held::Leftover) => {
+                    let why = self.owned_leftover_text(sid);
+                    self.discard_queue(sid, why);
+                }
+                // Opened at the Mac meanwhile.
+                Some(Held::Mac) => self.discard_queue(sid, Text::open_at_mac()),
+                Some(Held::Released) => self.owned_open(sid),
+                _ => {}
+            }
+        }
+    }
+
+    /// The processes left from before a restart that the driver couldn't end, by launch:
+    /// it looks again whether each is gone.
+    pub fn owned_stuck(&self) -> Vec<(String, u32, String)> {
+        self.launches
+            .values()
+            .filter(|l| l.rec.owned && l.held == Held::Leftover)
+            .filter_map(|l| {
+                let pid = u32::try_from(l.rec.exec_pid?).ok()?;
+                Some((l.rec.id.clone(), pid, l.rec.exec_start.clone()?))
+            })
+            .collect()
+    }
+
+    /// What a device is told of owned session `sid` while a process from before a restart
+    /// still holds its conversation.
+    fn owned_leftover_text(&self, sid: &str) -> Text {
+        let pid = self
+            .launches
+            .values()
+            .filter(|l| l.rec.owned && l.rec.session_id.as_deref() == Some(sid))
+            .find_map(|l| l.rec.exec_pid.filter(|_| l.held == Held::Leftover))
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+        Text::leftover_running(&pid)
+    }
+
+    /// After a restart: a bound launch whose conversation has a leftover of another (ended)
+    /// launch of it isn't free either until that is dealt with.
+    pub(super) fn owned_hold_for_leftovers(&mut self) {
+        let left: Vec<(String, u32)> = self
+            .launches
+            .values()
+            .filter(|l| l.rec.owned && l.held == Held::Releasing && l.run == 0)
+            .filter_map(|l| Some((l.rec.session_id.clone()?, l.pid?)))
+            .collect();
+        for (sid, pid) in left {
+            let ids: Vec<String> = self
+                .launches
+                .values()
+                .filter(|l| {
+                    l.rec.owned
+                        && l.rec.state == LaunchState::Bound
+                        && l.rec.session_id.as_deref() == Some(sid.as_str())
+                        && l.held == Held::Released
+                        && l.run == 0
+                })
+                .map(|l| l.rec.id.clone())
+                .collect();
+            for id in ids {
+                let l = self.launches.get_mut(&id).expect("listed");
+                l.held = Held::Releasing;
+                l.releasing_to = Held::Released;
+                // Its record isn't the Mac's.
+                l.pid = Some(pid);
+                self.launch_changed(&id);
+            }
+        }
+    }
+
+    /// Daemon restart, for bound owned launch `lid`: a turn that was under way was
+    /// interrupted, and the conversation goes on at the next instruction (once a process
+    /// left from before is gone).
+    pub(super) fn recover_owned(&mut self, lid: &str) {
+        self.owned_leftover(lid);
+        let Some(sid) = self
+            .launches
+            .get(lid)
+            .and_then(|l| l.rec.session_id.clone())
+        else {
+            return;
+        };
+        let Some(s) = self.sessions.get_mut(&sid) else {
+            return;
+        };
+        s.rec.synced = true;
+        s.rec.stop_requested = false;
+        s.rec.check_turn = false;
+        self.dirty.insert(sid.clone());
+        if s.rec.turn != TurnState::Idle {
+            self.close_approvals(&sid, ApprovalResolution::Expired);
+            self.set_turn(&sid, TurnState::Idle, None);
+            self.emit(
+                &sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "turn.stopped",
+                    Text::turn_interrupted(),
+                    None,
+                ),
+            );
+        }
+    }
+}
+
+/// The id of a new conversation (tests choose it).
+fn new_conversation() -> String {
+    #[cfg(test)]
+    if let Some(id) = NEXT_CONVERSATION.with(|n| n.borrow_mut().take()) {
+        return id;
+    }
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Gives the next new conversation of this thread id `id` (tests).
+#[cfg(test)]
+pub fn set_next_conversation(id: &str) {
+    NEXT_CONVERSATION.with(|n| *n.borrow_mut() = Some(id.to_owned()));
+}
+
+#[cfg(test)]
+impl Engine {
+    pub fn locations(&self) -> crate::launch::Locations {
+        self.locations.clone()
+    }
+
+    pub fn session_transcript(&self, sid: &str) -> Option<String> {
+        self.sessions.get(sid)?.rec.transcript_path.clone()
+    }
+
+    pub fn session_approvals(&self, sid: &str) -> usize {
+        self.sessions.get(sid).map_or(0, |s| s.approvals.len())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The id the next new conversation gets.
+    pub(super) static NEXT_CONVERSATION: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// How long an owned session's waiter waits: as good as for ever (the process stays until
+/// `release_after` lets it go).
+pub(super) const OWNED_WAIT: Duration = Duration::from_secs(10 * 365 * 24 * 3600);

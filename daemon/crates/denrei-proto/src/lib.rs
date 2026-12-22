@@ -385,13 +385,20 @@ pub struct LaunchRef {
     /// the agent's defaults.
     #[serde(default, skip_serializing_if = "LaunchSettings::is_default")]
     pub settings: LaunchSettings,
-    /// Claude Code: the session is restarting with new settings (`launch.settings`).
+    /// The session is restarting with new settings (`launch.settings`), or compacting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarting: bool,
     /// While `restarting`: why, `settings` (`launch.settings`) or `compact` (`/compact`,
     /// `session.command`). Absent when not restarting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_reason: Option<String>,
+    /// Claude Code: who has the conversation (docs/spec/02-agent-adapters.md#claude-code-1):
+    /// `daemon` while the daemon's process runs it, `released` when the daemon has given
+    /// the process up (the next instruction starts it again), `mac` while it is open at the
+    /// Mac (instructions are refused). Absent for Codex. A value a receiver doesn't know
+    /// reads as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
 }
 
 /// The settings a launched session runs with. Each one left out is the agent's own
@@ -466,6 +473,9 @@ pub struct Conversation {
     /// It may be running now (it can't be resumed then).
     #[serde(default, skip_serializing_if = "is_false")]
     pub running: bool,
+    /// Claude Code: it is open at the Mac, in a terminal or an app (`running` is set too).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub at_mac: bool,
     /// denrei's session for it, when denrei has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -951,6 +961,15 @@ pub enum CommandOp {
     /// shows included, with nothing stopped.
     #[serde(rename = "session.close")]
     SessionClose { s: String },
+    /// Hands a launched Claude Code session to the Mac: the daemon gives its process up once
+    /// the turn under way ends, or at once with `interrupt` (the turn is stopped first).
+    /// Channels only (docs/spec/05-protocol.md#sessionrelease).
+    #[serde(rename = "session.release")]
+    SessionRelease {
+        s: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
+    },
     /// Ends a launched session (`s`) or a launch (`launch`).
     #[serde(rename = "session.end")]
     SessionEnd {
@@ -1072,6 +1091,7 @@ impl CommandOp {
         "session.rc_off",
         "session.rename",
         "session.close",
+        "session.release",
         "session.end",
         "launch.candidates",
         "launch.models",

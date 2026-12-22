@@ -1035,6 +1035,7 @@ fn message_vectors() -> Value {
                         title: Some("Fix the login bug".into()),
                         updated_at: 1_765_700_000_000,
                         running: false,
+                        at_mac: false,
                         session: Some("codex:019b2c4d-0000-7000-8000-000000000002".into()),
                     },
                     Conversation {
@@ -1042,6 +1043,7 @@ fn message_vectors() -> Value {
                         title: None,
                         updated_at: 1_765_600_000_000,
                         running: true,
+                        at_mac: true,
                         session: None,
                     },
                 ],
@@ -1141,24 +1143,27 @@ fn message_vectors() -> Value {
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),
-            attach_hint: Some("claude attach b3372839".into()),
+            attach_hint: Some("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
             settings: chosen.clone(),
             restarting: true,
             restart_reason: Some("settings".into()),
+            held: Some("daemon".into()),
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
-            attach_hint: Some("claude attach b3372839".into()),
+            attach_hint: Some("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
             settings: chosen.clone(),
             restarting: true,
             restart_reason: Some("compact".into()),
+            held: Some("daemon".into()),
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
-            attach_hint: Some("claude attach b3372839".into()),
+            attach_hint: Some("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
             settings: LaunchSettings::default(),
             restarting: false,
             restart_reason: None,
+            held: Some("released".into()),
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.
@@ -1313,6 +1318,10 @@ fn message_vectors() -> Value {
         }))
         .unwrap(),
         // Takes a disconnected session off the list; refused while its launch runs.
+        "session_release": cmd(CommandOp::SessionRelease {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            interrupt: true,
+        }),
         "session_close": cmd(CommandOp::SessionClose {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
         }),
@@ -1461,7 +1470,7 @@ fn message_vectors() -> Value {
                 session: Some("claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
                 reason: None,
                 detail: None,
-                attach_hint: Some("claude attach b3372839".into()),
+                attach_hint: Some("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
                 command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
                 settings: chosen,
             }),

@@ -273,6 +273,7 @@ fn reads_and_hooks_never_mirror_twice() {
             turn_gen: None,
             base: None,
             arrival: None,
+            owned: false,
         });
     };
     let hook_wants = |e: &Engine| {
@@ -392,6 +393,7 @@ fn a_read_for_another_turn_is_dropped() {
         turn_gen: None,
         base: None,
         arrival: None,
+        owned: false,
     }) else {
         panic!("expected a wait")
     };

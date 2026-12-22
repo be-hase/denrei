@@ -73,6 +73,9 @@ pub struct HookCall {
     /// When the hook arrived (`next_arrival`), before anything was read for it; `None`:
     /// as it is handled.
     pub arrival: Option<u64>,
+    /// Made by the daemon from the stream of a Claude Code process it runs (`owned.rs`),
+    /// not sent by a hook.
+    pub owned: bool,
 }
 
 /// A stamp in the order hooks arrive at the daemon.
@@ -250,8 +253,6 @@ pub enum CloseReason {
 struct Waiter {
     id: u64,
     tx: mpsc::UnboundedSender<WaitSignal>,
-    /// When the wait began.
-    since: Instant,
     deadline: Instant,
     /// The instruction handed to this waiter and not yet acknowledged.
     delivering: Option<String>,
@@ -358,9 +359,6 @@ pub struct Session {
     interrupted: Option<String>,
     /// Launched sessions: the launch (`launches.rs`).
     launch: Option<denrei_proto::LaunchRef>,
-    /// A Claude launch bound before `claude --bg` named the session it started: devices
-    /// can't send to it until that confirms it (in memory; a restart fails such a launch).
-    provisional: bool,
     /// The stops each sender sent, by its own clock, and when each was taken (the
     /// daemon's clock; a restart's time after one): an instruction it sent before one that
     /// arrives after it (a sealed command can overtake another) is refused, for as long as
@@ -426,7 +424,6 @@ impl Session {
             conn_seq: 0,
             interrupted: None,
             launch: None,
-            provisional: false,
             stops: HashMap::new(),
             tail_hold: None,
             tail_gone: false,
@@ -601,6 +598,13 @@ pub struct Engine {
     /// What the launch runner is to do once the state behind it is stored.
     launch_actions: Vec<crate::launch::Action>,
     launch_tx: Option<mpsc::UnboundedSender<crate::launch::Action>>,
+    /// What the driver of owned processes is to do once the state behind it is stored
+    /// (`owned.rs`).
+    owned_actions: Vec<crate::owned::OwnedAction>,
+    owned_tx: Option<mpsc::UnboundedSender<crate::owned::OwnedAction>>,
+    /// The last process number given (`crate::owned::Spawn::run`): unique among all the
+    /// daemon's processes while it runs, which is as long as any of them is driven.
+    owned_last_run: u64,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -729,7 +733,10 @@ const MESSAGE_WITH_PREVIEWS: usize = 192 * 1024;
 /// A `Read` of an attachment of the session, and of any other file in the attachments
 /// directory.
 const READ_ALLOWED: &str = "denrei: an image attached to this session";
-const READ_DENIED: &str = "denrei: this file isn't an attachment of this session";
+pub(super) const READ_DENIED: &str = "denrei: this file isn't an attachment of this session";
+/// A file a session the daemon runs is to read couldn't be looked up in time.
+pub(super) const READ_UNCHECKED: &str =
+    "denrei: this file couldn't be checked in time; try reading it again";
 
 /// Allows a `Read` of `file` (resolved), the input otherwise as it was: the tool reads the
 /// file that was checked even if a link on the way changes.
@@ -999,6 +1006,9 @@ impl Engine {
             launches: HashMap::new(),
             launch_actions: Vec::new(),
             launch_tx: None,
+            owned_actions: Vec::new(),
+            owned_tx: None,
+            owned_last_run: 0,
             launch_reads: None,
             launch_bins: None,
             command_clock: None,
@@ -1284,6 +1294,7 @@ impl Engine {
             self.pending_events.clear();
             self.outbox.clear();
             self.launch_actions.clear();
+            self.owned_actions.clear();
             return;
         }
         let dirty: Vec<String> = self.dirty.drain().collect();
@@ -1316,6 +1327,7 @@ impl Engine {
             self.pending_events.clear();
             self.outbox.clear();
             self.launch_actions.clear();
+            self.owned_actions.clear();
             return;
         }
         for ev in self.pending_events.drain(..) {
@@ -1327,6 +1339,7 @@ impl Engine {
             self.tail_changes.send_modify(|v| *v = v.wrapping_add(1));
         }
         self.send_launch_actions();
+        self.send_owned_actions();
         for (tx, outcome) in self.outbox.drain(..) {
             let _ = tx.send(outcome);
         }
@@ -1518,7 +1531,14 @@ impl Engine {
 
     /// Approvals can no longer be answered from devices; the PC decides now. Held requests
     /// go back to the terminal without ever being shown.
+    /// A conversation the daemon runs has no terminal to hand them to: they close, and its
+    /// driver denies them (`owned.rs`).
     fn hand_back_approvals(&mut self, sid: &str) {
+        if self.is_owned(sid) {
+            self.close_approvals(sid, ApprovalResolution::Expired);
+            self.refresh_turn(sid);
+            return;
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -1659,10 +1679,18 @@ impl Engine {
         s.background.clear();
         s.subagents.clear();
         self.dirty.insert(sid.to_owned());
+        // A conversation the daemon runs: its process goes, and so does its launch. Its
+        // approvals have no terminal to go to: they close, denied.
+        let owned = self.is_owned(sid);
+        self.owned_rc_off(sid, &reason);
         self.launch_rc_off(sid);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
-        self.hand_back_approvals(sid);
+        if owned {
+            self.close_approvals(sid, ApprovalResolution::Expired);
+        } else {
+            self.hand_back_approvals(sid);
+        }
         self.emit(sid, EventBody::disconnected(by, reason));
         // A stop that is still to be confirmed, or deferred behind a PC approval, stays.
         if let Some(s) = self.sessions.get(sid)
@@ -1919,6 +1947,7 @@ impl Engine {
             turn_gen,
             base,
             arrival,
+            owned,
         } = call;
         self.hook_arrival = arrival.unwrap_or_else(next_arrival);
         self.hook_transcript = transcript;
@@ -1927,11 +1956,25 @@ impl Engine {
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
-        // Any hook of the session shows its process at work: a wake not yet let stop it no
-        // longer stands on what was checked, nor does a check that an ended launch's process
-        // is gone.
-        self.withdraw_claude_wake(&sid);
-        self.cancel_gone(&sid);
+        // A conversation the daemon runs: the plugin's hooks, of its own process or of a
+        // process at the Mac with it open, aren't followed (the daemon follows its own
+        // process from the stream). What keeps sessions apart still applies to them: a read
+        // of another session's attachment is denied, whichever process makes it.
+        if !owned && self.is_owned(&sid) {
+            if is_denrei_command(agent, &event, &input) {
+                return HookReply::Done(block(
+                    "denrei: this conversation runs from a device; turn nothing on or off here.",
+                ));
+            }
+            if event == "PreToolUse" {
+                return HookReply::Done(match self.attachment_read(agent, &sid, &input, false) {
+                    Some(Err(why)) => deny_tool(why),
+                    Some(Ok(file)) => allow_read(READ_ALLOWED, &input, &file),
+                    None => None,
+                });
+            }
+            return HookReply::Done(None);
+        }
         // The hook itself is current (the agent waits on it), but a diff computed while the
         // session moved on may describe a file another turn has changed: drop it.
         if diff.is_some() && diff_token != self.diff_token(&sid) {
@@ -2026,9 +2069,11 @@ impl Engine {
                 HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
             }
             "PreToolUse" => {
-                // Reads of denrei's attachment files: only a session's own.
-                match self.attachment_read(agent, &sid, &input) {
-                    Some(Err(())) => HookReply::Done(deny_tool(READ_DENIED)),
+                // Reads of denrei's attachment files: only a session's own. A call of the
+                // daemon's own process fails closed, whatever its launch is now (ended by rc
+                // off while the check ran, say).
+                match self.attachment_read(agent, &sid, &input, owned) {
+                    Some(Err(why)) => HookReply::Done(deny_tool(why)),
                     allowed => {
                         let out = self.on_pre_tool(&sid, &input, diff);
                         HookReply::Done(out.or_else(|| match allowed {
@@ -2052,12 +2097,8 @@ impl Engine {
                 HookReply::Done(None)
             }
             // A launch's `exec` ends its session when it exits: the thread stays, and the
-            // exit (reported by the runner) hands it over to wakes. A Claude Code session
-            // restarting with new settings ends as its process is stopped, and goes on.
-            "SessionEnd" if self.exec_phase(&sid) || self.end_of_restarted(&sid) => {
-                self.hold_end(&sid);
-                HookReply::Done(None)
-            }
+            // exit (reported by the runner) hands it over to wakes.
+            "SessionEnd" if self.exec_phase(&sid) => HookReply::Done(None),
             "SessionEnd" => {
                 self.on_session_end(&sid);
                 HookReply::Done(None)
@@ -2946,12 +2987,26 @@ impl Engine {
         by: Origin,
         surface: Surface,
     ) -> bool {
+        self.connect_turn(agent, sid, input, reading, by, surface, true)
+    }
+
+    /// `connect`; `turn`: the hook that connects it is of a turn that runs (`on` typed in
+    /// one, a launch's first prompt). A conversation the daemon starts has none yet.
+    #[allow(clippy::too_many_arguments)]
+    fn connect_turn(
+        &mut self,
+        agent: Agent,
+        sid: &str,
+        input: &Value,
+        reading: Option<SandboxReading>,
+        by: Origin,
+        surface: Surface,
+        turn: bool,
+    ) -> bool {
         let now = now_ms();
-        // A new rc epoch: a wake asked for in an earlier one no longer applies, and a session
-        // turned on at the PC isn't waiting for a launch's confirmation.
+        // A new rc epoch: a wake asked for in an earlier one no longer applies.
         self.launch_rc_off(sid);
         if let Some(s) = self.sessions.get_mut(sid) {
-            s.provisional = false;
             // Learnt again from the next hooks of this epoch.
             s.background.clear();
             s.subagents.clear();
@@ -3021,7 +3076,7 @@ impl Engine {
         s.rec.turn_prompt_id = prompt_id(input);
         s.rec.last_active_at = now;
         s.inflight.clear();
-        s.on_turn = true;
+        s.on_turn = turn;
         s.rec.check_turn = false;
         // Read outside the lock before the hook. Without that read, mirroring starts from
         // the end of the transcript as the next hook finds it.
@@ -3055,7 +3110,11 @@ impl Engine {
                 last_reply: last_reply.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
             },
         );
-        self.set_turn(sid, TurnState::Running, Some(by));
+        if turn {
+            self.set_turn(sid, TurnState::Running, Some(by));
+        } else {
+            self.set_turn(sid, TurnState::Idle, None);
+        }
         was_on
     }
 
@@ -3305,15 +3364,38 @@ impl Engine {
                     && t.agent_id == agent_id
             })
             .collect();
-        let tool_use_id = if matches.len() == 1 {
-            matches[0].tool_use_id.clone()
-        } else {
-            None
+        // The daemon's own stream names the tool use; a hook's request doesn't.
+        let tool_use_id = match s_str(input, "tool_use_id") {
+            Some(id) => Some(id.to_owned()),
+            None if matches.len() == 1 => matches[0].tool_use_id.clone(),
+            None => None,
         };
         // Devices answer only what they can show in full, within one message.
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
         // Requests waiting on devices are bounded too: past that, the PC asks.
         let crowded = s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING;
+        let why = if crowded {
+            AtPc::TooManyWaiting
+        } else {
+            AtPc::TooLarge
+        };
+        // A conversation the daemon runs has no terminal to answer it: it is denied.
+        if (omitted_input || size > MAX_APPROVAL_INPUT || crowded) && self.is_owned(sid) {
+            let summary = self.clip(&summary, 400);
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "approval.denied",
+                    Text::approval_unshown(why, &summary),
+                    None,
+                ),
+            );
+            return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
+                message: "denrei: this request can't be shown on a device".into(),
+            })));
+        }
+        let s = self.sessions.get_mut(sid).expect("rc on");
         if omitted_input || size > MAX_APPROVAL_INPUT || crowded {
             // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
             if let Some(rec) = s.make_room() {
@@ -3339,11 +3421,6 @@ impl Engine {
                 base: None,
                 rollout: None,
             });
-            let why = if crowded {
-                AtPc::TooManyWaiting
-            } else {
-                AtPc::TooLarge
-            };
             let summary = self.clip(&summary, 400);
             self.emit(
                 sid,
@@ -3621,7 +3698,6 @@ impl Engine {
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
-        self.claude_resynced(sid);
 
         if self.drop_unsafe_codex(sid) {
             return HookReply::Done(None);
@@ -3637,17 +3713,28 @@ impl Engine {
             return HookReply::Done(None);
         }
 
+        // An owned process that goes now (a release asked for, or the conversation opened at
+        // the Mac meanwhile) waits for nothing.
+        let owned = self.is_owned(sid);
+        let run = input.get("denrei_run").and_then(Value::as_u64);
+        if owned && self.owned_turn_over(sid, run) {
+            return HookReply::Done(None);
+        }
+
         // Wait for the next instruction.
         self.release_waiter(sid);
         let id = self.next_id();
         let (tx, rx) = mpsc::unbounded_channel();
-        let since = Instant::now();
-        let deadline = since + self.cfg.stop_wait;
+        let deadline = Instant::now()
+            + if owned {
+                owned::OWNED_WAIT
+            } else {
+                self.cfg.stop_wait
+            };
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.waiter = Some(Waiter {
             id,
             tx,
-            since,
             deadline,
             delivering: None,
             turn: prompt_id(input),
@@ -3658,10 +3745,12 @@ impl Engine {
             // its result when it finishes (it can't while the hook waits). What a device sends
             // meanwhile is delivered at the next Stop. Background shells don't count: one may
             // run for good, like a server, and the hook would never wait again.
-            None if self.sessions[sid]
-                .background
-                .iter()
-                .any(|t| t.kind == "subagent") =>
+            // An owned process takes input any time: it waits on.
+            None if !owned
+                && self.sessions[sid]
+                    .background
+                    .iter()
+                    .any(|t| t.kind == "subagent") =>
             {
                 self.release_waiter(sid);
                 HookReply::Done(None)
@@ -3676,9 +3765,12 @@ impl Engine {
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
-        // Its process is about to be stopped, or the resumed one isn't bound back yet; or
-        // its Codex thread is being compacted.
-        if self.restarting(sid) || self.codex_compacting(sid) {
+        // Its Codex thread is being compacted.
+        if self.codex_compacting(sid) {
+            return None;
+        }
+        // An owned conversation opened at the Mac, or being let go, takes nothing more.
+        if self.owned_refusal("", sid).is_some() {
             return None;
         }
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
@@ -3693,6 +3785,7 @@ impl Engine {
             .queue
             .front()
             .is_some_and(|p| !self.attachments_kept(&p.attachments));
+        let owned = self.is_owned(sid);
         let s = self.sessions.get_mut(sid)?;
         if !s.rec.rc || !s.rec.synced {
             return None;
@@ -3723,8 +3816,10 @@ impl Engine {
             return self.take_for_delivery(sid);
         }
         w.delivering = Some(p.command_id.clone());
+        // In a conversation the daemon runs, every instruction is a device's: unmarked.
+        let prefix = if owned { "" } else { PREFIX };
         let (waiter, command_id, mut text) =
-            (w.id, p.command_id.clone(), format!("{PREFIX}{}", p.text));
+            (w.id, p.command_id.clone(), format!("{prefix}{}", p.text));
         let ids = p.attachments.clone();
         text.push_str(&self.attachment_block(&ids));
         Some(Delivery {
@@ -3746,26 +3841,19 @@ impl Engine {
             return StopPoll::Release;
         }
         let r = match self.take_for_delivery(sid) {
-            Some(d) => {
-                // The hook waited for it.
-                self.claude_stop_waited(sid);
-                StopPoll::Deliver(d)
-            }
+            Some(d) => StopPoll::Deliver(d),
             None => StopPoll::Wait,
         };
         self.commit();
         r
     }
 
-    /// The `Stop` hook's wait ended: its time ran out, or (`gone`) the hook process went
-    /// away (it doesn't wait, or was ended: by the user at the Mac, or with its session).
-    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64, gone: bool) {
+    /// The `Stop` hook's wait ended: its time ran out, or the hook process went away (it
+    /// doesn't wait, or was ended: by the user at the Mac, or with its session).
+    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64) {
         if let Some(s) = self.sessions.get_mut(sid)
-            && let Some(w) = s.waiter.take_if(|w| w.id == waiter)
+            && s.waiter.take_if(|w| w.id == waiter).is_some()
         {
-            // Gone within a minute: it may not wait at all. One that waited longer does.
-            let soon = gone && w.since.elapsed() < std::time::Duration::from_secs(60);
-            self.claude_stop_wait_ended(sid, soon);
             // A launched Codex session: what is queued now needs a wake.
             if self.maybe_wake(sid, false) {
                 self.commit();
@@ -3795,6 +3883,7 @@ impl Engine {
         if self.drop_unsafe_codex(sid) {
             return None;
         }
+        let owned = self.is_owned(sid);
         let s = self.sessions.get_mut(sid)?;
         let ours = s.waiter.as_ref().is_some_and(|w| {
             w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
@@ -3816,6 +3905,10 @@ impl Engine {
         let state = if s.rec.agent == Agent::Codex {
             s.sent = Some((p.clone(), turn));
             PromptState::Sent
+        } else if owned {
+            // A process of the daemon's: delivered once it is written to its input
+            // (`owned_written`), whatever the process reports of it before then.
+            PromptState::Sent
         } else {
             PromptState::Delivered
         };
@@ -3828,6 +3921,9 @@ impl Engine {
             sid,
             EventBody::prompt_state(p.command_id.clone(), state, None, None),
         );
+        if owned && let Some(l) = self.owned_launch_mut(sid) {
+            l.unacked.insert(p.command_id.clone(), l.run);
+        }
         let mut attachments = self.show_attachments(&p.attachments);
         // The event must fit in a message: a long instruction keeps its images' ids but not
         // their previews, and one too long even alone is shown shortened (masked first, so
@@ -4577,14 +4673,6 @@ impl Engine {
             > self.cfg.stale_threshold.as_millis() as i64
     }
 
-    /// Whether a command sent at `sent_at` for session `sid` would be taken for its time:
-    /// not stale, and not sent before the session's rc epoch began.
-    fn fresh_for(&self, sid: &str, sent_at: i64) -> bool {
-        self.sessions.get(sid).is_some_and(|s| {
-            !self.sent_too_long_ago(sent_at) && self.on_daemon_clock(sent_at) >= s.rec.rc_epoch_at
-        })
-    }
-
     /// Common acceptance rules for commands that act on a running session.
     #[allow(clippy::result_large_err)]
     fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
@@ -4595,7 +4683,7 @@ impl Engine {
         if s.rec.status != SessionStatus::Active || !s.rec.rc {
             return err("rc_off", Text::session_rc_off());
         }
-        if !s.rec.synced || s.provisional {
+        if !s.rec.synced {
             return err("unsynced", Text::unsynced());
         }
         if self.sent_too_long_ago(sent_at) {
@@ -4692,7 +4780,7 @@ impl Engine {
                 self.attach_begin(&owner, id, mime, *bytes, sha256)
             }
             CommandOp::SessionCommand { s: sid, name, args } => {
-                self.session_command(cmd, sid, name, args.as_deref())
+                self.session_command(device, device_id, cmd, sid, name, args.as_deref())
             }
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
@@ -4737,20 +4825,8 @@ impl Engine {
                         // A launched Codex session not re-synced (its wake failed): wake it
                         // again. A launched Claude session (after a restart of the daemon):
                         // wake it, for an instruction that would otherwise be taken.
-                        let owner = Self::owner_of(device, device_id);
                         if self.maybe_wake(sid, true) {
                             r.set_message(Text::waking());
-                        } else if self.fresh_for(sid, cmd.sent_at)
-                            && self
-                                .prompt_admissible(device, device_id, cmd, sid, *epoch, *after_seq)
-                                .is_ok()
-                            && !(text.trim().is_empty() && attachments.is_empty())
-                            && self
-                                .check_attachments(id, &owner, attachments, Some(sid))
-                                .is_ok()
-                            && self.wake_claude(sid)
-                        {
-                            r.set_message(Text::resuming_claude());
                         }
                     }
                     self.reject_prompt(sid, id, &r);
@@ -4759,6 +4835,11 @@ impl Engine {
                 if let Err(r) =
                     self.prompt_admissible(device, device_id, cmd, sid, *epoch, *after_seq)
                 {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                // A conversation the daemon runs, open at the Mac or being let go.
+                if let Some(r) = self.owned_refusal(id, sid) {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
@@ -4774,11 +4855,7 @@ impl Engine {
                 if s.queue.len() >= self.cfg.queue_limit {
                     let waiting = s.queue.len();
                     // A launched Codex session whose wake failed: try again for what waits.
-                    // A launched Claude session whose `Stop` hook doesn't wait: wake it.
                     let woken = self.maybe_wake(sid, false);
-                    if !woken {
-                        self.wake_claude(sid);
-                    }
                     let r = CommandResult::err(
                         id,
                         "queue_full",
@@ -4827,14 +4904,10 @@ impl Engine {
                     } else {
                         self.maybe_wake(sid, false)
                     };
-                // A launched Claude session idle with no `Stop` hook waiting: a wake delivers.
-                if !waiting && !busy && !woken {
-                    self.wake_claude(sid);
-                }
-                let message = if self.claude_waking(sid) {
-                    Text::queued_resuming_claude()
-                } else if self.restarting(sid) {
-                    Text::queued_restarting()
+                // A conversation the daemon runs whose process was let go: it starts again.
+                let started = !waiting && self.owned_queued(sid);
+                let message = if started {
+                    Text::queued_starting()
                 } else if self.codex_compacting(sid) {
                     Text::queued_compacting()
                 } else if waiting {
@@ -4871,8 +4944,6 @@ impl Engine {
                 )
             }
             CommandOp::TurnStop { s: sid, generation } => {
-                // Whatever it stops: a wake not yet let stop the process stands down.
-                self.withdraw_claude_wake(sid);
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     return r;
                 }
@@ -4909,6 +4980,9 @@ impl Engine {
                 CommandResult::ok(id, None)
             }
             CommandOp::SessionClose { s: sid } => self.close_from_device(sid, id, cmd.sent_at),
+            CommandOp::SessionRelease { s: sid, interrupt } => {
+                self.session_release(id, sid, *interrupt, cmd.sent_at)
+            }
         }
     }
 
@@ -4990,8 +5064,14 @@ impl Engine {
             return CommandResult::err(id, "changed", Text::not_the_request());
         }
         if now_ms() >= s.approvals[pos].wait_until {
+            // A conversation the daemon runs has no terminal: the request is denied.
+            let owned = self.is_owned(sid);
             self.hand_back_approvals(sid);
-            return CommandResult::err(id, "handed_back", Text::wait_ended());
+            return if owned {
+                CommandResult::err(id, "closed", Text::wait_ended_denied())
+            } else {
+                CommandResult::err(id, "handed_back", Text::wait_ended())
+            };
         }
         // Checked again right before an allow: the request may have waited for days. A
         // subagent's request is checked against its own rollout, read again at the hand-over
@@ -5017,8 +5097,13 @@ impl Engine {
                 }
             };
             if !holds {
+                let text = if self.is_owned(sid) {
+                    Text::file_changed_denied()
+                } else {
+                    Text::file_changed()
+                };
                 self.hand_back_approvals(sid);
-                return CommandResult::err(id, "changed", Text::file_changed());
+                return CommandResult::err(id, "changed", text);
             }
         }
         let s = self.sessions.get_mut(sid).expect("checked");
@@ -5063,8 +5148,13 @@ impl Engine {
             // The hook is gone; the agent asks at the PC.
             let s = self.sessions.get_mut(sid).expect("checked");
             s.approvals.insert(pos.min(s.approvals.len()), a);
+            let owned = self.is_owned(sid);
             self.hand_back_approvals(sid);
-            return CommandResult::err(id, "handed_back", Text::request_gone());
+            return if owned {
+                CommandResult::err(id, "closed", Text::request_closed())
+            } else {
+                CommandResult::err(id, "handed_back", Text::request_gone())
+            };
         }
         a.device_open = false;
         let status = if decision == Decision::Deny {
@@ -5180,6 +5270,8 @@ impl Engine {
             return CommandResult::ok(id, Some(Text::stop_after_approval().to_owned()));
         }
         self.set_turn(sid, TurnState::Stopping, None);
+        // A process the daemon runs is interrupted.
+        self.owned_interrupt(sid);
         CommandResult::ok(id, Some(Text::stopping()))
     }
 
@@ -5528,7 +5620,11 @@ pub use devices::{TooOld, check_device_name};
 mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
+mod owned;
 pub use launches::Reporter;
+#[cfg(test)]
+pub use owned::set_next_conversation;
+pub use owned::{Held, Watched};
 mod slash;
 
 #[cfg(test)]

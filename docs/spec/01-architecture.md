@@ -23,7 +23,8 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 | Store | `store.rs`, `../migrations/` | SQLite through `rusqlite`, in WAL mode. The engine's in-memory state is authoritative while the daemon runs; the store makes it survive a restart. Each engine operation is written in one transaction, together with the events it emitted |
 | LocalControl | `control.rs`, `codesign.rs` | The Unix socket that hooks, the CLI and the Mac app use ([below](#local-control-socket)), and the check of the code signature of the process at its other end. It also runs the reads a hook needs (diffs, transcripts, Codex rollouts, file checks, images) off the engine lock, each with a time limit |
 | AttachedSessions | `engine.rs` | The session, turn, instruction and approval state machines ([03-session-lifecycle](03-session-lifecycle.md)). It answers hook requests and device commands |
-| Launches | `launch.rs`, `engine/launches.rs` | Starts sessions that devices ask for (`claude --bg`, `codex exec`), binds them when their first hook arrives, wakes idle launched Codex sessions, changes their settings (a Claude Code restart, a Codex settings wake), and stops what it started ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)). The agents' commands run in a runner off the engine lock |
+| Launches | `launch.rs`, `engine/launches.rs` | Starts sessions that devices ask for (`codex exec`, binding it when its first hook arrives), wakes idle launched Codex sessions, changes their settings (a Codex settings wake), and stops what it started ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)). The agents' commands run in a runner off the engine lock |
+| Claude Code processes | `owned.rs`, `engine/owned.rs` | Runs the Claude Code sessions devices launch or resume, one `claude -p` process each with stream-json on its pipes: what it reports goes through the same hook handling as a plugin's hooks, and what the engine decides goes back as user messages and control responses. Lets an idle process go, and watches Claude Code's session records for the conversation opened at the Mac ([02-agent-adapters](02-agent-adapters.md#claude-code-1)) |
 | Mirror | `engine.rs`, `diff.rs`, `transcript.rs` | Turns hook input into events: user prompts, assistant text, tool calls with diffs and output excerpts, approvals and notices. It also reads the transcript for assistant text written between tool calls. Outgoing text is masked (`redact.rs`, [06-security](06-security.md#masking)), except the ids and protocol values that route events |
 | EventLog | `engine.rs`, `store.rs` | Appends events per session with a sequence number, serves resume requests and prunes old events ([Retention](#retention)) |
 | Attachments | `attach.rs`, `engine/attachments.rs` | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent. Stores copies of images the agents read ([02-agent-adapters](02-agent-adapters.md#attachments)) |
@@ -66,7 +67,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 
 ### Local control socket
 
-- **Path**: `~/Library/Application Support/denrei/control.sock`. The directory is `0700` and the socket is `0600`. `DENREI_CONTROL_SOCK` changes the path, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
+- **Path**: `~/Library/Application Support/denrei/control.sock`. The directory is `0700` and the socket is `0600`. `DENREI_CONTROL_SOCK` changes the path, but agent processes started by Codex's app-server don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
 - **Peer check**: the daemon reads the peer's uid (`getpeereid(2)`) and drops connections from another uid. The hook client checks the daemon's uid the same way and refuses a socket served by another user. No token file is needed.
 - **Signature check**: a daemon signed with a team identifier takes some requests only from code that meets its app's signature requirement (the Mac app it is bundled in), checked through the connection's audit token.
   - **Checked**: `pair`, every `app` request, `client` and the CLI commands other than those below.
@@ -174,11 +175,12 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 [Device] launch.models → the agent's models, cached for an hour: Codex's catalog (codex debug models), Claude Code's (its answer to initialize, or the daemon's list when it can't be read; the config's, if set)
 [Device] commands.list → the session's slash commands: Claude Code's (its answer to initialize, in the session's directory) or Codex's skills (codex app-server skills/list), cached for 10 minutes
 [Device] launch.start {agent, path, worktree, prompt?, attachments, model?, effort?, mode?}
-  → Launches: claude --bg "<launch check with marker>" / codex exec ...
+  → Claude: the session is created rc on at once; the daemon runs claude -p --session-id <id> (or --resume <id>)
+            and writes the prompt to it as the first user message
+  → Codex: codex exec "<launch check with marker>"
   → EventLog: launch.updated {state: starting}
-[Agent] first UserPromptSubmit carries the marker → bind: the session is created rc on
+[Agent] Codex: first UserPromptSubmit carries the marker → bind: the session is created rc on
   → EventLog: launch.updated {state: bound, session}, session.connected {by: device}
-  → Claude: once --bg's short id confirms the session (rc still on from the bind's epoch), the prompt is queued and the bind turn's Stop hook receives it
   → Codex: exec exits; a wake (codex queue … --resume) starts a turn whose Stop hook receives it
 ```
 
@@ -299,7 +301,7 @@ CREATE TABLE sealed_results (
 
 CREATE TABLE launches (
   id             TEXT PRIMARY KEY,         -- 8 characters, shown to devices
-  secret         TEXT NOT NULL,            -- 32 characters, in the marker [denrei <secret>]; never sent or logged
+  secret         TEXT NOT NULL,            -- 32 characters, in the marker [denrei <secret>] (Codex); never sent or logged
   device_id      TEXT NOT NULL,
   device_name    TEXT NOT NULL,
   command_id     TEXT NOT NULL UNIQUE,     -- of launch.start; a retry gets the same launch, and the prompt keeps it
@@ -312,18 +314,20 @@ CREATE TABLE launches (
   sent_at        INTEGER NOT NULL,
   state          TEXT NOT NULL,            -- starting | bound | failed | cancelled | ended
   reason         TEXT,
-  short_id       TEXT,                     -- claude --bg short id
+  short_id       TEXT,                     -- a background session's short id (claude --bg), for its attach hint
   session_id     TEXT,                     -- once bound
-  exec_pid       INTEGER,                  -- Codex: the exec process while it runs
+  exec_pid       INTEGER,                  -- Codex: the exec process while it runs; Claude Code: the daemon's process
   exec_start     TEXT,                     -- ... its start time
   exec_path      TEXT,                     -- ... and its executable
   stop_pending   INTEGER NOT NULL,         -- what was started is still to be stopped
   model          TEXT,                     -- the settings chosen by the device; NULL: the agent's default
   effort         TEXT,
   mode           TEXT,                     -- Claude Code's permission mode
-  restarting     INTEGER NOT NULL,         -- Claude Code: restarting with new settings
-  waking         INTEGER NOT NULL,         -- Claude Code: a wake let `claude stop` run, and hasn't bound back
+  restarting     INTEGER NOT NULL,         -- Codex: /compact under way
+  waking         INTEGER NOT NULL,         -- unused
   settings_pending INTEGER NOT NULL,       -- Codex: the next wake switches the thread to the settings
+  owned          INTEGER NOT NULL,         -- Claude Code: the daemon runs the conversation in a process of its own
+  owned_started  INTEGER NOT NULL,         -- ... and Claude Code has begun it: later processes resume it
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );

@@ -1,12 +1,13 @@
 //! A launched session's settings: chosen at `launch.start`, changed with `launch.settings`
-//! while the session is idle (a Claude Code restart that binds the session back, a Codex
-//! wake that switches the thread), and what failures leave. As in `launching.rs`, the
-//! agents' commands are not run: the tests read the runner's actions and report back.
+//! (in place for Claude Code, whose process the daemon runs; for Codex while the session is
+//! idle, by a wake that switches the thread), and what failures leave. As in
+//! `launching.rs`, the agents' commands are not run: the tests read the runner's actions
+//! and report back.
 
 use super::launching::*;
 use super::*;
 use crate::launch::{Action, launch_prompt, wake_prompt};
-use denrei_proto::{LaunchSettings, LaunchState};
+use denrei_proto::LaunchSettings;
 
 fn chosen(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> LaunchSettings {
     LaunchSettings {
@@ -54,60 +55,14 @@ fn notices(evs: &[EventBody], code: &str) -> Vec<String> {
         .collect()
 }
 
-/// A bound Claude launch whose bind turn ended: its `Stop` hook waits.
-fn idle_claude(lab: &Lab, e: &mut Engine) -> (String, StopWait) {
-    let id = bound_claude(lab, e, "");
-    let HookReply::StopWait(w) =
-        claude_hook(e, UUID, "Stop", json!({"last_assistant_message": "ready"}))
-    else {
-        panic!("expected a wait")
-    };
-    e.take_launch_actions();
-    (id, w)
-}
-
-/// Changes an idle Claude session's settings: returns the restart's token.
-fn restart(e: &mut Engine, id: &str, s: &LaunchSettings) -> String {
-    let r = change(e, LSID, s);
-    assert!(r.ok, "{r:?}");
-    assert_eq!(r.message.as_deref(), Some("restarting"));
-    match &e.take_launch_actions()[..] {
-        [
-            Action::Restart {
-                id: l,
-                token,
-                short_id,
-                session_uuid,
-                settings,
-                ..
-            },
-        ] => {
-            assert_eq!(
-                (
-                    l.as_str(),
-                    short_id.as_str(),
-                    session_uuid.as_str(),
-                    settings
-                ),
-                (id, "b3372839", UUID, s)
-            );
-            token.clone()
-        }
-        other => panic!("expected a restart, got {other:?}"),
-    }
-}
-
 #[test]
 fn launch_settings_are_checked_and_passed() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let mut events = e.subscribe();
     let s = chosen(Some("opus"), Some("high"), Some("plan"));
-    let id = launch_id(&start_with(&lab, &mut e, Agent::Claude, &s));
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Start { settings, .. }] if *settings == s
-    ));
+    launch_id(&start_with(&lab, &mut e, Agent::Claude, &s));
+    assert_eq!(opened(&mut e).settings, s);
     assert_eq!(launches(&drain(&mut events))[0].settings, s);
     // Values that aren't on the lists, flags in disguise included, are refused, and so is
     // bypassPermissions. Nothing is started for them.
@@ -130,19 +85,18 @@ fn launch_settings_are_checked_and_passed() {
         assert_eq!(r.code.as_deref(), Some("bad_setting"), "{bad}");
     }
     assert!(e.take_launch_actions().is_empty());
-    // The session says what it runs with once bound.
-    e.launch_started(&id, Some("b3372839".into()), None);
+    assert!(e.take_owned_actions().is_empty());
+    // The session, bound at once, says what it runs with.
+    let sid = e
+        .launches
+        .values()
+        .find_map(|l| l.rec.session_id.clone())
+        .unwrap();
+    let l = e.session(&sid).unwrap().launch.unwrap();
     assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
+        (l.settings, l.restarting, l.held.as_deref()),
+        (s, false, Some("daemon"))
     );
-    let l = e.session(LSID).unwrap().launch.unwrap();
-    assert_eq!((l.settings, l.restarting), (s, false));
 
     // Where unsafe modes are allowed, bypassPermissions may be asked for.
     let mut e = lab.engine(Config {
@@ -159,128 +113,7 @@ fn launch_settings_are_checked_and_passed() {
 }
 
 #[test]
-fn a_claude_session_restarts_with_new_settings_and_binds_back() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, w) = idle_claude(&lab, &mut e);
-    let epoch = e.sessions[LSID].rec.rc_epoch;
-    let old_secret = e.launches[&id].rec.secret.clone();
-    let mut events = e.subscribe();
-    let new = chosen(Some("sonnet"), Some("max"), Some("acceptEdits"));
-    let token = restart(&mut e, &id, &new);
-    // It shows the settings it runs with until it is bound back.
-    let l = e.session(LSID).unwrap().launch.unwrap();
-    assert!(l.restarting && l.settings.is_default());
-    assert_ne!(e.launches[&id].rec.secret, old_secret);
-    // Busy while it restarts.
-    assert_eq!(
-        change(&mut e, LSID, &chosen(None, None, None))
-            .code
-            .as_deref(),
-        Some("busy")
-    );
-
-    // An instruction sent meanwhile is queued, not handed to the old process's `Stop`.
-    let r = lab_send(&mut e, LSID, "next step");
-    assert!(r.ok, "{r:?}");
-    assert_eq!(
-        r.message.as_deref(),
-        Some("queued; it will be delivered once the session has restarted")
-    );
-    assert!(matches!(e.stop_poll(LSID, w.waiter), StopPoll::Wait));
-    // The old process stops: its end doesn't close the session.
-    assert!(e.launch_restart_may_stop(&id, &token, None));
-    e.launch_restart_stopped(&id, &token);
-    e.stop_wait_ended(LSID, w.waiter, true);
-    assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "SessionEnd",
-            json!({"reason": "other"})
-        )),
-        None
-    );
-    let s = e.session(LSID).unwrap();
-    assert!(s.rc && s.status == SessionStatus::Active && s.queue == 1);
-    e.launch_restart_resumed(&id, &token);
-    assert!(e.take_launch_actions().is_empty());
-
-    // The old marker binds nothing; the new one binds the same session back, rc on in the
-    // same epoch.
-    let stale = done(claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&old_secret), "prompt_id": "r0"}),
-    ));
-    assert_eq!(stale.unwrap()["decision"], "block");
-    assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id), "prompt_id": "r1"})
-        )),
-        confirmed()
-    );
-    let s = e.session(LSID).unwrap();
-    assert!(s.rc && s.synced);
-    assert_eq!(e.sessions[LSID].rec.rc_epoch, epoch);
-    let l = s.launch.unwrap();
-    assert!(!l.restarting && l.settings == new);
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
-    assert!(!e.launch_restart_wanted(&id, &token));
-    let evs = drain(&mut events);
-    assert_eq!(
-        notices(&evs, "launch.settings_changed"),
-        ["Claude Code restarted with the new settings."]
-    );
-    assert!(
-        !evs.iter()
-            .any(|b| matches!(b, EventBody::SessionDisconnected { .. }))
-    );
-    // The stopped process's `SessionEnd` can come late: during the check turn, it is its.
-    assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "SessionEnd",
-            json!({"reason": "other"})
-        )),
-        None
-    );
-    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Active);
-    // The check turn uses no tools; its `Stop` delivers what was queued.
-    let out = done(claude_hook(
-        &mut e,
-        UUID,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}),
-    ))
-    .unwrap();
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-    match claude_hook(
-        &mut e,
-        UUID,
-        "Stop",
-        json!({"last_assistant_message": "ready"}),
-    ) {
-        HookReply::Deliver(d) => assert_eq!(d.text, "[denrei] next step"),
-        _ => panic!("expected the queued instruction"),
-    }
-    // The marker is used up.
-    let again = done(claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id), "prompt_id": "r2"}),
-    ));
-    assert_eq!(again.unwrap()["decision"], "block");
-}
-
-#[test]
-fn settings_change_only_while_idle_and_only_for_launched_sessions() {
+fn settings_are_checked_and_change_only_for_launched_sessions() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let new = chosen(Some("opus"), None, None);
@@ -288,26 +121,8 @@ fn settings_change_only_while_idle_and_only_for_launched_sessions() {
         change(&mut e, "claude:nope", &new).code.as_deref(),
         Some("no_session")
     );
-    let id = bound_claude(&lab, &mut e, "");
+    bound_claude(&lab, &mut e, "");
     e.take_launch_actions();
-    // The bind turn runs.
-    let r = change(&mut e, LSID, &new);
-    assert_eq!(
-        (r.code.as_deref(), r.message.as_deref()),
-        (
-            Some("busy"),
-            Some("a turn is running; change the settings when it is idle")
-        )
-    );
-    assert!(e.take_launch_actions().is_empty());
-    let HookReply::StopWait(_w) = claude_hook(
-        &mut e,
-        UUID,
-        "Stop",
-        json!({"last_assistant_message": "ready"}),
-    ) else {
-        panic!("expected a wait")
-    };
     // Bad values are refused before anything else.
     let r = change(&mut e, LSID, &chosen(None, None, Some("bypassPermissions")));
     assert_eq!(r.code.as_deref(), Some("bad_setting"));
@@ -317,353 +132,23 @@ fn settings_change_only_while_idle_and_only_for_launched_sessions() {
     let r = change(&mut e, LSID, &LaunchSettings::default());
     assert_eq!(r.message.as_deref(), Some("unchanged"));
     assert!(e.take_launch_actions().is_empty());
+    assert!(e.take_owned_actions().is_empty());
     // A session turned on at the PC has no launch.
     let _w = on_and_wait(&mut e);
     assert_eq!(
         change(&mut e, SID, &new).code.as_deref(),
         Some("not_launched")
     );
-    // rc off: refused as for other commands.
+    // rc off: the daemon lets the conversation go.
     assert!(
         e.command("phone", &cmd(CommandOp::SessionRcOff { s: LSID.into() }))
             .ok
     );
-    assert_eq!(change(&mut e, LSID, &new).code.as_deref(), Some("rc_off"));
-    assert!(e.launches[&id].restart.is_none());
-}
-
-#[test]
-fn a_restart_that_couldnt_stop_the_session_leaves_it_running() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, w) = idle_claude(&lab, &mut e);
-    let mut events = e.subscribe();
-    let token = restart(&mut e, &id, &chosen(Some("haiku"), None, None));
-    assert!(lab_send(&mut e, LSID, "later").ok);
-    e.launch_restart_failed(
-        &id,
-        &token,
-        Text::plain("claude stop: no such session"),
-        false,
-        false,
-    );
-    let s = e.session(LSID).unwrap();
-    assert!(s.rc);
-    let l = s.launch.unwrap();
-    assert!(!l.restarting && l.settings.is_default());
+    // rc off ended the launch: its settings no longer change.
     assert_eq!(
-        notices(&drain(&mut events), "launch.settings_failed"),
-        [
-            "Claude Code couldn't restart with the new settings (claude stop: no such session). It keeps running with its previous settings."
-        ]
+        change(&mut e, LSID, &new).code.as_deref(),
+        Some("not_launched")
     );
-    // What was queued goes to the `Stop` hook that still waits.
-    assert!(matches!(e.stop_poll(LSID, w.waiter), StopPoll::Deliver(_)));
-    assert!(e.take_launch_actions().is_empty());
-}
-
-#[test]
-fn a_restart_that_fails_once_stopped_turns_rc_off() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, w) = idle_claude(&lab, &mut e);
-    let mut events = e.subscribe();
-    let token = restart(&mut e, &id, &chosen(None, Some("low"), None));
-    assert!(lab_send(&mut e, LSID, "later").ok);
-    e.launch_restart_stopped(&id, &token);
-    e.stop_wait_ended(LSID, w.waiter, true);
-    e.launch_restart_failed(&id, &token, Text::plain("Not logged in"), true, true);
-    let s = e.session(LSID).unwrap();
-    assert!(!s.rc);
-    assert!(!s.launch.unwrap().restarting);
-    let evs = drain(&mut events);
-    assert_eq!(
-        notices(&evs, "launch.settings_failed"),
-        [
-            "Claude Code couldn't restart with the new settings (Not logged in). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
-        ]
-    );
-    assert!(evs.iter().any(|b| matches!(
-        b,
-        EventBody::SessionDisconnected { reason, .. } if reason == "the restart with new settings failed"
-    )));
-    // What was queued is discarded with rc off; what may run under the session id is stopped.
-    assert!(evs.iter().any(|b| matches!(
-        b,
-        EventBody::PromptState {
-            state: PromptState::Discarded,
-            ..
-        }
-    )));
-    assert_eq!(
-        e.take_launch_actions(),
-        vec![Action::Stop {
-            id: id.clone(),
-            agent: Agent::Claude,
-            short_id: Some("b3372839".into())
-        }]
-    );
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
-    // A late marked prompt binds nothing.
-    let late = done(claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id), "prompt_id": "r1"}),
-    ));
-    assert_eq!(late.unwrap()["decision"], "block");
-}
-
-#[test]
-fn a_restart_not_bound_back_in_time_fails() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-    e.launch_restart_stopped(&id, &token);
-    e.launch_restart_resumed(&id, &token);
-    // A timeout of another restart changes nothing.
-    e.launch_restart_timeout(&id, "zzzzzzzz");
-    assert!(e.session(LSID).unwrap().rc);
-    e.launch_restart_timeout(&id, &token);
-    assert!(!e.session(LSID).unwrap().rc);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { .. }]
-    ));
-}
-
-#[test]
-fn a_restart_resumed_as_unsafe_is_refused() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(None, None, Some("plan")));
-    e.launch_restart_stopped(&id, &token);
-    let out = done(claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id), "prompt_id": "r1", "permission_mode": "bypassPermissions"}),
-    ));
-    assert_eq!(out.unwrap()["decision"], "block");
-    assert!(!e.session(LSID).unwrap().rc);
-    assert!(e.launches[&id].restart.is_none());
-}
-
-#[test]
-fn ending_a_session_while_it_restarts_stops_what_the_restart_resumes() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-    let r = e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: Some(LSID.into()),
-            launch: None,
-        }),
-    );
-    assert!(r.ok, "{r:?}");
-    assert!(!e.launch_restart_wanted(&id, &token));
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
-    assert!(!e.session(LSID).unwrap().launch.unwrap().restarting);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { .. }]
-    ));
-    // The resume came after End's stop: it is stopped again.
-    e.launch_stopped(&id);
-    e.launch_restart_resumed(&id, &token);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { .. }]
-    ));
-    e.launch_stopped(&id);
-    // So is what a failed resume may have started.
-    e.launch_restart_failed(&id, &token, Text::plain("x"), true, true);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { .. }]
-    ));
-}
-
-#[test]
-fn rc_off_during_a_restart_stops_what_it_resumes() {
-    let off = |e: &mut Engine| {
-        assert!(
-            e.command("phone", &cmd(CommandOp::SessionRcOff { s: LSID.into() }))
-                .ok
-        );
-    };
-    // Before the resume: it is stopped once the runner reports it resumed.
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-    assert!(e.launch_restart_may_stop(&id, &token, None));
-    e.launch_restart_stopped(&id, &token);
-    off(&mut e);
-    assert!(!e.launch_restart_wanted(&id, &token));
-    assert!(e.take_launch_actions().is_empty());
-    // Kept across a restart of the daemon, whose recovery runs `claude stop`.
-    assert!(e.launches[&id].rec.stop_pending);
-    e.launch_restart_resumed(&id, &token);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { short_id: Some(s), .. }] if s == "b3372839"
-    ));
-    e.launch_stopped(&id);
-    assert!(!e.launches[&id].rec.stop_pending);
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
-
-    // Before its stop was let run, or between a failed stop and its next try: nothing of
-    // the restart runs, and nothing is left to stop (a restart of the daemon included).
-    for failed_try in [false, true] {
-        let lab = Lab::new();
-        let mut e = lab.engine(Config::default());
-        let (id, _w) = idle_claude(&lab, &mut e);
-        let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-        if failed_try {
-            assert!(e.launch_restart_may_stop(&id, &token, None));
-            e.launch_restart_stop_retried(&id, &token);
-        }
-        off(&mut e);
-        assert!(!e.launches[&id].rec.stop_pending && !e.launches[&id].rec.restarting);
-        assert!(!e.launch_restart_may_stop(&id, &token, None));
-        assert!(e.take_launch_actions().is_empty());
-    }
-
-    // A withdrawn restart that resumed nothing leaves nothing to stop.
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-    assert!(e.launch_restart_may_stop(&id, &token, None));
-    off(&mut e);
-    assert!(e.launches[&id].rec.stop_pending);
-    e.launch_restart_failed(
-        &id,
-        &token,
-        Text::plain("the restart was withdrawn"),
-        true,
-        false,
-    );
-    assert!(e.take_launch_actions().is_empty());
-    assert!(!e.launches[&id].rec.stop_pending);
-
-    // After the resume: it is stopped at once.
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (id, _w) = idle_claude(&lab, &mut e);
-    let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
-    e.launch_restart_stopped(&id, &token);
-    e.launch_restart_resumed(&id, &token);
-    off(&mut e);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Stop { .. }]
-    ));
-}
-
-#[test]
-fn a_daemon_restart_during_a_restart_stops_it_and_turns_rc_off() {
-    daemon_restart_during_a_restart(true);
-}
-
-#[test]
-fn a_daemon_restart_before_a_restart_stopped_anything_leaves_the_session_running() {
-    daemon_restart_during_a_restart(false);
-}
-
-/// The daemon restarts while a launch restarts with new settings: once its stop was let
-/// run (`stop_let_run`), or before.
-fn daemon_restart_during_a_restart(stop_let_run: bool) {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let before = chosen(Some("opus"), None, Some("plan"));
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&start_with(&lab, &mut e, Agent::Claude, &before));
-        e.launch_started(&id, Some("b3372839".into()), None);
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        // The bind turn's `Stop` gets the launch's prompt; the next one waits.
-        let HookReply::Deliver(d) = claude_hook(
-            &mut e,
-            UUID,
-            "Stop",
-            json!({"last_assistant_message": "ready"}),
-        ) else {
-            panic!("expected the prompt")
-        };
-        e.confirm_delivery(&d).unwrap();
-        let HookReply::StopWait(_w) = claude_hook(
-            &mut e,
-            UUID,
-            "Stop",
-            json!({"last_assistant_message": "done", "stop_hook_active": true}),
-        ) else {
-            panic!("expected a wait")
-        };
-        e.take_launch_actions();
-        let token = restart(&mut e, &id, &chosen(Some("sonnet"), None, None));
-        if stop_let_run {
-            assert!(e.launch_restart_may_stop(&id, &token, None));
-        }
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let actions = e.take_launch_actions();
-    if !stop_let_run {
-        // Its stop never ran: the session runs as it did, connected, with its settings, and
-        // devices are told the change didn't happen.
-        assert!(!actions.iter().any(|a| matches!(a, Action::Stop { .. })));
-        let s = e.session(LSID).unwrap();
-        assert!(s.rc);
-        let l = s.launch.unwrap();
-        assert!(!l.restarting && l.settings == before);
-        let texts: Vec<String> = e
-            .events_page(LSID, 0)
-            .into_iter()
-            .filter_map(|ev| match ev.body {
-                EventBody::Notice { code, text, .. } if code == "launch.settings_failed" => {
-                    Some(text)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts.len(), 1, "{texts:?}");
-        assert!(
-            texts[0].contains("the denrei daemon restarted"),
-            "{texts:?}"
-        );
-        return;
-    }
-    assert!(actions.contains(&Action::Stop {
-        id: id.clone(),
-        agent: Agent::Claude,
-        short_id: Some("b3372839".into())
-    }));
-    let s = e.session(LSID).unwrap();
-    assert!(!s.rc);
-    let l = s.launch.unwrap();
-    // The settings it ran with before.
-    assert!(!l.restarting && l.settings == before);
-    assert!(!e.launches[&id].rec.restarting);
-    let out = done(claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id), "prompt_id": "r1"}),
-    ));
-    assert_eq!(out.unwrap()["decision"], "block");
 }
 
 #[test]
@@ -677,7 +162,7 @@ fn settings_survive_a_daemon_restart() {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         e.set_launch_locations(lab.locations());
         let id = launch_id(&start_with(&lab, &mut e, Agent::Codex, &s));
-        e.launch_started(&id, None, None);
+        e.launch_started(&id, None);
         done(codex_hook(
             &mut e,
             &rollout,
@@ -1065,10 +550,7 @@ fn a_codex_settings_wake_that_never_starts_is_stopped() {
     // Its exec is stopped; once it exits, a plain wake follows.
     assert!(matches!(
         &e.take_launch_actions()[..],
-        [Action::Stop {
-            agent: Agent::Codex,
-            ..
-        }]
+        [Action::Stop { .. }]
     ));
     e.launch_exec_exited(&id, Some(Text::plain("terminated")));
     assert!(matches!(
@@ -1090,7 +572,7 @@ fn a_codex_launch_with_settings_gives_them_to_its_first_wake() {
         &e.take_launch_actions()[..],
         [Action::Start { settings, sandbox_flag: true, .. }] if *settings == s
     ));
-    e.launch_started(&id, None, Some(fake_exec(4242)));
+    e.launch_started(&id, Some(fake_exec(4242)));
     done(codex_hook(
         &mut e,
         &rollout,
@@ -1160,7 +642,7 @@ fn a_plan_launch_runs_manual_until_a_wake_takes_plan() {
         e.launches[&id].rec.prev_settings.mode.as_deref(),
         Some("manual")
     );
-    e.launch_started(&id, None, Some(fake_exec(4242)));
+    e.launch_started(&id, Some(fake_exec(4242)));
     done(codex_hook(
         &mut e,
         &rollout,

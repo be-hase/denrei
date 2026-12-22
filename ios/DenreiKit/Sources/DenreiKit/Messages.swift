@@ -471,11 +471,13 @@ public struct Command: Encodable, Sendable {
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
             settings: LaunchSettings = LaunchSettings(), resume: String? = nil)
         /// The agent's past conversations in `path` (a candidate), newest first: `data` has
-        /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `session?`) and
+        /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `at_mac?`,
+        /// `session?`) and
         /// `cursor?`. A Mac that doesn't know it answers `unsupported`.
         case launchHistory(agent: Agent, path: String, cursor: String? = nil)
         /// The settings of a launched session, all of them (one left out is the agent's
-        /// default), while it is idle. The result's `message` says what happens next.
+        /// default): Claude Code takes them at once, during a turn too; Codex while the
+        /// session is idle. The result's `message` says what happens next.
         case launchSettings(session: String, settings: LaunchSettings)
         /// Ends a launched session, or a launch (one still starting is cancelled).
         case sessionEnd(EndTarget)
@@ -497,8 +499,14 @@ public struct Command: Encodable, Sendable {
         /// A daemon too old for it answers `unsupported`.
         case commandsList(session: String)
         /// Runs a command the daemon runs (`SlashCommand.Run.daemon`): `context` and `usage`
-        /// answer with a `command.output` event, `compact` restarts a launched session.
+        /// answer with a `command.output` event; `compact` compacts a launched session's
+        /// conversation (Claude Code's as an instruction, Codex's on its app-server).
         case sessionCommand(session: String, name: String, args: String? = nil)
+        /// Has the Mac let go of a Claude Code conversation it runs for a launched session,
+        /// so it can go on at the Mac: at once when idle, else when its turn ends, or at once
+        /// with an interrupt (`interrupt`). The result's `data.attach_hint` continues it. A
+        /// Mac that doesn't know it answers `unsupported`.
+        case sessionRelease(session: String, interrupt: Bool = false)
 
         /// What `vocab.get` is for: exactly one of the two.
         public enum VocabSource: Sendable, Equatable {
@@ -518,7 +526,7 @@ public struct Command: Encodable, Sendable {
         public var channelOnly: Bool {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
-                 .attachBegin, .attachChunk,
+                 .sessionRelease, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
@@ -532,6 +540,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
+        "session.release",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -585,6 +594,10 @@ public struct Command: Encodable, Sendable {
         case .sessionClose(let s):
             try c.put("session.close", "op")
             try c.put(s, "s")
+        case .sessionRelease(let s, let interrupt):
+            try c.put("session.release", "op")
+            try c.put(s, "s")
+            if interrupt { try c.put(true, "interrupt") }
         case .launchCandidates(let agent, let query, let cursor):
             try c.put("launch.candidates", "op")
             try c.put(agent, "agent")
@@ -863,8 +876,13 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var queue: Int
     /// Highest event sequence number of this session.
     public var lastSeq: Int64
-    /// For launched sessions: the command that attaches to it at the PC.
+    /// For launched sessions: the command that continues it at the PC.
     public var attachHint: String?
+    /// For a launched Claude Code session: where its conversation is. `daemon` (the Mac's
+    /// denrei runs it), `released` (nothing runs it; the next instruction starts it again)
+    /// or `mac` (it is open at the Mac, and instructions are refused). Nil for Codex, and
+    /// from a Mac that doesn't say.
+    public var launchHeld: String?
     /// For launched sessions: the launch id.
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
@@ -900,6 +918,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         let launch: [String: JSONValue]? = c.opt("launch")
         if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
         if case .string(let id) = launch?["id"] { launchID = id }
+        if case .string(let held) = launch?["held"] { launchHeld = held }
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }

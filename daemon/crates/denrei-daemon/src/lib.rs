@@ -17,6 +17,7 @@ pub mod keys;
 pub mod launch;
 pub mod link;
 pub mod local;
+pub mod owned;
 pub mod pairing;
 pub mod paths;
 pub mod plugins;
@@ -58,6 +59,8 @@ pub async fn run(
     let transport = cfg.transport.clone();
     let gateway = cfg.relay.gateway.clone();
     let loc = launch::Locations::from_env();
+    let claude_sessions = loc.claude.join("sessions");
+    let release_after = cfg.release_after;
     let bins = launch::Bins {
         claude: cfg.claude_bin.clone(),
         codex: cfg.codex_bin.clone(),
@@ -85,12 +88,27 @@ pub async fn run(
     let engine: SharedEngine = Arc::new(Mutex::new(engine));
     // The agents' commands for launches run off the engine lock.
     let (launch_tx, launch_rx) = tokio::sync::mpsc::unbounded_channel();
+    // The Claude Code processes the daemon runs for device sessions.
+    let (owned_tx, owned_rx) = tokio::sync::mpsc::unbounded_channel();
+    let spawner = Arc::new(owned::ClaudeSpawner { bins: bins.clone() });
+    let owned_task = tokio::spawn(owned::run(
+        engine.clone(),
+        owned_rx,
+        spawner,
+        release_after,
+        Some(claude_sessions.clone()),
+    ));
+    let mac_watch = tokio::spawn(owned::watch_mac(engine.clone(), claude_sessions));
     let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));
     let launcher = tokio::spawn(runner.run(launch_rx));
     engine
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .set_launcher(launch_tx);
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_owned_driver(owned_tx);
     tracing::info!(socket = %paths.socket.display(), "denrei daemon started");
     let peers = Arc::new(codesign::PeerCheck::detect());
     match &*peers {
@@ -229,6 +247,14 @@ pub async fn run(
     };
     maintenance.abort();
     tails.abort();
+    mac_watch.abort();
+    // The processes the daemon runs end with it: their input closes (a turn is
+    // interrupted), and those that don't exit are ended.
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stop_owned_driver();
+    let _ = owned_task.await;
     launcher.abort();
     if let Some(r) = &relay_task {
         r.abort();

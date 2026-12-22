@@ -1046,24 +1046,33 @@ impl Engine {
     /// one of the session's attachments, intact: its stored path) or denied (another
     /// attachment, anything else in the attachments directory, or a path that may be one
     /// and can't be looked up). Files are told apart by identity (device and inode), not by
-    /// how the path spells them. `None`: not denrei's to decide.
+    /// how the path spells them. `None`: not denrei's to decide. `strict`: the call has no
+    /// plugin hook to fall back on (it came from a process the daemon runs, whatever its
+    /// launch is now), so a file that couldn't be looked up in time isn't read.
     pub(super) fn attachment_read(
         &mut self,
         agent: Agent,
         sid: &str,
         input: &Value,
-    ) -> Option<Result<PathBuf, ()>> {
+        strict: bool,
+    ) -> Option<Result<PathBuf, &'static str>> {
         let (given, cwd) = Self::read_check_wanted("PreToolUse", input)?;
         let check = match self.hook_read.take() {
             Some(c) if c.given == given => c,
             _ => self.check_read_here(&given, cwd.as_deref())?,
         };
         let dir = self.attachments_dir.clone()?;
+        // A session the daemon runs has no plugin hook of its own to fall back on, and its
+        // reads may be allowed by Claude Code without asking: a file that couldn't be looked
+        // up in time isn't read.
+        if check.late && (strict || self.owned_launch(sid).is_some()) {
+            return Some(Err(READ_UNCHECKED));
+        }
         if let (Some(t), Some(use_id)) = (check.target, s_str(input, "tool_use_id")) {
             self.remember_pre_read(sid, use_id, t);
         }
         let Some(target) = check.target else {
-            return (check.under_dir || check.by_id).then_some(Err(()));
+            return (check.under_dir || check.by_id).then_some(Err(READ_DENIED));
         };
         if let Some(a) = self.attachments.by_file(target.id) {
             let own = a.rec.state == "ready" && a.rec.session_id.as_deref() == Some(sid);
@@ -1074,10 +1083,10 @@ impl Engine {
             return match (own && intact, agent) {
                 (true, Agent::Claude) => Some(Ok(dir.join(&a.rec.file))),
                 (true, Agent::Codex) => None,
-                (false, _) => Some(Err(())),
+                (false, _) => Some(Err(READ_DENIED)),
             };
         }
-        check.under_dir.then_some(Err(()))
+        check.under_dir.then_some(Err(READ_DENIED))
     }
 
     /// The file a tool of session `sid` is about to read, for its `PostToolUse`.

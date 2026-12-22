@@ -205,6 +205,22 @@
         }
       }
     },
+    "Claude Code %@ is older than %@, the oldest denrei runs; update Claude Code" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code %1$@ is older than %2$@, the oldest denrei runs; update Claude Code"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code %1$@は、denreiが動かせる最も古いバージョン%2$@より古いです。Claude Codeをアップデートしてください"
+          }
+        }
+      }
+    },
     "Claude Code couldn't be resumed (%@). The session was stopped and rc is off; continue it at the Mac with %@." : {
       "localizations" : {
         "en" : {
@@ -247,12 +263,92 @@
         }
       }
     },
+    "Claude Code didn't answer" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが応答しませんでした"
+          }
+        }
+      }
+    },
+    "Claude Code didn't start (%@); send the instruction again to try once more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが起動しませんでした（%@）。もう一度試すには指示を再送信してください"
+          }
+        }
+      }
+    },
+    "Claude Code didn't stop the turn (%@); it goes on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeはターンを停止しませんでした（%@）。ターンは続きます"
+          }
+        }
+      }
+    },
+    "Claude Code didn't take the new settings (%@). It keeps running with its previous settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは新しい設定を受け付けませんでした（%@）。以前の設定のまま実行を続けます。"
+          }
+        }
+      }
+    },
+    "Claude Code ended (%@). The next instruction starts it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが終了しました（%@）。次の指示で再び起動します。"
+          }
+        }
+      }
+    },
+    "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeがdenreiの許可しない権限モード（bypassPermissions）で実行されたため、denreiが終了しました"
+          }
+        }
+      }
+    },
     "Claude Code restarted with the new settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeが新しい設定で再起動しました。"
+          }
+        }
+      }
+    },
+    "Claude Code runs with the new settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは新しい設定で実行されます。"
+          }
+        }
+      }
+    },
+    "Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeのセッションの記録を読めなかったため、会話がMacで開かれているかどうかわかりません"
           }
         }
       }
@@ -349,6 +445,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会話を圧縮しました：%1$@ → %2$@トークン。"
+          }
+        }
+      }
+    },
+    "Denied a request devices can't show (%@): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denied a request devices can't show (%1$@): %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスに表示できないリクエストを拒否しました（%1$@）：%2$@"
           }
         }
       }
@@ -645,6 +757,16 @@
         }
       }
     },
+    "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacで開かれました。このターンが終わるとdenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
+          }
+        }
+      }
+    },
     "The gateway asks to wait %@ before trying again." : {
       "localizations" : {
         "ja" : {
@@ -751,6 +873,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
+          }
+        }
+      }
+    },
+    "The turn was interrupted: the denrei daemon restarted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンが再起動したため、ターンが中断されました。"
           }
         }
       }
@@ -891,6 +1023,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このiPhoneのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが再起動する前に実行していたClaude Codeのプロセス（pid %@）がまだこの会話を実行しているかもしれず、denreiはそれを終了できませんでした。Macで終了してから、もう一度送信してください"
           }
         }
       }
@@ -1430,6 +1572,56 @@
         }
       }
     },
+    "denrei is letting go of the conversation; continue it at the Mac once it says it has" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiは会話を手放しています。手放したと表示されてから、Macで続けてください"
+          }
+        }
+      }
+    },
+    "denrei let go of the conversation; continue it at the Mac with %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiは会話を手放しました。Macで%@を実行して続けてください"
+          }
+        }
+      }
+    },
+    "denrei let go of the conversation; you can continue it at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiは会話を手放しました。Macで続けられます"
+          }
+        }
+      }
+    },
+    "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンが終わるとdenreiは会話を手放します。手放したと表示されてから、Macで続けてください"
+          }
+        }
+      }
+    },
+    "denrei lets go of this conversation when its turn ends; send it again once the conversation is free" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンが終わるとdenreiはこの会話を手放します。会話が空いてから、もう一度送信してください"
+          }
+        }
+      }
+    },
     "denrei on this device is too old for this Mac; update it" : {
       "localizations" : {
         "ja" : {
@@ -1576,6 +1768,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで承認か回答を待っている可能性があります"
+          }
+        }
+      }
+    },
+    "it ran as a background session, which denrei doesn't drive; resume the conversation to go on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが操作しないバックグラウンドのセッションとして実行されていました。続けるには会話を再開してください"
           }
         }
       }
@@ -1930,6 +2132,16 @@
         }
       }
     },
+    "queued; starting Claude Code to deliver it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加しました。届けるためにClaude Codeを起動しています"
+          }
+        }
+      }
+    },
     "queued; will be delivered when the current turn ends (%lld in queue)" : {
       "localizations" : {
         "ja" : {
@@ -2221,6 +2433,16 @@
         }
       }
     },
+    "the conversation is open at the Mac; close it there, then send again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacで開かれています。Macで閉じてから、もう一度送信してください"
+          }
+        }
+      }
+    },
     "the conversation is open elsewhere; close it there first" : {
       "localizations" : {
         "ja" : {
@@ -2241,12 +2463,32 @@
         }
       }
     },
+    "the conversation was cleared, and goes on as a new session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話がクリアされ、新しいセッションとして続きます"
+          }
+        }
+      }
+    },
     "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "その会話は直近2分以内に書き込まれていて、別の場所で開かれているかもしれません。そちらで閉じるか、しばらくしてからもう一度試してください"
+          }
+        }
+      }
+    },
+    "the conversation's directory isn't the one it ran in any more (%@); resume it from a new session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話のディレクトリが、実行していたときのものではなくなりました（%@）。新しいセッションから再開してください"
           }
         }
       }
@@ -2377,6 +2619,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再起動前のexecを終了できませんでした"
+          }
+        }
+      }
+    },
+    "the file changed since this request was shown, so it was denied" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストの表示後にファイルが変わったため、拒否しました"
           }
         }
       }
@@ -2782,6 +3034,16 @@
         }
       }
     },
+    "the wait for this request ended, so it was denied" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストの待ち時間が終わったため、拒否しました"
+          }
+        }
+      }
+    },
     "the wait for this request ended; answer it at the PC" : {
       "localizations" : {
         "ja" : {
@@ -2948,6 +3210,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションの画像が多すぎます。さらに送るには新しいセッションを始めてください"
+          }
+        }
+      }
+    },
+    "this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの権限モードは、このMacでは許可されなくなりました（attach.allow_unsafe_modesがオフです）。設定で別のモードを選んでから、もう一度送信してください"
           }
         }
       }

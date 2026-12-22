@@ -1,0 +1,1106 @@
+//! The driver against a fake Claude Code: a process made of pipes the test reads and
+//! writes as `claude -p --input-format stream-json --output-format stream-json` would.
+
+use super::*;
+use crate::config::Config;
+use crate::engine::Engine;
+use crate::store::Store;
+use denrei_proto::{Command, CommandOp, CommandResult, Decision, EventBody, TurnState};
+use std::os::unix::process::CommandExt;
+use std::sync::Mutex;
+use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+
+const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+const SID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+const WAIT: Duration = Duration::from_secs(5);
+
+/// A process the fake spawner started: what the driver writes to it, and its output.
+struct Fake {
+    spec: Spawn,
+    input: tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>,
+    output: WriteHalf<DuplexStream>,
+    exit: Option<oneshot::Sender<Option<Text>>>,
+}
+
+impl Fake {
+    /// The next message the driver wrote (`None`: its input closed).
+    async fn read(&mut self) -> Option<Value> {
+        let line = tokio::time::timeout(WAIT, self.input.next_line())
+            .await
+            .expect("the driver wrote nothing")
+            .ok()
+            .flatten()?;
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    async fn write(&mut self, v: Value) {
+        let mut line = v.to_string();
+        line.push('\n');
+        self.output.write_all(line.as_bytes()).await.unwrap();
+        self.output.flush().await.unwrap();
+    }
+
+    fn exit(&mut self, why: Option<Text>) {
+        if let Some(tx) = self.exit.take() {
+            let _ = tx.send(why);
+        }
+    }
+}
+
+struct FakeSpawner {
+    tx: mpsc::UnboundedSender<Fake>,
+    fail: Mutex<Option<Text>>,
+}
+
+impl Spawner for FakeSpawner {
+    fn spawn(&self, spec: &Spawn) -> Result<Proc, Text> {
+        if let Some(why) = self.fail.lock().unwrap().take() {
+            return Err(why);
+        }
+        let (driver_in, fake_in) = tokio::io::duplex(1 << 16);
+        let (fake_out, driver_out) = tokio::io::duplex(1 << 16);
+        let (tx, rx) = oneshot::channel();
+        let (fake_in_r, _fake_in_w) = tokio::io::split(fake_in);
+        let (_fake_out_r, fake_out_w) = tokio::io::split(fake_out);
+        let (_, driver_in_w) = tokio::io::split(driver_in);
+        let (driver_out_r, _) = tokio::io::split(driver_out);
+        let _ = self.tx.send(Fake {
+            spec: spec.clone(),
+            input: BufReader::new(fake_in_r).lines(),
+            output: fake_out_w,
+            exit: Some(tx),
+        });
+        Ok(Proc {
+            stdin: Box::pin(driver_in_w),
+            stdout: Box::pin(driver_out_r),
+            pid: Some(4242),
+            start: None,
+            group: None,
+            exit: rx,
+        })
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    repo: String,
+    engine: SharedEngine,
+    procs: mpsc::UnboundedReceiver<Fake>,
+    spawner: Arc<FakeSpawner>,
+    driver: tokio::task::JoinHandle<()>,
+}
+
+fn cmd(op: CommandOp) -> Command {
+    Command {
+        id: None,
+        command_id: uuid::Uuid::now_v7().to_string(),
+        sent_at: crate::util::now_ms(),
+        op,
+    }
+}
+
+impl Rig {
+    fn new(release_after: Duration) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let history = root.join("claude/projects/p0/0.jsonl");
+        std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+        std::fs::write(
+            &history,
+            format!("{}\n", json!({"type": "user", "cwd": repo})),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let mut e = Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap();
+        e.set_launch_locations(crate::launch::Locations {
+            home: root.join("home"),
+            claude: root.join("claude"),
+            codex: root.join("codex"),
+        });
+        let engine: SharedEngine = Arc::new(std::sync::Mutex::new(e));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (ptx, procs) = mpsc::unbounded_channel();
+        let spawner = Arc::new(FakeSpawner {
+            tx: ptx,
+            fail: Mutex::new(None),
+        });
+        let driver = tokio::spawn(run(
+            engine.clone(),
+            rx,
+            spawner.clone(),
+            release_after,
+            Some(root.join("claude/sessions")),
+        ));
+        lock(&engine).set_owned_driver(tx);
+        Rig {
+            _dir: dir,
+            repo: repo.to_str().unwrap().to_owned(),
+            engine,
+            procs,
+            spawner,
+            driver,
+        }
+    }
+
+    fn command(&self, op: CommandOp) -> CommandResult {
+        let c = cmd(op);
+        let mut e = lock(&self.engine);
+        let reads = Engine::launch_reads_wanted(&c)
+            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &e.locations()));
+        e.set_launch_reads(reads);
+        e.command("phone", &c)
+    }
+
+    fn launch(&self, prompt: &str) {
+        crate::engine::set_next_conversation(UUID);
+        let r = self.command(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: self.repo.clone(),
+            worktree: false,
+            prompt: Some(prompt.into()),
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+            resume: None,
+        });
+        assert!(r.ok, "{r:?}");
+    }
+
+    fn send(&self, text: &str) -> CommandResult {
+        self.command(CommandOp::PromptSend {
+            s: SID.into(),
+            text: text.into(),
+            attachments: vec![],
+            epoch: None,
+            after_seq: None,
+            command: None,
+        })
+    }
+
+    /// The next process started, once it answered `initialize` as Claude Code 2.1.354 in
+    /// the default mode.
+    async fn proc(&mut self) -> Fake {
+        let mut p = self.proc_raw().await;
+        let m = p.read().await.unwrap();
+        assert_eq!(m["request"]["subtype"], "initialize", "{m}");
+        assert_eq!(
+            m["request"]["hooks"]["PreToolUse"][0]["hookCallbackIds"][0],
+            PRE_TOOL_HOOK
+        );
+        p.write(initialized(&m, "2.1.354", "default")).await;
+        p
+    }
+
+    /// The next process started, before anything is answered.
+    async fn proc_raw(&mut self) -> Fake {
+        tokio::time::timeout(WAIT, self.procs.recv())
+            .await
+            .expect("no process started")
+            .unwrap()
+    }
+
+    fn turn(&self) -> TurnState {
+        lock(&self.engine).session(SID).unwrap().turn
+    }
+
+    fn held(&self) -> Option<String> {
+        lock(&self.engine)
+            .session(SID)
+            .unwrap()
+            .launch
+            .and_then(|l| l.held)
+    }
+
+    /// Waits until `f` holds of the engine.
+    async fn until(&self, what: &str, f: impl Fn(&Engine) -> bool) {
+        let end = Instant::now() + WAIT;
+        while !f(&lock(&self.engine)) {
+            assert!(Instant::now() < end, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn write_transcript(&self) {
+        let path = lock(&self.engine).session_transcript(SID).unwrap();
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+    }
+}
+
+/// Claude Code's answer to `initialize` request `m`.
+fn initialized(m: &Value, version: &str, mode: &str) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": m["request_id"], "response": {
+            "claude_code_version": version, "current_permission_mode": mode, "pid": 4242}}})
+}
+
+impl Fake {
+    /// Claude Code's `PreToolUse` callback for tool call `id`, as it is about to run: the
+    /// daemon's answer.
+    async fn pre_tool(&mut self, id: &str, name: &str, input: Value) -> Value {
+        let hook = json!({"session_id": UUID, "hook_event_name": "PreToolUse",
+            "permission_mode": "default", "tool_name": name, "tool_input": input,
+            "tool_use_id": id});
+        let rid = format!("hook-{id}");
+        self.write(
+            json!({"type": "control_request", "request_id": rid, "request": {
+            "subtype": "hook_callback", "callback_id": PRE_TOOL_HOOK, "input": hook,
+            "tool_use_id": id}}),
+        )
+        .await;
+        let m = self.read().await.unwrap();
+        assert_eq!(m["response"]["request_id"], rid.as_str());
+        m["response"]["response"].clone()
+    }
+}
+
+fn user_text(v: &Value) -> Option<&str> {
+    (v["type"] == "user")
+        .then(|| v.pointer("/message/content").and_then(Value::as_str))
+        .flatten()
+}
+
+fn init(cwd: &str) -> Value {
+    json!({"type": "system", "subtype": "init", "cwd": cwd, "session_id": UUID,
+        "permissionMode": "default"})
+}
+
+fn result(text: &str) -> Value {
+    json!({"type": "result", "subtype": "success", "result": text, "session_id": UUID})
+}
+
+#[tokio::test]
+async fn an_instruction_runs_a_turn_with_an_approval() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch("build it");
+    let mut p = rig.proc().await;
+    assert_eq!(p.spec.conversation, UUID);
+    let m = p.read().await.unwrap();
+    assert_eq!(user_text(&m), Some("build it"));
+    p.write(init(&rig.repo)).await;
+    p.write(
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "make"}}]}}),
+    )
+    .await;
+    p.pre_tool("toolu_1", "Bash", json!({"command": "make"}))
+        .await;
+    p.write(
+        json!({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "make"},
+        "tool_use_id": "toolu_1", "permission_suggestions": [{"type": "addRules",
+            "rules": [{"toolName": "Bash", "ruleContent": "make"}], "behavior": "allow",
+            "destination": "localSettings"}]}}),
+    )
+    .await;
+    rig.until("the approval is shown", |e| {
+        e.session(SID).unwrap().turn == TurnState::AwaitingApproval
+    })
+    .await;
+    let r = rig.command(CommandOp::ApprovalDecide {
+        s: SID.into(),
+        n: 1,
+        decision: Decision::AllowSession,
+        reason: None,
+        digest: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let answer = p.read().await.unwrap();
+    assert_eq!(answer["type"], "control_response");
+    assert_eq!(answer["response"]["request_id"], "r1");
+    let a = &answer["response"]["response"];
+    assert_eq!(a["behavior"], "allow");
+    assert_eq!(a["updatedInput"]["command"], "make");
+    assert_eq!(a["updatedPermissions"][0]["destination"], "session");
+    p.write(
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}}),
+    )
+    .await;
+    p.write(result("built")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    let mut saw_tool = false;
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::ToolStarted { name, .. } = &ev.body {
+            saw_tool |= name == "Bash";
+        }
+    }
+    assert!(saw_tool);
+    // The next instruction goes in as it is sent.
+    assert!(rig.send("now test it").ok);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("now test it"));
+    assert_eq!(rig.turn(), TurnState::Running);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_denial_carries_its_reason_and_a_cancelled_request_closes() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    for id in ["toolu_1", "toolu_2"] {
+        p.write(json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}}]}}))
+            .await;
+        p.write(
+            json!({"type": "control_request", "request_id": id, "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": id},
+            "tool_use_id": id}}),
+        )
+        .await;
+    }
+    rig.until("both approvals are shown", |e| {
+        e.session_approvals(SID) == 2
+    })
+    .await;
+    let r = rig.command(CommandOp::ApprovalDecide {
+        s: SID.into(),
+        n: 1,
+        decision: Decision::Deny,
+        reason: Some("not now".into()),
+        digest: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let answer = p.read().await.unwrap();
+    assert_eq!(answer["response"]["response"]["behavior"], "deny");
+    assert!(
+        answer["response"]["response"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not now")
+    );
+    // Claude Code took the second back (its turn was interrupted at the Mac, say).
+    p.write(json!({"type": "control_cancel_request", "request_id": "toolu_2"}))
+        .await;
+    rig.until("the second approval closes", |e| {
+        e.session_approvals(SID) == 0
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_question_goes_to_devices_as_text_and_is_answered_in_the_chat() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    let input = json!({"questions": [{"question": "Which one?", "header": "Pick",
+        "options": [{"label": "A", "description": "the first"}, {"label": "B"}],
+        "multiSelect": false}]});
+    p.write(json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion", "input": input}]}}))
+        .await;
+    p.write(
+        json!({"type": "control_request", "request_id": "q1", "request": {
+        "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input,
+        "tool_use_id": "toolu_q"}}),
+    )
+    .await;
+    let answer = p.read().await.unwrap();
+    let a = &answer["response"]["response"];
+    assert_eq!(a["behavior"], "allow");
+    assert_eq!(
+        a["updatedInput"]["annotations"]["Which one?"]["unanswered"],
+        "replied_in_chat"
+    );
+    let mut text = String::new();
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::MessageAssistant { markdown: t, .. } = &ev.body {
+            text.push_str(t);
+        }
+    }
+    assert!(
+        text.contains("Which one?") && text.contains("- A: the first"),
+        "{text}"
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn stop_and_settings_are_control_requests() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    rig.until("the turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let r = rig.command(CommandOp::LaunchSettings {
+        s: SID.into(),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        mode: Some("acceptEdits".into()),
+    });
+    assert!(r.ok, "{r:?}");
+    let mut subtypes = Vec::new();
+    for _ in 0..3 {
+        let m = p.read().await.unwrap();
+        assert_eq!(m["type"], "control_request");
+        subtypes.push(m["request"].clone());
+        // Taken.
+        p.write(
+            json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": m["request_id"], "response": {}}}),
+        )
+        .await;
+    }
+    assert_eq!(
+        subtypes[0],
+        json!({"subtype": "set_model", "model": "opus"})
+    );
+    assert_eq!(
+        subtypes[1],
+        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})
+    );
+    assert_eq!(
+        subtypes[2],
+        json!({"subtype": "set_permission_mode", "mode": "acceptEdits"})
+    );
+    let r = rig.command(CommandOp::TurnStop {
+        s: SID.into(),
+        generation: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "interrupt");
+    p.write(result("")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // A setting Claude Code refused: it goes back to the one the process runs with.
+    let r = rig.command(CommandOp::LaunchSettings {
+        s: SID.into(),
+        model: Some("nope".into()),
+        effort: Some("high".into()),
+        mode: Some("acceptEdits".into()),
+    });
+    assert!(r.ok, "{r:?}");
+    let m = p.read().await.unwrap();
+    let id = m["request_id"].clone();
+    p.write(
+        json!({"type": "control_response", "response": {"subtype": "error",
+        "request_id": id, "error": "unknown model"}}),
+    )
+    .await;
+    rig.until("the model goes back", |e| {
+        e.session(SID)
+            .unwrap()
+            .launch
+            .unwrap()
+            .settings
+            .model
+            .as_deref()
+            == Some("opus")
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn an_idle_process_is_let_go_and_started_again_with_resume() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.write_transcript();
+    // Idle for `release_after`: its input closes.
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is released", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    assert!(lock(&rig.engine).session(SID).unwrap().rc);
+    let r = rig.send("again");
+    assert!(r.ok, "{r:?}");
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("again"));
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_conversation_opened_at_the_mac_is_let_go() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // Another process has the conversation open: this test's own pid stands for it.
+    let dir = rig._dir.path().join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let me = std::process::id();
+    std::fs::write(
+        dir.join(format!("{me}.json")),
+        json!({"pid": me, "sessionId": UUID, "cwd": rig.repo, "kind": "interactive"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        live_records(&dir),
+        Some(vec![Live {
+            pid: me,
+            conversation: Some(UUID.to_owned())
+        }])
+    );
+    let watcher = tokio::spawn(watch_mac(rig.engine.clone(), dir.clone()));
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is at the Mac", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
+    })
+    .await;
+    assert_eq!(rig.send("hi").code.as_deref(), Some("at_mac"));
+    std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
+    rig.until("it is back", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    assert!(rig.send("hi").ok);
+    rig.proc().await;
+    watcher.abort();
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_process_that_fails_to_start_or_exits_says_so() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    *rig.spawner.fail.lock().unwrap() = Some(Text::command_not_found("claude"));
+    rig.launch("go");
+    rig.until("the instruction is dropped", |e| {
+        e.session(SID).unwrap().queue == 0
+    })
+    .await;
+    assert_eq!(rig.held().as_deref(), Some("released"));
+    assert!(rig.send("again").ok);
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    // It dies mid-turn.
+    p.exit(Some(Text::plain("killed")));
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    assert_eq!(rig.held().as_deref(), Some("released"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn the_driver_lets_every_process_go_when_the_daemon_stops() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    lock(&rig.engine).stop_owned_driver();
+    // Its group is signalled (none here) and its input closes, at once.
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    tokio::time::timeout(WAIT, rig.driver)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn the_arguments_name_the_conversation_and_settings() {
+    let spec = Spawn {
+        sid: SID.into(),
+        run: 1,
+        conversation: UUID.into(),
+        cwd: "/tmp".into(),
+        worktree: true,
+        resume: false,
+        name: Some("fix it".into()),
+        settings: LaunchSettings {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode: Some("plan".into()),
+        },
+        allow_unsafe: false,
+    };
+    let args = claude_args(&spec);
+    let has = |a: &str, b: &str| args.windows(2).any(|w| w == [a, b]);
+    assert!(has("--session-id", UUID) && has("--name", "fix it"));
+    assert!(has("--input-format", "stream-json") && has("--output-format", "stream-json"));
+    assert!(has("--permission-prompt-tool", "stdio"));
+    assert!(args.iter().any(|a| a == "--worktree"));
+    assert!(has("--model", "opus") && has("--permission-mode", "plan"));
+    let args = claude_args(&Spawn {
+        resume: true,
+        worktree: false,
+        ..spec.clone()
+    });
+    assert!(args.windows(2).any(|w| w == ["--resume", UUID]));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "--session-id" || a == "--name" || a == "--fork-session")
+    );
+    // The mode is always named; denrei's `manual` is Claude Code's `default`.
+    let mut manual = spec.clone();
+    manual.settings.mode = Some("manual".into());
+    assert!(
+        claude_args(&manual)
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "default"])
+    );
+    assert!(inherited_from_claude("CLAUDECODE") && inherited_from_claude("CLAUDE_CODE_ENTRYPOINT"));
+    assert!(!inherited_from_claude("CLAUDE_CONFIG_DIR"));
+}
+
+#[tokio::test]
+async fn nothing_is_given_to_an_old_or_unsafe_claude_code() {
+    for (version, mode) in [("2.1.300", "default"), ("2.1.354", "bypassPermissions")] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch("go");
+        let mut p = rig.proc_raw().await;
+        let m = p.read().await.unwrap();
+        assert_eq!(m["request"]["subtype"], "initialize");
+        p.write(initialized(&m, version, mode)).await;
+        // Its input closes without the instruction; its end says why.
+        assert!(p.read().await.is_none(), "{version} {mode}");
+        p.exit(None);
+        rig.until("the instruction is dropped", |e| {
+            e.session(SID).unwrap().queue == 0
+        })
+        .await;
+        assert_eq!(rig.held().as_deref(), Some("released"));
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_mode_the_daemon_doesnt_allow_reported_in_a_status_ends_the_process_at_once() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(
+        json!({"type": "system", "subtype": "status", "permissionMode": "bypassPermissions",
+        "session_id": UUID}),
+    )
+    .await;
+    // Its input closes: the daemon ends it.
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn every_tool_call_goes_through_the_daemons_hook() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    // A Read Claude Code's own rules allow: the hook is asked all the same.
+    let input = json!({"session_id": UUID, "hook_event_name": "PreToolUse",
+        "permission_mode": "default", "tool_name": "Read",
+        "tool_input": {"file_path": format!("{}/a.txt", rig.repo)}, "tool_use_id": "t1"});
+    p.write(
+        json!({"type": "control_request", "request_id": "h1", "request": {
+        "subtype": "hook_callback", "callback_id": PRE_TOOL_HOOK, "input": input,
+        "tool_use_id": "t1"}}),
+    )
+    .await;
+    let m = p.read().await.unwrap();
+    assert_eq!(m["response"]["request_id"], "h1");
+    assert_eq!(m["response"]["subtype"], "success");
+    // In bypassPermissions, which the daemon doesn't allow: denied, and the process ends.
+    let mut input = input.clone();
+    input["permission_mode"] = json!("bypassPermissions");
+    input["tool_use_id"] = json!("t2");
+    p.write(
+        json!({"type": "control_request", "request_id": "h2", "request": {
+        "subtype": "hook_callback", "callback_id": PRE_TOOL_HOOK, "input": input,
+        "tool_use_id": "t2"}}),
+    )
+    .await;
+    let m = p.read().await.unwrap();
+    assert_eq!(
+        m["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is let go", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_stop_interrupts_only_its_own_turn_and_a_refused_one_goes_on() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    rig.until("the turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let r = rig.command(CommandOp::TurnStop {
+        s: SID.into(),
+        generation: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "interrupt");
+    // Claude Code refuses it: the turn goes on.
+    p.write(
+        json!({"type": "control_response", "response": {"subtype": "error",
+        "request_id": m["request_id"], "error": "no turn"}}),
+    )
+    .await;
+    rig.until("the turn runs again", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_start_is_refused_while_the_conversation_is_open_elsewhere() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let dir = rig
+        ._dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("claude/sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let me = std::process::id();
+    std::fs::write(
+        dir.join(format!("{me}.json")),
+        json!({"pid": me, "sessionId": UUID}).to_string(),
+    )
+    .unwrap();
+    rig.launch("go");
+    rig.until("it is the Mac's", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
+    })
+    .await;
+    assert_eq!(lock(&rig.engine).session(SID).unwrap().queue, 0);
+    assert!(rig.procs.try_recv().is_err());
+    rig.driver.abort();
+}
+
+#[test]
+fn records_are_read_only_from_regular_files_of_their_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let me = std::process::id();
+    let real = dir.path().join("real.txt");
+    std::fs::write(&real, json!({"pid": me, "sessionId": UUID}).to_string()).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join(format!("{me}.json"))).unwrap();
+    // A link isn't followed: the live pid is listed with no conversation.
+    assert_eq!(
+        live_records(dir.path()),
+        Some(vec![Live {
+            pid: me,
+            conversation: None
+        }])
+    );
+    assert_eq!(live_records(&dir.path().join("none")), Some(vec![]));
+    // Its conversation can't be told: maybe the Mac's, unless the process is the daemon's.
+    assert_eq!(open_elsewhere(dir.path(), UUID, &[]), None);
+    assert_eq!(open_elsewhere(dir.path(), UUID, &[me]), Some(false));
+    // Nor can that of a record naming no process.
+    std::fs::write(dir.path().join("x.json"), "{").unwrap();
+    assert_eq!(live_records(dir.path()), None);
+    assert_eq!(open_elsewhere(dir.path(), UUID, &[me]), None);
+}
+
+#[test]
+fn versions_are_compared_by_number() {
+    assert!(version_ok("2.1.354"));
+    assert!(version_ok("2.1.354 (Claude Code)"));
+    assert!(version_ok("2.2.0") && version_ok("10.0.1"));
+    assert!(!version_ok("2.1.353") && !version_ok("") && !version_ok("x"));
+}
+
+#[tokio::test]
+async fn long_lines_are_skipped_and_bad_utf8_is_read() {
+    let mut data = vec![b'a'; LINE_MAX + 10];
+    data.push(b'\n');
+    data.extend_from_slice(b"ok \xff\n");
+    data.extend_from_slice(b"last");
+    let r: Pin<Box<dyn AsyncRead + Send + Sync>> = Box::pin(std::io::Cursor::new(data));
+    let mut lines = Lines::new(r);
+    assert_eq!(lines.next_line().await.as_deref(), Some("ok \u{fffd}"));
+    assert_eq!(lines.next_line().await.as_deref(), Some("last"));
+    assert_eq!(lines.next_line().await, None);
+}
+
+#[tokio::test]
+async fn settings_changed_while_a_process_ends_go_to_the_next_one() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.write_transcript();
+    // Its input closes, but it hasn't exited yet.
+    assert!(p.read().await.is_none());
+    assert_eq!(rig.held().as_deref(), Some("releasing"));
+    let r = rig.send("again");
+    assert!(r.ok, "{r:?}");
+    let r = rig.command(CommandOp::LaunchSettings {
+        s: SID.into(),
+        model: Some("opus".into()),
+        effort: None,
+        mode: Some("acceptEdits".into()),
+    });
+    assert!(r.ok, "{r:?}");
+    p.exit(None);
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    assert_eq!(p.spec.settings.model.as_deref(), Some("opus"));
+    assert_eq!(p.spec.settings.mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("again"));
+    // Started with them, so nothing of them waits for an answer: a mode it changes itself
+    // shows.
+    p.write(
+        json!({"type": "system", "subtype": "status", "permissionMode": "plan",
+        "session_id": UUID}),
+    )
+    .await;
+    let mode = || {
+        lock(&rig.engine)
+            .session(SID)
+            .unwrap()
+            .launch
+            .unwrap()
+            .settings
+            .mode
+    };
+    for _ in 0..100 {
+        if mode().as_deref() == Some("plan") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mode().as_deref(), Some("plan"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_start_let_go_of_before_it_began_ends_the_release() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.write_transcript();
+    let release = || CommandOp::SessionRelease {
+        s: SID.into(),
+        interrupt: false,
+    };
+    assert!(rig.command(release()).ok);
+    // Its input closes, but it hasn't exited yet; an instruction asks for the next process,
+    // and a second release lets that one go before it started.
+    assert!(p.read().await.is_none());
+    assert!(rig.send("again").ok);
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    let r = rig.command(release());
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.detail.as_ref().and_then(|d| d["code"].as_str()),
+        Some("releasing")
+    );
+    p.exit(None);
+    // No process starts, and the conversation is free.
+    rig.until("it is released", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    rig.driver.abort();
+}
+
+fn alive(pid: u32) -> bool {
+    (unsafe { libc::kill(pid as libc::pid_t, 0) }) == 0
+}
+
+async fn until_gone(pid: u32) -> bool {
+    for _ in 0..100 {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_group_ends_before_its_leader_is_reaped_and_isnt_signalled_after() {
+    // The leader leaves a process in its group and exits.
+    let mut child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 30 & echo $!; exit 0"])
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let mut out = String::new();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    stdout.read_line(&mut out).await.unwrap();
+    let left: u32 = out.trim().parse().unwrap();
+    let group = Group::new(pid);
+    tokio::time::timeout(WAIT, exited(pid)).await.unwrap();
+    // Exited, not reaped: its pid is still its own.
+    assert!(crate::launch::proc_start(pid).is_some() || alive(pid));
+    let status = group.end(|| child.try_wait()).unwrap().unwrap();
+    assert!(status.success());
+    // Gone before the leader was reaped.
+    #[cfg(target_os = "macos")]
+    assert!(!alive(left));
+    assert!(until_gone(left).await, "what it left in its group ended");
+    assert!(*group.reaped.lock().unwrap());
+}
+
+#[tokio::test]
+async fn a_leftover_is_signalled_only_while_its_start_time_matches() {
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = crate::launch::proc_start(pid).unwrap();
+    // Reaped as it ends (it is the test's child, not a daemon's that was killed).
+    let reaper = std::thread::spawn(move || {
+        let mut child = child;
+        child.wait()
+    });
+    // Another process's start time: the pid is another process's, left alone.
+    assert!(end_leftover("l", pid, "1.000000").await);
+    assert!(alive(pid));
+    assert!(end_leftover("l", pid, &start).await);
+    reaper.join().unwrap().unwrap();
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn only_the_leftover_itself_is_ended_not_what_it_left_in_its_group() {
+    use std::io::BufRead;
+    // It exits on SIGTERM; what it started ignores SIGTERM and stays in its group.
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap 'exit 0' TERM; (trap '' TERM; exec sleep 30) & echo $!; wait",
+        ])
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let left: u32 = line.trim().parse().unwrap();
+    let start = crate::launch::proc_start(pid).unwrap();
+    let reaper = std::thread::spawn(move || child.wait());
+    assert!(end_leftover("l", pid, &start).await);
+    reaper.join().unwrap().unwrap();
+    assert_eq!(left_of(pid, &start), Left::Gone);
+    // Its group isn't the daemon's to signal: what it started is left alone.
+    assert!(alive(left));
+    unsafe { libc::kill(left as libc::pid_t, libc::SIGKILL) };
+    assert!(until_gone(left).await);
+}
+
+#[tokio::test]
+async fn an_instruction_or_a_decision_is_delivered_once_it_is_written() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    // Taken by the process (written to its input), then delivered.
+    let mut states = Vec::new();
+    for _ in 0..50 {
+        while let Ok(ev) = events.try_recv() {
+            if let EventBody::PromptState { state, .. } = ev.body {
+                states.push(state);
+            }
+        }
+        if states.contains(&denrei_proto::PromptState::Delivered) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let sent = states
+        .iter()
+        .position(|s| *s == denrei_proto::PromptState::Sent);
+    let delivered = states
+        .iter()
+        .position(|s| *s == denrei_proto::PromptState::Delivered);
+    assert!(sent.is_some() && sent < delivered, "{states:?}");
+    p.write(init(&rig.repo)).await;
+    p.write(
+        json!({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "make"},
+        "tool_use_id": "toolu_1"}}),
+    )
+    .await;
+    rig.until("the approval is shown", |e| e.session_approvals(SID) == 1)
+        .await;
+    // The process stops reading its input: the decision can't be written.
+    let (gone, _) = tokio::io::duplex(1);
+    drop(std::mem::replace(
+        &mut p.input,
+        BufReader::new(tokio::io::split(gone).0).lines(),
+    ));
+    let r = rig.command(CommandOp::ApprovalDecide {
+        s: SID.into(),
+        n: 1,
+        decision: Decision::Allow,
+        reason: None,
+        digest: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let mut resolved = None;
+    for _ in 0..100 {
+        while let Ok(ev) = events.try_recv() {
+            if let EventBody::ApprovalResolved { decision, .. } = ev.body {
+                resolved = Some(decision);
+            }
+        }
+        if resolved == Some(denrei_proto::ApprovalResolution::Expired) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Shown as decided first, then corrected: it never reached the tool.
+    assert_eq!(resolved, Some(denrei_proto::ApprovalResolution::Expired));
+    rig.driver.abort();
+}

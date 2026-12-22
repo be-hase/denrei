@@ -1,6 +1,6 @@
 # ADR-0020: Waking launched Claude sessions by restarting them, for an instruction
 
-- Status: Accepted, amended by [ADR-0023](0023-resuming-conversations-from-a-device.md) on 2026-12-22: a wake resumes the session with no flag but `--bg`, since Claude Code copies a background session resumed with any flag; the session keeps its own options
+- Status: Superseded by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: the daemon runs a launched Claude Code session in a process of its own, so there is nothing to wake. Earlier amended by [ADR-0023](0023-resuming-conversations-from-a-device.md) on 2026-12-22: a wake resumes the session with no flag but `--bg`, since Claude Code copies a background session resumed with any flag; the session keeps its own options
 - Date: 2026-12-21
 
 ## Context

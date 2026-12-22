@@ -335,6 +335,7 @@ fn a_background_subagents_request_that_came_in_as_the_turn_began_is_of_it() {
         turn_gen,
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(matches!(r, HookReply::PermWait(_)), "shown on devices");
     assert_eq!(turn(&e), TurnState::AwaitingApproval);
@@ -402,6 +403,7 @@ fn arrive(e: &Engine, event: &str, extra: Value) -> HookCall {
         transcript: None,
         base: None,
         arrival: Some(next_arrival()),
+        owned: false,
     }
 }
 

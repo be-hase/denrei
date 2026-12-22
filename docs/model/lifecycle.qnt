@@ -2,15 +2,17 @@
 //
 // Session lifecycle of the denrei daemon, as specified in
 // docs/spec/03-session-lifecycle.md, with the parts of 02-agent-adapters
-// (hooks, launching, launch settings) and 05-protocol (commands, approvals, sealed messages)
-// that the lifecycle depends on.
+// (hooks, launching, the daemon's Claude processes, launch settings) and
+// 05-protocol (commands, approvals, sealed messages) that the lifecycle
+// depends on.
 //
 // The model follows the spec text, not the implementation. State and action
 // names match the ones 03 uses (Active, Idle, Running, AwaitingApproval,
 // Stopping, rcOn, rcOff, handle(Prompt), launchBind, ...). Every invariant
 // listed in 03 under "Invariants (checked by the model)" is a named `val`
-// below; so are four of launch settings (02, Settings), and `allInvariants`
-// is the conjunction of them all.
+// below; so are eleven of launched sessions (02, Where a Claude Code
+// conversation is; Settings), and `allInvariants` is the conjunction of them
+// all.
 //
 // One state record `st` holds the daemon's view and the ghost history the
 // invariants need. Hooks are the agent's side: any hook the spec allows in a
@@ -50,14 +52,16 @@ module lifecycle {
   type Status = NoSession | Active | Closed
   type Turn = Idle | Running | AwaitingApproval | Stopping
   type ApprState = Pending | Allowed | Denied | Expired | DecidedAtPc
-  // Held: the prompt of a launch, kept with it until it is bound (and, for a
-  // Claude launch bound before `claude --bg` answered, until it is confirmed).
+  // Held: the prompt of a Codex launch, kept with it until it is bound.
   type InstrState = Held | Queued | Delivered | Discarded | Unknown
   type LaunchState = Unused | Starting | Bound | Failed | Cancelled | Ended
-  type Op = Prompt | Stop | Decide | RcOff | End | Close | LaunchStart | Settings
-  // A Claude launch restarting with new settings: `claude stop` not yet done,
-  // or done (the process is stopped) and `claude --bg --resume` under way.
-  type RestartPhase = NoRestart | BeforeStop | AfterStop
+  type Op = Prompt | Stop | Decide | RcOff | End | Close | LaunchStart | Settings | Release
+  // Where a launched Claude conversation is (its launch's `held`): in the
+  // daemon's process; being let go of (the process is told to go, and hasn't
+  // exited yet); let go of (no process runs it); open at the Mac; or held by
+  // a process left from before a restart that the daemon couldn't end, or
+  // couldn't tell is that process.
+  type Holder = Daemon | Releasing | Released | Mac | Leftover
 
   type Session = {
     status: Status,
@@ -66,17 +70,22 @@ module lifecycle {
     epoch: int,          // rc_epoch
     epochStart: int,     // when the current epoch began
     synced: bool,
-    awaitingConfirm: bool, // bound by a launch not yet confirmed: refused as unsynced
     turn: Turn,
     gen: int,            // turn_gen
     stopWaiting: bool,   // the Stop hook waits for a device
     stopRequested: bool, // stop_requested: waits for the PC's decision, then for the next tool
     queue: List[int],    // instruction ids (= command ids), in arrival order
     appr: int,           // the latest approval of the session, 0 for none
-    checkTurn: bool,     // a launch's check turn: no tools, not mirrored
+    checkTurn: bool,     // a Codex launch's check turn: no tools, not mirrored
     launch: int,         // the launch the session is bound to, 0 for none
     pcTurnAt: int,       // when the latest turn started at the PC
     connectedBy: str,    // "pc" or "launch": how the current rc on came about
+    // A session the daemon runs: the driver of its process hands an
+    // instruction to the process in two steps, an offer (the waiter is marked
+    // as delivering it) and a claim (it is taken off the queue).
+    offered: int,        // the instruction offered and not yet claimed, 0 for none
+    offerRun: int,       // the run of the process it was offered to
+    rewaitRun: int,      // the run whose driver is to wait again (its claim failed), 0 for none
   }
 
   type Approval = {
@@ -106,9 +115,7 @@ module lifecycle {
     acked: bool,         // a hook of that turn arrived
     revokedBefore: bool, // ghost: its device was revoked before it was delivered
     openStops: Set[int], // ghost: the stops whose window was open when it was queued
-    restart: int,        // ghost: the restart of its session's launch in flight when it was queued, 0 for none
-    restartsAt: int,     // ghost: daemon restarts before it was queued
-    queuedAt: int,       // ghost: when it was queued
+    process: int,        // ghost: the daemon's Claude process it was delivered to (1 for the first), 0 for none
   }
 
   type Launch = {
@@ -117,30 +124,42 @@ module lifecycle {
     device: str,
     requestOk: bool,     // asked for by a paired, non-revoked device
     everBound: bool,
-    confirmed: bool,     // the session is the one the launch started (Claude: by its short id)
     boundEpoch: int,
     prompt: int,         // the instruction id of its prompt
     claude: bool,        // the agent: Claude Code, or else Codex
     // launch.settings (02, Settings)
     settings: int,       // the settings stored with the launch and shown
-    prev: int,           // Codex: the settings it had (prev_settings), a failed settings wake's fallback
-    pending: bool,       // Codex: settings still to apply, which the next wake carries
-    settingsWake: bool,  // Codex: a settings wake whose marker is still taken (its turn not started)
-    settingsExec: bool,  // Codex: the settings wake's `exec` runs (until it exits)
-    settingsGen: int,    // Codex: the turn the settings wake started
-    restart: RestartPhase, // Claude: restarting with new settings, or woken
-    wake: bool,          // Claude: the restart in flight is a wake (its own settings; stored once its stop runs)
-    restartGen: int,     // Claude: the session's turn generation when the restart began
-    wakeLeft: bool,      // Claude: a wake whose stop ran, and whose check turn hadn't ended, was under way at a daemon restart
-    leftId: int,         // ghost: the restart that wake was
-    restartTo: int,      // Claude: the settings it restarts with
-    restartId: int,      // ghost: the restart in flight (from 1)
-    restartEpoch: int,   // the session's rc epoch at launch.settings
-    restartInc: int,     // the session's incarnation at launch.settings
-    rebound: bool,       // bound back after a restart (its check turn's SessionEnd is the old process's)
     taken: int,          // ghost: the settings the agent last took (the process's, the thread's)
-    rebindOk: bool,      // ghost: every rebind was to the session, epoch and incarnation restarted
-    lostEpoch: int,      // ghost: the epoch of a restart that failed past the stop (or withdrawn), 0 for none
+    // Codex: from the next turn
+    prev: int,           // the settings it had (prev_settings), a failed settings wake's fallback
+    pending: bool,       // settings still to apply, which the next wake carries
+    settingsWake: bool,  // a settings wake whose marker is still taken (its turn not started)
+    settingsExec: bool,  // the settings wake's `exec` runs (until it exits)
+    settingsGen: int,    // the turn the settings wake started
+    // Claude Code: the daemon's process (02, Where a Claude Code conversation is)
+    owned: bool,         // run in a process of the daemon's (false: a background session of an earlier version)
+    held: Holder,        // where the conversation is
+    macOpen: bool,       // opened at the Mac during a turn: let go of when the turn ends
+    releaseAfterTurn: bool, // session.release during a turn: let go of when the turn ends
+    releasingTo: Holder, // while `releasing`: where the conversation goes once the process is gone
+    releaseAsked: bool,  // a device's session.release asked for it: devices are told when it is done
+    latestRun: int,      // the number of its latest process (numbered across launches), 0 for none
+    firstRun: int,       // the number of its first process: from it to `latestRun` they are its own
+    starting: bool,      // its latest process is still to start (once the one before it has exited)
+    // A process the daemon ran for it before a restart (known by its pid and
+    // start time, which stay stored), which may have outlived a daemon that
+    // was killed: `leftover` until it is known to be gone; `leftoverDue`
+    // while the driver is still to deal with it (`leftoverDone`).
+    leftover: bool,
+    leftoverDue: bool,
+    // Not looked at by the watcher since a restart: what the daemon knows of
+    // the terminal is gone with the restart. Held `released`, devices see it
+    // `releasing`, with no command for the Mac, until the watcher has read
+    // the session records (`ownedScan`) or a process of it has started.
+    unscanned: bool,
+    runs: int,           // the processes started for it
+    changes: List[(int, int)], // settings changes sent to the process, not yet answered: (new, the ones before)
+    midTurn: bool,       // ghost: the process took new settings during a turn
   }
 
   // A device command. -1 marks an optional field left out.
@@ -162,6 +181,7 @@ module lifecycle {
     allow: bool,
     claude: bool,        // launch.start: the agent
     settings: int,       // launch.settings: the full new set
+    interrupt: bool,     // session.release: interrupt the turn under way
   }
 
   type State = {
@@ -207,16 +227,46 @@ module lifecycle {
     // arrived, sent_at on the device's clock, whether it took effect: false
     // for one that changed nothing, the turn already stopping; command_id).
     stopsApplied: str -> Set[(str, int, bool, int, Set[int], int, bool, int)],
-    nextRestart: int,
-    // How each Claude restart ended: "rebound", "kept" (it failed before the
-    // stop, or the daemon restarted before it: the old process runs on),
-    // "failed" (past the stop, or the daemon restarted past it: rc off) or
-    // "withdrawn" (rc off, rc on again, End or the session's end). Absent
-    // while it is in flight.
-    restartEnds: int -> str,
-    deliveredDuringRestart: Set[int], // instructions delivered while their session's launch restarted
     rollbackTo: Set[int],             // the settings failed Codex settings wakes went back to
-    wakes: Set[int],                  // ghost: the restarts that were Claude wakes
+    notices: Set[(str, str)],         // ghost: notices to devices of the daemon's Claude processes (session, kind)
+    // ghost: how the daemon let go of its Claude processes: "idle", "release",
+    // "afterTurn" (release during a turn), "interrupt", "mac" (opened there
+    // while idle), "macAfterTurn", "exit" (it ended by itself), "restart" (a
+    // turn under way at a daemon restart)
+    letGoBy: Set[str],
+    // The daemon's Claude processes. Numbered as they are asked for (`run`);
+    // the daemon runs one process of a conversation at a time: the next one
+    // starts once the one before it has exited.
+    lastRun: int,
+    live: str -> int,            // the run of the process that runs the session's conversation, 0 for none
+    // The world: the conversation is open in a terminal at the Mac (a Claude
+    // Code process that isn't the daemon's). The daemon learns of it only by
+    // looking (`macOpens`, `macCloses`, and right before a start).
+    terminal: str -> bool,
+    // The world: Claude Code's session records for the conversation can't be
+    // read right now. Every read of them fails closed.
+    unreadable: str -> bool,
+    // ghost: what the daemon last saw of it, by the watcher or the check
+    // right before a start: open there. A restart keeps it: what was seen
+    // open before is not known closed until someone looks again.
+    seenOpen: str -> bool,
+    // ghost: the daemon has read the session records for the conversation
+    // (the watcher, or the check right before a start) since its last
+    // restart.
+    looked: str -> bool,
+    // ghost: each time devices were told the conversation is free for the
+    // Mac (a release's `released` result, the `session.released` notice;
+    // the command that continues it there is the session's attach hint,
+    // shown while it is `released`): (session, whether it was free then, as
+    // `toldFree` has it).
+    freeTold: Set[(str, bool)],
+    // ghost: what happened to the daemon's processes ("startWhileReleasing",
+    // "releasingExit", "releasedToMac", "staleExit", "openElsewhere",
+    // "endedExit", "endedFree", "restartReleasing", "leftover",
+    // "leftoverGone", "leftoverStays", "leftoverGoneLater", "queuedForLeftover",
+    // "startAfterLeftover", "claimFailed", "rewaited", "releaseUnscanned",
+    // "scanned", "scanReleased", "unreadable", "foundOpen", "startUnreadable")
+    events: Set[str],
   }
 
   var st: State
@@ -234,18 +284,19 @@ module lifecycle {
 
   pure val NO_SESSION: Session = {
     status: NoSession, incarnation: 0, rc: false, epoch: 0, epochStart: 0, synced: true,
-    awaitingConfirm: false, turn: Idle, gen: 0, stopWaiting: false, stopRequested: false,
+    turn: Idle, gen: 0, stopWaiting: false, stopRequested: false,
     queue: List(), appr: 0, checkTurn: false, launch: 0, pcTurnAt: 0,
-    connectedBy: "none",
+    connectedBy: "none", offered: 0, offerRun: 0, rewaitRun: 0,
   }
 
   pure val UNUSED_LAUNCH: Launch = {
     state: Unused, session: "", device: "", requestOk: false,
-    everBound: false, confirmed: false, boundEpoch: 0, prompt: 0,
-    claude: true, settings: 0, prev: 0, pending: false, settingsWake: false,
+    everBound: false, boundEpoch: 0, prompt: 0,
+    claude: true, settings: 0, taken: 0, prev: 0, pending: false, settingsWake: false,
     settingsExec: false, settingsGen: 0,
-    restart: NoRestart, wake: false, restartGen: 0, wakeLeft: false, leftId: 0, restartTo: 0, restartId: 0,
-    restartEpoch: 0, restartInc: 0, rebound: false, taken: 0, rebindOk: true, lostEpoch: 0,
+    owned: false, held: Released, macOpen: false, releaseAfterTurn: false,
+    releasingTo: Released, releaseAsked: false, latestRun: 0, firstRun: 0, starting: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
+    changes: List(), midTurn: false,
   }
 
   pure def sess(st: State, s: str): Session = st.sessions.get(s)
@@ -265,8 +316,8 @@ module lifecycle {
     pendingAppr(st, s) and st.approvals.get(sess(st, s).appr).deviceOpen
 
   // Devices' instructions, stops and decisions are taken only from a synced
-  // session (and not while a launch's bind waits for its confirmation).
-  pure def ready(ss: Session): bool = ss.synced and not(ss.awaitingConfirm)
+  // session.
+  pure def ready(ss: Session): bool = ss.synced
 
   pure def setInstr(st: State, id: int, f: Instr => Instr): State =
     { ...st, instrs: st.instrs.set(id, f(st.instrs.get(id))) }
@@ -330,39 +381,154 @@ module lifecycle {
     if (l > 0 and st.launches.get(l).session == s) l else 0
   }
 
-  // Session s's launch is restarting with new settings (Claude): nothing is
-  // delivered to it meanwhile.
-  pure def restarting(st: State, s: str): bool = {
+  pure def setL(st: State, l: int, L: Launch): State =
+    { ...st, launches: st.launches.set(l, L) }
+
+  // The bound launch of session s whose conversation the daemon runs in a
+  // process of its own (Claude Code), 0 for none.
+  pure def ownedOf(st: State, s: str): int = {
     val l = launchOf(st, s)
-    l > 0 and st.launches.get(l).restart != NoRestart
+    if (l > 0 and st.launches.get(l).state == Bound and st.launches.get(l).owned) l else 0
   }
 
-  // A SessionEnd of session s is the one of its process stopped for a restart:
-  // while restarting once its stop ran (before that, the session really ended),
-  // until the check turn after the rebind ends, and after a daemon restart
-  // during a wake whose stop ran, until the session re-syncs.
-  pure def endOfRestarted(st: State, s: str): bool = {
-    val l = launchOf(st, s)
-    l > 0 and (st.launches.get(l).restart == AfterStop
-               or (st.launches.get(l).rebound and sess(st, s).checkTurn)
-               or (st.launches.get(l).wakeLeft and not(sess(st, s).synced)))
+  pure def isOwned(st: State, s: str): bool = ownedOf(st, s) > 0
+
+  // The launch, bound or since ended, whose conversation session s still
+  // shows (its current launch), 0 for none: where its conversation is is
+  // followed for as long as devices may be shown it.
+  pure def placeOf(st: State, s: str): int = {
+    val l = sess(st, s).launch
+    if (l > 0 and st.launches.get(l).session == s and st.launches.get(l).owned
+        and (st.launches.get(l).state == Bound or st.launches.get(l).state == Ended)) l else 0
   }
 
-  // rc off (and rc on again) withdraws a restart (what it resumed is stopped;
-  // the model has no processes) and a settings wake's marker (no longer
-  // taken; its `exec` exits in its own time). Codex's settings still to apply
-  // stay so.
+  // The daemon holds session s's conversation (held `daemon`) and its latest
+  // process runs (it has started and not exited).
+  pure def daemonRuns(st: State, s: str): bool =
+    isOwned(st, s) and {
+      val L = st.launches.get(ownedOf(st, s))
+      L.held == Daemon and st.live.get(s) == L.latestRun
+    }
+
+  // Who sends session s's hooks: for a session the daemon runs, a process of
+  // the daemon's for it, while it runs (one being let go of included; the
+  // hooks of a process at the Mac with the conversation open are ignored);
+  // for any other, the agent's.
+  pure def agentHook(st: State, s: str): bool = not(isOwned(st, s)) or st.live.get(s) > 0
+
+  // The instruction offered to session s's current process is still to be
+  // claimed, and the offer still stands: the waiter is the one it was offered
+  // to, and the instruction is still first in the queue (a stop, or anything
+  // else that drops what is queued, withdraws it).
+  pure def offerOpen(st: State, s: str): bool = {
+    val ss = sess(st, s)
+    ss.offered > 0 and ss.offerRun == st.live.get(s) and ss.stopWaiting
+      and ss.queue.length() > 0 and ss.queue.head() == ss.offered
+  }
+
+  // The driver of session s's current process is still to claim an offer, or
+  // to wait again after a claim failed.
+  pure def claimDue(st: State, s: str): bool = {
+    val ss = sess(st, s)
+    ss.offered > 0 and ss.offerRun > 0 and ss.offerRun == st.live.get(s)
+  }
+  pure def rewaitDue(st: State, s: str): bool = {
+    val ss = sess(st, s)
+    ss.rewaitRun > 0 and ss.rewaitRun == st.live.get(s)
+  }
+
+  // The daemon's current process is busy: a turn of its own is under way (not
+  // one of a process it is letting go of, while the next one is still to
+  // start), or an instruction is being handed to it.
+  pure def ownedBusy(st: State, s: str): bool =
+    daemonRuns(st, s) and (sess(st, s).turn != Idle or offerOpen(st, s))
+
+  // A process of the daemon's left from before a restart, which may run
+  // session s's conversation, isn't known to be gone; the driver is still to
+  // deal with it; the driver couldn't end it (it runs on as a process that
+  // isn't the daemon's).
+  pure def leftoverOf(st: State, s: str): bool =
+    LAUNCHES.exists(k => st.launches.get(k).session == s and st.launches.get(k).leftover)
+  pure def leftoverDueOf(st: State, s: str): bool =
+    LAUNCHES.exists(k => st.launches.get(k).session == s and st.launches.get(k).leftoverDue)
+  pure def leftoverStuck(st: State, s: str): bool =
+    LAUNCHES.exists(k => st.launches.get(k).session == s and st.launches.get(k).leftover
+                         and not(st.launches.get(k).leftoverDue))
+
+  // A process that isn't the daemon's has the conversation open: a terminal
+  // at the Mac, or a leftover the driver couldn't end (its session record).
+  pure def openElsewhere(st: State, s: str): bool = st.terminal.get(s) or leftoverStuck(st, s)
+
+  // No process of the daemon's runs session s's conversation, is still to
+  // start for it, or is left from before a restart.
+  pure def noProcess(st: State, s: str): bool =
+    st.live.get(s) == 0 and not(leftoverOf(st, s))
+      and LAUNCHES.forall(k => not(st.launches.get(k).session == s and st.launches.get(k).starting))
+
+  // A process of the daemon's for launch l runs or is still to start; or one
+  // of its own runs, is still to start, or is left from before a restart.
+  pure def ownDaemonProcess(st: State, l: int): bool = {
+    val L = st.launches.get(l)
+    val r = getOr(st.live, L.session, 0)
+    L.starting or (r > 0 and L.firstRun > 0 and L.firstRun <= r and r <= L.latestRun)
+  }
+  pure def ownProcess(st: State, l: int): bool = ownDaemonProcess(st, l) or st.launches.get(l).leftover
+
+  // The conversation of session s is free for the Mac: let go of, and no
+  // process of the daemon's runs it, is still to start or is left from
+  // before a restart. (Open at the Mac already, it isn't offered again:
+  // opening it a second time would fork it.)
+  pure def freeNow(st: State, s: str): bool = {
+    val l = ownedOf(st, s)
+    l > 0 and st.launches.get(l).held == Released and not(st.launches.get(l).unscanned) and noProcess(st, s)
+  }
+
+  // What is true of a conversation whenever devices see the command for the
+  // Mac: free now, and the daemon has looked at the session records since
+  // its last restart and last saw nothing open there.
+  pure def freeKnown(st: State, s: str): bool =
+    freeNow(st, s) and st.looked.get(s) and not(st.seenOpen.get(s))
+
+  // When devices are told it is free, no other process has it open either
+  // (`openElsewhere`): each of those reads the records right before. (A
+  // terminal may open it any time after.)
+  pure def toldFree(st: State, s: str): bool = freeKnown(st, s) and not(openElsewhere(st, s))
+
+  // The watcher can tell the daemon's process of launch l from others: it
+  // knows its pid, which it doesn't for one still to start with no process
+  // of the launch's before it running.
+  pure def watched(st: State, l: int): bool = {
+    val L = st.launches.get(l)
+    val r = st.live.get(L.session)
+    (L.state == Bound or L.state == Ended) and L.owned and L.held != Leftover
+      and not(L.held == Daemon and not(r > 0 and L.firstRun <= r and r <= L.latestRun))
+  }
+
+  // Whether launch l may bind session s: one the daemon doesn't know, or (a
+  // launch that resumes a conversation) its session while it is closed or rc
+  // off with no other launch of it starting or bound, and none that ended
+  // still holding it (a process of its being let go of, or left from before
+  // a restart).
+  pure def resumable(st: State, l: int, s: str): bool = {
+    val ss = sess(st, s)
+    val otherLaunch = st.launches.keys().exists(k =>
+      k != l and st.launches.get(k).session == s
+        and (st.launches.get(k).state == Starting or st.launches.get(k).state == Bound))
+    val stillHeld = st.launches.keys().exists(k => {
+      val K = st.launches.get(k)
+      k != l and K.session == s and K.owned and (K.held == Releasing or K.held == Leftover or K.leftover)
+    })
+    (ss.status == NoSession or ss.status == Closed or (ss.status == Active and not(ss.rc)))
+      and not(otherLaunch) and not(stillHeld)
+  }
+
+  // rc off (and rc on again) withdraws a Codex settings wake's marker (no
+  // longer taken; its `exec` exits in its own time). The settings still to
+  // apply stay so.
   pure def withdrawSettings(st: State, s: str): State = {
     val l = launchOf(st, s)
     if (l == 0) st
-    else {
-      val L = st.launches.get(l)
-      val inFlight = L.restart != NoRestart
-      { ...st,
-        launches: st.launches.set(l, { ...L, restart: NoRestart, settingsWake: false, wakeLeft: false,
-                                       lostEpoch: if (inFlight) L.restartEpoch else L.lostEpoch }),
-        restartEnds: if (inFlight) st.restartEnds.put(L.restartId, "withdrawn") else st.restartEnds }
-    }
+    else setL(st, l, { ...st.launches.get(l), settingsWake: false })
   }
 
   // Codex: the settings wake's `exec` runs for session s. Its hooks are an
@@ -372,8 +538,11 @@ module lifecycle {
     l > 0 and st.launches.get(l).settingsExec
   }
 
-  // Whether a Stop hook of session s waits for a device.
-  pure def stopWaits(st: State, s: str): bool = sess(st, s).rc and not(execRunning(st, s))
+  // Whether a Stop hook of session s waits for a device. In a session the
+  // daemon runs, its current process waits after a turn; one it is letting go
+  // of waits for nothing (what is queued goes to the next one).
+  pure def stopWaits(st: State, s: str): bool =
+    sess(st, s).rc and not(execRunning(st, s)) and (not(isOwned(st, s)) or daemonRuns(st, s))
 
   // Approvals closed by a new turn: one handed back to the terminal counts as
   // decided at the PC (denied there); one still open on devices expires.
@@ -393,12 +562,129 @@ module lifecycle {
   // Shared effects
   // ---------------------------------------------------------------------------
 
+  // An approval of a session the daemon runs that ends unanswered (its wait
+  // ran out, rc off) is denied: there is no terminal to hand it to. The turn
+  // goes on.
+  pure def denyPending(st: State, s: str): State = {
+    val ss = sess(st, s)
+    if (not(pendingAppr(st, s))) st
+    else {
+      val a = st.approvals.get(ss.appr)
+      setS({ ...st, approvals: st.approvals.set(ss.appr,
+               { ...a, state: Denied, deviceOpen: false, by: "daemon", byAuthorized: true,
+                 answer: "deny", decisions: a.decisions + 1 }) },
+           s, { ...ss, turn: Running })
+    }
+  }
+
+  // The daemon lets go of session s's Claude process (held `daemon`): its
+  // input closes, so it waits for no instruction, and settings changes sent
+  // to it are answered no more. The conversation is `releasing` until the
+  // process has exited (`ownedExited`), and then goes to `where`: `released`,
+  // or `mac` with the conversation open there. A process still to start
+  // starts and goes at once, or doesn't start (`ownedStarts`). `why`: ghost,
+  // how it came about.
+  pure def letGo(st: State, s: str, where: Holder, why: str): State = {
+    val l = ownedOf(st, s)
+    val L = st.launches.get(l)
+    // A conversation known to be open at the Mac stays the Mac's, whatever
+    // the reason to let go.
+    val dest = if (L.macOpen) Mac else where
+    val st1 = setL(st, l, { ...L, held: Releasing, releasingTo: dest, macOpen: false,
+                            releaseAfterTurn: false, changes: List() })
+    { ...setS(st1, s, { ...sess(st1, s), stopWaiting: false }), letGoBy: st.letGoBy.union(Set(why)) }
+  }
+
+  // Session s's conversation goes to `where` with no process left to wait
+  // for (its process ended by itself, or didn't start).
+  pure def gone(st: State, s: str, where: Holder): State = {
+    val l = ownedOf(st, s)
+    val st1 = setL(st, l, { ...st.launches.get(l), held: where, macOpen: false, releaseAfterTurn: false,
+                            releaseAsked: false, changes: List() })
+    setS(st1, s, { ...sess(st1, s), stopWaiting: false })
+  }
+
+  // Right before launch l's conversation, held `released`, is shown so, the
+  // daemon reads the session records (fail-closed): another process has it
+  // open, it is the Mac's (a release asked for is done, with no notice); they
+  // can't be read, it stays shown `releasing` (`unscanned`) until the
+  // watcher's next look; else it is `released`, looked at.
+  pure def readRecords(st: State, l: int): State = {
+    val L = st.launches.get(l)
+    val s = L.session
+    if (st.unreadable.get(s))
+      { ...setL(st, l, { ...L, unscanned: true }), events: st.events.union(Set("unreadable")) }
+    else if (openElsewhere(st, s))
+      { ...setL(st, l, { ...L, held: Mac, releaseAsked: false }),
+        seenOpen: st.seenOpen.set(s, true), looked: st.looked.set(s, true),
+        events: st.events.union(Set("foundOpen")) }
+    else { ...setL(st, l, { ...L, unscanned: false }),
+           seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true) }
+  }
+
+  // The process of launch l, `releasing`, is gone (or didn't start): the
+  // conversation is where it was to go, `released` only after the records
+  // are read (`readRecords`). A release asked for by a device is done:
+  // devices get `session.released` if it is shown `released`; while it is
+  // `unscanned`, once the watcher has looked (`ownedScan`).
+  pure def arrive(st: State, l: int, where: Holder): State = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val st0 = setL(st, l, { ...L, held: where })
+    val st1 = if (where == Released) readRecords(st0, l) else st0
+    val L1 = st1.launches.get(l)
+    val tell = L.releaseAsked and L1.held == Released and not(L1.unscanned)
+    val st2 = { ...setL(st1, l, { ...L1, releaseAsked: L.releaseAsked and L1.held == Released and L1.unscanned }),
+                events: st1.events.union(Set(if (where == Mac) "releasedToMac" else "releasingExit")) }
+    if (tell)
+      { ...st2, notices: st2.notices.union(Set((s, "session.released"))),
+                freeTold: st2.freeTold.union(Set((s, toldFree(st2, s)))) }
+    else st2
+  }
+
+  // Session s's Claude process is gone with its turn: a turn under way is
+  // over and its approvals close; an instruction it was given that nothing of
+  // it showed may not have arrived.
+  pure def processGone(st: State, s: str): State = {
+    val st1 = expireApprovals(markUnknown(st, s), s)
+    setS(st1, s, { ...sess(st1, s), turn: Idle, stopRequested: false, stopWaiting: false })
+  }
+
+  // A turn of session s ended (Stop): a Claude process the daemon is to let
+  // go of goes now, to the Mac (the conversation was opened there during the
+  // turn) or released (session.release during the turn), and what is queued
+  // is dropped. Otherwise it waits for the next instruction. The Stop of a
+  // process the daemon is letting go of changes nothing more.
+  pure def turnOver(st: State, s: str): State = {
+    val l = ownedOf(st, s)
+    if (l == 0 or not(daemonRuns(st, s))) st
+    else if (st.launches.get(l).macOpen) letGo(discardQueue(st, s), s, Mac, "macAfterTurn")
+    else if (st.launches.get(l).releaseAfterTurn) letGo(discardQueue(st, s), s, Released, "afterTurn")
+    else st
+  }
+
   // rcOff: discard queued instructions, close approvals on devices (they stay
-  // pending at the PC), release a waiting Stop hook, withdraw a restart or a
-  // settings wake.
+  // pending at the PC), release a waiting Stop hook, withdraw a settings wake.
+  // A conversation the daemon runs: its approval is denied, and its launch
+  // ends. Its process is let go of (it exits later; one still to start
+  // starts only to go, or doesn't start): held, the conversation is
+  // `releasing` until the process has exited (`ownedExited`), and then
+  // `released`, or `mac` if it was opened there during the turn. Otherwise
+  // where it is stays as it is: one open at the Mac stays the Mac's until
+  // the watcher sees it closed there.
   pure def doRcOff(st: State, s: str): State = {
-    val st1 = withdrawSettings(closeOnDevices(discardQueue(st, s), s), s)
-    setS(st1, s, { ...sess(st1, s), rc: false, stopWaiting: false })
+    val l = ownedOf(st, s)
+    val st0 = if (l > 0) denyPending(st, s) else st
+    val st1 = withdrawSettings(closeOnDevices(discardQueue(st0, s), s), s)
+    val L1 = getOr(st1.launches, l, UNUSED_LAUNCH)
+    val st2 = if (l > 0)
+        setL(st1, l, { ...L1, state: Ended,
+                       held: if (L1.held == Daemon) Releasing else L1.held,
+                       releasingTo: if (L1.held == Daemon) (if (L1.macOpen) Mac else Released)
+                                    else L1.releasingTo,
+                       macOpen: false, releaseAfterTurn: false, releaseAsked: false, changes: List() })
+      else st1
+    setS(st2, s, { ...sess(st2, s), rc: false, stopWaiting: false })
   }
 
   // Whether a stop from a device would change the turn: not while one is
@@ -427,6 +713,26 @@ module lifecycle {
       discardQueue(setS(st, s, { ...ss, stopRequested: true }), s)
   }
 
+  // The daemon asks for a Claude process for session s (from launch.start,
+  // or `--resume` for an instruction once it let go of one, or while it lets
+  // go of one), with the launch's settings: the next run, held `daemon` from
+  // now on. It starts once no process of the conversation runs (one being let
+  // go of is waited for), and the session records say the conversation isn't
+  // open at the Mac (`ownedStarts`); it then waits for the next instruction,
+  // and takes what is queued (`deliver`). A release asked for before is done
+  // with.
+  pure def startProcess(st: State, s: str): State = {
+    val l = ownedOf(st, s)
+    val L = st.launches.get(l)
+    val r = st.lastRun + 1
+    val ev = st.events.union(if (L.held == Releasing) Set("startWhileReleasing") else Set())
+    val st1 = setL({ ...st, lastRun: r, events: ev },
+                   l, { ...L, held: Daemon, latestRun: r, firstRun: if (L.firstRun == 0) r else L.firstRun,
+                        starting: true, runs: L.runs + 1, changes: List(),
+                        macOpen: false, releaseAfterTurn: false, releaseAsked: false })
+    setS(st1, s, { ...sess(st1, s), stopWaiting: false })
+  }
+
   // ---------------------------------------------------------------------------
   // Device commands, as the daemon handles them (handle(...))
   // ---------------------------------------------------------------------------
@@ -444,19 +750,33 @@ module lifecycle {
     // stopped: sent before a stop the same device sent and the daemon took,
     // while that stop's window is open (checked after the other reasons)
     val stopped = st.stopWindows.get(c.session).exists(w => w._1 == c.device and c.devAt < w._2)
+    // A conversation the daemon runs: refused while it is open at the Mac
+    // (`at_mac`, also while a turn under way when it was opened there ends,
+    // and while it goes there once its process has exited), being let go of
+    // after its turn, or held by a leftover (`busy`).
+    val l = ownedOf(st, c.session)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val away = l > 0 and (L.held == Mac or L.held == Leftover or L.macOpen or L.releaseAfterTurn
+                          or (L.held == Releasing and L.releasingTo == Mac))
     if (otherwiseOk and stopped) { ...st, stoppedRefusals: st.stoppedRefusals + 1 }
-    else if (not(otherwiseOk and ss.queue.length() < QUEUE_LIMIT)) st
+    else if (not(otherwiseOk and not(away) and ss.queue.length() < QUEUE_LIMIT)) st
     else {
       val i: Instr = {
         session: c.session, epoch: ss.epoch, state: Queued, device: c.device,
         devSeq: c.devSeq, devAt: c.devAt, reply: c.afterAt != -1, viaSealed: viaSealed, launch: 0, gen: 0,
         acked: false, revokedBefore: false,
-        openStops: st.windows.fold(Set(), (acc, w) => acc.union(Set(w._1))),
-        restart: if (restarting(st, c.session)) st.launches.get(launchOf(st, c.session)).restartId else 0,
-        restartsAt: st.restarts, queuedAt: st.now,
+        openStops: st.windows.fold(Set(), (acc, w) => acc.union(Set(w._1))), process: 0,
       }
       val st1 = { ...st, instrs: st.instrs.put(c.id, i), queuedCount: inc(st.queuedCount, c.id) }
-      recordEffect(setS(st1, c.session, { ...ss, queue: ss.queue.append(c.id) }), c)
+      val st2 = recordEffect(setS(st1, c.session, { ...ss, queue: ss.queue.append(c.id) }), c)
+      // Let go of, or being let go of: the instruction starts its process
+      // again (after the one being let go of has exited). While a process
+      // left from before a restart is still to be dealt with, it only waits
+      // for that (`leftoverDone`); a release asked for before is done with.
+      if (l > 0 and (L.held == Released or L.held == Releasing) and leftoverDueOf(st, c.session))
+        { ...setL(st2, l, { ...L, releaseAsked: false }), events: st2.events.union(Set("queuedForLeftover")) }
+      else if (l > 0 and (L.held == Released or L.held == Releasing)) startProcess(st2, c.session)
+      else st2
     }
   }
 
@@ -488,7 +808,8 @@ module lifecycle {
   // A decision for the latest approval, while pending and open on devices,
   // with its digest. An allow is applied only if the daemon's last check
   // right before it (the files of an edit, a Codex session's sandbox) passes
-  // (`checkOk`); otherwise the request is handed back to the PC.
+  // (`checkOk`); otherwise the request is handed back to the PC, or denied in
+  // a session the daemon runs, which has no terminal to hand it to.
   pure def handleDecide(st: State, c: Cmd, checkOk: bool): State = {
     val ss = sess(st, c.session)
     val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
@@ -498,7 +819,8 @@ module lifecycle {
     val a = st.approvals.get(c.n)
     if (not(ok)) st
     else if (c.allow and not(checkOk))
-      recordEffect({ ...st, approvals: st.approvals.set(c.n, { ...a, deviceOpen: false }) }, c)
+      recordEffect(if (isOwned(st, c.session)) denyPending(st, c.session)
+                   else { ...st, approvals: st.approvals.set(c.n, { ...a, deviceOpen: false }) }, c)
     else {
       val a2 = { ...a,
         state: if (c.allow) Allowed else Denied, deviceOpen: false,
@@ -518,8 +840,8 @@ module lifecycle {
   // End (session.end): launched sessions only, by launch or by session. A
   // starting launch is cancelled. A bound one is stopped, set rc off, and its
   // agent process stopped (which later shows as SessionEnd or a confirmed
-  // stop); one bound but not confirmed is cancelled: its session only leaves
-  // it and goes rc off, and its turn isn't stopped.
+  // stop; a Claude process of the daemon's is interrupted and its input
+  // closed, and its own hooks then go on as any agent's).
   pure def handleEnd(st: State, c: Cmd): State = {
     val bySession = c.launch == 0
     val l = if (bySession) sess(st, c.session).launch else c.launch
@@ -528,15 +850,9 @@ module lifecycle {
     else if (L.state == Starting) {
       val st1 = { ...st, launches: st.launches.set(l, { ...L, state: Cancelled }) }
       recordEffect(setInstr(st1, L.prompt, i => { ...i, state: Discarded }), c)
-    } else if (L.state == Bound and not(L.confirmed)) {
-      val s = L.session
-      val st1 = setInstr({ ...st, launches: st.launches.set(l, { ...L, state: Cancelled }) },
-                         L.prompt, i => { ...i, state: Discarded })
-      val st2 = if (sess(st1, s).status == Active) doRcOff(st1, s) else st1
-      recordEffect(setS(st2, s, { ...sess(st2, s), launch: 0, awaitingConfirm: false }), c)
     } else if (L.state == Bound) {
       val s = L.session
-      // (rc off withdraws a restart or settings wake of the launch first)
+      // (rc off withdraws a settings wake of the launch first)
       val st1 = if (sess(st, s).status == Active) doRcOff(applyStop(st, s), s) else st
       recordEffect({ ...st1, launches: st1.launches.set(l, { ...st1.launches.get(l), state: Ended }) }, c)
     } else st
@@ -555,16 +871,24 @@ module lifecycle {
         and not(ss.stopRequested) and not(ss.launch > 0 and Set(Starting, Bound).contains(L.state))) {
       val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
       recordEffect(setS(st1, s, { ...sess(st1, s),
-        status: Closed, turn: Idle, stopWaiting: false, checkTurn: false, awaitingConfirm: false }), c)
+        status: Closed, turn: Idle, stopWaiting: false, checkTurn: false }), c)
     } else st
   }
 
+  // launch.start: fewer than maxLaunched launches counting. A Codex launch
+  // starts, and holds its prompt until it binds (launchBind). A Claude launch
+  // binds at once: the session of its conversation (a new one, or the one it
+  // resumes: closed or rc off, with no other launch of it starting or bound,
+  // else it is refused) is created or opened again as by rc on, rc on in a
+  // new epoch, with no check turn; the launch's prompt is queued as its first
+  // instruction, and the daemon's process starts.
   pure def handleLaunchStart(st: State, c: Cmd): State = {
     val count = countingLaunches(st)
     val free = LAUNCHES.filter(l => st.launches.get(l).state == Unused)
-    if (count >= MAX_LAUNCHED or free.size() == 0) st
+    val l = free.fold(100, (m, x) => if (x < m) x else m)
+    val s = c.session
+    if (count >= MAX_LAUNCHED or free.size() == 0 or (c.claude and not(resumable(st, l, s)))) st
     else {
-      val l = free.fold(100, (m, x) => if (x < m) x else m)
       val L: Launch = {
         ...UNUSED_LAUNCH, state: Starting, device: c.device,
         requestOk: authorized(st, c.device), prompt: c.id, claude: c.claude,
@@ -572,23 +896,39 @@ module lifecycle {
       val i: Instr = {
         session: "", epoch: 0, state: Held, device: c.device, devSeq: c.devSeq, devAt: c.devAt,
         reply: false, viaSealed: false, launch: l, gen: 0, acked: false, revokedBefore: false,
-        openStops: Set(), restart: 0, restartsAt: st.restarts, queuedAt: st.now,
+        openStops: Set(), process: 0,
       }
-      recordEffect({ ...st,
+      val st1 = recordEffect({ ...st,
         launches: st.launches.set(l, L),
         instrs: st.instrs.put(c.id, i),
         launchStartCounts: st.launchStartCounts.union(Set(count)) }, c)
+      if (not(c.claude)) st1
+      else {
+        val ss = sess(st1, s)
+        val t = st1.now + 1
+        val e = ss.epoch + 1
+        val st2 = expireApprovals(markUnknown(st1, s), s)
+        val st3 = setInstr({ ...st2, now: t, queuedCount: inc(st2.queuedCount, c.id) }, c.id,
+                           i => { ...i, session: s, epoch: e, state: Queued })
+        val st4 = setS(setL(st3, l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e, owned: true }), s,
+          { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
+            turn: Idle, stopWaiting: false, stopRequested: false, queue: List(c.id), checkTurn: false,
+            launch: l, connectedBy: "launch" })
+        startProcess(st4, s)
+      }
     }
   }
 
-  // launch.settings (02, Settings): for a bound launch whose session is
-  // connected, synced and idle (no turn, approval or stop under way, no
-  // instruction being delivered, no wake or restart in flight; otherwise
-  // `busy`). The same settings again change nothing.
-  // - Claude: a restart. The launch is restarting; the settings change once
-  //   the resumed session is bound back.
-  // - Codex: the launch shows the new settings at once, still to apply, and a
-  //   waiting Stop hook is released, so that the next instruction starts a
+  // launch.settings (02, Settings), for a bound launch whose session is
+  // connected and synced. The same settings again change nothing.
+  // - Claude: in place, at any time, a turn under way included. The launch
+  //   shows them at once; the daemon's process is sent the change
+  //   (ownedSettingsTaken, ownedSettingsRefused). Without a running process
+  //   they are stored, and the next one starts with them.
+  // - Codex: only while the session is idle (no turn, approval or stop under
+  //   way, no instruction being delivered, no wake in flight; otherwise
+  //   `busy`). The launch shows the new settings at once, still to apply, and
+  //   a waiting Stop hook is released, so that the next instruction starts a
   //   turn, which a settings wake runs. A failure goes back to the settings
   //   Codex took last: `prev` keeps them while settings are still to apply.
   pure def handleSettings(st: State, c: Cmd): State = {
@@ -596,23 +936,64 @@ module lifecycle {
     val l = launchOf(st, c.session)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val live = l > 0 and L.state == Bound and ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
-    val unchanged = c.settings == L.settings and L.restart == NoRestart
-    val busy = L.restart != NoRestart or ss.turn != Idle or ss.stopRequested or pendingAppr(st, c.session)
+    val unchanged = c.settings == L.settings
+    val busy = ss.turn != Idle or ss.stopRequested or pendingAppr(st, c.session)
       or (ss.stopWaiting and ss.queue.length() > 0) or L.settingsWake or L.settingsExec
-    if (not(live) or unchanged or busy) st
-    else if (L.claude) {
-      if (not(L.confirmed)) st  // no short id yet: unsynced
-      else recordEffect({ ...st,
-        // what is queued already is held by the restart too
-        instrs: ss.queue.foldl(st.instrs, (m, id) =>
-          if (m.get(id).restart == 0) m.set(id, { ...m.get(id), restart: st.nextRestart }) else m),
-        nextRestart: st.nextRestart + 1,
-        launches: st.launches.set(l, { ...L, restart: BeforeStop, wake: false, restartGen: ss.gen, restartTo: c.settings,
-          restartId: st.nextRestart, restartEpoch: ss.epoch, restartInc: ss.incarnation }) }, c)
-    } else {
+    if (not(live) or unchanged) st
+    else if (L.claude)
+      recordEffect(setL(st, l, { ...L, settings: c.settings,
+        changes: if (daemonRuns(st, c.session)) L.changes.append((c.settings, L.settings)) else L.changes }), c)
+    else if (busy) st
+    else {
       val st1 = { ...st, launches: st.launches.set(l, { ...L,
         prev: if (L.pending) L.prev else L.settings, settings: c.settings, pending: true }) }
       recordEffect(setS(st1, c.session, { ...ss, stopWaiting: false }), c)
+    }
+  }
+
+  // session.release (02, Where a Claude Code conversation is): for a session
+  // the daemon runs, connected and synced. Let go of already: `released`
+  // (the command for the Mac is in the session); not looked at since a
+  // restart, `releasing`, as below. Open at the Mac, or held by a leftover:
+  // `mac` or `leftover`, with no command. Being let go of:
+  // `releasing`, and devices are told once it is done. Held: what is queued
+  // is dropped, and the process goes at once when no turn of it is under way
+  // (a turn of a process being let go of, with the next one still to start,
+  // is not its turn); during a turn, when the turn ends (`releaseAfterTurn`:
+  // instructions are refused meanwhile), or at once with `interrupt`, which
+  // stops the turn first. Either way it is `releasing` until the process has
+  // exited, and devices get `session.released` then.
+  pure def handleRelease(st: State, c: Cmd): State = {
+    val s = c.session
+    val ss = sess(st, s)
+    val l = ownedOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    if (not(l > 0 and ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c))) st
+    // (not looked at since a restart: `releasing`, and devices are told once
+    // the watcher has looked)
+    else if (L.held == Released and L.unscanned)
+      recordEffect({ ...setL(st, l, { ...L, releaseAsked: true }), events: st.events.union(Set("releaseUnscanned")) }, c)
+    // (shown `released`: the records are read first; another process has it
+    // open, `mac`; they can't be read, `releasing` until the watcher looks)
+    else if (L.held == Released) {
+      val st1 = readRecords(st, l)
+      val L1 = st1.launches.get(l)
+      if (L1.held == Released and not(L1.unscanned))
+        recordEffect({ ...st1, freeTold: st1.freeTold.union(Set((s, toldFree(st1, s)))) }, c)
+      else if (L1.held == Released) recordEffect(setL(st1, l, { ...L1, releaseAsked: true }), c)
+      else recordEffect(st1, c)
+    }
+    else if (L.held == Mac or L.held == Leftover) recordEffect(st, c)
+    // (what is queued, while a leftover is dealt with, is dropped)
+    else if (L.held == Releasing) recordEffect(setL(discardQueue(st, s), l, { ...L, releaseAsked: true }), c)
+    else {
+      val st1 = setL(discardQueue(st, s), l, { ...L, releaseAsked: true })
+      if (not(ownedBusy(st, s))) recordEffect(letGo(st1, s, Released, "release"), c)
+      else if (not(c.interrupt)) recordEffect(setL(st1, l, { ...st1.launches.get(l), releaseAfterTurn: true }), c)
+      // The turn is interrupted as a stop does (an approval open on devices
+      // is denied), and the process let go of: its Stop, or its exit, ends
+      // the turn.
+      else recordEffect(letGo(applyStop(st1, s), s, Released, "interrupt"), c)
     }
   }
 
@@ -634,6 +1015,7 @@ module lifecycle {
       else if (c.op == End) handleEnd(st1, c)
       else if (c.op == Close) handleClose(st1, c)
       else if (c.op == Settings) handleSettings(st1, c)
+      else if (c.op == Release) handleRelease(st1, c)
       else handleLaunchStart(st1, c)
     }
 
@@ -645,7 +1027,7 @@ module lifecycle {
   // optional field out.
   type View = {
     session: str, launch: int, epoch: int, afterAt: int, gen: int,
-    n: int, digest: int, allow: bool, claude: bool, settings: int,
+    n: int, digest: int, allow: bool, claude: bool, settings: int, interrupt: bool,
   }
 
   // `advance`: how far the device's clock moved since its last command (0:
@@ -659,13 +1041,14 @@ module lifecycle {
       afterAt: if (op == Prompt) v.afterAt else -1,
       gen: if (op == Stop) v.gen else -1,
       n: v.n, digest: v.digest, allow: v.allow, claude: v.claude, settings: v.settings,
+      interrupt: v.interrupt,
     }
     val base = { ...st, nextCmd: st.nextCmd + 1, devSeq: st.devSeq.set(d, c.devSeq),
                  devClock: st.devClock.set(d, c.devAt) }
     all {
       st.nextCmd <= MAX_CMDS,
       if (sealed) all {
-        // Launch commands (launch.settings too), rc off and End are channel only, and a sealed
+        // Launch commands (launch.settings too), rc off, End and session.release are channel only, and a sealed
         // reply, stop or decision carries what binds it to what the user saw.
         Set(Prompt, Stop, Decide).contains(op),
         op == Prompt implies (c.epoch != -1 and c.afterAt != -1),
@@ -696,9 +1079,12 @@ module lifecycle {
   // session with rc on when there is one, and a launch in progress.)
   action deviceSend(d: str, op: Op, sealed: bool): bool = {
     val on = SESSIONS.filter(x => sess(st, x).status == Active and sess(st, x).rc)
+    val off = SESSIONS.exclude(on)
     val live = LAUNCHES.filter(x => Set(Starting, Bound).contains(st.launches.get(x).state))
-    // session.close is for a session that is rc off.
-    nondet s = (if (on.size() > 0 and op != Close) on else SESSIONS).oneOf()
+    // session.close is for a session that is rc off, and a Claude launch.start
+    // for one that isn't on (a new conversation, or one it resumes).
+    nondet s = (if (op == LaunchStart and off.size() > 0) off
+                else if (on.size() > 0 and op != Close and op != LaunchStart) on else SESSIONS).oneOf()
     nondet l = (if (live.size() > 0) live.union(Set(0)) else LAUNCHES.union(Set(0))).oneOf()
     val ss = sess(st, s)
     // Half the time the device is up to date; otherwise any of its fields may
@@ -712,16 +1098,20 @@ module lifecycle {
     nondet allow = Set(true, false).oneOf()
     // The clock moves on, stays, or was set back.
     nondet advance = Set(-1, 0, 1).oneOf()
-    // The agent of a launch.start and the settings of a launch.settings reuse
-    // choices made above (only approval.decide reads `allow`): nondets of
-    // their own make the random runs several times slower.
+    // The agent of a launch.start, the settings of a launch.settings and the
+    // `interrupt` of a session.release reuse choices made above (only
+    // approval.decide reads `allow`): nondets of their own make the random
+    // runs several times slower.
     val claude = allow
     val settings = advance + 1
+    val interrupt = allow
     sendAt(d, op, sealed,
       if (upToDate) { session: s, launch: l, epoch: ss.epoch, afterAt: st.now, gen: ss.gen,
-                      n: ss.appr, digest: digestOf(ss.appr), allow: allow, claude: claude, settings: settings }
+                      n: ss.appr, digest: digestOf(ss.appr), allow: allow, claude: claude, settings: settings,
+                      interrupt: interrupt }
       else { session: s, launch: l, epoch: epoch, afterAt: afterAt,
-             gen: gen, n: n, digest: digest, allow: allow, claude: claude, settings: settings },
+             gen: gen, n: n, digest: digest, allow: allow, claude: claude, settings: settings,
+             interrupt: interrupt },
       advance)
   }
 
@@ -795,10 +1185,9 @@ module lifecycle {
 
   // revoke, in one transaction: the device's channels close and its sealed
   // messages are ignored from now on. Its instructions still queued in any
-  // session are discarded, its starting launches cancelled (what they started
-  // is stopped), and a bound launch of its whose first prompt isn't queued yet
-  // loses it. Sessions it launched that are bound stay as they are, and what it had delivered or
-  // decided stands. (Its sealed results kept for its next channel are deleted
+  // session are discarded, and its starting launches cancelled (what they
+  // started is stopped). Sessions it launched that are bound stay as they
+  // are, and what it had delivered or decided stands. (Its sealed results kept for its next channel are deleted
   // too; the model doesn't deliver results to devices.)
   pure def revokeState(st: State, d: str): State = {
     val mine = st.instrs.keys().filter(id => st.instrs.get(id).device == d and st.instrs.get(id).state == Queued)
@@ -810,10 +1199,6 @@ module lifecycle {
       if (L.state == Starting and L.device == d)
         setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Cancelled }) },
                  L.prompt, i => { ...i, state: Discarded })
-      // bound, but its first prompt not queued yet (a Claude launch not yet
-      // confirmed): it loses the prompt
-      else if (L.state == Bound and L.device == d and acc.instrs.get(L.prompt).state == Held)
-        setInstr(acc, L.prompt, i => { ...i, state: Discarded })
       else acc
     })
     { ...st2, revoked: st.revoked.union(Set(d)),
@@ -848,6 +1233,13 @@ module lifecycle {
   // The PC and the agent's hooks
   // ---------------------------------------------------------------------------
 
+  // A session the daemon runs (a launched Claude session) has no PC: what its
+  // process reports stands for the hooks of a turn (`agentHook`), and only
+  // while a process of the daemon's runs (one being let go of can still
+  // report the end of its turn). Its approvals are always open on devices,
+  // and the hooks of a process at the Mac with the conversation open are
+  // ignored.
+
   // rcOn: first or again (also while rc is on). A new epoch; the `on` comes
   // from the session's own hook, so the agent is known to be idle at the `on` and the session is
   // synced in the same transaction (03's transition table; its "unsynced ...
@@ -858,23 +1250,27 @@ module lifecycle {
     val ss = sess(st, s)
     val t = st.now + 1
     // rc on again while on: the previous epoch's queue is discarded, and a
-    // restart or settings wake of its launch withdrawn.
+    // settings wake of its launch withdrawn.
     val st0 = if (ss.status == Active and ss.rc) withdrawSettings(discardQueue(st, s), s) else st
     val st1 = expireApprovals(markUnknown({ ...st0, now: t }, s), s)
     all {
       st.now < MAX_TIME,
       PC_SESSIONS.contains(s) or ss.incarnation > 0,
+      not(isOwned(st, s)),
       st' = setS(st1, s, { ...created(ss),
         status: Active, rc: true, epoch: ss.epoch + 1, epochStart: t, synced: true,
-        awaitingConfirm: false, turn: Running, gen: ss.gen + 1, stopWaiting: false,
+        turn: Running, gen: ss.gen + 1, stopWaiting: false,
         stopRequested: false, queue: List(), checkTurn: false, pcTurnAt: t, connectedBy: "pc" }),
     }
   }
 
-  // rcOff at the PC (also: a hook showing an unsafe mode turns rc off).
+  // rcOff at the PC (also: a hook showing an unsafe mode turns rc off; in a
+  // session the daemon runs, its process going on as another conversation,
+  // `/clear`, or showing an unsafe mode).
   action rcOffPc(s: str): bool = all {
     sess(st, s).status == Active,
     sess(st, s).rc,
+    not(isOwned(st, s)) or daemonRuns(st, s),
     st' = doRcOff(st, s),
   }
 
@@ -894,6 +1290,7 @@ module lifecycle {
     all {
       st.now < MAX_TIME,
       ss.status == Active,
+      not(isOwned(st, s)),
       st' = setS(st2, s, { ...ss,
         synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
         stopRequested: false, queue: keep, checkTurn: false, pcTurnAt: t }),
@@ -908,6 +1305,7 @@ module lifecycle {
     val ss = sess(st, s)
     all {
       ss.status == Active,
+      agentHook(st, s),
       ss.turn == Running or ss.turn == Stopping or not(ss.synced),
       if (not(ss.synced) and ss.turn != Stopping)
         st' = setS(st, s, { ...ss, synced: true, turn: Running, gen: if (sameTurn) ss.gen else ss.gen + 1,
@@ -925,6 +1323,7 @@ module lifecycle {
     val a = st.approvals.get(ss.appr)
     all {
       ss.status == Active, ss.appr > 0, ss.turn == Running or ss.turn == Stopping,
+      agentHook(st, s),
       a.gen == ss.gen, a.answer == "allow", not(a.ran),
       st' = ackTurn({ ...st, approvals: st.approvals.set(ss.appr, { ...a, ran: true }) }, s),
     }
@@ -932,28 +1331,32 @@ module lifecycle {
 
   // PermissionRequest: approval #n while rc is on and the session is synced.
   // It is open on devices unless it can only be answered at the PC (input too
-  // large to show). Otherwise the terminal asks and nothing is recorded. A
-  // check turn's tools are denied before they get here.
+  // large to show). Otherwise the terminal asks and nothing is recorded; in a
+  // session the daemon runs, which has no terminal, it is denied at once and
+  // nothing is recorded either (so `open` is true there). A check turn's
+  // tools are denied before they get here.
   action permissionRequest(s: str, open: bool): bool = {
     val ss = sess(st, s)
     val n = st.nextAppr
     val a: Approval = {
-      session: s, gen: ss.gen, state: Pending, deviceOpen: open and not(ss.awaitingConfirm), digest: digestOf(n),
+      session: s, gen: ss.gen, state: Pending, deviceOpen: open, digest: digestOf(n),
       by: "", byAuthorized: false, answer: "", decisions: 0, ran: false,
     }
     all {
       ss.status == Active, ss.rc, ss.synced, ss.turn == Running, not(ss.checkTurn),
       not(ss.stopRequested),
+      agentHook(st, s), open or not(isOwned(st, s)),
       st' = setS({ ...ackTurn(st, s), approvals: st.approvals.put(n, a), nextAppr: n + 1 }, s,
                  { ...ss, turn: AwaitingApproval, appr: n }),
     }
   }
 
   // approvalDeviceClose: timeout or a lost hook connection. The approval is
-  // handed back to the PC, and device_open never becomes 1 again.
+  // handed back to the PC, and device_open never becomes 1 again. In a
+  // session the daemon runs it is denied.
   action approvalDeviceClose(s: str): bool = all {
     openOnDevices(st, s),
-    st' = closeOnDevices(st, s),
+    st' = if (isOwned(st, s)) denyPending(st, s) else closeOnDevices(st, s),
   }
 
   // terminalAllow: seen as the linked PostToolUse (the tool ran). A requested
@@ -963,7 +1366,7 @@ module lifecycle {
     val a = st.approvals.get(ss.appr)
     all {
       ss.status == Active, ss.turn == AwaitingApproval,
-      pendingAppr(st, s), not(a.deviceOpen),
+      pendingAppr(st, s), not(a.deviceOpen), not(isOwned(st, s)),
       st' = setS({ ...st, approvals: st.approvals.set(ss.appr,
                      { ...a, state: Allowed, by: "pc", byAuthorized: true, answer: "allow",
                        decisions: a.decisions + 1, ran: true }) },
@@ -973,16 +1376,20 @@ module lifecycle {
 
   // finishTurn: the Stop hook, which then waits for a device while rc is on;
   // or Codex's Interrupt (`interrupt`), which also closes an open approval and
-  // leaves no Stop hook waiting.
+  // leaves no Stop hook waiting. In a session the daemon runs, its process's
+  // `result`, after which it waits for the next instruction, unless the
+  // daemon lets go of it now (`turnOver`); one being let go of waits for
+  // nothing.
   action finishTurn(s: str, interrupt: bool): bool = {
     val ss = sess(st, s)
     val st1 = expireApprovals(if (interrupt) st else ackTurn(st, s), s)
     all {
       ss.status == Active,
+      agentHook(st, s), not(interrupt and isOwned(st, s)),
       ss.turn == Running or (interrupt and ss.turn == AwaitingApproval),
-      st' = setS(st1, s, { ...ss,
+      st' = turnOver(setS(st1, s, { ...ss,
         synced: true, turn: Idle, gen: if (ss.synced) ss.gen else ss.gen + 1,
-        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }),
+        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }), s),
     }
   }
 
@@ -990,7 +1397,7 @@ module lifecycle {
   action resyncIdle(s: str, sameTurn: bool): bool = {
     val ss = sess(st, s)
     all {
-      ss.status == Active, not(ss.synced), ss.turn != Stopping,
+      ss.status == Active, not(ss.synced), ss.turn != Stopping, not(isOwned(st, s)),
       st' = setS(st, s, { ...ss, synced: true, turn: Idle, checkTurn: false,
                           gen: if (sameTurn) ss.gen else ss.gen + 1, stopWaiting: stopWaits(st, s) }),
     }
@@ -1003,9 +1410,10 @@ module lifecycle {
     val ss = sess(st, s)
     all {
       ss.status == Active, ss.turn == Stopping,
-      st' = setS(if (interrupt) st else ackTurn(st, s), s, { ...ss,
+      agentHook(st, s), not(interrupt and isOwned(st, s)),
+      st' = turnOver(setS(if (interrupt) st else ackTurn(st, s), s, { ...ss,
         synced: true, turn: Idle, gen: if (ss.synced or sameTurn) ss.gen else ss.gen + 1,
-        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }),
+        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }), s),
     }
   }
 
@@ -1018,6 +1426,7 @@ module lifecycle {
     val st1 = expireApprovals(markUnknown(st, s), s)
     all {
       ss.status == Active,
+      not(isOwned(st, s)),
       st' = setS(st1, s, { ...ss,
         synced: true, turn: if (running) Running else Idle, gen: ss.gen + 1,
         stopWaiting: stopWaits(st, s) and not(running), stopRequested: false, checkTurn: false }),
@@ -1028,40 +1437,103 @@ module lifecycle {
   // waiting Stop hook and a device turn starts. Only while rc is on. The
   // handoff is one step: a revocation comes before it (the instruction is
   // discarded, 03: "one being handed to a Stop hook isn't delivered") or after
-  // it (what was delivered stands). Nothing is delivered while the session's
-  // launch restarts with new settings.
-  action deliver(s: str): bool = {
+  // it (what was delivered stands). In a session the daemon runs, it is
+  // written to its process, which waits between turns as a Stop hook does:
+  // only while the daemon holds it and its process runs, and not once it is
+  // to let go of it. There the driver offers it and then claims it
+  // (`ownedOffer`, `ownedClaim`); `deliver` is the two at once.
+  pure def delivered(st: State, s: str): State = {
     val ss = sess(st, s)
-    all {
+    val l = ownedOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val id = ss.queue.head()
+    val st1 = setInstr(st, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
+                                      revokedBefore: st.revoked.contains(i.device),
+                                      process: if (l > 0) L.runs else 0 })
+    setS({ ...st1, deliverCount: inc(st1.deliverCount, id) }, s, { ...ss,
+      turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail(), offered: 0, offerRun: 0 })
+  }
+
+  // The daemon would hand session s's first queued instruction to its waiter.
+  pure def canOffer(st: State, s: str): bool = {
+    val ss = sess(st, s)
+    val l = ownedOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    and {
       ss.status == Active, ss.rc, ready(ss), ss.turn == Idle, ss.stopWaiting,
       ss.queue.length() > 0,
-      not(restarting(st, s)),
-      val id = ss.queue.head()
-      val st1 = setInstr(st, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
-                                        revokedBefore: st.revoked.contains(i.device) })
-      st' = setS({ ...st1, deliverCount: inc(st1.deliverCount, id),
-                   deliveredDuringRestart: if (restarting(st, s)) st1.deliveredDuringRestart.union(Set(id))
-                                           else st1.deliveredDuringRestart }, s, { ...ss,
-        turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail() }),
+      l > 0 implies (daemonRuns(st, s) and not(L.macOpen) and not(L.releaseAfterTurn) and not(claimDue(st, s))),
+    }
+  }
+
+  action deliver(s: str): bool = all {
+    canOffer(st, s),
+    st' = delivered(st, s),
+  }
+
+  // The driver of session s's process is woken and offered the first queued
+  // instruction: the waiter is marked as delivering it (the process counts
+  // as busy), and it stays queued until it is claimed.
+  action ownedOffer(s: str): bool = all {
+    isOwned(st, s),
+    canOffer(st, s),
+    st' = setS(st, s, { ...sess(st, s), offered: sess(st, s).queue.head(), offerRun: st.live.get(s) }),
+  }
+
+  // The driver claims the instruction it was offered. The offer still
+  // standing, it is delivered: off the queue, and written to the process.
+  // Withdrawn meanwhile (a stop, or anything else that dropped what was
+  // queued), the claim fails, the waiter is dropped if it is still the
+  // current process's, and the driver is to wait again (`ownedRewait`).
+  action ownedClaim(s: str): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.offered > 0,
+      if (offerOpen(st, s) and daemonRuns(st, s)) st' = delivered(st, s)
+      else {
+        val current = ss.offerRun == st.live.get(s) and daemonRuns(st, s)
+        st' = setS({ ...st, events: st.events.union(Set("claimFailed")) }, s, { ...ss,
+          offered: 0, offerRun: 0, rewaitRun: ss.offerRun,
+          stopWaiting: if (current) false else ss.stopWaiting })
+      },
+    }
+  }
+
+  // The driver whose claim failed waits again: only for the current process,
+  // idle, with no waiter; it gets a waiter (and what is queued is offered to
+  // it next). One kept for a turn that is to end (opened at the Mac, or
+  // released during a turn) has no turn coming: it goes now, as at the end of
+  // a turn (`turnOver`).
+  action ownedRewait(s: str): bool = {
+    val ss = sess(st, s)
+    val l = ownedOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val st0 = setS({ ...st, events: st.events.union(Set("rewaited")) }, s, { ...ss, rewaitRun: 0 })
+    all {
+      ss.rewaitRun > 0,
+      st' =
+        if (not(rewaitDue(st, s) and daemonRuns(st, s) and ss.turn == Idle and not(ss.stopWaiting))) st0
+        else if (L.macOpen or L.releaseAfterTurn) turnOver(st0, s)
+        else setS(st0, s, { ...sess(st0, s), stopWaiting: true }),
     }
   }
 
   // The Stop hook's wait ends without an instruction (stopWait, Esc, Interrupt).
+  // (The daemon's own process waits with no time limit.)
   action stopWaitEnds(s: str): bool = all {
     sess(st, s).stopWaiting,
+    not(isOwned(st, s)),
     st' = setS(st, s, { ...sess(st, s), stopWaiting: false }),
   }
 
   // localSessionEnd: SessionEnd closes the session and sets rc off. The turn
-  // counts as ended and pending approvals expire (a restart whose stop hadn't
-  // run is withdrawn). While the session's launch restarts past its stop, and
-  // until the check turn after its rebind ends, a SessionEnd is
-  // the stopped process's and closes nothing; nor does one of a Codex settings
-  // wake's `exec`; nor, after a daemon restart during a wake whose stop ran,
-  // one before the session re-syncs. A launch still bound to the session ends
-  // with it (its process ended), so it no longer keeps the conversation from a
-  // resume; a prompt it still held is dropped, as at purge. A SessionEnd of a
-  // session already closed (idleClose) only ends its bound launch.
+  // counts as ended and pending approvals expire. A Codex settings wake's
+  // `exec` sends one that closes nothing. A launch still bound to the session
+  // ends with it (its process ended), so it no longer keeps the conversation
+  // from a resume; a prompt it still held is dropped, as at purge. A
+  // SessionEnd of a session already closed (idleClose) only ends its bound
+  // launch. A session the daemon runs has no SessionEnd: one from a process
+  // at the Mac is ignored, and its own process's plugin hooks return at once.
   action localSessionEnd(s: str): bool = {
     val ss = sess(st, s)
     val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
@@ -1069,21 +1541,22 @@ module lifecycle {
       setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
                i => if (i.state == Held) { ...i, state: Discarded } else i)
       else st
-    // rc goes off: a wake left from before a daemon restart is over.
     val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st0, s), s), s), s)
-    any {
-      all {
-        ss.status == Active,
-        not(endOfRestarted(st, s)),
-        not(execRunning(st, s)),
-        st' = setS(st1, s, { ...sess(st1, s),
-          status: Closed, rc: false, turn: Idle, stopWaiting: false,
-          stopRequested: false, checkTurn: false, awaitingConfirm: false }),
-      },
-      all {
-        ss.status == Closed,
-        ss.launch > 0 and L.state == Bound,
-        st' = st0,
+    all {
+      not(isOwned(st, s)),
+      any {
+        all {
+          ss.status == Active,
+          not(execRunning(st, s)),
+          st' = setS(st1, s, { ...sess(st1, s),
+            status: Closed, rc: false, turn: Idle, stopWaiting: false,
+            stopRequested: false, checkTurn: false }),
+        },
+        all {
+          ss.status == Closed,
+          ss.launch > 0 and L.state == Bound,
+          st' = st0,
+        },
       },
     }
   }
@@ -1094,7 +1567,7 @@ module lifecycle {
     all {
       ss.status == Active, not(ss.rc), ss.turn == Idle, ss.queue.length() == 0,
       not(pendingAppr(st, s)), not(ss.stopRequested),
-      st' = setS(st, s, { ...ss, status: Closed, stopWaiting: false, checkTurn: false, awaitingConfirm: false }),
+      st' = setS(st, s, { ...ss, status: Closed, stopWaiting: false, checkTurn: false }),
     }
   }
 
@@ -1121,81 +1594,42 @@ module lifecycle {
   // Launches
   // ---------------------------------------------------------------------------
 
-  // launchBind: the marked first prompt of a starting launch, for a session
-  // the daemon doesn't know yet, or (a launch that resumes a conversation) for
-  // that conversation's session, closed or rc off with no other launch of it
-  // starting or bound. The session is created, or opened again as by rc on
-  // (instructions of unknown delivery reported, approvals expired), rc on in a
-  // new epoch, and its check turn runs. The model lets any launch resume. (The
-  // daemon also refuses a resume at launch.start while an earlier launch of the
-  // conversation is still stopping what it started; the model has no agent
-  // processes, so that guard isn't in it.) If the launch is known to have started this
-  // session (`confirmed`), its prompt is queued as the first instruction.
-  // Otherwise (Claude: before `claude --bg` printed the short id) the prompt
-  // stays held and devices' commands are refused as for an unsynced session
-  // until launchConfirm or launchMismatch.
-  action launchBind(l: int, s: str, confirmed: bool): bool = {
+  // launchBind (Codex): the marked first prompt of a starting launch, for a
+  // session the daemon doesn't know yet, or (a launch that resumes a
+  // conversation) for that conversation's session, closed or rc off with no
+  // other launch of it starting or bound. The session is created, or opened
+  // again as by rc on (instructions of unknown delivery reported, approvals
+  // expired), rc on in a new epoch, and its check turn runs. The launch's
+  // prompt is queued as the first instruction. The model lets any launch
+  // resume. (The daemon also refuses a resume at launch.start while an
+  // earlier launch of the conversation is still stopping what it started; the
+  // model has no agent processes, so that guard isn't in it.) A Claude launch
+  // binds at launch.start (handleLaunchStart).
+  action launchBind(l: int, s: str): bool = {
     val L = st.launches.get(l)
     val ss = sess(st, s)
     val t = st.now + 1
     val e = ss.epoch + 1
     val st0 = expireApprovals(markUnknown(st, s), s)
-    val st1 = if (confirmed)
-      setInstr({ ...st0, now: t, queuedCount: inc(st0.queuedCount, L.prompt) }, L.prompt,
-               i => { ...i, session: s, epoch: e, state: Queued })
-      else setInstr({ ...st0, now: t }, L.prompt, i => { ...i, session: s, epoch: e })
-    val otherLaunch = st.launches.keys().exists(k =>
-      k != l and st.launches.get(k).session == s
-        and (st.launches.get(k).state == Starting or st.launches.get(k).state == Bound))
+    val st1 = setInstr({ ...st0, now: t, queuedCount: inc(st0.queuedCount, L.prompt) }, L.prompt,
+                       i => { ...i, session: s, epoch: e, state: Queued })
     all {
       st.now < MAX_TIME,
       L.state == Starting,
-      ss.status == NoSession or ss.status == Closed or (ss.status == Active and not(ss.rc)),
-      not(otherLaunch),
-      confirmed or L.claude,  // a Codex launch is known to have started its session
+      not(L.claude),
+      resumable(st, l, s),
       st' = setS({ ...st1,
-          launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true,
-                                          confirmed: confirmed, boundEpoch: e }) }, s,
+          launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e }) }, s,
         { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
-          awaitingConfirm: not(confirmed), turn: Running, gen: ss.gen + 1, stopWaiting: false,
-          stopRequested: false, queue: if (confirmed) List(L.prompt) else List(), checkTurn: true,
+          turn: Running, gen: ss.gen + 1, stopWaiting: false,
+          stopRequested: false, queue: List(L.prompt), checkTurn: true,
           launch: l, connectedBy: "launch" }),
     }
   }
 
-  // The short id shows the bound session is the one the launch started. Its
-  // prompt is queued only in the rc epoch it was bound in.
-  action launchConfirm(l: int): bool = {
-    val L = st.launches.get(l)
-    val ss = sess(st, L.session)
-    val inBindEpoch = ss.status == Active and ss.rc and ss.epoch == L.boundEpoch
-    val held = st.instrs.get(L.prompt).state == Held
-    val st1 = if (inBindEpoch and held)
-      setS(setInstr({ ...st, queuedCount: inc(st.queuedCount, L.prompt) }, L.prompt, i => { ...i, state: Queued }),
-           L.session, { ...ss, queue: ss.queue.append(L.prompt), awaitingConfirm: false })
-      else if (held) setS(setInstr(st, L.prompt, i => { ...i, state: Discarded }), L.session, { ...ss, awaitingConfirm: false })
-      else setS(st, L.session, { ...ss, awaitingConfirm: false })
-    all {
-      L.state == Bound, not(L.confirmed),
-      st' = { ...st1, launches: st1.launches.set(l, { ...L, confirmed: true }) },
-    }
-  }
-
-  // It isn't the session started, or `--bg` failed: the session is set rc off
-  // and the launch fails.
-  action launchMismatch(l: int): bool = {
-    val L = st.launches.get(l)
-    val st1 = setInstr({ ...st, launches: st.launches.set(l, { ...L, state: Failed }) },
-                       L.prompt, i => { ...i, state: Discarded })
-    val st2 = if (sess(st1, L.session).status == Active) doRcOff(st1, L.session) else st1
-    all {
-      L.state == Bound, not(L.confirmed),
-      st' = setS(st2, L.session, { ...sess(st2, L.session), awaitingConfirm: false, launch: 0 }),
-    }
-  }
-
-  // launchFail: not bound within 2 minutes, the agent's command failed, or an
-  // unsafe mode at binding. What was started is stopped; the prompt is dropped.
+  // launchFail (Codex): not bound within 2 minutes, the agent's command
+  // failed, or an unsafe mode at binding. What was started is stopped; the
+  // prompt is dropped.
   action launchFail(l: int): bool = {
     val L = st.launches.get(l)
     all {
@@ -1206,131 +1640,260 @@ module lifecycle {
   }
 
   // ---------------------------------------------------------------------------
-  // Launch settings (02-agent-adapters, Settings)
+  // Claude Code: the daemon's process (02-agent-adapters, Where a Claude Code
+  // conversation is)
   // ---------------------------------------------------------------------------
 
-  // Claude: `claude stop` failed (after its retries). The session keeps running
-  // with its previous settings, and what was queued meanwhile goes to its
-  // waiting Stop hook (`deliver` is enabled again).
-  action restartStopFails(l: int): bool = {
-    val L = st.launches.get(l)
+  // The daemon lets go of its process idle for `release_after`: no turn,
+  // nothing queued or being delivered, no approval open (an open approval
+  // keeps it, however long it waits).
+  action ownedIdle(s: str): bool = {
+    val ss = sess(st, s)
     all {
-      L.restart == BeforeStop,
-      st' = { ...st, launches: st.launches.set(l, { ...L, restart: NoRestart }),
-                     restartEnds: st.restartEnds.put(L.restartId, "kept") },
+      daemonRuns(st, s),
+      ss.turn == Idle, ss.queue.length() == 0, not(ss.stopRequested), not(pendingAppr(st, s)),
+      st' = letGo(st, s, Released, "idle"),
     }
   }
 
-  // Claude: `claude stop` ran, and `claude --bg --resume` runs next. (A Stop
-  // hook that waited ends with the process: `stopWaitEnds`.) The daemon lets
-  // the stop run only while what it began for still holds, with no turn since:
-  // for new settings, the session idle; for a wake, the session still needing
-  // it. (Whether the agent itself is idle, which `claude agents` tells right
-  // before, isn't modeled.) Otherwise the restart ends before the stop
-  // (restartStopFails), as when a hook or a stop of the turn withdraws a wake.
-  action restartStopped(l: int): bool = {
+  // A terminal at the Mac opens the conversation of session s, or closes it
+  // (the user's doing, at any time; the model takes it while the session's
+  // launch is the daemon's, bound or since ended, the only time it is read).
+  action macTerminal(s: str): bool = all {
+    placeOf(st, s) > 0,
+    st' = { ...st, terminal: st.terminal.set(s, not(st.terminal.get(s))) },
+  }
+
+  // The session records for the conversation become unreadable, or readable
+  // again.
+  action recordsReadable(s: str): bool = all {
+    placeOf(st, s) > 0,
+    st' = { ...st, unreadable: st.unreadable.set(s, not(st.unreadable.get(s))) },
+  }
+
+  // The daemon sees the conversation opened at the Mac (a Claude Code process
+  // of the same id that isn't its own). The watcher follows the session's
+  // launch while it is bound, or ended and still the session's current one. Its idle process is let go of at
+  // once, and what is queued is dropped. During a turn the turn goes on,
+  // devices get `session.at_mac`, and the process goes when the turn ends
+  // (`turnOver`). Being let go of, it goes to the Mac once the process has
+  // exited; let go of already, the session shows `mac`.
+  action macOpens(s: str): bool = {
+    val l = placeOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val seen = { ...st, seenOpen: st.seenOpen.set(s, true), looked: st.looked.set(s, true) }
+    all {
+      l > 0, openElsewhere(st, s), watched(st, l), not(L.unscanned), not(st.unreadable.get(s)),
+      if (L.held == Daemon and ownedBusy(st, s)) all {
+        not(L.macOpen),
+        st' = { ...setL(seen, l, { ...L, macOpen: true }), notices: st.notices.union(Set((s, "session.at_mac"))) },
+      } else if (L.held == Daemon) all {
+        not(L.macOpen),
+        st' = letGo(discardQueue(seen, s), s, Mac, "mac"),
+      } else if (L.held == Releasing) all {
+        L.releasingTo == Released,
+        st' = setL(seen, l, { ...L, releasingTo: Mac }),
+      } else all {
+        L.held == Released,
+        st' = setL(seen, l, { ...L, held: Mac }),
+      },
+    }
+  }
+
+  // Its record at the Mac is gone: the session shows `released`, and the next
+  // instruction resumes it. Closed there before the daemon's turn ended, the
+  // daemon keeps it; while the process is being let go of, it goes to
+  // `released` once it has exited.
+  action macCloses(s: str): bool = {
+    val l = placeOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val seen = { ...st, seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true) }
+    all {
+      l > 0, not(openElsewhere(st, s)), watched(st, l), not(L.unscanned), not(st.unreadable.get(s)),
+      if (L.held == Mac) st' = setL(seen, l, { ...L, held: Released })
+      else if (L.held == Releasing) all { L.releasingTo == Mac, st' = setL(seen, l, { ...L, releasingTo: Released }) }
+      else all { L.held == Daemon, L.macOpen, st' = setL(seen, l, { ...L, macOpen: false }) },
+    }
+  }
+
+  // The watcher reads the session records for the conversation for the
+  // first time since a restart (`unscanned`): what it sees applies as in
+  // macOpens and macCloses (let go of, or being let go of, it is the Mac's if
+  // open there; the Mac's, it is let go of if closed), and the launch is
+  // scanned. A release a device asked for meanwhile is done: let go of,
+  // devices get `session.released`; at the Mac, it is done with no notice;
+  // being let go of, they are told once the process has exited.
+  action ownedScan(s: str): bool = {
+    val l = placeOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val open = openElsewhere(st, s)
+    val held = if (L.held == Released and open) Mac else if (L.held == Mac and not(open)) Released else L.held
+    val tell = L.releaseAsked and held == Released
+    val st1 = { ...setL(st, l, { ...L, unscanned: false, held: held,
+                                 releasingTo: if (L.held == Releasing) (if (open) Mac else Released) else L.releasingTo,
+                                 releaseAsked: L.releaseAsked and held == Releasing }),
+                seenOpen: st.seenOpen.set(s, open), looked: st.looked.set(s, true),
+                events: st.events.union(Set("scanned")) }
+    all {
+      l > 0, L.unscanned, watched(st, l), not(st.unreadable.get(s)),
+      st' = if (not(tell)) st1
+            else { ...st1, notices: st1.notices.union(Set((s, "session.released"))),
+                           freeTold: st1.freeTold.union(Set((s, toldFree(st1, s)))),
+                           events: st1.events.union(Set("scanReleased")) },
+    }
+  }
+
+  // The daemon's process ends by itself (it crashed, was killed, or didn't
+  // start) while the daemon holds it: a turn under way is over, its approvals
+  // close, what is queued is dropped, and devices get `session.exited`. rc
+  // stays on; the next instruction starts it again, unless the conversation
+  // was opened at the Mac during the turn, which then has it. `released` only
+  // after the records are read (`readRecords`): open elsewhere, it is the
+  // Mac's; unreadable, it is shown `releasing` until the watcher looks.
+  pure def ownGone(st: State, s: str): State = {
+    val l = ownedOf(st, s)
+    val where = if (st.launches.get(l).macOpen) Mac else Released
+    val st1 = { ...gone(processGone(discardQueue(st, s), s), s, where),
+                notices: st.notices.union(Set((s, "session.exited"))), letGoBy: st.letGoBy.union(Set("exit")) }
+    if (where == Released) readRecords(st1, l) else st1
+  }
+
+  // The process asked for by launch l starts, once no process of the
+  // conversation runs (the one before it has exited), no earlier one is
+  // still to start, and no process left from before a restart is still to be
+  // ended (the driver deals with that first). Right before, the daemon reads
+  // the session records again, and what it sees is what it last saw of the
+  // terminal (`seenOpen`). Records it can't read fail closed: nothing
+  // starts, as for a process that doesn't start (and the conversation is
+  // then shown `releasing` until the watcher looks).
+  // the conversation open at the Mac (`terminal`), nothing starts, the session
+  // shows `mac`, and what is queued is dropped. A process that doesn't start
+  // (`ok` false: its directory changed, it couldn't be run) is gone as one
+  // that ends by itself. Started, it runs with the launch's settings and
+  // waits for an instruction. Let go of before it started, it goes to where
+  // the conversation was to go if it doesn't start, and else starts only to
+  // go at once (it exits later). One of a launch that ended starts only to go
+  // (it exits later), or doesn't start; with the conversation open at the
+  // Mac, the conversation is the Mac's.
+  action ownedStarts(l: int, ok: bool): bool = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val after = startsState(st, l, ok)
+    all {
+      L.starting,
+      st.live.get(s) == 0,
+      LAUNCHES.forall(k => (k != l and st.launches.get(k).session == s and st.launches.get(k).starting)
+                             implies st.launches.get(k).latestRun > L.latestRun),
+      LAUNCHES.forall(k => not(st.launches.get(k).leftoverDue)),
+      st' = if (st.unreadable.get(s)) after
+            else { ...after, seenOpen: after.seenOpen.set(s, openElsewhere(st, s)), looked: after.looked.set(s, true) },
+    }
+  }
+
+  // What ownedStarts leads to, but for `seenOpen`.
+  pure def startsState(st: State, l: int, ok: bool): State = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val bound = L.state == Bound and L.owned and ownedOf(st, s) == l
+    val st0 = setL(st, l, { ...L, starting: false })
+    // (a process that started clears `unscanned`: the check right before it
+    // read the session records)
+    val started = { ...setL(st0, l, { ...L, starting: false, taken: L.settings, changes: List(), unscanned: false }),
+                    live: st.live.set(s, L.latestRun) }
+    val blind = st.unreadable.get(s)
+    val fails = not(ok) or blind
+    val st0b = if (blind) { ...st0, events: st0.events.union(Set("startUnreadable")) } else st0
+    if (not(bound)) {
+      if (not(blind) and openElsewhere(st, s))
+        { ...setL(st0, l, { ...L, starting: false, held: Mac }), events: st0.events.union(Set("openElsewhere")) }
+      else if (fails) {
+        val st1 = setL(st0b, l, { ...L, starting: false, held: if (L.held == Releasing) L.releasingTo else L.held })
+        if (st1.launches.get(l).held == Released) readRecords(st1, l) else st1
+      }
+      else started
+    }
+    else if (not(blind) and openElsewhere(st, s)) {
+      val st1 = if (L.held == Daemon) gone(discardQueue(st0, s), s, Mac) else arrive(st0, l, Mac)
+      { ...st1, events: st1.events.union(Set("openElsewhere")) }
+    }
+    else if (fails) (if (L.held == Daemon) ownGone(st0b, s) else arrive(st0b, l, L.releasingTo))
+    else if (L.held == Daemon) setS(started, s, { ...sess(started, s), stopWaiting: true })
+    else started
+  }
+
+  // The process that runs session s's conversation exits: one being let go
+  // of, or one that ends by itself.
+  // - An older run of the launch, let go of while the next one waited to
+  //   start: a turn it hadn't ended is over; nothing else changes (the next
+  //   one starts now).
+  // - The launch's latest run: held, it ended by itself (`ownGone`);
+  //   `releasing`, the conversation is free, or the Mac's (`arrive`), and a
+  //   turn it hadn't ended is over with its approvals.
+  // - The latest run of a launch that ended (rc off, End): the conversation
+  //   is free (`releasing` goes to where it was to go), and a turn it hadn't
+  //   ended is over with its approvals, if the session is still as the
+  //   launch left it (rc off in the epoch it was bound in).
+  pure def exitState(st: State, s: str): State = {
+    val r = st.live.get(s)
+    val st0 = { ...st, live: st.live.set(s, 0) }
+    val l = ownedOf(st, s)
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    val ended = LAUNCHES.filter(k => k != l and st.launches.get(k).session == s and st.launches.get(k).owned
+                                     and st.launches.get(k).latestRun == r)
+    val ss = sess(st0, s)
+    if (l > 0 and L.firstRun <= r and r < L.latestRun)
+      { ...(if (ss.turn != Idle) setS(st0, s, { ...ss, turn: Idle }) else st0),
+        events: st0.events.union(Set("staleExit")) }
+    else if (l > 0 and L.latestRun == r and L.held == Daemon) ownGone(st0, s)
+    else if (l > 0 and L.latestRun == r and L.held == Releasing) arrive(processGone(st0, s), l, L.releasingTo)
+    else if (l == 0 or L.latestRun != r) {
+      val k = ended.fold(0, (m, x) => x)
+      val K = getOr(st.launches, k, UNUSED_LAUNCH)
+      val st1 = if (k > 0 and K.held == Releasing) {
+          val a = setL(st0, k, { ...K, held: K.releasingTo })
+          val b = if (K.releasingTo == Released) readRecords(a, k) else a
+          { ...b, events: b.events.union(Set("endedFree")) }
+        } else st0
+      if (k > 0 and ss.epoch == K.boundEpoch and not(ss.rc))
+        { ...processGone(st1, s), events: st1.events.union(Set("endedExit")) }
+      else st1
+    }
+    else st0
+  }
+
+  action ownedExited(s: str): bool = all {
+    st.live.get(s) > 0,
+    st' = exitState(st, s),
+  }
+
+  // The process answers the oldest settings change sent to it. It takes them
+  // (a turn under way goes on with them)...
+  action ownedSettingsTaken(l: int): bool = {
     val L = st.launches.get(l)
     val ss = sess(st, L.session)
     all {
-      L.restart == BeforeStop,
-      ss.gen == L.restartGen,
-      if (L.wake) wakeNeeded(st, l)
-      else ss.turn == Idle and not(ss.stopRequested) and not(pendingAppr(st, L.session)),
-      st' = { ...st, launches: st.launches.set(l, { ...L, restart: AfterStop }) },
+      L.state == Bound, L.owned, daemonRuns(st, L.session), L.changes.length() > 0,
+      st' = setL(st, l, { ...L, taken: L.changes.head()._1, changes: L.changes.tail(),
+                         midTurn: L.midTurn or ss.turn != Idle }),
     }
   }
 
-  // Claude: the restart fails past the stop (`--bg` failed, the directory
-  // changed, a copy was started, the resumed session was refused) or isn't
-  // bound back within 2 minutes. The session is set rc off and what was
-  // resumed is stopped. The 2 minutes count from launch.settings, so the
-  // timeout may also come while `claude stop` still runs (`BeforeStop`).
-  action restartFails(l: int): bool = {
+  // ...or refuses them (Claude Code answers with an error): devices get
+  // `launch.settings_failed`, and the launch shows the settings the process
+  // runs with, unless a later change is still to be answered.
+  action ownedSettingsRefused(l: int): bool = {
     val L = st.launches.get(l)
+    val rest = L.changes.tail()
     all {
-      L.restart != NoRestart,
-      sess(st, L.session).status == Active,
-      val st1 = doRcOff(st, L.session)
-      st' = { ...st1, restartEnds: st1.restartEnds.put(L.restartId, "failed") },
+      L.state == Bound, L.owned, daemonRuns(st, L.session), L.changes.length() > 0,
+      st' = { ...setL(st, l, { ...L, changes: rest, settings: if (rest.length() == 0) L.taken else L.settings }),
+              notices: st.notices.union(Set((L.session, "launch.settings_failed"))) },
     }
   }
 
-  // Claude: the resumed session's marked prompt, with the launch's new secret,
-  // from the same session with rc on, binds it back: the same session, launch
-  // and rc epoch. The launch takes the new settings. Its turn is a check turn
-  // (no tools, not mirrored), like the bind turn; what was queued meanwhile
-  // stays queued, for that turn's Stop. Approvals left expire and an
-  // instruction whose delivery is unknown is reported.
-  // After a daemon restart during a wake whose stop ran (`wakeLeft`), the
-  // resumed session's marked prompt (with the stored secret) still binds it
-  // back, also while a wake tried again hasn't let its stop run: its hook
-  // withdraws that one (kept).
-  action launchRebind(l: int): bool = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val ss = sess(st, s)
-    val st1 = expireApprovals(markUnknown(st, s), s)
-    val left = L.wakeLeft and L.restart != AfterStop and not(ss.synced)
-    val same = launchOf(st, s) == l and ss.epoch == L.restartEpoch and ss.incarnation == L.restartInc
-    val ends =
-      if (not(left)) st1.restartEnds.put(L.restartId, "rebound")
-      else if (L.restart == BeforeStop)
-        st1.restartEnds.put(L.restartId, "kept").put(L.leftId, "reboundAfterRestart")
-      else st1.restartEnds.put(L.leftId, "reboundAfterRestart")
-    all {
-      L.restart == AfterStop or left,
-      L.state == Bound,
-      ss.status == Active, ss.rc,
-      st' = setS({ ...st1,
-          restartEnds: ends,
-          launches: st1.launches.set(l, { ...L, restart: NoRestart, settings: L.restartTo,
-                                          taken: L.restartTo, rebound: true, wakeLeft: false,
-                                          rebindOk: L.rebindOk and same }) }, s,
-        { ...sess(st1, s), synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
-          stopRequested: false, checkTurn: true }),
-    }
-  }
-
-  // Claude: whether launch l's session needs a wake (02, Waking a Claude
-  // session): a confirmed launch whose session is active with rc on, with no
-  // Stop hook waiting and no stop under way, and either unsynced (after a
-  // daemon restart) or idle with something queued.
-  pure def wakeNeeded(st: State, l: int): bool = {
-    val L = st.launches.get(l)
-    val ss = sess(st, L.session)
-    and {
-      L.state == Bound, L.claude, L.confirmed, launchOf(st, L.session) == l,
-      ss.status == Active, ss.rc, not(ss.stopWaiting), ss.turn != Stopping, not(ss.stopRequested),
-      not(ss.synced) or (ss.turn == Idle and ss.queue.length() > 0),
-    }
-  }
-
-  // Claude: a wake, for an instruction from a device, while the session needs
-  // one and no restart is under way. The instruction that asks for it isn't
-  // modeled: the wake may come whenever this holds. It goes on as a restart
-  // with new settings (restartStopFails, restartStopped, restartFails,
-  // launchRebind): its stop runs only while the session still needs it and no
-  // turn started since (restartStopped); the rebind's check turn re-syncs the
-  // session; what is queued is held by it as by a restart. A wake left by a
-  // daemon restart (`wakeLeft`) stays so until the session is bound back or
-  // re-syncs: what it resumed may still bind back.
-  action claudeWake(l: int): bool = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val ss = sess(st, s)
-    all {
-      L.restart == NoRestart,
-      wakeNeeded(st, l),
-      st' = { ...st,
-        instrs: ss.queue.foldl(st.instrs, (m, id) =>
-          if (m.get(id).restart == 0) m.set(id, { ...m.get(id), restart: st.nextRestart }) else m),
-        nextRestart: st.nextRestart + 1,
-        wakes: st.wakes.union(Set(st.nextRestart)),
-        launches: st.launches.set(l, { ...L, restart: BeforeStop, wake: true, restartGen: ss.gen,
-          restartTo: L.settings,
-          restartId: st.nextRestart, restartEpoch: ss.epoch, restartInc: ss.incarnation }) },
-    }
-  }
+  // ---------------------------------------------------------------------------
+  // Codex: launch settings and wakes (02-agent-adapters, Codex; Settings)
+  // ---------------------------------------------------------------------------
 
   // Codex: a wake carrying the settings still to apply (a settings wake, by
   // `codex exec resume`), sent for an instruction while no Stop hook waits, or
@@ -1431,15 +1994,33 @@ module lifecycle {
   // All sessions become unsynced; pending approvals expire (the decision moves
   // to the PC); a stop in flight stays (tools denied until it is confirmed);
   // queued instructions are discarded; delivered ones no hook has shown are
-  // reported; starting launches fail, and so do bound ones not yet confirmed
-  // (their session is set rc off). A Claude restart with new settings in
-  // flight ends: its session is set rc off (and what it resumed stopped). A
-  // Claude wake whose stop hadn't run is forgotten; one whose stop ran is
-  // stored, and left (`wakeLeft`): either way its session stays rc on,
-  // unsynced, and a left one's resumed session can still bind back. A Codex
-  // settings wake (its marker and `exec`) is forgotten; its settings stay to
-  // apply. A turn the daemon last saw running stays so (the agent may still
-  // run it), and one awaiting an approval is running, the approval expired.
+  // reported; starting launches fail. A turn the daemon last saw running
+  // stays so (the agent may still run it), and one awaiting an approval is
+  // running, the approval expired. A Codex settings wake (its marker and
+  // `exec`) is forgotten; its settings stay to apply.
+  //
+  // The daemon's Claude processes: none is still to start, and the drivers'
+  // offers and waits are gone. Stopped as it should be (`killed` false), the
+  // daemon ended its processes (it ends their groups as it stops). Killed, a
+  // process that ran may still run: one known by its pid and start time
+  // (`known`) is a leftover of its launch (bound or ended), which the driver
+  // ends before anything else (`leftoverDone`); one whose start time isn't
+  // known isn't signalled, and runs on as a process that isn't the daemon's
+  // (the model has it keep the conversation open, as a terminal at the Mac
+  // does). A leftover not yet known to be gone (one the driver is still to
+  // deal with, or couldn't end) is one again after a further restart, which
+  // deals with it again.
+  // Each conversation the daemon ran is let go of: `releasing` (to
+  // `released`) while a leftover of the conversation is still to be ended,
+  // else `released` (one being let go of too). What the daemon knew of the
+  // terminal is gone: each launch it ran is `unscanned`, and devices see one
+  // let go of as `releasing`, with no command for the Mac, until the watcher
+  // has read the session records (`ownedScan`) or a process of it has
+  // started; one open at the Mac is seen there then. It stays rc on and
+  // synced. A turn that was under way is over (its approvals expired
+  // above), and devices get `turn.stopped`. A bound Claude launch that ran
+  // as a background session of an earlier version (`owned` false) ends, and
+  // its session goes rc off. Runs are numbered anew (from 0: none).
   // Channels drop; sealed commands in flight and the stored command results survive.
   //
   // A session that had stop_requested becomes Stopping (03, restart step 2):
@@ -1447,7 +2028,16 @@ module lifecycle {
   // stop_requested and AwaitingApproval instead, as an earlier wording of step 2
   // could be read; lifecycle_test.qnt shows that this breaks unsyncedInert and
   // awaitingIffPending. The stops recorded for `stopped` are kept.
-  pure def restartState(st: State, literal: bool): State = {
+  pure def restartState(st: State, literal: bool, killed: bool, known: bool): State = {
+    // The launches with a leftover, and the sessions whose conversation one
+    // may run.
+    val left = LAUNCHES.filter(k => {
+      val K = st.launches.get(k)
+      val r = getOr(st.live, K.session, 0)
+      K.owned and (K.leftover or (killed and known and r > 0 and K.firstRun > 0 and K.firstRun <= r and r <= K.latestRun))
+    })
+    val leftIn = left.map(k => st.launches.get(k).session)
+    val foreign = SESSIONS.filter(s => killed and not(known) and st.live.get(s) > 0)
     val st1 = SESSIONS.fold(st, (acc, s) => {
       val ss = sess(acc, s)
       if (ss.status != Active) acc
@@ -1463,40 +2053,45 @@ module lifecycle {
     })
     val st2 = LAUNCHES.fold(st1, (acc, l) => {
       val L = acc.launches.get(l)
+      val s = L.session
       if (L.state == Starting)
         setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Failed }) },
                  L.prompt, i => { ...i, state: Discarded })
-      else if (L.state == Bound and not(L.confirmed)) {
-        val a1 = setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Failed }) },
-                          L.prompt, i => { ...i, state: Discarded })
-        val a2 = if (sess(a1, L.session).status == Active) doRcOff(a1, L.session) else a1
-        setS(a2, L.session, { ...sess(a2, L.session), awaitingConfirm: false, launch: 0 })
-      } else if (L.state == Bound and L.restart != NoRestart and L.wake) {
-        val left = L.restart == AfterStop
-        // A retry of a wake left before keeps that one left.
-        { ...acc, launches: acc.launches.set(l, { ...L, restart: NoRestart, wake: false,
-                    wakeLeft: left or L.wakeLeft, leftId: if (left) L.restartId else L.leftId }),
-                  restartEnds: acc.restartEnds.put(L.restartId, if (left) "left" else "forgotten") }
-      } else if (L.state == Bound and L.restart == NoRestart and L.wake and L.rebound
-                 and sess(acc, L.session).status == Active and sess(acc, L.session).rc
-                 and sess(acc, L.session).checkTurn) {
-        // Bound back, its check turn not over: still stored as waking.
-        { ...acc, launches: acc.launches.set(l, { ...L, wakeLeft: true, leftId: L.restartId }) }
-      } else if (L.state == Bound and L.restart == BeforeStop) {
-        // Its stop never ran (that it ran is stored): the session runs on.
-        { ...acc, launches: acc.launches.set(l, { ...L, restart: NoRestart }),
-                  restartEnds: acc.restartEnds.put(L.restartId, "kept") }
-      } else if (L.state == Bound and L.restart != NoRestart and sess(acc, L.session).status == Active) {
-        val a1 = doRcOff(acc, L.session)
-        { ...a1, restartEnds: a1.restartEnds.put(L.restartId, "failed") }
+      else if (L.state == Bound and L.owned) {
+        val a1 = setL(acc, l, { ...L, held: if (leftIn.contains(s)) Releasing else Released,
+                                macOpen: false, releaseAfterTurn: false, changes: List(),
+                                releasingTo: Released, releaseAsked: false })
+        val a2 = setS(a1, s, { ...sess(a1, s), synced: true, turn: Idle, stopRequested: false, checkTurn: false })
+        val a3 = if (L.held == Releasing) { ...a2, events: a2.events.union(Set("restartReleasing")) } else a2
+        if (sess(st, s).turn != Idle)
+          { ...a3, notices: a3.notices.union(Set((s, "turn.stopped"))), letGoBy: a3.letGoBy.union(Set("restart")) }
+        else a3
+      } else if (L.state == Bound and L.claude) {
+        val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended }) }, s,
+                      { ...sess(acc, s), synced: true, checkTurn: false })
+        if (sess(a1, s).status == Active) doRcOff(a1, s) else a1
       } else acc
     })
     // What the daemon keeps of launches only in memory is gone: a settings
     // wake's marker and its `exec` (nothing identifies it, so it isn't a
-    // leftover: its end is no longer heard of), and that a launch was bound
-    // back. Settings still to apply stay so; the re-sync wake carries them.
-    val st2b = { ...st2, launches: LAUNCHES.mapBy(l => { ...st2.launches.get(l),
-                   settingsWake: false, settingsExec: false, rebound: false }) }
+    // leftover: its end is no longer heard of). Settings still to apply stay
+    // so; the re-sync wake carries them.
+    val st2b = { ...st2,
+                 launches: LAUNCHES.mapBy(l => {
+                   val L = st2.launches.get(l)
+                   val L1 = { ...L, settingsWake: false, settingsExec: false, starting: false,
+                              leftover: left.contains(l), leftoverDue: left.contains(l),
+                              unscanned: L.owned and (L.state == Bound or L.state == Ended),
+                              latestRun: 0, firstRun: 0 }
+                   if (L.owned and L.state != Bound)
+                     { ...L1, held: if (left.contains(l)) Releasing else Released, releasingTo: Released }
+                   else L1
+                 }),
+                 sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
+                 live: SESSIONS.mapBy(s => 0),
+                 terminal: SESSIONS.mapBy(s => st2.terminal.get(s) or foreign.contains(s)),
+                 looked: SESSIONS.mapBy(s => false),
+                 events: st2.events.union(if (left.size() > 0) Set("leftover") else Set()) }
     // Every stop taken so far is compared again, for a window from now: the
     // daemon has the latest of each sender's stops for each session.
     val taken = SESSIONS.fold(Set(), (acc, s) => acc.union(st.stopsApplied.get(s).map(p => p._8)))
@@ -1511,7 +2106,59 @@ module lifecycle {
 
   action restart: bool = all {
     st.restarts < MAX_RESTARTS,
-    st' = restartState(st, false),
+    st' = restartState(st, false, false, false),
+  }
+
+  // The daemon was killed (its processes may outlive it), and starts again.
+  action restartKilled(known: bool): bool = all {
+    st.restarts < MAX_RESTARTS,
+    st' = restartState(st, false, true, known),
+  }
+
+  // The driver has dealt with launch l's leftover (`leftoverDue`): it ended
+  // it, or found it gone (`gone`), or couldn't end it or tell whether it is
+  // that process. Gone, each launch of the conversation still `releasing`
+  // with no process asked for since the restart goes where it was to go
+  // (`released` after the records are read, `readRecords`); a release a
+  // device asked for meanwhile is done. Not gone, they are held
+  // `leftover`, and its pid and start time stay stored: the process runs on
+  // as one that isn't the daemon's, and has the conversation open. A later
+  // check (the watcher's) that finds it gone (`gone`) frees them, as it frees
+  // those `releasing` with no process asked for. An instruction queued
+  // meanwhile (it asked for no process) then starts one if the conversation
+  // is let go of, and is dropped if the leftover holds it, or the Mac.
+  action leftoverDone(l: int, gone: bool): bool = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val st0 = { ...setL(st, l, { ...L, leftover: not(gone), leftoverDue: false }),
+                events: st.events.union(Set(if (not(gone)) "leftoverStays"
+                                            else if (L.leftoverDue) "leftoverGone" else "leftoverGoneLater")) }
+    val st1 = LAUNCHES.fold(st0, (acc, k) => {
+      val K = acc.launches.get(k)
+      val waiting = K.session == s and K.owned and K.latestRun == 0
+                      and (K.held == Releasing or K.held == Leftover)
+      if (not(waiting)) acc
+      else if (not(gone)) setL(acc, k, { ...K, held: Leftover, releaseAsked: false })
+      else if (K.state == Bound) arrive(acc, k, K.releasingTo)
+      else if (K.releasingTo == Released) readRecords(setL(acc, k, { ...K, held: Released }), k)
+      else setL(acc, k, { ...K, held: K.releasingTo })
+    })
+    // What was queued meanwhile: let go of, it starts a process; held by the
+    // leftover, or at the Mac, it is dropped.
+    val b = ownedOf(st1, s)
+    val held = getOr(st1.launches, b, UNUSED_LAUNCH).held
+    val queued = b > 0 and sess(st1, s).queue.length() > 0
+    all {
+      L.leftover,
+      L.leftoverDue or gone,
+      st' = if (not(queued)) st1
+            else if (held == Released) {
+              val st2 = startProcess(st1, s)
+              { ...st2, events: st2.events.union(Set("startAfterLeftover")) }
+            }
+            else if (held == Leftover or held == Mac) discardQueue(st1, s)
+            else st1,
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1545,29 +2192,38 @@ module lifecycle {
     deliverCount: Map(),
     launchStartCounts: Set(),
     stopsApplied: SESSIONS.mapBy(s => Set()),
-    nextRestart: 1,
-    restartEnds: Map(),
-    deliveredDuringRestart: Set(),
     rollbackTo: Set(),
-    wakes: Set(),
+    notices: Set(),
+    letGoBy: Set(),
+    lastRun: 0,
+    live: SESSIONS.mapBy(s => 0),
+    terminal: SESSIONS.mapBy(s => false),
+    unreadable: SESSIONS.mapBy(s => false),
+    seenOpen: SESSIONS.mapBy(s => false),
+    looked: SESSIONS.mapBy(s => true),
+    freeTold: Set(),
+    events: Set(),
   }
 
   action init: bool = st' = INIT
 
-  // Where random runs of launch settings start (`--init=initLaunched`): d1
-  // launched a Claude session on s1 (launch 1) and a Codex session on s2
-  // (launch 2). Both are bound and confirmed, their prompts (commands 1 and 2)
-  // delivered, and their turns over: idle, rc on in epoch 1, their Stop hooks
-  // waiting. From `init` a run seldom gets this far and then on to a restart.
+  // Where random runs of launched sessions start (`--init=initLaunched`): d1
+  // launched a Claude session on s1 (launch 1), which the daemon runs, and a
+  // Codex session on s2 (launch 2). Both are bound, rc on in epoch 1, and
+  // their prompts (commands 1 and 2) delivered. The Claude session's first
+  // turn runs in the daemon's process; the Codex session's is over, and its
+  // Stop hook waits. From `init` a run seldom gets this far and then on to a
+  // release, the Mac or a settings wake.
   pure def launchedBound(l: int, s: str, claude: bool): Launch = {
     ...UNUSED_LAUNCH, state: Bound, session: s, device: "d1", requestOk: true,
-    everBound: true, confirmed: true, boundEpoch: 1, prompt: l, claude: claude,
+    everBound: true, boundEpoch: 1, prompt: l, claude: claude,
+    owned: claude, held: if (claude) Daemon else Released, runs: if (claude) 1 else 0,
+    latestRun: if (claude) 1 else 0, firstRun: if (claude) 1 else 0,
   }
 
-  pure def launchedPrompt(id: int, s: str): Instr = {
+  pure def launchedPrompt(id: int, s: str, process: int): Instr = {
     session: s, epoch: 1, state: Delivered, device: "d1", devSeq: id, devAt: 0, reply: false,
-    viaSealed: false, launch: id, gen: 2, acked: true, revokedBefore: false, openStops: Set(),
-    restart: 0, restartsAt: 0, queuedAt: 1,
+    viaSealed: false, launch: id, gen: 2, acked: true, revokedBefore: false, openStops: Set(), process: process,
   }
 
   pure def launchedIdle(l: int): Session = {
@@ -1577,9 +2233,9 @@ module lifecycle {
 
   pure val LAUNCHED: State =
     { ...INIT,
-      sessions: Map("s1" -> launchedIdle(1), "s2" -> launchedIdle(2)),
+      sessions: Map("s1" -> { ...launchedIdle(1), turn: Running, stopWaiting: false }, "s2" -> launchedIdle(2)),
       launches: Map(1 -> launchedBound(1, "s1", true), 2 -> launchedBound(2, "s2", false), 3 -> UNUSED_LAUNCH),
-      instrs: Map(1 -> launchedPrompt(1, "s1"), 2 -> launchedPrompt(2, "s2")),
+      instrs: Map(1 -> launchedPrompt(1, "s1", 1), 2 -> launchedPrompt(2, "s2", 0)),
       nextCmd: 3,
       devSeq: INIT.devSeq.set("d1", 2),
       seen: Map(1 -> 1, 2 -> 1),
@@ -1588,6 +2244,8 @@ module lifecycle {
       queuedCount: Map(1 -> 1, 2 -> 1),
       deliverCount: Map(1 -> 1, 2 -> 1),
       launchStartCounts: Set(0, 1),
+      lastRun: 1,
+      live: INIT.live.set("s1", 1),
     }
 
   action initLaunched: bool = st' = LAUNCHED
@@ -1596,7 +2254,7 @@ module lifecycle {
     nondet s = SESSIONS.oneOf()
     nondet l = LAUNCHES.oneOf()
     nondet d = DEVICES.oneOf()
-    nondet op = Set(Prompt, Stop, Decide, RcOff, End, Close, LaunchStart, Settings).oneOf()
+    nondet op = Set(Prompt, Stop, Decide, RcOff, End, Close, LaunchStart, Settings, Release).oneOf()
     nondet sealed = Set(true, false).oneOf()
     nondet flag = Set(true, false).oneOf()
     nondet flag2 = Set(true, false).oneOf()
@@ -1605,49 +2263,60 @@ module lifecycle {
       any {
         rcOn(s), localTurnStart(s), preToolUse(s, flag), postToolUse(s), permissionRequest(s, flag),
         terminalAllow(s), finishTurn(s, flag), stopConfirmed(s, flag, flag2), deliver(s),
+        ownedOffer(s), ownedClaim(s), ownedRewait(s),
       },
       // what ends or interrupts it (a group of its own, so that turns get somewhere)
       any {
         rcOffPc(s), approvalDeviceClose(s), resyncIdle(s, flag), codexNewerTurn(s, flag),
         stopWaitEnds(s), localSessionEnd(s), idleClose(s), purge(s),
       },
-      // launches
-      any { launchBind(l, s, flag), launchConfirm(l), launchMismatch(l), launchFail(l) },
-      // launch settings, and wakes
+      // launches, and where a Claude conversation is
       any {
-        restartStopFails(l), restartStopped(l), restartFails(l), launchRebind(l),
+        launchBind(l, s), launchFail(l),
+        ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
+        leftoverDone(l, flag),
+      },
+      // launch settings, and Codex's wakes
+      any {
+        ownedSettingsTaken(l), ownedSettingsRefused(l),
         codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l), claudeWake(l),
+        codexSettingsExecExits(l), codexWakeTurn(l),
       },
       // devices
       deviceSend(d, op, sealed),
       // the network, the daemon's checks and the clock
       any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receiveSealed(flag), forgetResult, stopWindowEnds, tick },
       // the daemon restarts; a device is revoked (both bounded per run)
-      any { restart, revoke(d) },
+      any { restart, restartKilled(flag), revoke(d) },
     }
   }
 
-  // The steps of `step`, with launch settings, their commands, the channel
-  // that carries them, and the steps that get a restart or a settings wake
-  // through to a delivery more likely: for runs from `initLaunched`
-  // (`--init=initLaunched --step=stepSettings`), which otherwise seldom
-  // restart a session and bring it back.
-  action stepSettings: bool = {
+  // The steps of `step`, with the steps of launched sessions, the commands
+  // for them (launch.settings, session.release, instructions and stops), the
+  // channel that carries them, the daemon's processes starting and exiting,
+  // the Mac, and the steps that take a turn, a settings change or a settings
+  // wake through, made more likely: for runs from `initLaunched`
+  // (`--init=initLaunched --step=stepLaunched`), which otherwise seldom get a
+  // launched session through a release, the Mac or a settings wake and back.
+  action stepLaunched: bool = {
     nondet l = LAUNCHES.oneOf()
     nondet s = SESSIONS.oneOf()
     nondet d = PAIRED.oneOf()
-    nondet op = Set(Settings, Prompt).oneOf()
+    nondet op = Set(Settings, Prompt, Release, Stop).oneOf()
     any {
       step,
       any {
-        restartStopFails(l), restartStopped(l), restartFails(l), launchRebind(l),
+        ownedStarts(l, true), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s), ownedIdle(s),
+        ownedOffer(s), ownedRewait(s), leftoverDone(l, true),
+      },
+      any {
+        ownedSettingsTaken(l), ownedSettingsRefused(l),
         codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l), claudeWake(l),
+        codexSettingsExecExits(l), codexWakeTurn(l),
       },
       any { deviceSend(d, op, false), receiveChannel(d) },
       any {
-        restartStopped(l), launchRebind(l), codexSettingsWake(l), codexSettingsTurn(l),
+        ownedSettingsTaken(l), codexSettingsWake(l), codexSettingsTurn(l),
         codexSettingsExecExits(l), codexWakeTurn(l), finishTurn(s, false), deliver(s),
       },
     }
@@ -1753,12 +2422,11 @@ module lifecycle {
     })
 
   // An unsynced session has no queued instructions, no approvals open on
-  // devices and no pending stop request. A session bound by a launch not yet
-  // confirmed counts as unsynced for devices.
+  // devices and no pending stop request.
   val unsyncedInert: bool =
     SESSIONS.forall(s => {
       val ss = sess(st, s)
-      (ss.status == Active and (not(ss.synced) or ss.awaitingConfirm)) implies and {
+      (ss.status == Active and not(ss.synced)) implies and {
         ss.queue.length() == 0,
         st.approvals.keys().forall(n => st.approvals.get(n).session == s implies not(st.approvals.get(n).deviceOpen)),
         not(ss.stopRequested),
@@ -1773,7 +2441,7 @@ module lifecycle {
       and {
         ss.status != Active implies and {
           not(ss.rc), ss.queue.length() == 0, not(ss.stopWaiting), not(ss.checkTurn),
-          not(ss.stopRequested), not(ss.awaitingConfirm),
+          not(ss.stopRequested),
           ss.turn == Idle or ss.turn == Stopping,
           not(pendingAppr(st, s)),
         },
@@ -1794,16 +2462,16 @@ module lifecycle {
   val launchLimit: bool = st.launchStartCounts.forall(k => k < MAX_LAUNCHED)
 
   // The real prompt of a launch is delivered only after the launch is bound:
-  // it is held while the launch is starting (or bound but not confirmed), and
-  // queued or delivered only in the session the launch was bound to.
+  // it is held while the launch is starting, and queued or delivered only in
+  // the session the launch was bound to.
   val launchedPromptOnlyWhenBound: bool =
     st.instrs.keys().forall(id => {
       val i = st.instrs.get(id)
       val L = getOr(st.launches, i.launch, UNUSED_LAUNCH)
       i.launch > 0 implies and {
-        i.state == Held implies (L.state == Starting or (L.state == Bound and not(L.confirmed))),
+        i.state == Held implies L.state == Starting,
         (i.state == Queued or i.state == Delivered or i.state == Unknown) implies
-          (L.everBound and L.confirmed and L.session == i.session),
+          (L.everBound and L.session == i.session),
       }
     })
 
@@ -1820,86 +2488,205 @@ module lifecycle {
     })
 
   // ---------------------------------------------------------------------------
-  // Invariants of launch settings (02-agent-adapters, Settings; not in 03's list)
+  // Invariants of launched sessions (02-agent-adapters, Where a Claude Code
+  // conversation is; Settings; not in 03's list)
   // ---------------------------------------------------------------------------
 
-  // Instructions queued during a Claude restart are held, not lost: nothing
-  // is delivered while a restart is in flight; one queued during a restart is
-  // delivered only once the restart was bound back, or failed before the stop
-  // (the old process runs on); and one discarded was discarded for a reason
-  // 03 gives (rc off or a new epoch, which a failure past the stop brings; a
-  // stop that took effect while it was queued; its device revoked; a PC turn
-  // since it was queued, for a reply; a daemon restart), never by the
-  // restart's own steps. (What was queued when the restart began counts as
-  // queued during it.)
-  val restartHoldsInstructions: bool = and {
-    st.deliveredDuringRestart.size() == 0,
-    st.instrs.keys().forall(id => {
-      val i = st.instrs.get(id)
-      (i.restart > 0 and (i.state == Delivered or i.state == Unknown)) implies
-        Set("rebound", "kept").contains(getOr(st.restartEnds, i.restart, ""))
-    }),
-    st.instrs.keys().forall(id => {
-      val i = st.instrs.get(id)
-      val ss = sess(st, i.session)
-      (i.restart > 0 and i.state == Discarded) implies or {
-        not(ss.status == Active and ss.rc and ss.epoch == i.epoch),
-        st.stopsApplied.get(i.session).exists(p => p._7 and p._5.contains(id)),
-        st.revoked.contains(i.device),
-        i.reply and ss.pcTurnAt > i.queuedAt,
-        st.restarts > i.restartsAt,
-      }
-    }),
-  }
-
-  // A restart keeps the session: while it is in flight, its launch is bound
-  // to the session, which is active with rc on in the epoch (and incarnation)
-  // it had at launch.settings; and every rebind was to that session, in that
-  // epoch.
-  val restartKeepsSession: bool =
+  // A launched Claude session is the daemon's while its launch is bound:
+  // active with rc on and synced, in the epoch it was bound in (no hook of a
+  // process at the Mac turns it on or off or ends it, and a daemon restart
+  // keeps it synced); and an approval it waits for is open on devices, since
+  // it has no terminal to answer it.
+  val ownedConnected: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
       val ss = sess(st, L.session)
+      (L.state == Bound and L.owned) implies and {
+        L.claude, launchOf(st, L.session) == l,
+        ss.status == Active, ss.rc, ss.synced, ss.epoch == L.boundEpoch,
+        pendingAppr(st, L.session) implies openOnDevices(st, L.session),
+      }
+    })
+
+  // A conversation the daemon let go of, or that is open at the Mac, runs
+  // nothing in denrei: no turn, approval or stop, nothing queued, no process
+  // waiting for an instruction, no settings change waiting for an answer.
+  val releasedInert: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      val ss = sess(st, L.session)
+      (L.state == Bound and L.owned and (L.held == Released or L.held == Mac or L.held == Leftover)) implies and {
+        ss.turn == Idle, not(pendingAppr(st, L.session)), not(ss.stopRequested),
+        ss.queue.length() == 0, not(ss.stopWaiting),
+        not(L.macOpen), not(L.releaseAfterTurn), L.changes.length() == 0,
+      }
+    })
+
+  // A conversation let go of (the launch has the command for the Mac then)
+  // has no process of the daemon's that runs it, is still to start, or is
+  // left from before a restart; for a launch that ended, no process of its
+  // own. One open at the Mac has no process of the daemon's that runs it or
+  // is still to start, nor one left from before a restart that the driver
+  // is still to deal with (one it couldn't end may be the process at the Mac).
+  // A conversation held by a leftover isn't free.
+  val freeHasNoProcess: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
       and {
-        L.rebindOk,
-        L.restart != NoRestart implies and {
-          L.state == Bound, L.claude, L.confirmed, launchOf(st, L.session) == l,
-          ss.status == Active, ss.rc, ss.epoch == L.restartEpoch, ss.incarnation == L.restartInc,
+        (L.owned and L.held == Released) implies and {
+          not(ownProcess(st, l)),
+          L.state == Bound implies noProcess(st, L.session),
+        },
+        (L.owned and L.held == Mac) implies and {
+          not(ownDaemonProcess(st, l)), not(L.leftoverDue),
+          L.state == Bound implies and {
+            st.live.get(L.session) == 0, not(leftoverDueOf(st, L.session)),
+            LAUNCHES.forall(k => not(st.launches.get(k).session == L.session and st.launches.get(k).starting)),
+          },
         },
       }
     })
 
-  // A restart that failed past the stop (or was withdrawn) leaves rc off in
-  // its epoch: only a new rc on, at the PC, connects the session again.
-  val restartFailureOff: bool =
+  // A conversation is shown `released` (its launch, bound or ended, while
+  // the session shows it, is held `released` and not `unscanned`) only once
+  // the daemon has read the session records since its last restart, and
+  // never while it last saw the conversation open at the Mac: End and rc off
+  // keep it the Mac's, so does letting go of a process for any reason, and
+  // after a restart it is `releasing` until the watcher has looked.
+  pure def shownReleased(st: State, s: str): bool = {
+    val l = placeOf(st, s)
+    l > 0 and st.launches.get(l).held == Released and not(st.launches.get(l).unscanned)
+  }
+  val knownWriterNotReleased: bool =
+    SESSIONS.forall(s => shownReleased(st, s) implies (st.looked.get(s) and not(st.seenOpen.get(s))))
+
+  // A conversation held by a leftover has one the driver couldn't end, and
+  // no process of the daemon's for it runs, is still to start, or is asked
+  // for.
+  val leftoverHeld: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      (L.owned and L.held == Leftover) implies and {
+        leftoverStuck(st, L.session), L.latestRun == 0, not(ownDaemonProcess(st, l)),
+        st.live.get(L.session) == 0,
+      }
+    })
+
+  // A process left from before a restart is dealt with before any process
+  // of the conversation starts, and none starts while it may run (one the
+  // driver couldn't end has the conversation open): while the driver's step
+  // is due, no process of the conversation is asked for (an instruction only
+  // waits), and the step is due only for one that may run.
+  val leftoverBeforeStart: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      and {
+        L.leftoverDue implies L.leftover,
+        L.leftoverDue implies LAUNCHES.forall(k => {
+          val K = st.launches.get(k)
+          K.session == L.session implies (not(K.starting) and K.latestRun == 0 and K.held != Daemon)
+        }),
+        L.leftover implies and {
+          L.owned, st.live.get(L.session) == 0,
+          LAUNCHES.forall(k => not(st.launches.get(k).session == L.session and k != l and st.launches.get(k).leftover)),
+        },
+      }
+    })
+
+  // Devices are told a conversation is free for the Mac (a release's
+  // `released` result, the `session.released` notice), and see the command
+  // that continues it there (the session's attach hint, while it is shown
+  // `released`), only while it is let go of, no process of the daemon's runs
+  // it, is still to start, or is left from before a restart, and the daemon
+  // has looked at the session records since its last restart and last saw
+  // nothing open there: not while it is open at the Mac already (opening it
+  // again would fork it), held by a leftover, or not looked at since a
+  // restart.
+  val macCommandOnlyWhenReleased: bool = and {
+    st.freeTold.forall(p => p._2),
+    SESSIONS.forall(s => shownReleased(st, s) implies {
+      val l = placeOf(st, s)
+      and {
+        not(ownProcess(st, l)), ownedOf(st, s) == l implies freeKnown(st, s),
+        st.looked.get(s), not(st.seenOpen.get(s)),
+      }
+    }),
+  }
+
+  // A conversation being let go of waits for a process that will end it: its
+  // latest one runs, or is still to start (it starts only to go, or doesn't
+  // start). Meanwhile it takes nothing: nothing queued or waiting, nothing to
+  // let go of after a turn, no settings change waiting for an answer, no
+  // approval; a turn the process was interrupted in may still be stopping.
+  val releasingEnds: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
       val ss = sess(st, L.session)
       and {
-        Set("failed", "withdrawn").contains(getOr(st.restartEnds, L.restartId, ""))
-          implies L.lostEpoch == L.restartEpoch,
-        L.lostEpoch > 0 implies not(ss.status == Active and ss.rc and ss.epoch == L.lostEpoch),
+        (L.owned and L.held == Releasing) implies
+          ((L.latestRun > 0 and st.live.get(L.session) == L.latestRun) or L.starting
+           or (L.latestRun == 0 and leftoverDueOf(st, L.session))),
+        (L.state == Bound and L.owned and L.held == Releasing) implies and {
+          L.releasingTo == Released or L.releasingTo == Mac,
+          ss.turn == Idle or ss.turn == Stopping, not(pendingAppr(st, L.session)), not(ss.stopRequested),
+          ss.queue.length() == 0 or (L.latestRun == 0 and leftoverDueOf(st, L.session)), not(ss.stopWaiting),
+          not(L.macOpen), not(L.releaseAfterTurn), L.changes.length() == 0,
+        },
       }
     })
 
-  // The settings a launch shows are the ones its agent took last, except a
-  // Codex launch's settings still to apply; and the settings a failed Codex
-  // settings wake goes back to (`prev`) are always the ones Codex took last,
-  // however many changes came while settings were still to apply.
+  // The daemon keeps a process it is to let go of (the conversation opened
+  // at the Mac, session.release) only for the turn under way in it, which
+  // takes no instruction, or for an instruction offered to it, whose claim
+  // starts that turn or fails (the driver then lets the process go as it
+  // waits again); and one it lets go of after the turn has nothing queued.
+  val lettingGoOnlyMidTurn: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      val ss = sess(st, L.session)
+      (L.state == Bound and L.owned) implies and {
+        (L.macOpen or L.releaseAfterTurn) implies
+          ((daemonRuns(st, L.session) and ss.turn != Idle and not(ss.stopWaiting))
+           or claimDue(st, L.session) or rewaitDue(st, L.session)),
+        L.releaseAfterTurn implies ss.queue.length() == 0,
+      }
+    })
+
+  // The daemon's process, idle, waits for the next instruction: what is
+  // queued for it is delivered without a wake. It is never left without a
+  // waiter: a driver whose claim failed is still to wait again.
+  val daemonIdleWaits: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      val ss = sess(st, L.session)
+      (L.state == Bound and L.owned and daemonRuns(st, L.session) and ss.turn == Idle)
+        implies (ss.stopWaiting or rewaitDue(st, L.session))
+    })
+
+  // The settings a launch shows are the ones its agent took last, except
+  // while they change: a Claude process with changes not yet answered (one
+  // with none runs with the settings shown), a Codex launch's settings still
+  // to apply. The settings a failed Codex settings wake goes back to (`prev`)
+  // are always the ones Codex took last, however many changes came while
+  // settings were still to apply.
   val settingsRollback: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
-      if (L.claude) L.settings == L.taken
+      if (L.claude)
+        (L.state == Bound and L.owned and daemonRuns(st, L.session) and L.changes.length() == 0) implies L.settings == L.taken
       else and { L.prev == L.taken, not(L.pending) implies L.settings == L.taken }
     })
 
-  // Every invariant 03 lists, and those of launch settings.
+  // Every invariant 03 lists, and those of launched sessions.
   val allInvariants: bool = and {
     atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
     awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
     noQueuedAfterStop, revokedLeavesNothingQueued, unsyncedInert, closedSessionsInert,
     deviceOpenOnlyWhileOn, launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
-    restartHoldsInstructions, restartKeepsSession, restartFailureOff, settingsRollback,
+    ownedConnected, releasedInert, freeHasNoProcess, leftoverHeld, leftoverBeforeStart, macCommandOnlyWhenReleased,
+    knownWriterNotReleased,
+    releasingEnds,
+    lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback,
   }
 
   // ---------------------------------------------------------------------------
@@ -1924,8 +2711,6 @@ module lifecycle {
   // A launch bound a session that already had an epoch: a resumed conversation.
   val reachResumeBound: bool =
     LAUNCHES.exists(l => st.launches.get(l).everBound and st.launches.get(l).boundEpoch > 1)
-  val reachUnconfirmedBind: bool =
-    LAUNCHES.exists(l => st.launches.get(l).state == Bound and not(st.launches.get(l).confirmed))
   val reachLaunchPromptDelivered: bool =
     st.instrs.keys().exists(id => st.instrs.get(id).launch > 0 and st.instrs.get(id).state == Delivered)
   val reachLimit: bool = countingLaunches(st) >= MAX_LAUNCHED
@@ -1956,31 +2741,64 @@ module lifecycle {
   // A session made again with an id after the earlier one was purged.
   val reachRecreated: bool =
     SESSIONS.exists(s => sess(st, s).status == Active and sess(st, s).incarnation >= 2)
-  // Claude restarts: bound back, failed before the stop, failed past it,
-  // withdrawn.
-  val reachRebound: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "rebound")
-  val reachRestartKept: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "kept")
-  val reachRestartFailed: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "failed")
-  val reachRestartWithdrawn: bool = st.restartEnds.keys().exists(r => st.restartEnds.get(r) == "withdrawn")
-  // Claude wakes: bound back (the session re-synced), forgotten by a daemon
-  // restart; an instruction queued during a wake, delivered after its rebind.
-  val reachWakeRebound: bool = st.wakes.exists(r => getOr(st.restartEnds, r, "") == "rebound")
-  val reachWakeForgotten: bool = st.wakes.exists(r => getOr(st.restartEnds, r, "") == "forgotten")
-  // A wake whose stop ran, under way at a daemon restart, bound back after it.
-  val reachWakeLeftRebound: bool =
-    st.wakes.exists(r => getOr(st.restartEnds, r, "") == "reboundAfterRestart")
-  val reachDeliveredAfterWake: bool =
-    st.instrs.keys().exists(id => {
-      val i = st.instrs.get(id)
-      i.state == Delivered and st.wakes.contains(i.restart)
-        and getOr(st.restartEnds, i.restart, "") == "rebound"
-    })
-  // An instruction queued during a restart, delivered after the rebind.
-  val reachDeliveredAfterRebind: bool =
-    st.instrs.keys().exists(id => {
-      val i = st.instrs.get(id)
-      i.restart > 0 and i.state == Delivered and getOr(st.restartEnds, i.restart, "") == "rebound"
-    })
+  // A Claude conversation let go of: idle, by session.release (at once, after
+  // its turn, interrupting it), opened at the Mac (idle, after its turn), its
+  // process ended by itself.
+  val reachReleasedIdle: bool = st.letGoBy.contains("idle")
+  val reachRelease: bool = st.letGoBy.contains("release")
+  val reachReleaseAfterTurn: bool = st.letGoBy.contains("afterTurn")
+  val reachReleaseInterrupt: bool = st.letGoBy.contains("interrupt")
+  val reachAtMac: bool = st.letGoBy.contains("mac")
+  val reachMacAfterTurn: bool = st.letGoBy.contains("macAfterTurn")
+  val reachOwnedExit: bool = st.letGoBy.contains("exit")
+  // The daemon's processes: an instruction while one was being let go of; a
+  // conversation let go of once its process exited, and one that went to the
+  // Mac meanwhile; devices told it is free (`session.released`); an older
+  // run's exit while the next one waited; a start refused as the conversation
+  // was open at the Mac; the process of a launch that ended exiting; a daemon
+  // restart while one was being let go of.
+  val reachStartWhileReleasing: bool = st.events.contains("startWhileReleasing")
+  val reachReleasingExit: bool = st.events.contains("releasingExit")
+  val reachReleasedToMac: bool = st.events.contains("releasedToMac")
+  val reachReleasedNotice: bool = st.notices.exists(n => n._2 == "session.released")
+  // After a restart: a release before the watcher looked (`releasing`), the
+  // watcher's first look, and the notice it then sends.
+  val reachReleaseUnscanned: bool = st.events.contains("releaseUnscanned")
+  val reachScanned: bool = st.events.contains("scanned")
+  val reachScanReleased: bool = st.events.contains("scanReleased")
+  // A read of the records right before showing `released`: they couldn't be
+  // read, or another process had the conversation open.
+  val reachUnreadable: bool = st.events.contains("unreadable")
+  val reachFoundOpen: bool = st.events.contains("foundOpen")
+  // The check right before a start couldn't read the records: nothing started.
+  val reachStartUnreadable: bool = st.events.contains("startUnreadable")
+  val reachStaleExit: bool = st.events.contains("staleExit")
+  val reachOpenElsewhere: bool = st.events.contains("openElsewhere")
+  val reachEndedExit: bool = st.events.contains("endedExit")
+  val reachRestartReleasing: bool = st.events.contains("restartReleasing")
+  // The process of a launch that ended exited and its conversation is free;
+  // a killed daemon left a process, which the driver ended (or found gone),
+  // or couldn't end; an instruction came while one was still to be ended; a
+  // claim failed, and its driver waited again.
+  val reachEndedFree: bool = st.events.contains("endedFree")
+  val reachLeftover: bool = st.events.contains("leftover")
+  val reachLeftoverGone: bool = st.events.contains("leftoverGone")
+  val reachLeftoverStays: bool = st.events.contains("leftoverStays")
+  val reachLeftoverGoneLater: bool = st.events.contains("leftoverGoneLater")
+  val reachQueuedForLeftover: bool = st.events.contains("queuedForLeftover")
+  val reachStartAfterLeftover: bool = st.events.contains("startAfterLeftover")
+  // A launch that ended while its conversation was open at the Mac.
+  val reachEndedAtMac: bool = LAUNCHES.exists(l => st.launches.get(l).state == Ended and st.launches.get(l).held == Mac)
+  val reachClaimFailed: bool = st.events.contains("claimFailed")
+  val reachRewaited: bool = st.events.contains("rewaited")
+  // A turn of the daemon's process interrupted by a daemon restart.
+  val reachTurnInterrupted: bool = st.notices.exists(n => n._2 == "turn.stopped")
+  // An instruction delivered by a process started again for it.
+  val reachDeliveredAfterRelease: bool =
+    st.instrs.keys().exists(id => st.instrs.get(id).state == Delivered and st.instrs.get(id).process >= 2)
+  // A Claude process took new settings during a turn; one refused them.
+  val reachClaudeSettingsMidTurn: bool = LAUNCHES.exists(l => st.launches.get(l).midTurn)
+  val reachClaudeSettingsRefused: bool = st.notices.exists(n => n._2 == "launch.settings_failed")
   // Codex took new settings; a settings wake failed and the launch went back.
   val reachCodexSettingsTaken: bool =
     LAUNCHES.exists(l => not(st.launches.get(l).claude) and st.launches.get(l).taken != 0)

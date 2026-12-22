@@ -1,0 +1,2105 @@
+//! Claude Code processes the daemon runs for sessions launched from a device
+//! (docs/spec/02-agent-adapters.md#claude-code-1): `claude -p` with stream-json on its
+//! pipes. One driver task per process turns what it writes into the hook calls the engine
+//! knows (`control::run_hook`, marked `owned`), and what the engine decides into what the
+//! process reads: instructions as user messages, approvals as `can_use_tool` answers, a stop
+//! as `interrupt`, new settings in place. The engine says when a process starts and when it
+//! goes (`OwnedAction`); a watcher tells it when a conversation is open at the Mac.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use denrei_proto::{Agent, LaunchSettings, Text};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::control::{SharedEngine, run_hook};
+use crate::engine::{
+    CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
+};
+
+/// What the engine has the driver do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedAction {
+    /// Start a process for a conversation (none runs for it).
+    Open(Spawn),
+    /// Let run `run` go: close its input (interrupting a turn first, when asked), and end it
+    /// if it doesn't exit.
+    Close {
+        sid: String,
+        run: u64,
+        interrupt: bool,
+    },
+    /// Interrupt the turn of run `run`, if it is still turn `turn_gen` (a stop is for the
+    /// turn it was asked in, never the next one).
+    Interrupt {
+        sid: String,
+        run: u64,
+        turn_gen: i64,
+    },
+    /// A process launch `launch` had under a daemon that was killed (`pid`, started at
+    /// `start`): ended, alone, if it is still that process. Reported back with
+    /// `owned_leftover_done`.
+    Leftover {
+        launch: String,
+        pid: u32,
+        start: String,
+    },
+    /// New settings for run `run`, from `prev`: change `seq` of the launch's settings.
+    Settings {
+        sid: String,
+        run: u64,
+        settings: LaunchSettings,
+        prev: LaunchSettings,
+        seq: u64,
+    },
+}
+
+/// A process to start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spawn {
+    pub sid: String,
+    /// Names this process in the driver's reports: a later one of the same session has a
+    /// higher number.
+    pub run: u64,
+    /// Claude Code's session id of the conversation.
+    pub conversation: String,
+    pub cwd: String,
+    /// Start it in a new worktree of `cwd` (`--worktree`).
+    pub worktree: bool,
+    /// Continue the conversation (`--resume`); else start it with its id (`--session-id`).
+    pub resume: bool,
+    /// A new conversation's name (`--name`).
+    pub name: Option<String>,
+    /// The mode is always set: `manual` is Claude Code's `default`.
+    pub settings: LaunchSettings,
+    /// `attach.allow_unsafe_modes`: a process found in `bypassPermissions` without it is
+    /// ended before it runs a tool.
+    pub allow_unsafe: bool,
+}
+
+/// A started process: its pipes, its pid (which leads its process group) and start time,
+/// and how it ended (`None`: exit status 0, or ended by the driver).
+pub struct Proc {
+    pub stdin: Pin<Box<dyn AsyncWrite + Send + Sync>>,
+    pub stdout: Pin<Box<dyn AsyncRead + Send + Sync>>,
+    pub pid: Option<u32>,
+    pub start: Option<String>,
+    /// The process group to signal to end it and what it started (none for a fake).
+    pub group: Option<Arc<Group>>,
+    pub exit: oneshot::Receiver<Option<Text>>,
+}
+
+/// The process group a process of the daemon's leads. It is signalled only until its
+/// leader is reaped: until then the leader's pid, which is the group's id, can't be
+/// another process's, so neither can the group.
+pub struct Group {
+    pgid: u32,
+    reaped: std::sync::Mutex<bool>,
+}
+
+impl Group {
+    fn new(pgid: u32) -> Self {
+        Self {
+            pgid,
+            reaped: std::sync::Mutex::new(false),
+        }
+    }
+
+    /// Signals the group, if its leader isn't reaped yet.
+    pub fn signal(&self, sig: libc::c_int) {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            signal_group(self.pgid, sig);
+        }
+    }
+
+    /// The leader exited (not reaped): what is left of its group ends, and then `reap`
+    /// reaps it. Nothing signals the group after.
+    fn end<T>(&self, reap: impl FnOnce() -> T) -> T {
+        let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        signal_group(self.pgid, libc::SIGKILL);
+        // Waited for, a little, while the group is still surely its own: only the leader
+        // (not reaped) is to be left of it. What is still there after is left as it is (it
+        // doesn't write the conversation; the leader does), and said.
+        let end = Instant::now() + GROUP_WAIT;
+        loop {
+            match group_others(self.pgid) {
+                Some(0) | None => break,
+                Some(n) if Instant::now() >= end => {
+                    tracing::warn!(
+                        pgid = self.pgid,
+                        left = n,
+                        "what a Claude Code process started outlived SIGKILL"
+                    );
+                    break;
+                }
+                Some(_) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    signal_group(self.pgid, libc::SIGKILL);
+                }
+            }
+        }
+        let out = reap();
+        *reaped = true;
+        out
+    }
+}
+
+/// How long a group's other processes have to go after `SIGKILL`.
+const GROUP_WAIT: Duration = Duration::from_millis(500);
+
+/// How many processes of group `pgid` there are besides its leader (`None`: it can't be
+/// told here).
+#[cfg(target_os = "macos")]
+fn group_others(pgid: u32) -> Option<usize> {
+    // `PROC_PGRP_ONLY` of <sys/proc_info.h>.
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = vec![0 as libc::pid_t; 256];
+    let size = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
+    let n = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid, pids.as_mut_ptr().cast(), size) };
+    if n < 0 {
+        return None;
+    }
+    let count = usize::try_from(n).ok()? / std::mem::size_of::<libc::pid_t>();
+    Some(
+        pids[..count.min(pids.len())]
+            .iter()
+            .filter(|p| **p > 0 && i64::from(**p) != i64::from(pgid))
+            .count(),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn group_others(_pgid: u32) -> Option<usize> {
+    None
+}
+
+/// Waits for process `pid`, a child of the daemon's, to exit, without reaping it.
+async fn exited(pid: u32) {
+    let id = libc::id_t::from(pid);
+    let mut chld = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok();
+    loop {
+        let done = {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    id,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            // Exited (`si_pid` is set then), or not a child to wait for.
+            r != 0 || unsafe { info.si_pid() } != 0
+        };
+        if done {
+            return;
+        }
+        // Looked at again at the next child signal, or soon (a signal may be missed).
+        match &mut chld {
+            Some(s) => {
+                let _ = tokio::time::timeout(Duration::from_secs(1), s.recv()).await;
+            }
+            None => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
+/// Starts processes (a fake one in tests).
+pub trait Spawner: Send + Sync {
+    fn spawn(&self, spec: &Spawn) -> Result<Proc, Text>;
+}
+
+/// The arguments of `claude` for `spec`.
+pub fn claude_args(spec: &Spawn) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    if spec.resume {
+        v.extend(["--resume".to_owned(), spec.conversation.clone()]);
+    } else {
+        v.extend(["--session-id".to_owned(), spec.conversation.clone()]);
+        if let Some(name) = &spec.name {
+            v.extend(["--name".to_owned(), name.clone()]);
+        }
+    }
+    if spec.worktree {
+        v.push("--worktree".to_owned());
+    }
+    let s = &spec.settings;
+    if let Some(m) = &s.model {
+        v.extend(["--model".to_owned(), m.clone()]);
+    }
+    if let Some(e) = &s.effort {
+        v.extend(["--effort".to_owned(), e.clone()]);
+    }
+    v.extend([
+        "--permission-mode".to_owned(),
+        claude_mode(s.mode.as_deref()).to_owned(),
+    ]);
+    v
+}
+
+/// Claude Code's name of permission mode `mode` (denrei's `manual` is its `default`).
+fn claude_mode(mode: Option<&str>) -> &str {
+    match mode {
+        None | Some("manual") => "default",
+        Some(m) => m,
+    }
+}
+
+/// The oldest Claude Code the driver is known to work with: its stream, control requests
+/// and session records as described in docs/spec/02-agent-adapters.md#claude-code-1.
+pub const CLAUDE_MINIMUM: &str = "2.1.354";
+
+/// Whether version `v` ("2.1.354", maybe with more after it) is at least `CLAUDE_MINIMUM`.
+pub fn version_ok(v: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        let core = v.split_whitespace().next()?;
+        core.split(['.', '-'])
+            .take(3)
+            .map(|p| p.parse().ok())
+            .collect()
+    };
+    match (parse(v), parse(CLAUDE_MINIMUM)) {
+        (Some(have), Some(need)) => have >= need,
+        _ => false,
+    }
+}
+
+/// Signals process group `pgid` (the group a process of the daemon's leads).
+fn signal_group(pgid: u32, sig: libc::c_int) {
+    if pgid > 1 {
+        unsafe { libc::killpg(pgid as libc::pid_t, sig) };
+    }
+}
+
+/// Variables of the daemon's environment the process doesn't get: they would make it a
+/// child of another Claude Code session.
+fn inherited_from_claude(name: &str) -> bool {
+    name == "CLAUDECODE" || name == "CLAUDE_PID" || name.starts_with("CLAUDE_CODE_")
+}
+
+/// Starts `claude` itself.
+pub struct ClaudeSpawner {
+    pub bins: crate::launch::Bins,
+}
+
+impl Spawner for ClaudeSpawner {
+    fn spawn(&self, spec: &Spawn) -> Result<Proc, Text> {
+        let Some(bin) = self.bins.get(Agent::Claude) else {
+            return Err(Text::command_not_found("claude"));
+        };
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.args(claude_args(spec))
+            .current_dir(&spec.cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            // Its own process group, so that its tools end with it.
+            .process_group(0)
+            .kill_on_drop(true);
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(inherited_from_claude) {
+                cmd.env_remove(&name);
+            }
+        }
+        crate::paths::user_umask(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| Text::plain(format!("claude: {e}")))?;
+        let pid = child.id();
+        let start = pid.and_then(crate::launch::proc_start);
+        let group = pid.map(|p| Arc::new(Group::new(p)));
+        let stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
+        let mut stderr = child.stderr.take().expect("piped");
+        let (tx, rx) = oneshot::channel();
+        let ended = group.clone();
+        tokio::spawn(async move {
+            // Only the end of the error output is kept, for the reason.
+            let tail = tokio::spawn(async move {
+                let mut tail = Vec::new();
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&buf[..n]);
+                    if tail.len() > 8 * 1024 {
+                        tail.drain(..tail.len() - 8 * 1024);
+                    }
+                }
+                tail
+            });
+            // Its group ends before it is reaped (see `Group`).
+            let status = match (pid, &ended) {
+                (Some(p), Some(g)) => {
+                    exited(p).await;
+                    match g.end(|| child.try_wait()) {
+                        Ok(Some(st)) => Ok(st),
+                        Ok(None) => child.wait().await,
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => child.wait().await,
+            };
+            // A tool it left may hold the error output open: not waited for long.
+            let tail = tokio::time::timeout(Duration::from_millis(200), tail)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let why = match status {
+                Ok(st) if st.success() => None,
+                Ok(st) => {
+                    let text = String::from_utf8_lossy(&tail);
+                    let last = text.lines().rev().find(|l| !l.trim().is_empty());
+                    Some(Text::plain(match last {
+                        Some(l) => format!("{st}: {}", crate::util::truncate_chars(l.trim(), 300)),
+                        None => st.to_string(),
+                    }))
+                }
+                Err(e) => Some(Text::plain(format!("claude: {e}"))),
+            };
+            let _ = tx.send(why);
+        });
+        Ok(Proc {
+            stdin: Box::pin(stdin),
+            stdout: Box::pin(stdout),
+            pid,
+            start,
+            group,
+            exit: rx,
+        })
+    }
+}
+
+fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
+    e.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a driver hears from the engine.
+enum ToDriver {
+    Close {
+        interrupt: bool,
+    },
+    Interrupt {
+        turn_gen: i64,
+    },
+    Settings {
+        settings: LaunchSettings,
+        prev: LaunchSettings,
+        seq: u64,
+    },
+    /// The daemon stops: the process group ends now.
+    Shutdown,
+}
+
+/// A setting a process changes in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Model,
+    Effort,
+    Mode,
+}
+
+impl Setting {
+    pub const ALL: [Setting; 3] = [Setting::Model, Setting::Effort, Setting::Mode];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Model => 0,
+            Self::Effort => 1,
+            Self::Mode => 2,
+        }
+    }
+
+    pub fn get(self, s: &LaunchSettings) -> Option<String> {
+        match self {
+            Self::Model => s.model.clone(),
+            Self::Effort => s.effort.clone(),
+            Self::Mode => s.mode.clone(),
+        }
+    }
+
+    pub fn set(self, s: &mut LaunchSettings, value: Option<String>) {
+        match self {
+            Self::Model => s.model = value,
+            Self::Effort => s.effort = value,
+            Self::Mode => s.mode = value,
+        }
+    }
+}
+
+/// Runs the processes the engine starts, until the daemon stops (the processes end with
+/// it: their groups get SIGTERM at once, then SIGKILL). `sessions_dir`: Claude Code's session
+/// records (`<config>/sessions`), checked right before each start.
+pub async fn run(
+    engine: SharedEngine,
+    mut rx: mpsc::UnboundedReceiver<OwnedAction>,
+    spawner: Arc<dyn Spawner>,
+    release_after: Duration,
+    sessions_dir: Option<PathBuf>,
+) {
+    struct Running {
+        run: u64,
+        tx: mpsc::UnboundedSender<ToDriver>,
+    }
+    let mut running: HashMap<String, Running> = HashMap::new();
+    // A process to start once the one before it (closing) has exited.
+    let mut next: HashMap<String, Spawn> = HashMap::new();
+    // A process let go of before it started (its start was waiting in `next`): its end is
+    // reported once the one before it has exited, as if it had run.
+    let mut dropped: HashMap<String, u64> = HashMap::new();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, u64)>();
+    let mut tasks = tokio::task::JoinSet::new();
+    let start = |spec: Spawn,
+                 running: &mut HashMap<String, Running>,
+                 tasks: &mut tokio::task::JoinSet<()>| {
+        let (tx, drx) = mpsc::unbounded_channel();
+        running.insert(spec.sid.clone(), Running { run: spec.run, tx });
+        let (engine, spawner, done) = (engine.clone(), spawner.clone(), done_tx.clone());
+        let dir = sessions_dir.clone();
+        tasks.spawn(async move {
+            let (sid, run) = (spec.sid.clone(), spec.run);
+            drive(engine, spawner, spec, drx, release_after, dir).await;
+            let _ = done.send((sid, run));
+        });
+    };
+    loop {
+        tokio::select! {
+            a = rx.recv() => {
+                let Some(a) = a else { break };
+                match a {
+                    OwnedAction::Open(spec) => {
+                        dropped.remove(&spec.sid);
+                        if running.contains_key(&spec.sid) {
+                            next.insert(spec.sid.clone(), spec);
+                        } else {
+                            start(spec, &mut running, &mut tasks);
+                        }
+                    }
+                    OwnedAction::Close { sid, run, interrupt } => {
+                        if next.get(&sid).is_some_and(|s| s.run <= run)
+                            && let Some(spec) = next.remove(&sid)
+                        {
+                            dropped.insert(sid.clone(), spec.run);
+                        }
+                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                            let _ = r.tx.send(ToDriver::Close { interrupt });
+                        }
+                    }
+                    OwnedAction::Interrupt { sid, run, turn_gen } => {
+                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                            let _ = r.tx.send(ToDriver::Interrupt { turn_gen });
+                        }
+                    }
+                    OwnedAction::Settings { sid, run, mut settings, prev, seq } => {
+                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                            let _ = r.tx.send(ToDriver::Settings { settings, prev, seq });
+                        } else if let Some(n) = next.get_mut(&sid).filter(|n| n.run == run) {
+                            // For a process still to start: it starts with them, so they are
+                            // answered as taken (what it reports is from after them).
+                            let mut e = lock(&engine);
+                            for s in Setting::ALL {
+                                if s.get(&settings) != s.get(&prev) {
+                                    e.owned_settings_taken(&sid, run, s, seq, s.get(&settings));
+                                }
+                            }
+                            drop(e);
+                            settings.mode.get_or_insert_with(|| "manual".to_owned());
+                            n.settings = settings;
+                        }
+                    }
+                    OwnedAction::Leftover { launch, pid, start } => {
+                        // Before anything later of the driver's: a start waits for it.
+                        let gone = end_leftover(&launch, pid, &start).await;
+                        lock(&engine).owned_leftover_done(&launch, pid, gone);
+                    }
+                }
+            }
+            Some((sid, run)) = done_rx.recv() => {
+                if running.get(&sid).is_some_and(|r| r.run == run) {
+                    running.remove(&sid);
+                }
+                if let Some(gone) = dropped.remove(&sid) {
+                    lock(&engine).owned_exited(&sid, gone, None);
+                }
+                if let Some(spec) = next.remove(&sid) {
+                    start(spec, &mut running, &mut tasks);
+                }
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
+    }
+    // The daemon stops: every process group ends, at once (whoever stops the daemon may not
+    // wait long).
+    for r in running.values() {
+        let _ = r.tx.send(ToDriver::Shutdown);
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
+    tasks.abort_all();
+}
+
+/// What is left of a process of a daemon that was killed (`pid`, started at `start`), as
+/// looked up right now. Only the process itself counts: it alone writes the conversation.
+/// What it started that outlived it (a tool) is left alone, as after any crash.
+#[derive(Debug, PartialEq)]
+enum Left {
+    /// The process itself.
+    Process,
+    /// No process has the pid with that start time.
+    Gone,
+    /// It can't be told.
+    Unknown,
+}
+
+fn left_of(pid: u32, start: &str) -> Left {
+    match crate::launch::proc_lookup(pid) {
+        crate::launch::Lookup::Found { start: s } if s == start => Left::Process,
+        crate::launch::Lookup::Found { .. } | crate::launch::Lookup::Gone => Left::Gone,
+        crate::launch::Lookup::Unknown => Left::Unknown,
+    }
+}
+
+/// Signals leftover `pid` alone, never a group: it isn't the daemon's child, so whose a
+/// group with its id is can't be told. Looked up right before: nothing when it is gone or
+/// can't be told. What remains is the time between the look and the signal, in which the
+/// process may end and its pid be given to another: macOS has no handle that names one
+/// process for good.
+fn signal_left(pid: u32, start: &str, sig: libc::c_int) -> Left {
+    let left = left_of(pid, start);
+    if left == Left::Process
+        && let Ok(p) = libc::pid_t::try_from(pid)
+    {
+        unsafe { libc::kill(p, sig) };
+    }
+    left
+}
+
+/// Ends process `pid` of a daemon that was killed if it is still that process (started at
+/// `start`): looked up again right before each signal. Returns whether it is gone; one that
+/// can't be told, or that is still there after `SIGKILL`, isn't.
+async fn end_leftover(launch: &str, pid: u32, start: &str) -> bool {
+    match left_of(pid, start) {
+        Left::Gone => return true,
+        Left::Unknown => {
+            tracing::warn!(
+                launch,
+                pid,
+                "a Claude Code process from before the restart can't be looked up; left alone"
+            );
+            return false;
+        }
+        Left::Process => {}
+    }
+    tracing::warn!(
+        launch,
+        pid,
+        "a Claude Code process outlived the daemon; ending it"
+    );
+    for (sig, wait) in [
+        (libc::SIGTERM, TERM_GRACE),
+        (libc::SIGKILL, LEFTOVER_KILL_WAIT),
+    ] {
+        match signal_left(pid, start, sig) {
+            Left::Gone => return true,
+            Left::Unknown => return false,
+            Left::Process => {}
+        }
+        let end = Instant::now() + wait;
+        while Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            match left_of(pid, start) {
+                Left::Gone => return true,
+                Left::Unknown => return false,
+                Left::Process => {}
+            }
+        }
+    }
+    tracing::warn!(
+        launch,
+        pid,
+        "a Claude Code process from before the restart didn't end"
+    );
+    false
+}
+
+/// How long a leftover has to go after `SIGKILL`.
+const LEFTOVER_KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// What a driver task hears from its helpers.
+enum Inner {
+    /// The `Stop` waiter's signal.
+    Wake(u64),
+    Released(u64),
+    /// A device's decision on approval `key` (`None`: closed without one).
+    Decided {
+        request: String,
+        key: u64,
+        outcome: Option<PermOutcome>,
+    },
+    /// The process's input can't be written any more.
+    InputClosed,
+    /// A line was written to the process's input, or wasn't (and won't be).
+    Written(Written),
+    Unwritten(Written),
+}
+
+/// A `can_use_tool` request shown on devices.
+struct Asking {
+    key: u64,
+    tool: String,
+    input: Value,
+}
+
+/// A process being let go of: its input is closed, and its group is ended after this.
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
+/// How long the input's writer has to finish once the process is gone.
+const WRITER_WAIT: Duration = Duration::from_secs(1);
+/// Between SIGTERM to a process group and SIGKILL.
+const TERM_GRACE: Duration = Duration::from_secs(1);
+/// How long a process has to answer `initialize`.
+const INIT_WAIT: Duration = Duration::from_secs(30);
+/// How long a settings change waits for its answer.
+const SETTINGS_WAIT: Duration = Duration::from_secs(30);
+/// The longest line of output taken: a longer one is skipped.
+const LINE_MAX: usize = 64 * 1024 * 1024;
+/// The callback id of the daemon's `PreToolUse` hook, registered with `initialize`.
+const PRE_TOOL_HOOK: &str = "denrei_pre_tool_use";
+
+struct Driver {
+    engine: SharedEngine,
+    sid: String,
+    conversation: String,
+    run: u64,
+    /// The process's input, written by a task of its own (`write_input`); dropped to close it.
+    input: Option<mpsc::UnboundedSender<(String, Option<Written>)>>,
+    inner_tx: mpsc::UnboundedSender<Inner>,
+    /// The process group the process leads.
+    group: Option<Arc<Group>>,
+    pid: Option<u32>,
+    allow_unsafe: bool,
+    /// The `initialize` request, until it is answered: nothing is given to the process
+    /// before then.
+    init_request: Option<String>,
+    init_by: Option<Instant>,
+    /// Claude Code's permission mode, as it last said.
+    mode: Option<String>,
+    cwd: String,
+    /// A turn runs at Claude Code (from an instruction written, or its own `system/init`,
+    /// to its `result`).
+    turn: bool,
+    waiter: Option<u64>,
+    /// `can_use_tool` requests on devices, by request id.
+    asking: HashMap<String, Asking>,
+    /// Decisions being written to the process, by request id: their approval's key.
+    answering: HashMap<String, u64>,
+    /// Instructions being written to the process.
+    writing: Vec<String>,
+    /// What the engine said of each tool use as it started (`PreToolUse`): an allow or a
+    /// denial that its `can_use_tool` gets without asking.
+    pre: HashMap<String, Value>,
+    /// Tool uses seen, by id: name and input.
+    tools: HashMap<String, (String, Value)>,
+    /// Background tasks running: id, type, description.
+    background: Vec<(String, String, String)>,
+    /// Subagents' tool uses (by the tool use that started each).
+    subagents: HashMap<String, String>,
+    /// Control requests of the daemon's that change a setting, by id: which, to what, and
+    /// until when its answer is waited for.
+    pending: HashMap<String, (Setting, Option<String>, Instant, u64)>,
+    /// Interrupts sent for a stop, by request id: the turn each was for.
+    interrupts: HashMap<String, i64>,
+    /// The settings the process runs with: those it started with, and the changes it took.
+    running: LaunchSettings,
+    next_request: u64,
+    idle_since: Option<Instant>,
+    spawned: Instant,
+    first_init: bool,
+    closing: bool,
+    /// Why the driver ended the process, when it did for a fault (an unsafe mode, an old
+    /// Claude Code): reported as its end.
+    failure: Option<Text>,
+}
+
+/// Whether the directory a process is to run in is still the one it was: a real directory,
+/// where its path leads (not a link put in its place since).
+fn dir_unchanged(cwd: &str) -> Result<(), Text> {
+    match std::fs::canonicalize(cwd) {
+        Ok(real) if real == std::path::Path::new(cwd) && real.is_dir() => Ok(()),
+        _ => Err(Text::dir_changed(cwd)),
+    }
+}
+
+async fn drive(
+    engine: SharedEngine,
+    spawner: Arc<dyn Spawner>,
+    spec: Spawn,
+    mut rx: mpsc::UnboundedReceiver<ToDriver>,
+    release_after: Duration,
+    sessions_dir: Option<PathBuf>,
+) {
+    // Checked right before the start: where it runs, and that no other process has the
+    // conversation open (what the engine last saw may be up to a look of the watcher old).
+    if let Err(why) = dir_unchanged(&spec.cwd) {
+        tracing::warn!(sid = %spec.sid, %why, "not starting Claude Code");
+        lock(&engine).owned_exited(&spec.sid, spec.run, Some(why));
+        return;
+    }
+    if let Some(dir) = &sessions_dir {
+        // What can't be read may be a record of the Mac's: looked at again a few times, then
+        // not started.
+        let mut open = None;
+        for _ in 0..RECORD_TRIES {
+            let ours = lock(&engine).owned_pids();
+            open = open_elsewhere(dir, &spec.conversation, &ours);
+            if open.is_some() {
+                break;
+            }
+            tokio::time::sleep(RECORD_RETRY).await;
+        }
+        match open {
+            Some(false) => {}
+            Some(true) => {
+                tracing::info!(sid = %spec.sid, "the conversation is open elsewhere; not starting it");
+                lock(&engine).owned_open_elsewhere(&spec.sid, spec.run);
+                return;
+            }
+            None => {
+                tracing::warn!(sid = %spec.sid, "Claude Code's session records can't be read; not starting it");
+                lock(&engine).owned_exited(&spec.sid, spec.run, Some(Text::records_unreadable()));
+                return;
+            }
+        }
+    }
+    let spawned = Instant::now();
+    let proc = match spawner.spawn(&spec) {
+        Ok(p) => p,
+        Err(why) => {
+            tracing::warn!(sid = %spec.sid, %why, "Claude Code didn't start");
+            lock(&engine).owned_exited(&spec.sid, spec.run, Some(why));
+            return;
+        }
+    };
+    tracing::info!(sid = %spec.sid, run = spec.run, pid = ?proc.pid, resume = spec.resume, "Claude Code started");
+    let Proc {
+        stdin,
+        stdout,
+        pid,
+        start,
+        group,
+        mut exit,
+    } = proc;
+    lock(&engine).owned_spawned(&spec.sid, spec.run, pid, start);
+    let (inner_tx, mut inner_rx) = mpsc::unbounded_channel();
+    // Written apart, so that reading its output never waits on its input.
+    let (input_tx, input_rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn(write_input(stdin, input_rx, inner_tx.clone()));
+    let mut d = Driver {
+        engine: engine.clone(),
+        sid: spec.sid.clone(),
+        conversation: spec.conversation.clone(),
+        run: spec.run,
+        input: Some(input_tx),
+        inner_tx,
+        group,
+        pid,
+        allow_unsafe: spec.allow_unsafe,
+        init_request: None,
+        init_by: Some(Instant::now() + INIT_WAIT),
+        mode: spec.settings.mode.clone(),
+        cwd: spec.cwd.clone(),
+        turn: false,
+        waiter: None,
+        asking: HashMap::new(),
+        answering: HashMap::new(),
+        writing: Vec::new(),
+        pre: HashMap::new(),
+        tools: HashMap::new(),
+        background: Vec::new(),
+        subagents: HashMap::new(),
+        pending: HashMap::new(),
+        interrupts: HashMap::new(),
+        running: spec.settings.clone(),
+        next_request: 0,
+        idle_since: Some(Instant::now()),
+        spawned,
+        first_init: true,
+        closing: false,
+        failure: None,
+    };
+    d.initialize().await;
+    let mut lines = Lines::new(stdout);
+    let mut out_open = true;
+    let mut rx_open = true;
+    let mut kill_at: Option<Instant> = None;
+    let mut termed = false;
+    let why = loop {
+        let idle_at = d
+            .idle_since
+            .filter(|_| !d.busy() && !d.closing && d.init_request.is_none())
+            .map(|t| t + release_after);
+        let settings_at = d.pending.values().map(|(_, _, at, _)| *at).min();
+        let init_at = d.init_by.filter(|_| d.init_request.is_some());
+        tokio::select! {
+            why = &mut exit => break why.unwrap_or(None),
+            line = lines.next_line(), if out_open => match line {
+                Some(line) => d.line(&line).await,
+                None => out_open = false,
+            },
+            Some(m) = inner_rx.recv() => d.inner(m).await,
+            m = rx.recv(), if rx_open => match m {
+                Some(ToDriver::Close { interrupt }) => {
+                    if interrupt && d.turn {
+                        d.control(json!({"subtype": "interrupt"}), None).await;
+                    }
+                    d.closing = true;
+                    d.input = None;
+                    kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
+                }
+                Some(ToDriver::Interrupt { turn_gen }) => d.interrupt(turn_gen).await,
+                Some(ToDriver::Settings { settings, prev, seq }) => {
+                    d.settings(&settings, &prev, seq).await
+                }
+                Some(ToDriver::Shutdown) | None => {
+                    // The daemon stops: its group ends now.
+                    rx_open = false;
+                    d.closing = true;
+                    d.input = None;
+                    if let Some(g) = &d.group {
+                        g.signal(libc::SIGTERM);
+                    }
+                    termed = true;
+                    kill_at = Some(Instant::now() + TERM_GRACE);
+                }
+            },
+            () = sleep_until(idle_at), if idle_at.is_some() => {
+                d.idle_since = None;
+                lock(&engine).owned_idle(&d.sid, d.run);
+                // Checked again after the next turn, if it isn't let go.
+                d.idle_since = Some(Instant::now());
+            }
+            () = sleep_until(settings_at), if settings_at.is_some() => d.settings_timed_out(),
+            () = sleep_until(init_at), if init_at.is_some() => {
+                d.fail(Text::claude_not_started(&Text::no_answer()));
+            }
+            () = sleep_until(kill_at), if kill_at.is_some() => {
+                tracing::warn!(sid = %d.sid, "Claude Code didn't exit; ending it");
+                if let Some(g) = &d.group {
+                    g.signal(if termed { libc::SIGKILL } else { libc::SIGTERM });
+                }
+                kill_at = (!termed).then(|| Instant::now() + TERM_GRACE);
+                termed = true;
+            }
+        }
+    };
+    // What is left of its group (a tool it started) ended with it, before it was reaped
+    // (`Group::end`). What was still being written to it is told as written or not.
+    d.input = None;
+    let _ = tokio::time::timeout(WRITER_WAIT, writer).await;
+    while let Ok(m) = inner_rx.try_recv() {
+        if let Inner::Written(_) | Inner::Unwritten(_) = m {
+            d.inner(m).await;
+        }
+    }
+    d.unwritten_left();
+    // Requests it can no longer take answers for close with it.
+    let why = match d.failure.take() {
+        Some(f) => Some(f),
+        None if d.closing => None,
+        None => why.or_else(|| Some(Text::plain("it exited"))),
+    };
+    lock(&engine).owned_exited(&d.sid, d.run, why);
+    tracing::info!(sid = %d.sid, run = d.run, "Claude Code ended");
+}
+
+/// Writes the lines it is given to a process's input, until they end (the input then
+/// closes) or the input can't be written. Each line whose arrival matters is reported as
+/// written, or as not (the line that failed, and every one after it).
+async fn write_input(
+    mut stdin: Pin<Box<dyn AsyncWrite + Send + Sync>>,
+    mut rx: mpsc::UnboundedReceiver<(String, Option<Written>)>,
+    tx: mpsc::UnboundedSender<Inner>,
+) {
+    while let Some((line, what)) = rx.recv().await {
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            let _ = tx.send(Inner::InputClosed);
+            if let Some(w) = what {
+                let _ = tx.send(Inner::Unwritten(w));
+            }
+            rx.close();
+            while let Some((_, what)) = rx.recv().await {
+                if let Some(w) = what {
+                    let _ = tx.send(Inner::Unwritten(w));
+                }
+            }
+            return;
+        }
+        if let Some(w) = what {
+            let _ = tx.send(Inner::Written(w));
+        }
+    }
+    let _ = stdin.shutdown().await;
+}
+
+/// A line written to the process whose arrival the engine records.
+#[derive(Debug)]
+enum Written {
+    /// Instruction `command_id`.
+    Instruction(String),
+    /// A device's decision on approval `key`, the answer to `request`.
+    Decision { request: String, key: u64 },
+}
+
+/// Lines of a process's output: at most `LINE_MAX` bytes each (a longer one is skipped),
+/// read as UTF-8 with what isn't replaced. Its reads can be cancelled without losing a line.
+struct Lines {
+    r: BufReader<Pin<Box<dyn AsyncRead + Send + Sync>>>,
+    buf: Vec<u8>,
+    skipping: bool,
+    done: bool,
+}
+
+impl Lines {
+    fn new(r: Pin<Box<dyn AsyncRead + Send + Sync>>) -> Self {
+        Self {
+            r: BufReader::new(r),
+            buf: Vec::new(),
+            skipping: false,
+            done: false,
+        }
+    }
+
+    async fn next_line(&mut self) -> Option<String> {
+        loop {
+            if self.done {
+                return None;
+            }
+            let chunk = match self.r.fill_buf().await {
+                Ok(c) => c,
+                Err(_) => {
+                    self.done = true;
+                    return None;
+                }
+            };
+            if chunk.is_empty() {
+                self.done = true;
+                if self.buf.is_empty() || self.skipping {
+                    return None;
+                }
+                return Some(String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned());
+            }
+            let (part, end) = match chunk.iter().position(|b| *b == b'\n') {
+                Some(i) => (&chunk[..i], Some(i + 1)),
+                None => (chunk, None),
+            };
+            if !self.skipping {
+                if self.buf.len() + part.len() > LINE_MAX {
+                    tracing::warn!("a line of Claude Code's output is too long; skipped");
+                    self.skipping = true;
+                    self.buf.clear();
+                } else {
+                    self.buf.extend_from_slice(part);
+                }
+            }
+            let used = end.unwrap_or(chunk.len());
+            self.r.consume(used);
+            if end.is_some() {
+                let skipped = std::mem::take(&mut self.skipping);
+                let line = std::mem::take(&mut self.buf);
+                if !skipped {
+                    return Some(String::from_utf8_lossy(&line).into_owned());
+                }
+            }
+        }
+    }
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Driver {
+    /// Something keeps the process from being idle.
+    fn busy(&self) -> bool {
+        self.turn || !self.asking.is_empty() || !self.background.is_empty()
+    }
+
+    async fn write(&mut self, msg: &Value) -> bool {
+        self.write_marked(msg, None)
+    }
+
+    /// Queues `msg` for the process's input, reported back as `what` once it is written (or
+    /// isn't). `false`: the input is closed, and nothing will be reported.
+    fn write_marked(&mut self, msg: &Value, what: Option<Written>) -> bool {
+        let Some(input) = self.input.as_ref() else {
+            return false;
+        };
+        let mut line = msg.to_string();
+        line.push('\n');
+        input.send((line, what)).is_ok()
+    }
+
+    async fn control(
+        &mut self,
+        request: Value,
+        sets: Option<(Setting, Option<String>, u64)>,
+    ) -> String {
+        self.next_request += 1;
+        let id = format!("denrei-{}", self.next_request);
+        if let Some((setting, value, seq)) = sets {
+            self.pending.insert(
+                id.clone(),
+                (setting, value, Instant::now() + SETTINGS_WAIT, seq),
+            );
+        }
+        let msg = json!({"type": "control_request", "request_id": id, "request": request});
+        self.write(&msg).await;
+        id
+    }
+
+    /// The first thing the process is given: `initialize`, with the daemon's `PreToolUse`
+    /// hook, which sees every tool call before it runs, whatever Claude Code's own
+    /// permission rules allow. A hook that fails blocks the call.
+    async fn initialize(&mut self) {
+        let id = self
+            .control(
+                json!({
+                    "subtype": "initialize",
+                    "hooks": {"PreToolUse": [{
+                        "hookCallbackIds": [PRE_TOOL_HOOK],
+                        "onFailure": "block",
+                    }]},
+                }),
+                None,
+            )
+            .await;
+        self.init_request = Some(id);
+    }
+
+    /// `initialize` was answered: the process runs a Claude Code denrei knows, in a mode it
+    /// allows, and gets what is queued.
+    async fn initialized(&mut self, r: &Value) {
+        self.init_request = None;
+        if r.get("subtype").and_then(Value::as_str) == Some("error") {
+            let why = r.get("error").and_then(Value::as_str).unwrap_or("refused");
+            self.fail(Text::claude_too_old(
+                &format!("(initialize: {})", crate::util::truncate_chars(why, 200)),
+                CLAUDE_MINIMUM,
+            ));
+            return;
+        }
+        let answer = r.get("response").cloned().unwrap_or(Value::Null);
+        let version = answer
+            .get("claude_code_version")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !version_ok(version) {
+            let shown = if version.is_empty() {
+                "(unknown)"
+            } else {
+                version
+            };
+            self.fail(Text::claude_too_old(shown, CLAUDE_MINIMUM));
+            return;
+        }
+        let mode = answer
+            .get("current_permission_mode")
+            .and_then(Value::as_str);
+        if self.unsafe_mode(mode) {
+            return;
+        }
+        if let Some(m) = mode {
+            self.mode = Some(m.to_owned());
+        }
+        let first = lock(&self.engine).owned_started(&self.sid, self.run, self.pid);
+        self.take(first).await;
+    }
+
+    /// Whether Claude Code says it runs in `bypassPermissions` without the daemon allowing
+    /// it: the process is then ended.
+    fn unsafe_mode(&mut self, mode: Option<&str>) -> bool {
+        if mode == Some(crate::launch::settings::UNSAFE_MODE) && !self.allow_unsafe {
+            self.fail(Text::unsafe_start());
+            return true;
+        }
+        false
+    }
+
+    /// Ends the process for a fault, reported as its end.
+    fn fail(&mut self, why: Text) {
+        tracing::warn!(sid = %self.sid, %why, "ending Claude Code");
+        if self.failure.is_none() {
+            self.failure = Some(why);
+        }
+        self.init_request = None;
+        self.input = None;
+        if let Some(g) = &self.group {
+            g.signal(libc::SIGKILL);
+        }
+    }
+
+    /// A stop of turn `turn_gen`: the turn is interrupted, if it is still the one running.
+    async fn interrupt(&mut self, turn_gen: i64) {
+        if !self.turn || !lock(&self.engine).owned_interrupt_due(&self.sid, turn_gen) {
+            return;
+        }
+        let id = self.control(json!({"subtype": "interrupt"}), None).await;
+        self.interrupts.insert(id, turn_gen);
+    }
+
+    /// Settings changes whose answer didn't come in time: refused.
+    fn settings_timed_out(&mut self) {
+        let now = Instant::now();
+        let late: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, (_, _, at, _))| *at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            if let Some((setting, _, _, seq)) = self.pending.remove(&id) {
+                self.setting_refused(setting, seq, Text::no_answer());
+            }
+        }
+    }
+
+    /// Claude Code didn't take change `seq` of a setting: it goes back to the one the
+    /// process runs with, unless an earlier change of it is still to be answered (whose
+    /// answer says then).
+    fn setting_refused(&mut self, setting: Setting, seq: u64, why: Text) {
+        let back = (!self.pending.values().any(|(s, _, _, _)| *s == setting))
+            .then(|| setting.get(&self.running));
+        lock(&self.engine).owned_settings_failed(&self.sid, self.run, setting, seq, back, why);
+    }
+
+    /// The base of each hook input made from the stream.
+    fn input(&self, event: &str) -> Value {
+        let mut v = json!({
+            "session_id": self.conversation,
+            "hook_event_name": event,
+            "cwd": self.cwd,
+            // Which run of the process it is: a process being let go of may still report as
+            // the next one starts.
+            "denrei_run": self.run,
+        });
+        if let Some(m) = &self.mode {
+            v["permission_mode"] = json!(m);
+        }
+        v
+    }
+
+    async fn hook(&self, event: &str, input: Value) -> HookReply {
+        run_hook(
+            &self.engine,
+            Agent::Claude,
+            event.to_owned(),
+            input,
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// What the process does after a `Stop` (or at its start): wait, or take an
+    /// instruction.
+    async fn take(&mut self, reply: HookReply) {
+        match reply {
+            HookReply::StopWait(w) => self.wait_for(w),
+            HookReply::Deliver(d) => self.deliver(d).await,
+            HookReply::Done(_) | HookReply::PermWait(_) => {}
+        }
+    }
+
+    /// Waits for the next instruction: `w`'s signals come to the driver.
+    fn wait_for(&mut self, w: crate::engine::StopWait) {
+        self.waiter = Some(w.waiter);
+        let (tx, id, mut rx) = (self.inner_tx.clone(), w.waiter, w.rx);
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Some(WaitSignal::Wake) => {
+                        if tx.send(Inner::Wake(id)).is_err() {
+                            return;
+                        }
+                    }
+                    Some(WaitSignal::Release) | None => {
+                        let _ = tx.send(Inner::Released(id));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn deliver(&mut self, mut d: Delivery) {
+        loop {
+            self.waiter = None;
+            if lock(&self.engine).confirm_delivery(&d).is_some() {
+                break;
+            }
+            // Withdrawn between the offer and the claim (a stop): the process waits again,
+            // or takes what is queued now, so that no instruction is left without a taker.
+            let again = lock(&self.engine).owned_rewait(&self.sid, self.run);
+            match again {
+                HookReply::Deliver(next) => d = next,
+                HookReply::StopWait(w) => return self.wait_for(w),
+                HookReply::Done(_) | HookReply::PermWait(_) => return,
+            }
+        }
+        let msg = json!({
+            "type": "user",
+            "message": {"role": "user", "content": d.text},
+            "parent_tool_use_id": null,
+        });
+        if !self.write_marked(&msg, Some(Written::Instruction(d.command_id.clone()))) {
+            lock(&self.engine).delivery_unknown(&d);
+            return;
+        }
+        self.writing.push(d.command_id.clone());
+        self.turn = true;
+        self.idle_since = None;
+    }
+
+    async fn inner(&mut self, m: Inner) {
+        match m {
+            Inner::Wake(id) if self.waiter == Some(id) => {
+                let poll = lock(&self.engine).stop_poll(&self.sid, id);
+                match poll {
+                    StopPoll::Deliver(d) => self.deliver(d).await,
+                    StopPoll::Wait => {}
+                    StopPoll::Release => self.waiter = None,
+                }
+            }
+            Inner::Released(id) if self.waiter == Some(id) => self.waiter = None,
+            Inner::Wake(_) | Inner::Released(_) => {}
+            Inner::Decided {
+                request,
+                key,
+                outcome,
+            } => {
+                let Some(a) = self.asking.remove(&request) else {
+                    return;
+                };
+                if a.key != key {
+                    // Not the request this decision was for.
+                    self.asking.insert(request, a);
+                    return;
+                }
+                let answer = match &outcome {
+                    Some(o) => answer_of(&a.tool, &a.input, o),
+                    None => deny(DENIED_CLOSED),
+                };
+                let msg = response(&request, answer);
+                if outcome.is_some() {
+                    // Recorded as delivered once it is written (`Inner::Written`).
+                    let what = Written::Decision {
+                        request: request.clone(),
+                        key,
+                    };
+                    if self.write_marked(&msg, Some(what)) {
+                        self.answering.insert(request, key);
+                    } else {
+                        lock(&self.engine).decision_undelivered(&self.sid, key);
+                    }
+                } else {
+                    self.write(&msg).await;
+                }
+                if !self.busy() {
+                    self.idle_since.get_or_insert_with(Instant::now);
+                }
+            }
+            Inner::InputClosed => {
+                tracing::warn!(sid = %self.sid, "Claude Code's input is closed");
+                self.input = None;
+            }
+            Inner::Written(w) => self.written(w, true),
+            Inner::Unwritten(w) => self.written(w, false),
+        }
+    }
+
+    /// Line `w` was written to the process (`ok`), or wasn't: what the engine records of it.
+    fn written(&mut self, w: Written, ok: bool) {
+        match w {
+            Written::Instruction(id) => {
+                let Some(i) = self.writing.iter().position(|c| *c == id) else {
+                    return;
+                };
+                self.writing.remove(i);
+                let mut e = lock(&self.engine);
+                if ok {
+                    e.owned_written(&self.sid, &id);
+                } else {
+                    e.owned_unwritten(&self.sid, &id);
+                }
+            }
+            Written::Decision { request, key } => {
+                // Taken back by Claude Code meanwhile: recorded as not delivered already.
+                if self.answering.get(&request) != Some(&key) {
+                    return;
+                }
+                self.answering.remove(&request);
+                let mut e = lock(&self.engine);
+                if ok {
+                    e.decision_delivered(key);
+                } else {
+                    e.decision_undelivered(&self.sid, key);
+                }
+            }
+        }
+    }
+
+    /// What is still to be reported written when the process is gone: it wasn't, or isn't
+    /// known to have been.
+    fn unwritten_left(&mut self) {
+        for id in std::mem::take(&mut self.writing) {
+            lock(&self.engine).owned_unwritten(&self.sid, &id);
+        }
+        for (_, key) in std::mem::take(&mut self.answering) {
+            lock(&self.engine).decision_undelivered(&self.sid, key);
+        }
+    }
+
+    async fn respond(&mut self, request: &str, answer: Value) -> bool {
+        let msg = response(request, answer);
+        self.write(&msg).await
+    }
+
+    async fn settings(&mut self, new: &LaunchSettings, prev: &LaunchSettings, seq: u64) {
+        if new.model != prev.model {
+            let model = new.model.clone().unwrap_or_else(|| "default".to_owned());
+            self.control(
+                json!({"subtype": "set_model", "model": model}),
+                Some((Setting::Model, new.model.clone(), seq)),
+            )
+            .await;
+        }
+        if new.effort != prev.effort {
+            self.control(
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": new.effort}}),
+                Some((Setting::Effort, new.effort.clone(), seq)),
+            )
+            .await;
+        }
+        if new.mode != prev.mode {
+            let mode = match new.mode.as_deref() {
+                None | Some("manual") => "default",
+                Some(m) => m,
+            };
+            self.control(
+                json!({"subtype": "set_permission_mode", "mode": mode}),
+                Some((Setting::Mode, new.mode.clone(), seq)),
+            )
+            .await;
+        }
+    }
+
+    async fn line(&mut self, line: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
+        let subtype = msg.get("subtype").and_then(Value::as_str).unwrap_or("");
+        match (kind, subtype) {
+            ("system", "init") => self.init(&msg),
+            ("system", "status") => {
+                if let Some(m) = msg.get("permissionMode").and_then(Value::as_str) {
+                    // A mode the daemon doesn't allow ends it at once, not at its next tool
+                    // call.
+                    if self.unsafe_mode(Some(m)) {
+                        return;
+                    }
+                    self.mode = Some(m.to_owned());
+                    let mode = if m == "default" { "manual" } else { m };
+                    self.running.mode = Some(mode.to_owned());
+                    lock(&self.engine).owned_mode(&self.sid, self.run, m);
+                }
+            }
+            ("system", "compact_boundary") => {
+                let meta = msg.get("compact_metadata");
+                let n = |k: &str| meta.and_then(|m| m.get(k)).and_then(Value::as_u64);
+                lock(&self.engine).owned_compacted(&self.sid, n("pre_tokens"), n("post_tokens"));
+            }
+            ("system", "session_title_changed") => {
+                if let Some(t) = msg.get("title").and_then(Value::as_str) {
+                    lock(&self.engine).owned_title(&self.sid, t);
+                }
+            }
+            ("system", "task_started") => self.task_started(&msg).await,
+            ("system", "task_notification") => self.task_ended(&msg).await,
+            ("conversation_reset", _) => {
+                lock(&self.engine).owned_reset(&self.sid);
+            }
+            ("assistant", _) => self.assistant(&msg).await,
+            ("user", _) => self.tool_results(&msg).await,
+            ("result", _) => self.result(&msg).await,
+            ("control_request", _) => self.request(&msg).await,
+            ("control_cancel_request", _) => {
+                let id = msg.get("request_id").and_then(Value::as_str).unwrap_or("");
+                if let Some(a) = self.asking.remove(id) {
+                    // Taken back, perhaps after a device decided: what was recorded of that
+                    // decision is corrected, since it never reached the tool.
+                    let mut e = lock(&self.engine);
+                    e.owned_approval_cancelled(&self.sid, a.key);
+                    e.decision_undelivered(&self.sid, a.key);
+                } else if let Some(key) = self.answering.remove(id) {
+                    // Taken back before its decision was written: it never reached the tool.
+                    lock(&self.engine).decision_undelivered(&self.sid, key);
+                }
+            }
+            ("control_response", _) => {
+                let r = msg.get("response").cloned().unwrap_or(Value::Null);
+                let id = r.get("request_id").and_then(Value::as_str).unwrap_or("");
+                let failed = r.get("subtype").and_then(Value::as_str) == Some("error");
+                let why = || {
+                    let why = r.get("error").and_then(Value::as_str).unwrap_or("refused");
+                    Text::plain(crate::util::truncate_chars(why, 300))
+                };
+                if self.init_request.as_deref() == Some(id) {
+                    self.initialized(&r).await;
+                } else if let Some(turn_gen) = self.interrupts.remove(id) {
+                    if failed {
+                        let why = why();
+                        lock(&self.engine).owned_interrupt_failed(&self.sid, turn_gen, why);
+                    }
+                } else if let Some((setting, value, _, seq)) = self.pending.remove(id) {
+                    if failed {
+                        self.setting_refused(setting, seq, why());
+                    } else {
+                        setting.set(&mut self.running, value.clone());
+                        lock(&self.engine)
+                            .owned_settings_taken(&self.sid, self.run, setting, seq, value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn init(&mut self, msg: &Value) {
+        if self.first_init {
+            self.first_init = false;
+            tracing::info!(
+                sid = %self.sid,
+                ms = self.spawned.elapsed().as_millis() as u64,
+                "Claude Code began its first turn"
+            );
+        }
+        // A turn no instruction started: Claude Code's own (a background task ended).
+        self.turn = true;
+        self.idle_since = None;
+        if let Some(cwd) = msg.get("cwd").and_then(Value::as_str) {
+            self.cwd = cwd.to_owned();
+        }
+        let mode = msg.get("permissionMode").and_then(Value::as_str);
+        if self.unsafe_mode(mode) {
+            return;
+        }
+        if let Some(m) = mode {
+            self.mode = Some(m.to_owned());
+        }
+        lock(&self.engine).owned_init(&self.sid, self.run, Some(&self.cwd), mode);
+    }
+
+    /// The subagent whose message `msg` is, if it is one's.
+    fn agent_of(&self, msg: &Value) -> Option<String> {
+        let parent = msg.get("parent_tool_use_id").and_then(Value::as_str)?;
+        Some(
+            self.subagents
+                .get(parent)
+                .cloned()
+                .unwrap_or_else(|| parent.to_owned()),
+        )
+    }
+
+    async fn assistant(&mut self, msg: &Value) {
+        let Some(content) = msg.pointer("/message/content").and_then(Value::as_array) else {
+            return;
+        };
+        for block in content.clone() {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            let id = block
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let name = block
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let tool_input = block.get("input").cloned().unwrap_or(json!({}));
+            // Its `PreToolUse` comes from Claude Code itself, as the call is about to run
+            // (`hook_callback`).
+            self.tools.insert(id, (name, tool_input));
+        }
+    }
+
+    async fn tool_results(&mut self, msg: &Value) {
+        let agent = self.agent_of(msg);
+        let Some(content) = msg.pointer("/message/content").and_then(Value::as_array) else {
+            return;
+        };
+        let results: Vec<&Value> = content
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .collect();
+        let structured = msg.get("tool_use_result").filter(|_| results.len() == 1);
+        for block in results {
+            let id = block
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let Some((name, tool_input)) = self.tools.remove(&id) else {
+                continue;
+            };
+            self.pre.remove(&id);
+            let is_error = block
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut response = match structured {
+                Some(v) if v.is_object() => v.clone(),
+                _ => json!({"content": block.get("content").cloned().unwrap_or(Value::Null)}),
+            };
+            if is_error && let Some(m) = response.as_object_mut() {
+                m.insert("is_error".into(), json!(true));
+            }
+            let mut input = self.input("PostToolUse");
+            input["tool_name"] = json!(name);
+            input["tool_input"] = tool_input;
+            input["tool_use_id"] = json!(id);
+            input["tool_response"] = response;
+            if let Some(a) = &agent {
+                input["agent_id"] = json!(a);
+            }
+            self.hook("PostToolUse", input).await;
+        }
+    }
+
+    async fn task_started(&mut self, msg: &Value) {
+        let s = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let (task, tool_use, kind) = (s("task_id"), s("tool_use_id"), s("task_type"));
+        if task.is_empty() {
+            return;
+        }
+        let agent = kind == "local_agent";
+        if agent {
+            if !tool_use.is_empty() {
+                self.subagents.insert(tool_use, task.clone());
+            }
+            let mut input = self.input("SubagentStart");
+            input["agent_id"] = json!(task);
+            input["agent_type"] = json!(s("subagent_type"));
+            self.hook("SubagentStart", input).await;
+        }
+        if msg.get("is_backgrounded").and_then(Value::as_bool) == Some(true) {
+            let kind = if agent { "subagent" } else { "shell" };
+            self.background
+                .push((task, kind.to_owned(), s("description")));
+        }
+    }
+
+    async fn task_ended(&mut self, msg: &Value) {
+        let task = msg
+            .get("task_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let was = self.background.len();
+        self.background.retain(|(id, _, _)| *id != task);
+        if self.subagents.values().any(|t| *t == task) {
+            self.subagents.retain(|_, t| *t != task);
+            let mut input = self.input("SubagentStop");
+            input["agent_id"] = json!(task);
+            self.hook("SubagentStop", input).await;
+        }
+        if was != self.background.len() && !self.busy() {
+            self.idle_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    async fn result(&mut self, msg: &Value) {
+        self.turn = false;
+        self.tools.clear();
+        self.pre.clear();
+        let mut input = self.input("Stop");
+        if let Some(text) = msg.get("result").and_then(Value::as_str) {
+            input["last_assistant_message"] = json!(text);
+        }
+        input["background_tasks"] = Value::Array(
+            self.background
+                .iter()
+                .map(|(id, kind, description)| {
+                    json!({"id": id, "type": kind, "status": "running", "description": description})
+                })
+                .collect(),
+        );
+        let reply = self.hook("Stop", input).await;
+        if !self.busy() {
+            self.idle_since = Some(Instant::now());
+        }
+        self.take(reply).await;
+    }
+
+    async fn request(&mut self, msg: &Value) {
+        let id = msg
+            .get("request_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let req = msg.get("request").cloned().unwrap_or(Value::Null);
+        if req.get("subtype").and_then(Value::as_str) == Some("hook_callback") {
+            self.hook_callback(&id, &req).await;
+            return;
+        }
+        if req.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
+            // Nothing else is asked of the daemon: refused, so it doesn't wait.
+            let msg = json!({
+                "type": "control_response",
+                "response": {"subtype": "error", "request_id": id, "error": "not supported by denrei"},
+            });
+            self.write(&msg).await;
+            return;
+        }
+        if self.asking.contains_key(&id) {
+            // A request id already waiting: the first one stands.
+            tracing::warn!(sid = %self.sid, id, "a repeated request id; ignored");
+            return;
+        }
+        let tool = req
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let tool_input = req.get("input").cloned().unwrap_or(json!({}));
+        let tool_use = req
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        // The engine's word on the tool as it started (a read of an attachment, a denial
+        // while the turn stops) answers it.
+        if let Some(out) = tool_use.as_ref().and_then(|t| self.pre.get(t)).cloned() {
+            let hs = out
+                .get("hookSpecificOutput")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let reason = hs
+                .get("permissionDecisionReason")
+                .and_then(Value::as_str)
+                .unwrap_or("denied by denrei");
+            let answer = match hs.get("permissionDecision").and_then(Value::as_str) {
+                Some("allow") => json!({
+                    "behavior": "allow",
+                    "updatedInput": hs.get("updatedInput").cloned().unwrap_or(tool_input.clone()),
+                }),
+                _ => deny(reason),
+            };
+            self.respond(&id, answer).await;
+            return;
+        }
+        if tool == "AskUserQuestion" {
+            self.ask(&id, &tool_input).await;
+            return;
+        }
+        let mut input = self.input("PermissionRequest");
+        input["tool_name"] = json!(tool);
+        input["tool_input"] = tool_input.clone();
+        if let Some(t) = &tool_use {
+            input["tool_use_id"] = json!(t);
+        }
+        if let Some(s) = req.get("permission_suggestions") {
+            input["permission_suggestions"] = s.clone();
+        }
+        if let Some(a) = req.get("agent_id").and_then(Value::as_str) {
+            input["agent_id"] = json!(a);
+        }
+        match self.hook("PermissionRequest", input).await {
+            HookReply::PermWait(p) => {
+                self.asking.insert(
+                    id.clone(),
+                    Asking {
+                        key: p.key,
+                        tool,
+                        input: tool_input,
+                    },
+                );
+                self.idle_since = None;
+                let tx = self.inner_tx.clone();
+                let key = p.key;
+                let (engine, sid) = (self.engine.clone(), self.sid.clone());
+                tokio::spawn(async move {
+                    let mut rx = p.rx;
+                    // Its wait running out closes it, denied; a decision that landed just
+                    // before still counts.
+                    let outcome = tokio::select! {
+                        r = &mut rx => r.ok(),
+                        () = tokio::time::sleep_until(p.deadline.into()) => {
+                            lock(&engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
+                            rx.await.ok()
+                        }
+                    };
+                    let _ = tx.send(Inner::Decided {
+                        request: id,
+                        key,
+                        outcome,
+                    });
+                });
+            }
+            HookReply::Done(Some(out)) => {
+                let answer = out
+                    .pointer("/hookSpecificOutput/decision")
+                    .map(|d| decision_answer(&tool, &tool_input, d))
+                    .unwrap_or_else(|| deny(DENIED_UNSHOWN));
+                self.respond(&id, answer).await;
+            }
+            _ => {
+                self.respond(&id, deny(DENIED_UNSHOWN)).await;
+            }
+        }
+    }
+
+    /// Claude Code runs the daemon's `PreToolUse` hook for a tool call about to run: the
+    /// engine's checks (an attachment of another session, a call while the turn stops, an
+    /// unsafe mode) answer it, before Claude Code's own permission rules apply.
+    async fn hook_callback(&mut self, id: &str, req: &Value) {
+        let input = req.get("input").cloned().unwrap_or(json!({}));
+        let pre = req.get("callback_id").and_then(Value::as_str) == Some(PRE_TOOL_HOOK)
+            && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse");
+        if !pre {
+            self.respond(id, json!({})).await;
+            return;
+        }
+        let mode = input.get("permission_mode").and_then(Value::as_str);
+        if mode == Some(crate::launch::settings::UNSAFE_MODE) && !self.allow_unsafe {
+            let out = json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "denrei: an unsafe permission mode",
+            }});
+            self.respond(id, out).await;
+            self.unsafe_mode(mode);
+            return;
+        }
+        if let Some(m) = mode {
+            self.mode = Some(m.to_owned());
+        }
+        let mut hook = self.input("PreToolUse");
+        for k in ["tool_name", "tool_input", "tool_use_id", "agent_id"] {
+            if let Some(v) = input.get(k) {
+                hook[k] = v.clone();
+            }
+        }
+        let tool_use = input
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let out = match self.hook("PreToolUse", hook).await {
+            HookReply::Done(Some(out)) => out,
+            _ => json!({}),
+        };
+        // A decision of the engine's also answers the call's `can_use_tool`, should one come.
+        let decided = out
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .is_some();
+        if let Some(t) = tool_use.filter(|_| decided) {
+            self.pre.insert(t, out.clone());
+        }
+        self.respond(id, out).await;
+    }
+
+    /// `AskUserQuestion`: the questions go to devices as text, and Claude Code is told the
+    /// answer comes in the chat (the next instruction).
+    async fn ask(&mut self, request: &str, input: &Value) {
+        let mut text = String::new();
+        let mut annotations = serde_json::Map::new();
+        for q in input
+            .get("questions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let question = q.get("question").and_then(Value::as_str).unwrap_or("");
+            annotations.insert(
+                question.to_owned(),
+                json!({"unanswered": "replied_in_chat"}),
+            );
+            text.push_str(&format!("**{question}**\n"));
+            for o in q
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let label = o.get("label").and_then(Value::as_str).unwrap_or("");
+                match o
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                {
+                    Some(d) => text.push_str(&format!("- {label}: {d}\n")),
+                    None => text.push_str(&format!("- {label}\n")),
+                }
+            }
+            text.push('\n');
+        }
+        lock(&self.engine).owned_text(&self.sid, text.trim_end());
+        let mut updated = input.clone();
+        if let Some(m) = updated.as_object_mut() {
+            m.insert("answers".into(), json!({}));
+            m.insert("annotations".into(), Value::Object(annotations));
+        }
+        self.respond(
+            request,
+            json!({"behavior": "allow", "updatedInput": updated}),
+        )
+        .await;
+    }
+}
+
+const DENIED_CLOSED: &str = "denrei: the request was closed on the device without a decision";
+const DENIED_UNSHOWN: &str = "denrei: the request couldn't be shown on a device";
+
+/// The answer to control request `request`.
+fn response(request: &str, answer: Value) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request, "response": answer},
+    })
+}
+
+fn deny(message: &str) -> Value {
+    json!({"behavior": "deny", "message": message})
+}
+
+/// The `can_use_tool` answer for a device's decision.
+fn answer_of(tool: &str, input: &Value, outcome: &PermOutcome) -> Value {
+    let out = permission_output(outcome);
+    let decision = out
+        .pointer("/hookSpecificOutput/decision")
+        .cloned()
+        .unwrap_or(Value::Null);
+    decision_answer(tool, input, &decision)
+}
+
+/// A hook's decision (`{behavior, updatedPermissions?, message?}`) as a `can_use_tool`
+/// answer. An approved plan leaves plan mode: for the session when allowed for it (edits
+/// accepted), else back to asking.
+fn decision_answer(tool: &str, input: &Value, decision: &Value) -> Value {
+    match decision.get("behavior").and_then(Value::as_str) {
+        Some("allow") => {
+            let mut answer = json!({"behavior": "allow", "updatedInput": input});
+            let rules = decision.get("updatedPermissions").cloned();
+            if tool == "ExitPlanMode" {
+                let mode = if rules.is_some() {
+                    "acceptEdits"
+                } else {
+                    "default"
+                };
+                answer["updatedPermissions"] =
+                    json!([{"type": "setMode", "mode": mode, "destination": "session"}]);
+            } else if let Some(r) = rules {
+                answer["updatedPermissions"] = r;
+            }
+            answer
+        }
+        _ => deny(
+            decision
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("denied on the device"),
+        ),
+    }
+}
+
+/// Watches for owned conversations opened at the Mac (and for processes from before a
+/// restart that couldn't be ended to be gone): a live process other than the daemon's has a
+/// record of the conversation among Claude Code's sessions
+/// (`<claude>/sessions/<pid>.json`). What it sees is compared with what the engine has, so a
+/// change missed between two looks is made up for at the next.
+pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
+    loop {
+        tokio::time::sleep(WATCH_EVERY).await;
+        // Processes from before a restart that couldn't be ended: gone yet?
+        let stuck = lock(&engine).owned_stuck();
+        for (launch, pid, start) in stuck {
+            if left_of(pid, &start) == Left::Gone {
+                lock(&engine).owned_leftover_done(&launch, pid, true);
+            }
+        }
+        if lock(&engine).owned_watch_list().is_empty() {
+            continue;
+        }
+        let dir = sessions_dir.clone();
+        let Ok(Some(records)) = tokio::task::spawn_blocking(move || live_records(&dir)).await
+        else {
+            // Not readable now: what is known stays.
+            continue;
+        };
+        // Asked after the records were read: a process the daemon started meanwhile is
+        // known as its own.
+        let watched = lock(&engine).owned_watch_list();
+        for w in watched {
+            let others = records.iter().filter(|r| Some(r.pid) != w.pid);
+            let mut unreadable = false;
+            let mut open = false;
+            for r in others {
+                match &r.conversation {
+                    Some(c) => open |= *c == w.conversation,
+                    None => unreadable = true,
+                }
+            }
+            // A record that can't be read now keeps a conversation known to be open there.
+            let open = open || (unreadable && w.at_mac);
+            if open != w.at_mac {
+                lock(&engine).owned_mac(&w.sid, open);
+            }
+            // Looked for once since a restart, and told: shown where it is from now on.
+            if w.unscanned && (open || !unreadable) {
+                lock(&engine).owned_scanned(&w.sid);
+            }
+        }
+    }
+}
+
+/// How often the records are read before a start when they can't be, and how far apart.
+const RECORD_TRIES: usize = 3;
+const RECORD_RETRY: Duration = Duration::from_millis(100);
+
+/// Whether a live process other than the daemon's (`ours`) has conversation `conversation`
+/// open, as Claude Code's records in `dir` say: checked right before the daemon starts one.
+/// `None` when that can't be told: the records, or one of another live process, can't be
+/// read.
+pub fn open_elsewhere(dir: &std::path::Path, conversation: &str, ours: &[u32]) -> Option<bool> {
+    let mut unknown = false;
+    for r in live_records(dir)? {
+        match r.conversation.as_deref() {
+            Some(c) if c == conversation => return Some(true),
+            Some(_) => {}
+            None => unknown |= !ours.contains(&r.pid),
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+#[cfg(test)]
+mod tests;
+
+/// How often the watcher looks.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
+
+/// The most a session record is read of: they are a few hundred bytes.
+const RECORD_MAX: u64 = 64 * 1024;
+
+/// A live process Claude Code has a record of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Live {
+    pub pid: u32,
+    /// The conversation it has open; `None` when the record can't be read.
+    pub conversation: Option<String>,
+}
+
+/// What a session record says.
+struct Record {
+    pid: Option<u32>,
+    session_id: Option<String>,
+}
+
+/// Reads session record `path`: a regular file (never followed through a link, nor a pipe
+/// waited on), of at most `RECORD_MAX` bytes, holding JSON.
+fn read_record(path: &std::path::Path) -> Option<Record> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > RECORD_MAX {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(RECORD_MAX).read_to_end(&mut bytes).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    Some(Record {
+        pid: v
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok()),
+        session_id: v
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+/// The live processes Claude Code lists in `dir`, with the conversation each has open
+/// (`None` if its record can't be read). `None` when `dir` can't be read, or one of its
+/// records names no process (one that isn't there lists none).
+pub fn live_records(dir: &std::path::Path) -> Option<Vec<Live>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let path = e.ok()?.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let named = path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.parse::<u32>().ok());
+        let record = read_record(&path);
+        // A record that says nothing of whose it is may be anyone's.
+        let pid = record.as_ref().and_then(|r| r.pid).or(named)?;
+        if pid_alive(pid) {
+            out.push(Live {
+                pid,
+                conversation: record.and_then(|r| r.session_id),
+            });
+        }
+    }
+    Some(out)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // Signal 0 checks only: EPERM means it lives, as another user's.
+    let r = unsafe { libc::kill(pid, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}

@@ -292,6 +292,21 @@ fn read_tail(path: &Path) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// Where Claude Code keeps the transcript of session `sid` (`claude:<uuid>`) that runs in
+/// `cwd`, whether it is written yet or not.
+pub fn claude_transcript_path(loc: &Locations, cwd: &str, sid: &str) -> Option<String> {
+    let uuid = sid.strip_prefix("claude:").unwrap_or(sid);
+    if !is_uuid(uuid) || !Path::new(cwd).is_absolute() {
+        return None;
+    }
+    let path = loc
+        .claude
+        .join("projects")
+        .join(project_name(cwd))
+        .join(format!("{uuid}.jsonl"));
+    path.to_str().map(str::to_owned)
+}
+
 /// The transcript of Claude Code session `uuid`, a regular file in one of the project
 /// directories (not a link to one). `None`: none.
 pub fn claude_transcript(loc: &Locations, uuid: &str) -> Option<PathBuf> {

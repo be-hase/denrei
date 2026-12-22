@@ -62,6 +62,7 @@ impl Lab {
             turn_gen: None,
             base,
             arrival: None,
+            owned: false,
         })
     }
 
@@ -89,6 +90,7 @@ impl Lab {
             turn_gen,
             base,
             arrival: None,
+            owned: false,
         })
     }
 
@@ -1315,6 +1317,7 @@ fn a_hook_of_the_current_turn_read_from_an_earlier_generation_still_meets_its_st
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     }))
     .expect("denied");
     assert_eq!(
@@ -1441,6 +1444,7 @@ fn an_interrupt_of_a_newer_turn_counts_whatever_generation_it_came_in() {
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     });
     let s = &e.sessions[&lab.sid].rec;
     assert_eq!(s.turn_prompt_id.as_deref(), Some(newer));
@@ -1539,6 +1543,7 @@ fn an_end_handled_after_the_session_resumed_ends_nothing() {
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(e.session(&lab.sid).unwrap().rc);
 }
@@ -1573,6 +1578,7 @@ fn an_end_that_came_before_its_session_was_known_ends_nothing() {
         turn_gen: Some(NO_SESSION_GEN),
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(e.session(&lab.sid).unwrap().rc);
 }
@@ -1598,6 +1604,7 @@ fn an_rc_on_typed_before_an_rc_off_but_handled_after_it_leaves_rc_off() {
             turn_gen: None,
             base: None,
             arrival: Some(arrival),
+            owned: false,
         }
     };
     let first = next_arrival();
@@ -1757,6 +1764,7 @@ fn a_late_codex_subagent_hook_is_of_the_turn_it_came_in() {
         turn_gen,
         base: None,
         arrival: None,
+        owned: false,
     }));
     let evs = drain(&mut events);
     assert!(

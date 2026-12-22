@@ -447,6 +447,8 @@ import Testing
 
         try expectCommand(.sessionCommand(session: s, name: "compact", args: "keep the API decisions"), "session_command")
         try expectCommand(.sessionClose(session: "codex:019b2c4d-0000-7000-8000-000000000002"), "session_close")
+        try expectCommand(
+            .sessionRelease(session: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c", interrupt: true), "session_release")
         guard case .result(let refused) = try ServerMessage(json: message("session_close_refused"))
         else { Issue.record("session_close_refused isn't a result"); return }
         #expect(!refused.ok && refused.code == "launch_active")
@@ -582,7 +584,7 @@ import Testing
         #expect(launch.id == "k3v7q2xa" && launch.agent == .claude && launch.path == "/Users/u/src/my-repo")
         #expect(launch.state == .bound && launch.device == "iPhone" && !launch.worktree)
         #expect(launch.session == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
-        #expect(launch.attachHint == "claude attach b3372839")
+        #expect(launch.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
         #expect(launch.commandID == "0193b2c4-0000-7000-8000-000000000001")
         #expect(launch.settings == set)
 
@@ -594,7 +596,9 @@ import Testing
             #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
             #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
             #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
-            #expect(summary.launchID == "k3v7q2xa" && summary.attachHint == "claude attach b3372839")
+            #expect(summary.launchID == "k3v7q2xa")
+            #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
+            #expect(summary.launchHeld == (restarting ? "daemon" : "released"), "\(name)")
             #expect(summary.launchRestarting == restarting, "\(name)")
             #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")

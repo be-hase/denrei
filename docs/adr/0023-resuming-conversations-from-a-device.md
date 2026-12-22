@@ -1,6 +1,6 @@
 # ADR-0023: Resuming conversations from a device, as launches of the same session
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: a Claude Code conversation is resumed in the daemon's own process (`claude -p --resume <id>`), not as a background session
 - Date: 2026-12-22
 
 ## Context

@@ -36,6 +36,7 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         turn_gen: None,
         base,
         arrival: None,
+        owned: false,
     })
 }
 
@@ -1282,7 +1283,7 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
     else {
         panic!()
     };
-    e.stop_wait_ended(&w.sid, w.waiter, true);
+    e.stop_wait_ended(&w.sid, w.waiter);
     assert!(e.sessions[SID].waiter.is_none());
     drain(&mut events);
     let call = |turn_gen| HookCall {
@@ -1296,6 +1297,7 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
         turn_gen,
         base: None,
         arrival: None,
+        owned: false,
     };
     e.hook(call(Some(arrived)));
     assert!(!idle_notice(&drain(&mut events)));
@@ -1318,7 +1320,7 @@ fn a_claude_turn_first_seen_at_its_stop_drops_replies_to_the_one_before() {
     let epoch = e.sessions[SID].rec.rc_epoch;
     let asked = e.sessions[SID].rec.last_seq;
     // Typed at the PC during the wait: the wait ends, no prompt hook comes.
-    e.stop_wait_ended(&w.sid, w.waiter, true);
+    e.stop_wait_ended(&w.sid, w.waiter);
     assert!(bound_reply(&mut e, epoch, asked).ok);
     let gen_ = e.sessions[SID].rec.turn_gen;
     let reply = hook(
@@ -1396,6 +1398,7 @@ fn a_stop_from_before_a_newer_turn_is_ignored() {
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Running);
@@ -1436,6 +1439,7 @@ fn a_stop_from_before_a_newer_turn_leaves_its_stop_after_rc_off() {
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Stopping);
@@ -1491,6 +1495,7 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
         turn_gen: Some(arrived),
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert!(e.sessions[SID].approvals.is_empty());
@@ -1559,6 +1564,7 @@ fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
             turn_gen: Some(arrived),
             base: None,
             arrival: None,
+            owned: false,
         });
         let out = done(reply).expect("denied");
         assert!(out.to_string().contains("deny"), "{event}: {out}");
@@ -1922,6 +1928,7 @@ fn a_first_rc_on_handled_after_a_later_rc_off_leaves_rc_off() {
         turn_gen: None,
         base: None,
         arrival: Some(arrival),
+        owned: false,
     };
     let first = next_arrival();
     let second = next_arrival();
@@ -1966,6 +1973,7 @@ fn an_allow_of_an_edit_whose_file_was_not_read_fails() {
         turn_gen: None,
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(matches!(reply, HookReply::PermWait(_)));
     let digest = drain(&mut events)
@@ -1994,12 +2002,12 @@ fn the_digest_is_of_the_sorted_compact_masked_input() {
 
 mod attachments;
 mod background;
-mod claude_wake;
 mod codex;
 mod fuzz;
 mod launch_settings;
 mod launching;
 mod overtaken;
+mod owned;
 mod resuming;
 mod slash;
 mod tail;
@@ -2071,6 +2079,7 @@ fn the_transcript_is_read_outside_the_engine() {
         turn_gen: None,
         base: None,
         arrival: None,
+        owned: false,
     });
     assert!(texts(&drain(&mut events)).is_empty());
 
@@ -2088,6 +2097,7 @@ fn the_transcript_is_read_outside_the_engine() {
         turn_gen: None,
         base: None,
         arrival: None,
+        owned: false,
     });
     hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
     hook(

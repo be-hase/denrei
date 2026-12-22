@@ -5,8 +5,8 @@ The same setup as launch-e2e.py (its fake `claude` and `codex`, and a temporary 
 Codex history), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of
 `denrei dev-client`. The device lists the candidates, is refused a Worktree for a directory
 outside Git and a directory that isn't a candidate, launches Claude Code (seeing the
-launch's first update before the answer, then the binding, the session it names and the
-fake getting its first instruction), ends it (and ends it again), is refused an unknown
+launch's first update before the answer, the binding, the session it names and the fake
+getting its first instruction), ends it (and ends it again), is refused an unknown
 launch, then launches Codex in a worktree and ends it.
 
     cargo build --manifest-path daemon/Cargo.toml
@@ -90,21 +90,30 @@ def main(work, swift):
         assert not r["ok"] and r["code"] == "not_found", r
         print("a Worktree outside Git and a directory that isn't a candidate are refused")
 
-        # Claude: its first update comes before the answer, then the binding.
+        # Claude: its first update comes before the answer; the binding, before or after it.
         send(f"/launch claude {repo} write the release notes")
         first = update(lambda m: m.get("agent") == "claude", "the launch's first update")
-        r = result("the launch.start result")
-        lid = r["data"]["launch"]
+        got = {}
+        def answered_and_bound(m):
+            if m.get("t") == "result":
+                got["result"] = m
+            if m.get("kind") == "launch.updated" and m["state"] == "bound":
+                got.setdefault("bound", m)
+            return len(got) == 2
+        message(answered_and_bound, "the launch.start result and the Claude binding")
+        lid = got["result"]["data"]["launch"]
         assert first["launch"] == lid and first["state"] == "starting" and first.get("command_id"), first
         assert first["device"] == "swift", first
-        ev = update(lambda m: m.get("launch") == lid and m["state"] == "bound", "the Claude binding")
-        assert ev["s"] == "" and ev["attach_hint"].startswith("claude attach "), ev
+        ev = got["bound"]
+        assert ev["launch"] == lid, ev
         sid = ev["session"]
+        # No command for the Mac while the daemon's process runs the conversation.
+        assert ev["s"] == "" and "attach_hint" not in ev and sid.startswith("claude:"), ev
         su = message(lambda m: m.get("kind") == "session.updated" and m.get("s") == sid and "launch" in m,
                      "the launched session")
         assert su["surface"] == "launched" and su["launch"]["id"] == lid, su
         got = launch.wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
-        assert got["delivered"] == "[denrei] write the release notes", got
+        assert got["delivered"] == "write the release notes", got
         print("a Claude launch is bound, and its session gets the first instruction")
 
         # End: what it causes comes before its result; again, it answers ok again.
@@ -144,15 +153,8 @@ def main(work, swift):
     finally:
         if client is not None:
             client.kill()
-        daemon.stop()
-        # Fake sessions still running (each removes its file when it ends).
-        for name in os.listdir(os.path.join(work, "fake-state")):
-            path = os.path.join(work, "fake-state", name)
-            if len(name) == 8:
-                try:
-                    os.kill(int(open(path).read()), 15)
-                except (OSError, ValueError):
-                    pass
+        daemon.stop()  # Claude Code's process ends with it
+        launch.owned_gone()
 
 
 if __name__ == "__main__":

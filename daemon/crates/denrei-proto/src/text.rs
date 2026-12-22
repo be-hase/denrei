@@ -133,6 +133,7 @@ fixed! {
     unchanged = "unchanged";
     closed = "closed";
     already_closed = "already closed";
+    queued_starting = "queued; starting Claude Code to deliver it";
 
     // Why a command was refused.
     unknown_session = "unknown session";
@@ -155,6 +156,13 @@ fixed! {
     request_gone = "the request is no longer waiting; answer it at the PC";
     not_the_request = "this request isn't the one you answered; look at it again";
     file_changed = "the file changed since this request was shown; answer it at the PC";
+    mode_not_allowed = "this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again";
+    releasing = "denrei is letting go of the conversation; continue it at the Mac once it says it has";
+    release_after_turn = "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has";
+    unsafe_start = "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it";
+    no_answer = "Claude Code didn't answer";
+    file_changed_denied = "the file changed since this request was shown, so it was denied";
+    wait_ended_denied = "the wait for this request ended, so it was denied";
     old_turn = "the turn this stop was meant for has ended";
     end_not_launched = "only sessions launched from a device can be ended";
     close_rc_on = "the session is connected; turn it off first";
@@ -186,6 +194,8 @@ fixed! {
     busy_resuming = "the session is being resumed; try again in a moment";
     busy_running = "a turn is running; try again when it is idle";
     busy_background = "a background task is running; try again when it has finished";
+    busy_releasing = "denrei lets go of this conversation when its turn ends; send it again once the conversation is free";
+    open_at_mac = "the conversation is open at the Mac; close it there, then send again";
     commands_unavailable = "the agent's commands couldn't be read";
     not_an_agent_command = "the agent can't run this command from a device";
     command_launched_only = "only sessions launched from a device can run this command";
@@ -236,6 +246,8 @@ fixed! {
     not_launch_session = "not the session the launch started";
     restart_failed = "the restart with new settings failed";
     resume_failed = "the session couldn't be resumed";
+    conversation_cleared = "the conversation was cleared, and goes on as a new session";
+    ran_in_background = "it ran as a background session, which denrei doesn't drive; resume the conversation to go on";
 
     // Why a launch failed, or ended.
     bound_elsewhere = "bound to a session it didn't start";
@@ -305,6 +317,9 @@ fixed! {
     stopped = "Stopped.";
     event_withheld = "An event was withheld because masking changed its structure.";
     claude_settings_changed = "Claude Code restarted with the new settings.";
+    claude_settings_taken = "Claude Code runs with the new settings.";
+    opened_at_mac = "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.";
+    turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
 }
@@ -535,6 +550,122 @@ impl Text {
         .with("summary", summary)
     }
 
+    /// Notice `approval.denied`: a request devices can't show, in a session no terminal
+    /// answers; `summary` is the tool's, masked.
+    pub fn approval_unshown(why: AtPc, summary: &str) -> Self {
+        Self::coded(
+            "approval_unshown",
+            format!(
+                "Denied a request devices can't show ({}): {summary}",
+                why.english()
+            ),
+        )
+        .with("why", why.code())
+        .with("summary", summary)
+    }
+
+    /// The daemon let go of a conversation a device asked it to (`session.released`): no
+    /// command, which would go stale where it is shown; the session gives it while it holds.
+    pub fn let_go() -> Self {
+        Self::coded(
+            "let_go",
+            "denrei let go of the conversation; you can continue it at the Mac".to_owned(),
+        )
+    }
+
+    /// `session.release`: denrei let go of the conversation; `hint` continues it at the Mac.
+    pub fn released(hint: &str) -> Self {
+        Self::coded(
+            "released",
+            format!("denrei let go of the conversation; continue it at the Mac with {hint}"),
+        )
+        .with("hint", hint)
+    }
+
+    /// Claude Code is older than denrei needs to drive it.
+    pub fn claude_too_old(version: &str, minimum: &str) -> Self {
+        Self::coded(
+            "claude_too_old",
+            format!(
+                "Claude Code {version} is older than {minimum}, the oldest denrei runs; update Claude Code"
+            ),
+        )
+        .with("version", version)
+        .with("minimum", minimum)
+    }
+
+    /// The directory a conversation ran in isn't the one it was.
+    pub fn dir_changed(path: &str) -> Self {
+        Self::coded(
+            "dir_changed",
+            format!(
+                "the conversation's directory isn't the one it ran in any more ({path}); resume it from a new session"
+            ),
+        )
+        .with("path", path)
+    }
+
+    /// A process the daemon ran before it was restarted may still run the conversation, and
+    /// the daemon couldn't end it.
+    pub fn leftover_running(pid: &str) -> Self {
+        Self::coded(
+            "leftover_running",
+            format!(
+                "a Claude Code process denrei ran before it restarted may still run this conversation (pid {pid}), and denrei couldn't end it; end it at the Mac, then send again"
+            ),
+        )
+        .with("pid", pid)
+    }
+
+    /// Claude Code's records of its sessions couldn't be read right before a start: the
+    /// conversation may be open at the Mac, so it isn't started.
+    pub fn records_unreadable() -> Self {
+        Self::coded(
+            "records_unreadable",
+            "Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac".into(),
+        )
+    }
+
+    /// Notice `launch.settings_failed`: Claude Code refused a setting, which goes back.
+    pub fn claude_settings_refused(reason: &Text) -> Self {
+        Self::coded(
+            "claude_settings_refused",
+            format!(
+                "Claude Code didn't take the new settings ({reason}). It keeps running with its previous settings."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `turn.stop_failed`: Claude Code didn't take the interrupt.
+    pub fn interrupt_failed(reason: &Text) -> Self {
+        Self::coded(
+            "interrupt_failed",
+            format!("Claude Code didn't stop the turn ({reason}); it goes on"),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// An instruction wasn't delivered: Claude Code didn't start, or ended before it took it.
+    pub fn claude_not_started(reason: &Text) -> Self {
+        Self::coded(
+            "claude_not_started",
+            format!(
+                "Claude Code didn't start ({reason}); send the instruction again to try once more"
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `session.exited`: Claude Code ended on its own, mid-turn or idle.
+    pub fn claude_exited(reason: &Text) -> Self {
+        Self::coded(
+            "claude_exited",
+            format!("Claude Code ended ({reason}). The next instruction starts it again."),
+        )
+        .with_text("reason", reason)
+    }
+
     /// Notice `launch.stopped` (`agent`: claude or codex).
     pub fn launch_stopped(agent: &str) -> Self {
         Self::coded(
@@ -557,7 +688,8 @@ impl Text {
         .with_text("reason", reason)
     }
 
-    /// Notice `launch.settings_failed`: Claude Code keeps its previous settings.
+    /// Notice `launch.settings_failed` of a daemon that restarted Claude Code for new
+    /// settings: kept for apps to read from one.
     pub fn claude_settings_kept(reason: &Text) -> Self {
         Self::coded(
             "claude_settings_kept",
@@ -735,6 +867,18 @@ impl Text {
             Text::paired("my iPhone"),
             Text::approval_at_pc(AtPc::TooManyWaiting, "Bash: ls"),
             Text::approval_at_pc(AtPc::TooLarge, "Write: notes.md"),
+            Text::approval_unshown(AtPc::TooLarge, "Write: notes.md"),
+            Text::released("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"),
+            Text::let_go(),
+            Text::claude_too_old("2.1.300", "2.1.354"),
+            Text::dir_changed("/Users/u/app"),
+            Text::claude_not_started(&Text::records_unreadable()),
+            Text::leftover_running("4242"),
+            Text::claude_settings_refused(&Text::plain("unknown model")),
+            Text::claude_settings_refused(&Text::no_answer()),
+            Text::interrupt_failed(&Text::plain("no turn to interrupt")),
+            Text::claude_not_started(&Text::plain("exit status 1")),
+            Text::claude_exited(&Text::plain("exit status 1")),
             Text::launch_stopped("claude"),
             Text::launch_stopped("codex"),
             Text::launch_stop_failed("codex", &Text::claude_stop_failed(&Text::it_failed())),

@@ -41,6 +41,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
 # dev_local_clients = false     # development only: lets local clients (not paired devices) launch
+# release_after = "10m"         # Claude Code: how long a device session's process may sit idle before denrei lets it go (5s to 7d)
 # claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
 #                               # app's picker, in place of the ones Claude Code lists
 
@@ -75,6 +76,10 @@ pub struct Config {
     pub codex_bin: Option<std::path::PathBuf>,
     /// Development: local clients (not paired devices) may use launch commands.
     pub dev_local_clients: bool,
+    /// `[launch] release_after`: how long the process of a Claude Code session launched from
+    /// a device may be idle before the daemon lets it go (the next instruction starts it
+    /// again).
+    pub release_after: Duration,
     /// `[launch] claude_models`: Claude Code's models offered to devices, when
     /// `claude_models_set`; else denrei's own list, which stands in for Claude Code's
     /// catalog when that can't be read.
@@ -111,6 +116,7 @@ impl Default for Config {
             claude_bin: None,
             codex_bin: None,
             dev_local_clients: false,
+            release_after: Duration::from_secs(10 * 60),
             claude_models: crate::launch::models::claude_builtin(),
             claude_models_set: false,
             retain_per_session: 5000,
@@ -237,6 +243,7 @@ struct RawLaunch {
     claude: Option<String>,
     codex: Option<String>,
     dev_local_clients: Option<bool>,
+    release_after: Option<String>,
     claude_models: Option<Vec<RawModel>>,
 }
 
@@ -542,6 +549,13 @@ impl Config {
                 Some(_) => bail!("limits.max_launched: must be between 1 and 50"),
             },
             dev_local_clients: raw.launch.dev_local_clients.unwrap_or(false),
+            release_after: duration(
+                "launch.release_after",
+                raw.launch.release_after,
+                d.release_after,
+                Duration::from_secs(5),
+                MAX_WAIT,
+            )?,
             claude_models_set: raw.launch.claude_models.is_some(),
             claude_models: match raw.launch.claude_models {
                 Some(list) => claude_models(list)?,

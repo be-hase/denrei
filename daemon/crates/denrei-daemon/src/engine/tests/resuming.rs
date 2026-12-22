@@ -1,10 +1,9 @@
 //! Resuming past conversations from a device (`launch.start` `resume`), the list of them
 //! (`launch.history`), and the titles sessions are shown with.
 
-use super::launching::{LSID, Lab, UUID, claude_hook, confirmed, launch_id};
+use super::launching::{LSID, Lab, UUID, claude_hook, launch_id, opened};
 use super::*;
-use crate::launch::{Action, launch_prompt};
-use denrei_proto::LaunchState;
+use crate::launch::launch_prompt;
 
 /// A transcript of Claude Code session `UUID` in the lab's repository, with a title.
 fn transcript(lab: &Lab) {
@@ -58,127 +57,6 @@ fn closed_terminal_session(e: &mut Engine) {
     );
     claude_hook(e, UUID, "SessionEnd", json!({"prompt_id": "p9"}));
     assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
-}
-
-#[test]
-fn a_closed_session_is_resumed_as_the_same_session() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    closed_terminal_session(&mut e);
-    let seq = e.session(LSID).unwrap().last_seq;
-
-    // Open in a terminal at the Mac: refused.
-    let at_mac = json!([{"sessionId": UUID, "kind": "interactive", "status": "idle"}]).to_string();
-    let r = resume(&lab, &mut e, at_mac.as_bytes(), "c1");
-    assert_eq!(r.code.as_deref(), Some("busy"), "{r:?}");
-    assert!(e.take_launch_actions().is_empty());
-
-    let r = resume(&lab, &mut e, b"[]", "c2");
-    let id = launch_id(&r);
-    assert_eq!(
-        e.take_launch_actions(),
-        vec![Action::Start {
-            id: id.clone(),
-            secret: crate::launch::Secret(e.launches[&id].rec.secret.clone()),
-            agent: Agent::Claude,
-            cwd: lab.repo.clone(),
-            worktree: false,
-            sandbox_flag: false,
-            settings: Default::default(),
-            resume: Some(UUID.into()),
-            saved_options: false,
-            // Named again as its transcript has it.
-            name: Some("Auth work".into()),
-        }]
-    );
-    // A second resume of it while this one starts: refused.
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c3").code.as_deref(),
-        Some("busy")
-    );
-
-    e.launch_started(&id, Some("b3372839".into()), None);
-    assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
-    );
-    let s = e.session(LSID).unwrap();
-    assert!(s.rc && s.synced);
-    assert_eq!(s.status, SessionStatus::Active);
-    assert_eq!(s.surface, Surface::Launched);
-    assert!(s.last_seq > seq, "its history goes on");
-    assert_eq!(s.queue, 1);
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
-    // Open now: refused.
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c4").code.as_deref(),
-        Some("busy")
-    );
-}
-
-#[test]
-fn a_resume_binds_only_its_conversation_and_a_copy_fails() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
-    e.take_launch_actions();
-    // Another session can't take the resume's marker.
-    let other = "0b1f6c2e-1111-4222-8333-444455556666";
-    assert_ne!(
-        done(claude_hook(
-            &mut e,
-            other,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
-    );
-    // `--bg --resume` started a copy: the launch fails, and the copy is stopped.
-    e.launch_started(&id, Some("0b1f6c2e".into()), None);
-    let l = &e.launches[&id].rec;
-    assert_eq!(l.state, LaunchState::Failed);
-    assert_eq!(l.reason, Some(Text::bg_copied()));
-    assert!(e.take_launch_actions().iter().any(|a| matches!(
-        a,
-        Action::Stop { short_id: Some(s), .. } if s == "0b1f6c2e"
-    )));
-}
-
-#[test]
-fn a_background_session_resumes_with_its_own_options() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let bg = json!([{"sessionId": UUID, "kind": "background", "state": "stopped"}]).to_string();
-    let id = launch_id(&resume(&lab, &mut e, bg.as_bytes(), "c1"));
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Start { saved_options: true, resume: Some(r), .. }] if r == UUID
-    ));
-    assert_eq!(e.launches[&id].rec.resume.as_deref(), Some(UUID));
-    // One that runs: refused.
-    let working =
-        json!([{"sessionId": UUID, "kind": "background", "state": "working"}]).to_string();
-    e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: None,
-            launch: Some(id),
-        }),
-    );
-    assert_eq!(
-        resume(&lab, &mut e, working.as_bytes(), "c2")
-            .code
-            .as_deref(),
-        Some("busy")
-    );
 }
 
 #[test]
@@ -315,7 +193,7 @@ fn a_launch_is_titled_after_its_first_instruction() {
     );
     let id = launch_id(&r);
     e.take_launch_actions();
-    e.launch_started(&id, None, Some(super::launching::fake_exec(4242)));
+    e.launch_started(&id, Some(super::launching::fake_exec(4242)));
     let rollout = lab.root.join("rollout.jsonl");
     std::fs::write(
         &rollout,
@@ -336,208 +214,6 @@ fn a_launch_is_titled_after_its_first_instruction() {
     assert_eq!(
         e.session(&sid).unwrap().title.as_deref(),
         Some("Write the release notes")
-    );
-}
-
-#[test]
-fn a_cancelled_resume_holds_the_conversation_until_its_stop_is_done() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let first = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
-    e.take_launch_actions();
-    // Cancelled before `claude --bg --resume` named what it started: the stop waits for
-    // that.
-    let r = e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: None,
-            launch: Some(first.clone()),
-        }),
-    );
-    assert!(r.ok, "{r:?}");
-    assert_eq!(e.launches[&first].rec.state, LaunchState::Cancelled);
-    assert!(e.launches[&first].rec.stop_pending);
-    e.take_launch_actions();
-    // Another resume would have the same short id, which that stop is to name: refused.
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c2").code.as_deref(),
-        Some("busy")
-    );
-    let short = &UUID[..8];
-    e.launch_started(&first, Some(short.into()), None);
-    assert!(e.take_launch_actions().iter().any(|a| matches!(
-        a,
-        Action::Stop { id, short_id: Some(s), .. } if *id == first && s == short
-    )));
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c3").code.as_deref(),
-        Some("busy")
-    );
-    // That stop failed, and an End tries again: two stops are handed to the runner.
-    e.launch_stop_failed(&first, Text::plain("timed out"));
-    e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: None,
-            launch: Some(first.clone()),
-        }),
-    );
-    assert!(e.take_launch_actions().iter().any(|a| matches!(
-        a,
-        Action::Stop { id, short_id: Some(_), .. } if *id == first
-    )));
-    assert_eq!(e.launches[&first].claude_runs, 2);
-    // The second reports the process stopped first; the first is still to end, and would
-    // still name the short id.
-    e.launch_stopped(&first);
-    e.launch_claude_run_done(&first);
-    assert!(!e.launches[&first].rec.stop_pending);
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c4").code.as_deref(),
-        Some("busy")
-    );
-    // Both over: the conversation is free again.
-    e.launch_claude_run_done(&first);
-    let next = launch_id(&resume(&lab, &mut e, b"[]", "c5"));
-    assert_ne!(next, first);
-}
-
-#[test]
-fn a_launched_session_ended_at_the_mac_can_be_resumed() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
-    e.take_launch_actions();
-    e.launch_started(&id, Some(UUID[..8].into()), None);
-    assert_eq!(
-        done(claude_hook(
-            &mut e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
-    );
-    // Its process ends at the Mac: the session closes, and the launch with it.
-    claude_hook(&mut e, UUID, "SessionEnd", json!({}));
-    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
-    let r = lab.command(
-        &mut e,
-        &cmd(CommandOp::LaunchHistory {
-            agent: Agent::Claude,
-            path: lab.repo.clone(),
-            cursor: None,
-        }),
-    );
-    assert_eq!(r.data.unwrap()["conversations"][0].get("running"), None);
-    let again = launch_id(&resume(&lab, &mut e, b"[]", "c2"));
-    assert_ne!(again, id);
-}
-
-/// A resume of the lab's conversation, bound and confirmed.
-fn bound_resume(lab: &Lab, e: &mut Engine, command_id: &str) -> String {
-    let id = launch_id(&resume(lab, e, b"[]", command_id));
-    e.take_launch_actions();
-    e.launch_started(&id, Some(UUID[..8].into()), None);
-    assert_eq!(
-        done(claude_hook(
-            e,
-            UUID,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
-    );
-    id
-}
-
-#[test]
-fn a_session_closed_while_off_frees_its_launch_when_its_process_ends() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = bound_resume(&lab, &mut e, "c1");
-    let r = e.command("phone", &cmd(CommandOp::SessionRcOff { s: LSID.into() }));
-    assert!(r.ok, "{r:?}");
-    // Closed as idle and off for too long, its process still there.
-    {
-        let s = e.sessions.get_mut(LSID).unwrap();
-        s.rec.status = SessionStatus::Closed;
-        s.rec.closed_at = Some(now_ms());
-        e.dirty.insert(LSID.into());
-    }
-    e.commit();
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c2").code.as_deref(),
-        Some("busy")
-    );
-    // Its process ends: the launch ends with it.
-    claude_hook(&mut e, UUID, "SessionEnd", json!({}));
-    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
-    let again = launch_id(&resume(&lab, &mut e, b"[]", "c3"));
-    assert_ne!(again, id);
-}
-
-#[test]
-fn a_failed_stop_keeps_nothing_busy_once_the_process_ended() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = bound_resume(&lab, &mut e, "c1");
-    let r = e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: Some(LSID.into()),
-            launch: None,
-        }),
-    );
-    assert!(r.ok, "{r:?}");
-    assert!(e.take_launch_actions().iter().any(|a| matches!(
-        a,
-        Action::Stop { id: l, short_id: Some(_), .. } if *l == id
-    )));
-    // The stop times out; its task is over.
-    e.launch_stop_failed(&id, Text::plain("timed out"));
-    e.launch_claude_run_done(&id);
-    assert!(e.launches[&id].rec.stop_pending);
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c2").code.as_deref(),
-        Some("busy")
-    );
-    // The process then ends at the Mac: nothing is left to stop.
-    claude_hook(&mut e, UUID, "SessionEnd", json!({}));
-    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
-    assert!(!e.launches[&id].rec.stop_pending);
-    let again = launch_id(&resume(&lab, &mut e, b"[]", "c3"));
-    assert_ne!(again, id);
-}
-
-#[test]
-fn a_stop_still_running_keeps_the_conversation_held_past_the_session_end() {
-    let lab = Lab::new();
-    transcript(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = bound_resume(&lab, &mut e, "c1");
-    e.command(
-        "phone",
-        &cmd(CommandOp::SessionEnd {
-            s: Some(LSID.into()),
-            launch: None,
-        }),
-    );
-    e.take_launch_actions();
-    // The stop reports its failure, but its task (which may still run `claude stop`) isn't
-    // over when the process ends.
-    e.launch_stop_failed(&id, Text::plain("timed out"));
-    claude_hook(&mut e, UUID, "SessionEnd", json!({}));
-    assert!(e.launches[&id].rec.stop_pending);
-    assert_eq!(
-        resume(&lab, &mut e, b"[]", "c2").code.as_deref(),
-        Some("busy")
     );
 }
 
@@ -723,10 +399,8 @@ fn an_ended_worktree_session_is_resumed_in_its_worktree() {
         })
     };
     let id = launch_id(&lab.command(&mut e, &start(&wt)));
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Start { cwd, resume: Some(r), .. }] if *cwd == wt && r == UUID
-    ));
+    let spawn = opened(&mut e);
+    assert!(spawn.cwd == wt && spawn.resume && spawn.conversation == UUID && !spawn.worktree);
     assert_eq!(e.launches[&id].rec.cwd, wt);
     e.command(
         "phone",
@@ -829,10 +503,10 @@ fn titles_are_masked_whole_and_names_given_masked() {
     );
     launch_id(&r);
     let names: Vec<String> = e
-        .take_launch_actions()
+        .take_owned_actions()
         .into_iter()
         .filter_map(|a| match a {
-            Action::Start { name, .. } => name,
+            crate::owned::OwnedAction::Open(spawn) => spawn.name,
             _ => None,
         })
         .collect();

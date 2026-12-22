@@ -37,6 +37,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_restart_stops.sql"),
     include_str!("../migrations/0026_launch_mode_unknown.sql"),
     include_str!("../migrations/0027_titles_and_resumes.sql"),
+    include_str!("../migrations/0028_owned_launches.sql"),
+    include_str!("../migrations/0029_owned_started.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -210,14 +212,10 @@ pub struct LaunchRec {
     pub attachments: Vec<String>,
     /// The model, effort and mode it runs with (as chosen at launch or changed since).
     pub settings: denrei_proto::LaunchSettings,
-    /// Claude Code: its session is restarting with new settings.
+    /// Codex: `/compact` is under way (`restart_reason` `compact`).
     pub restarting: bool,
-    /// While `restarting`, why: `settings` or `compact`.
+    /// While `restarting`, why.
     pub restart_reason: Option<String>,
-    /// While `restarting`: its stop was let run (the session's process may be stopped).
-    pub restart_stopping: bool,
-    /// Claude Code: a wake stopped (or is stopping) its session's process to resume it.
-    pub waking: bool,
     /// Codex: the next wake switches the thread to `settings`.
     pub settings_pending: bool,
     /// Codex: the settings the thread runs with, as Codex took them last (at launch, its
@@ -229,6 +227,13 @@ pub struct LaunchRec {
     pub mode_unknown: bool,
     /// It continues a conversation: the agent's id of it (`launch.start` `resume`).
     pub resume: Option<String>,
+    /// Claude Code: the daemon runs the conversation in a process of its own
+    /// (docs/spec/02-agent-adapters.md#claude-code-1). A Claude launch without it is one a
+    /// daemon of an earlier version ran as a background session; it is ended at start.
+    pub owned: bool,
+    /// Owned: Claude Code has begun the conversation (a process reported a turn), so a later
+    /// process resumes it.
+    pub owned_started: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -396,9 +401,10 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking, restart_reason, restart_stopping, mode_unknown, resume)
+                           waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36,
+                           ?37, ?38)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -411,7 +417,8 @@ impl Store {
                            prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode,
                            waking = excluded.waking, restart_reason = excluded.restart_reason,
                            restart_stopping = excluded.restart_stopping,
-                           mode_unknown = excluded.mode_unknown",
+                           mode_unknown = excluded.mode_unknown, owned = excluded.owned,
+                           owned_started = excluded.owned_started",
                         params![
                             l.id,
                             l.device_id,
@@ -447,11 +454,14 @@ impl Store {
                                 .as_ref()
                                 .and_then(|r| r.detail())
                                 .map(serde_json::Value::to_string),
-                            l.waking,
+                            // `waking` and `restart_stopping`: no launch has them.
+                            false,
                             l.restart_reason,
-                            l.restart_stopping,
+                            false,
                             l.mode_unknown,
-                            l.resume
+                            l.resume,
+                            l.owned,
+                            l.owned_started
                         ],
                     )?;
                 }
@@ -621,7 +631,7 @@ impl Store {
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
-                    restart_reason, restart_stopping, mode_unknown, resume
+                    restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -664,9 +674,7 @@ impl Store {
                     mode: r.get(24)?,
                 },
                 restarting: r.get(25)?,
-                waking: r.get(31)?,
                 restart_reason: r.get(32)?,
-                restart_stopping: r.get(33)?,
                 settings_pending: r.get(26)?,
                 prev_settings: denrei_proto::LaunchSettings {
                     model: r.get(27)?,
@@ -675,6 +683,8 @@ impl Store {
                 },
                 mode_unknown: r.get(34)?,
                 resume: r.get(35)?,
+                owned: r.get(36)?,
+                owned_started: r.get(37)?,
             })
         })?;
         rows.collect()
@@ -1334,37 +1344,6 @@ mod tests {
         assert_eq!(store.meta("kept").unwrap().as_deref(), Some("x"));
     }
 
-    #[test]
-    fn a_restart_stored_before_its_stop_was_recorded_counts_as_let_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("denrei.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for sql in &MIGRATIONS[..24] {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 24).unwrap();
-            conn.execute_batch(
-                "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd,
-                   worktree, prompt, sent_at, state, created_at, updated_at, restarting)
-                 VALUES ('a', 'd', 'p', 'c1', 'claude', '/x', '/x', 0, '', 1, 'bound', 1, 1, 1),
-                        ('b', 'd', 'p', 'c2', 'claude', '/x', '/x', 0, '', 1, 'bound', 1, 1, 0);",
-            )
-            .unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let mut got: Vec<(String, bool)> = store
-            .load_launches()
-            .unwrap()
-            .into_iter()
-            .map(|l| (l.id, l.restart_stopping))
-            .collect();
-        got.sort();
-        assert_eq!(got, [("a".to_owned(), true), ("b".to_owned(), false)]);
-    }
-
-    /// A database a newer denrei migrated (the Mac app was downgraded) isn't opened, and is
-    /// left as it was: nothing is read with the older schema, and nothing is migrated.
     #[test]
     fn a_database_from_a_newer_denrei_is_refused_and_left_alone() {
         let dir = tempfile::tempdir().unwrap();

@@ -57,6 +57,9 @@ commands:
   /stop               stop the current turn
   /off                turn rc off for the selected session
   /close              take the selected session, rc off and idle, off the list (closed)
+  /release [interrupt]
+                      have the daemon let go of the selected Claude conversation it runs,
+                      after the turn (or now, interrupting it), to go on at the Mac
   /rename <label>     set the session's label
   /candidates <claude|codex> [query]
                       list directories a session can be launched in
@@ -128,8 +131,14 @@ impl State {
             } else {
                 " "
             };
+            let held = s
+                .launch
+                .as_ref()
+                .and_then(|l| l.held.as_deref())
+                .map(|h| format!(" held={h}"))
+                .unwrap_or_default();
             println!(
-                "{mark}{:>2}. {} [{}] rc={} turn={:?} queue={} synced={} {}",
+                "{mark}{:>2}. {} [{}] rc={} turn={:?} queue={} synced={}{held} {}",
                 i + 1,
                 self.short(&s.id),
                 s.agent.as_str(),
@@ -226,6 +235,17 @@ impl State {
                             None => String::new(),
                         }
                     ));
+                }
+                // Where a Claude Code conversation the daemon runs is, as it changes.
+                let held = |l: Option<&denrei_proto::LaunchRef>| l.and_then(|l| l.held.clone());
+                let was = self
+                    .sessions
+                    .get(&s.id)
+                    .and_then(|o| held(o.launch.as_ref()));
+                if let Some(now) = held(s.launch.as_ref())
+                    && was.as_ref() != Some(&now)
+                {
+                    p(format!("held: {now}"));
                 }
                 self.sessions.insert(s.id.clone(), s.clone());
                 self.auto_select();
@@ -880,6 +900,9 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             if c.get("running").and_then(|r| r.as_bool()) == Some(true) {
                 notes.push("running".to_owned());
             }
+            if c.get("at_mac").and_then(|r| r.as_bool()) == Some(true) {
+                notes.push("at the Mac".to_owned());
+            }
             if let Some(s) = c.get("session").and_then(|s| s.as_str()) {
                 notes.push(s.to_owned());
             }
@@ -1087,6 +1110,12 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
         }),
         "/off" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionRcOff { s })),
         "/close" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionClose { s })),
+        "/release" => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::SessionRelease {
+                s,
+                interrupt: rest == "interrupt",
+            })
+        }),
         "/candidates" => {
             let (agent, query) = rest.split_once(' ').unwrap_or((rest, ""));
             let agent = agent_arg(agent)?;

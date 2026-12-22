@@ -79,7 +79,9 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
      ▲  local control socket (peer uid checked; pairing only from the Mac app when it is team-signed)
      │  denrei hook <event>
    Claude Code / Codex plugins (hooks) in the terminal, Claude Desktop, the Codex desktop app,
-   or sessions launched by the daemon (claude --bg / codex exec)
+   or Codex sessions launched by the daemon (codex exec)
+     ── and Claude Code sessions launched from a device, which the daemon runs itself
+        (claude -p, stream-json on its pipes)
 ```
 
 Data flow, briefly:
