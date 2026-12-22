@@ -91,10 +91,13 @@ pub async fn run(
     // The Claude Code processes the daemon runs for device sessions.
     let (owned_tx, owned_rx) = tokio::sync::mpsc::unbounded_channel();
     let spawner = Arc::new(owned::ClaudeSpawner { bins: bins.clone() });
+    // And the Codex threads, on the user's own Codex app-server.
+    let connector = Arc::new(owned::codex::AppServer { bins: bins.clone() });
     let owned_task = tokio::spawn(owned::run(
         engine.clone(),
         owned_rx,
         spawner,
+        connector,
         release_after,
         Some(claude_sessions.clone()),
     ));

@@ -24,7 +24,7 @@ Each record states a decision, its context and its consequences, with the date i
 | [0018](0018-reaching-a-mac-through-another-mac.md) | Reaching a local-only Mac through another Mac on its network | Accepted |
 | [0019](0019-letting-connections-go-in-the-background.md) | Letting connections go in the background | Accepted |
 | [0020](0020-waking-launched-claude-sessions.md) | Waking launched Claude sessions by restarting them, for an instruction | Superseded by [0024](0024-the-daemon-runs-device-sessions.md) |
-| [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21 |
-| [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted |
+| [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21 and by [0024](0024-the-daemon-runs-device-sessions.md) |
+| [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
 | [0023](0023-resuming-conversations-from-a-device.md) | Resuming conversations from a device, as launches of the same session | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
 | [0024](0024-the-daemon-runs-device-sessions.md) | The daemon runs the sessions a device starts or resumes | Accepted |

@@ -78,10 +78,9 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
    denrei for Mac (menu bar) ── runs ──▶ denrei daemon ── SQLite (sessions, event log, approvals, devices)
      ▲  local control socket (peer uid checked; pairing only from the Mac app when it is team-signed)
      │  denrei hook <event>
-   Claude Code / Codex plugins (hooks) in the terminal, Claude Desktop, the Codex desktop app,
-   or Codex sessions launched by the daemon (codex exec)
-     ── and Claude Code sessions launched from a device, which the daemon runs itself
-        (claude -p, stream-json on its pipes)
+   Claude Code / Codex plugins (hooks) in the terminal, Claude Desktop or the Codex desktop app
+     ── and the sessions launched from a device, which the daemon runs itself: Claude Code
+        (claude -p, stream-json on its pipes), Codex (a thread on the resident app-server)
 ```
 
 Data flow, briefly:

@@ -6,18 +6,15 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use denrei_proto::Agent;
 use denrei_proto::Text;
-use denrei_proto::{Agent, LaunchSettings};
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
-/// How long a launch may take to be bound, and a wake to start its turn.
-pub const BIND_TIMEOUT: Duration = Duration::from_secs(120);
-pub const WAKE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Candidates per page of `launch.candidates`.
 pub const PAGE: usize = 50;
 /// How long reading an agent's history may take.
@@ -57,18 +54,12 @@ pub fn new_id() -> String {
     random_chars(8)
 }
 
-/// Characters of a launch's secret.
-const SECRET_LEN: usize = 32;
-
-/// A new launch secret: 32 random characters of lowercase base32 (160 bits). Its marker is
-/// what binds the launch; it is never sent to devices or logged.
-pub fn new_secret() -> String {
-    random_chars(SECRET_LEN)
-}
-
 fn is_id(s: &str) -> bool {
     s.len() == 8 && s.bytes().all(|b| ID_CHARS.contains(&b))
 }
+
+/// Characters of a launch's secret in a marker.
+const SECRET_LEN: usize = 32;
 
 fn is_secret(s: &str) -> bool {
     s.len() == SECRET_LEN && s.bytes().all(|b| ID_CHARS.contains(&b))
@@ -83,15 +74,6 @@ pub fn is_uuid(id: &str) -> bool {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         })
-}
-
-/// Whether secrets `a` and `b` are equal, in a time that depends only on their lengths.
-pub fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
 }
 
 /// What a marked prompt carries.
@@ -127,16 +109,6 @@ pub fn marker(prompt: &str) -> Option<Option<Marker>> {
 /// Whether a prompt is denrei's own (`[denrei <id>]` or `[denrei-wake <id>]`).
 pub fn is_marked(prompt: &str) -> bool {
     marker(prompt).is_some()
-}
-
-/// The first prompt of launch `id`.
-pub fn launch_prompt(secret: &str) -> String {
-    format!("[denrei {secret}] denrei launch check. Do not use tools; reply only 'ready'.")
-}
-
-/// The message of wake `id`.
-pub fn wake_prompt(id: &str) -> String {
-    format!("[denrei-wake {id}] denrei resume check. Do not use tools; reply only 'ready'.")
 }
 
 /// A directory a device can launch in.
@@ -458,6 +430,9 @@ pub struct Reads {
     /// Claude Code, read right after `agents`: its background service is known gone
     /// (`claude_service_gone`), so no background process runs.
     pub service_gone: bool,
+    /// `launch.start`: what the directories it may run in are (the resolved path, and the
+    /// directory a resume goes on in), as read with the rest.
+    pub dirs: Vec<DirMark>,
 }
 
 /// A page of past conversations, and the cursor of the next.
@@ -476,6 +451,20 @@ impl Reads {
     }
 
     /// Makes the page `query` and `cursor` ask for.
+    /// What directory `cwd` was when it was read, if it was.
+    pub fn dir_of(&self, cwd: &str) -> Option<DirMark> {
+        self.dirs.iter().find(|d| d.path == cwd).cloned()
+    }
+
+    fn mark(&mut self, cwd: &str) {
+        if let Some(id) = dir_identity(cwd) {
+            self.dirs.push(DirMark {
+                id,
+                path: cwd.to_owned(),
+            });
+        }
+    }
+
     pub fn paged(mut self, query: Option<&str>, cursor: Option<&str>) -> Self {
         self.page = self
             .candidates
@@ -490,7 +479,7 @@ impl Reads {
 /// `--separate-git-dir`); or for a linked worktree, whose `.git` file names
 /// `<repository's Git directory>/worktrees/<name>`, the repository's, once that names the
 /// worktree back (its `gitdir` file). `None` outside Git, or when it can't be read.
-fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
     let read = |p: &Path| {
         let mut text = String::new();
         open_regular(p)?.take(4096).read_to_string(&mut text).ok()?;
@@ -538,6 +527,11 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Whether directory `cwd` is in a work tree of the repository directory `dir` is in.
+pub fn worktree_of(cwd: &Path, dir: &Path) -> bool {
+    matches!((common_git_dir(cwd), common_git_dir(dir)), (Some(a), Some(b)) if a == b)
+}
+
 /// The root of the linked worktree directory `dir` is in: the nearest directory at or
 /// above it that has a `.git`, when that `.git` is a file naming a worktree record of a
 /// repository (`<common>/worktrees/<name>`, with a `commondir`) whose `gitdir` names that
@@ -572,33 +566,6 @@ pub fn linked_worktree_root(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Whether directory `cwd` is in a work tree of the repository directory `dir` is in.
-pub fn worktree_of(cwd: &Path, dir: &Path) -> bool {
-    matches!((common_git_dir(cwd), common_git_dir(dir)), (Some(a), Some(b)) if a == b)
-}
-
-/// Where a session asking to bind a launch runs, read off the engine lock.
-#[derive(Debug, Clone)]
-pub struct BindDir {
-    /// The hook's `cwd`, as given.
-    pub given: String,
-    /// It resolved; `None` when it can't be.
-    pub real: Option<PathBuf>,
-    /// The repository's Git directory for it (`common_git_dir`).
-    pub git: Option<PathBuf>,
-}
-
-/// Reads where a session in `cwd` runs. Blocking.
-pub fn bind_dir(cwd: &str) -> BindDir {
-    let real = std::fs::canonicalize(cwd).ok();
-    let git = real.as_deref().and_then(common_git_dir);
-    BindDir {
-        given: cwd.to_owned(),
-        real,
-        git,
-    }
-}
-
 /// The real path of directory `p`.
 pub fn resolve_dir(p: &str) -> Result<String, String> {
     match std::fs::canonicalize(p) {
@@ -613,6 +580,22 @@ pub fn resolve_dir(p: &str) -> Result<String, String> {
 
 /// What a directory is, beyond its path: its device and inode.
 pub type DirId = (u64, u64);
+
+/// The directory a Codex launch runs in, as the launch keeps it from when it was bound:
+/// every later open of its thread (after it was let go of, or a restart) runs only if the
+/// directory at `path` is still this one (`dir_identity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirMark {
+    pub id: DirId,
+    pub path: String,
+}
+
+impl DirMark {
+    /// Whether directory `cwd` is the one marked, as it is now.
+    pub fn holds(&self, cwd: &str) -> bool {
+        self.path == cwd && dir_identity(cwd) == Some(self.id)
+    }
+}
 
 /// The identity of directory `cwd` while it is still there under that path as it is (no
 /// link on the way). A restart checks that it is the same right before each step, so a
@@ -647,7 +630,7 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         .as_ref()
         .and_then(|r| r.as_deref().ok())
         .and_then(|p| common_git_dir(Path::new(p)));
-    Reads {
+    let mut reads = Reads {
         agent,
         candidates,
         resolved,
@@ -661,7 +644,12 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         agents: None,
         worktrees: Vec::new(),
         service_gone: false,
+        dirs: Vec::new(),
+    };
+    if let Some(Ok(p)) = reads.resolved.clone() {
+        reads.mark(&p);
     }
+    reads
 }
 
 impl Reads {
@@ -694,6 +682,9 @@ impl Reads {
                 Some(None) => Err(Text::resume_other_dir()),
                 Some(Some(cwd)) => history::resume_dir(&cwd, &dir, loc),
             });
+            if let Some(Ok(d)) = self.resume.clone() {
+                self.mark(&d);
+            }
         }
         if let Some(cursor) = history {
             self.worktrees = history::agent_worktrees(&dir, loc);
@@ -746,32 +737,6 @@ fn first_line(text: &str) -> Option<String> {
 /// Something the runner does for the engine, after the engine's state is stored.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Starts the agent for launch `id`.
-    Start {
-        id: String,
-        /// The marker's secret (not shown in `Debug`).
-        secret: Secret,
-        agent: Agent,
-        cwd: String,
-        worktree: bool,
-        /// Codex: add `-s workspace-write`.
-        sandbox_flag: bool,
-        /// The device's model, effort and mode, checked.
-        settings: LaunchSettings,
-        /// The thread it continues.
-        resume: Option<String>,
-    },
-    /// Stops the `exec` process launch `id` started.
-    Stop { id: String },
-    /// Codex: wakes the thread of launch `id`. With `settings`, the wake's turn switches the
-    /// thread to them (`codex exec resume --remote`), as an `exec` of the launch.
-    Wake {
-        id: String,
-        wake: String,
-        thread: String,
-        cwd: String,
-        settings: Option<LaunchSettings>,
-    },
     /// What built-in `name` of `agent` says, for session `sid` (`session.command`
     /// `command_id`, with `args`): Claude Code's `/context` and `/btw` of the session
     /// `resume` names, on a fork of it in `cwd`, and its `/usage`; `/diff` in `cwd`; Codex's
@@ -785,81 +750,10 @@ pub enum Action {
         cwd: String,
         args: String,
     },
-    /// Codex: `/compact` of launch `id`'s thread `thread` (its session in `cwd`), as
-    /// `token`; reported with `codex_compacted`.
-    CodexCompact {
-        id: String,
-        token: String,
-        thread: String,
-        cwd: String,
-    },
-    /// After a restart: terminates `exec` processes these launches left, then carries out
-    /// `then` (the wakes that need the threads free).
-    KillLeftovers {
-        launches: Vec<Leftover>,
-        then: Vec<Action>,
-    },
-    /// Launch `id` is over: its timers end.
-    Forget { id: String },
-}
-
-/// A launch secret, kept out of `Debug` output.
-#[derive(Clone, PartialEq)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
-
-/// What identifies a running `exec`: its pid, its start time and its executable.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExecIdentity {
-    pub pid: i64,
-    pub start: String,
-    pub exe: String,
-}
-
-/// A Codex launch whose `exec` may have outlived the daemon: the `exec` as it was started.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Leftover {
-    pub id: String,
-    pub secret: Secret,
-    pub exec: ExecIdentity,
 }
 
 /// What the runner reports back.
 pub trait Report: Send + Sync + 'static {
-    /// Whether launch `id` is still to be started (it may have been ended meanwhile).
-    fn wanted(&self, id: &str) -> bool;
-    /// Whether wake `wake` of launch `id` is still the one in flight.
-    fn wake_wanted(&self, id: &str, wake: &str) -> bool;
-    /// `claude --bg` succeeded (with its short id), or `exec` started (with its identity).
-    fn started(&self, id: &str, exec: Option<ExecIdentity>);
-    /// Codex: `exec` turned out to run another executable (it replaced itself).
-    fn exec_settled(&self, id: &str, exec: ExecIdentity);
-    /// The agent's command failed before the launch was bound, or couldn't be started.
-    fn start_failed(&self, id: &str, reason: Text);
-    /// Codex: `exec` exited.
-    fn exec_exited(&self, id: &str, reason: Option<Text>);
-    /// What launch `id` started was stopped (or is gone).
-    fn stopped(&self, id: &str);
-    fn bind_timeout(&self, id: &str);
-    fn wake_failed(&self, id: &str, wake: &str, reason: Text);
-    /// Codex: settings wake `wake` of launch `id` set the permission mode, model and effort
-    /// on the thread, before its `exec`: should that fail, the thread keeps them.
-    fn settings_taken(&self, id: &str, wake: &str);
-    /// Codex: settings wake `wake` of launch `id` is about to send the thread its permission
-    /// mode. Until `settings_taken` or `mode_not_taken`, the mode Codex runs is unknown.
-    fn mode_sending(&self, id: &str, wake: &str);
-    /// Codex: the mode of settings wake `wake` wasn't taken (Codex refused it, or it was
-    /// never sent).
-    fn mode_not_taken(&self, id: &str, wake: &str);
-    /// The wake's timeout: returns when to check again, if its turn may still be starting.
-    fn wake_timeout(&self, id: &str, wake: &str) -> Option<Duration>;
-    /// What launch `id` started couldn't be stopped (it is still to do).
-    fn stop_failed(&self, id: &str, reason: Text);
     /// What built-in `name` of `session.command` `command_id` said for session `sid`, or why
     /// it said nothing.
     fn command_output(
@@ -870,10 +764,6 @@ pub trait Report: Send + Sync + 'static {
         args: &str,
         result: Result<slash::Output, Text>,
     );
-    /// Whether `/compact` `token` of Codex launch `id` is still the one under way.
-    fn codex_compact_wanted(&self, id: &str, token: &str) -> bool;
-    /// `/compact` `token` of Codex launch `id` ended: compacted, or why not.
-    fn codex_compacted(&self, id: &str, token: &str, result: Result<(), Text>);
 }
 
 /// The agents' commands, from the config or found where they are usually installed.
@@ -1009,20 +899,12 @@ async fn run_unthrottled(
     }
 }
 
-/// How long an `exec` asked to stop has before it is killed.
-const STOP_GRACE: Duration = Duration::from_secs(10);
-
 /// The runner: carries out actions off the engine lock, each in its own task, so a slow
 /// command doesn't hold up the others.
 #[derive(Clone)]
 pub struct Runner {
     bins: Arc<Bins>,
     report: Arc<dyn Report>,
-    /// Running `exec` processes by launch id: asking one to stop goes through the task that
-    /// owns the child, so a pid is never signalled after it was reaped.
-    execs: Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
-    /// The timers of each launch, ended when it is over (`Forget`).
-    timers: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
 }
 
 impl Runner {
@@ -1030,26 +912,7 @@ impl Runner {
         Self {
             bins: Arc::new(bins),
             report,
-            execs: Arc::default(),
-            timers: Arc::default(),
         }
-    }
-
-    /// Runs `f` after `after`, as a timer of launch `id`.
-    fn timer(
-        &self,
-        id: &str,
-        after: Duration,
-        f: impl std::future::Future<Output = ()> + Send + 'static,
-    ) {
-        let task = tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            f.await;
-        });
-        let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
-        let list = timers.entry(id.to_owned()).or_default();
-        list.retain(|t| !t.is_finished());
-        list.push(task.abort_handle());
     }
 
     pub async fn run(self, mut rx: mpsc::UnboundedReceiver<Action>) {
@@ -1061,110 +924,6 @@ impl Runner {
 
     async fn act(&self, a: Action) {
         match a {
-            Action::Start {
-                id,
-                secret,
-                agent,
-                cwd,
-                worktree,
-                sandbox_flag,
-                settings,
-                resume,
-            } => {
-                let report = self.report.clone();
-                let timer = id.clone();
-                self.timer(&id, BIND_TIMEOUT, async move {
-                    report.bind_timeout(&timer);
-                });
-                if !self.report.wanted(&id) {
-                    // Ended before it started: nothing to stop.
-                    self.report.stopped(&id);
-                    return;
-                }
-                // The directory checked is the one started in.
-                if resolve_dir(&cwd).as_deref() != Ok(cwd.as_str()) {
-                    self.report.start_failed(&id, Text::directory_moved());
-                    return;
-                }
-                let Some(bin) = self.bins.get(agent) else {
-                    self.report
-                        .start_failed(&id, Text::command_not_found(agent.as_str()));
-                    return;
-                };
-                match (agent, resume) {
-                    // The daemon runs Claude Code's conversations itself (`crate::owned`).
-                    (Agent::Claude, _) => self.report.start_failed(&id, Text::it_failed()),
-                    (Agent::Codex, None) => {
-                        let mut cmd = tokio::process::Command::new(&bin);
-                        cmd.args(["exec", "--skip-git-repo-check"]);
-                        if worktree {
-                            cmd.arg("--worktree");
-                        }
-                        if sandbox_flag {
-                            cmd.args(["-s", "workspace-write"]);
-                        }
-                        cmd.args(settings::codex_args(&settings))
-                            .args(settings::codex_mode_args(&settings))
-                            .arg("-C")
-                            .arg(&cwd)
-                            .arg(launch_prompt(&secret.0));
-                        self.run_exec(&id, &secret.0, cmd, &cwd, None).await
-                    }
-                    // A thread denrei's wakes may have resumed on Codex's local app-server
-                    // is held there: the launch's turn runs there too, as a settings wake's.
-                    (Agent::Codex, Some(thread)) => {
-                        let report = self.report.clone();
-                        let lid = id.clone();
-                        let cancel = move || !report.wanted(&lid);
-                        if let Err(why) = codex::ready_to_resume(&bin, &cwd, &thread, &cancel).await
-                        {
-                            self.report.start_failed(&id, why);
-                            return;
-                        }
-                        if settings.mode.is_some()
-                            && let Err(f) =
-                                codex::apply_mode(&bin, &cwd, &thread, &settings, &cancel, &|| {})
-                                    .await
-                        {
-                            self.report.start_failed(&id, f.why);
-                            return;
-                        }
-                        let mut cmd = tokio::process::Command::new(&bin);
-                        cmd.args([
-                            "exec",
-                            "resume",
-                            "--remote",
-                            "unix://",
-                            "--skip-git-repo-check",
-                        ])
-                        .args(settings::codex_args(&settings))
-                        .arg(&thread)
-                        .arg(launch_prompt(&secret.0));
-                        self.run_exec(&id, &secret.0, cmd, &cwd, None).await
-                    }
-                }
-            }
-            Action::Stop { id } => {
-                let stop = self
-                    .execs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&id)
-                    .cloned();
-                // Without an entry, whatever confirms the exit is elsewhere: the task of an
-                // `exec` that just ended, an `exec` about to start (its start is checked
-                // again), or the cleanup of one left from before a restart.
-                if let Some(stop) = stop {
-                    stop.notify_one();
-                }
-            }
-            Action::Wake {
-                id,
-                wake,
-                thread,
-                cwd,
-                settings,
-            } => self.wake(id, wake, thread, cwd, settings).await,
             Action::CommandReport {
                 sid,
                 command_id,
@@ -1183,225 +942,9 @@ impl Runner {
                 self.report
                     .command_output(&sid, &command_id, &name, &args, result);
             }
-            Action::CodexCompact {
-                id,
-                token,
-                thread,
-                cwd,
-            } => {
-                let result = match self.bins.get(Agent::Codex) {
-                    Some(bin) => {
-                        let report = self.report.clone();
-                        let (lid, tok) = (id.clone(), token.clone());
-                        let cancel = move || !report.codex_compact_wanted(&lid, &tok);
-                        codex::compact(&bin, &cwd, &thread, &cancel).await
-                    }
-                    None => Err(Text::command_not_found("codex")),
-                };
-                if let Err(why) = &result {
-                    tracing::warn!(launch = %id, %why, "a Codex compaction failed");
-                }
-                self.report.codex_compacted(&id, &token, result);
-            }
-            Action::KillLeftovers { launches, then } => {
-                let results = kill_leftovers(&launches).await;
-                let mut failed = Vec::new();
-                for (id, result) in results {
-                    match result {
-                        Ok(()) => self.report.stopped(&id),
-                        Err(why) => {
-                            self.report.stop_failed(&id, why);
-                            failed.push(id);
-                        }
-                    }
-                }
-                for a in then {
-                    match &a {
-                        // An earlier exec still holds the thread: no wake for it now.
-                        Action::Wake { id, wake, .. } if failed.contains(id) => {
-                            self.report.wake_failed(id, wake, Text::old_exec_running());
-                        }
-                        Action::Wake {
-                            id,
-                            wake,
-                            thread,
-                            cwd,
-                            settings,
-                        } => {
-                            let me = self.clone();
-                            let (id, wake, thread, cwd, settings) = (
-                                id.clone(),
-                                wake.clone(),
-                                thread.clone(),
-                                cwd.clone(),
-                                settings.clone(),
-                            );
-                            tokio::spawn(
-                                async move { me.wake(id, wake, thread, cwd, settings).await },
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Action::Forget { id } => {
-                let timers = self
-                    .timers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                for t in timers.into_iter().flatten() {
-                    t.abort();
-                }
-            }
         }
     }
 
-    async fn wake(
-        &self,
-        id: String,
-        wake: String,
-        thread: String,
-        cwd: String,
-        settings: Option<LaunchSettings>,
-    ) {
-        let report = self.report.clone();
-        let (timer, timer_wake) = (id.clone(), wake.clone());
-        self.timer(&id, Duration::ZERO, async move {
-            let mut wait = WAKE_TIMEOUT;
-            loop {
-                tokio::time::sleep(wait).await;
-                match report.wake_timeout(&timer, &timer_wake) {
-                    Some(next) => wait = next.max(Duration::from_secs(1)),
-                    None => break,
-                }
-            }
-        });
-        // A settings wake's `exec` counts as running from when it is asked for: one that
-        // never starts is reported, so it doesn't.
-        let withdrawn = |me: &Self| {
-            if settings.is_some() {
-                me.report.wake_failed(&id, &wake, Text::wake_withdrawn());
-            }
-        };
-        if !self.report.wake_wanted(&id, &wake) {
-            withdrawn(self);
-            return;
-        }
-        let Some(bin) = self.bins.get(Agent::Codex) else {
-            self.report
-                .wake_failed(&id, &wake, Text::command_not_found("codex"));
-            return;
-        };
-        let mut start = tokio::process::Command::new(&bin);
-        start
-            .args(["app-server", "daemon", "start"])
-            .current_dir(&cwd);
-        match run_command(start).await {
-            Ok((true, _, _)) => {}
-            Ok((false, _, err)) => {
-                let why = last_line(&err)
-                    .map(Text::plain)
-                    .unwrap_or_else(Text::it_failed);
-                self.report
-                    .wake_failed(&id, &wake, Text::app_server_failed(&why));
-                return;
-            }
-            Err(e) => {
-                self.report.wake_failed(
-                    &id,
-                    &wake,
-                    Text::app_server_failed(&Text::plain(e.to_string())),
-                );
-                return;
-            }
-        }
-        if !self.report.wake_wanted(&id, &wake) {
-            withdrawn(self);
-            return;
-        }
-        // New settings: the wake's turn runs through `exec resume` on the local app-server,
-        // whose explicit model and effort the thread keeps for its later turns. The `exec`
-        // exits once that turn ends (its `Stop` returns at once, as in the exec phase).
-        if let Some(settings) = &settings {
-            if !is_uuid(&thread) {
-                self.report.wake_failed(&id, &wake, Text::thread_not_uuid());
-                return;
-            }
-            // A permission mode goes to the thread on the local app-server first: `exec
-            // resume --remote` takes no override but the model and effort.
-            if settings.mode.is_some() {
-                let report = self.report.clone();
-                let (lid, w) = (id.clone(), wake.clone());
-                let cancel = move || !report.wake_wanted(&lid, &w);
-                let report = self.report.clone();
-                let (lid, w) = (id.clone(), wake.clone());
-                let on_send = move || report.mode_sending(&lid, &w);
-                let applied =
-                    codex::apply_mode(&bin, &cwd, &thread, settings, &cancel, &on_send).await;
-                if let Err(f) = applied {
-                    if !f.maybe_applied {
-                        self.report.mode_not_taken(&id, &wake);
-                    }
-                    if !self.report.wake_wanted(&id, &wake) {
-                        withdrawn(self);
-                        return;
-                    }
-                    self.report.wake_failed(&id, &wake, f.why);
-                    return;
-                }
-                self.report.settings_taken(&id, &wake);
-                if !self.report.wake_wanted(&id, &wake) {
-                    withdrawn(self);
-                    return;
-                }
-            }
-            let mut exec = tokio::process::Command::new(&bin);
-            exec.args([
-                "exec",
-                "resume",
-                "--remote",
-                "unix://",
-                "--skip-git-repo-check",
-            ])
-            .args(settings::codex_args(settings))
-            .arg(&thread)
-            .arg(wake_prompt(&wake));
-            self.run_exec(&id, "", exec, &cwd, Some(&wake)).await;
-            return;
-        }
-        let mut queue = tokio::process::Command::new(&bin);
-        queue
-            .args([
-                "queue",
-                "--thread",
-                &thread,
-                "--message",
-                &wake_prompt(&wake),
-                "--resume",
-            ])
-            .current_dir(&cwd);
-        match run_command(queue).await {
-            Ok((true, out, err)) if !format!("{out}\n{err}").contains("could not resume") => {}
-            Ok((_, out, err)) => {
-                let why = last_line(&err)
-                    .or_else(|| last_line(&out))
-                    .map(Text::plain)
-                    .unwrap_or_else(Text::queue_failed);
-                self.report.wake_failed(&id, &wake, why);
-            }
-            Err(e) => self
-                .report
-                .wake_failed(&id, &wake, Text::plain(format!("codex queue: {e}"))),
-        }
-    }
-
-    /// `ConfirmGone`: the session of an ended Claude launch is still open. All in one of the
-    /// runner's places: the engine checks again that the session could be closed (no hook of
-    /// it since the launch ended, rc off) and starts a check that any hook ends; nothing is
-    /// done if `claude agents` shows the session may run (open in a terminal, a turn running,
-    /// or a background entry while the background service runs) or can't be read; otherwise
-    /// it is stopped, as End did, and once that is known the engine may close it.
     /// What built-in `name` of `agent` says (`Action::CommandReport`).
     async fn command_report(
         &self,
@@ -1426,163 +969,6 @@ impl Runner {
             (Agent::Codex, _) => Err(Text::command_not_offered()),
         };
         text.map(slash::Output::markdown)
-    }
-
-    /// Runs a Codex `exec` of launch `id` to its end: the launch's own (`wake` is `None`:
-    /// its identity is stored for a restart's cleanup), or a wake's that switches the
-    /// thread's settings (it only connects to the local app-server, and isn't stored).
-    async fn run_exec(
-        &self,
-        id: &str,
-        secret: &str,
-        mut cmd: tokio::process::Command,
-        cwd: &str,
-        wake: Option<&str>,
-    ) {
-        // Its own process group, so a stop reaches what it started too.
-        cmd.current_dir(cwd)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        crate::paths::user_umask(&mut cmd);
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                match wake {
-                    Some(w) => self.report.wake_failed(
-                        id,
-                        w,
-                        Text::plain(format!("codex exec resume: {e}")),
-                    ),
-                    None => self
-                        .report
-                        .start_failed(id, Text::plain(format!("codex exec: {e}"))),
-                }
-                return;
-            }
-        };
-        let stop = Arc::new(tokio::sync::Notify::new());
-        self.execs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_owned(), stop.clone());
-        // What a restart's cleanup checks before it signals anything: stored at once, before
-        // the `exec` can bind, and again if it changes as the `exec` settles. A wake's
-        // `exec` holds no thread of its own: nothing is stored for it.
-        let identity = wake
-            .is_none()
-            .then(|| child.id().and_then(|pid| exec_identity(pid as i32)))
-            .flatten();
-        if wake.is_none() {
-            self.report.started(id, identity.clone());
-        }
-        // Watched through its first second: each change is stored.
-        if let Some(mut seen) = identity {
-            for _ in 0..10 {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                match exec_identity(seen.pid as i32) {
-                    Some(now) if now != seen && now.start == seen.start => {
-                        self.report.exec_settled(id, now.clone());
-                        seen = now;
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
-            }
-        }
-        // Keep only the end of the error output, for the reason.
-        let stderr = child.stderr.take().map(|mut err| {
-            tokio::spawn(async move {
-                let mut tail = Vec::new();
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = err.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    tail.extend_from_slice(&buf[..n]);
-                    if tail.len() > 16 * 1024 {
-                        tail.drain(..tail.len() - 16 * 1024);
-                    }
-                }
-                tail
-            })
-        });
-        // The group's id is the child's pid; the group lives on while the child isn't
-        // reaped (only this task waits for it).
-        let group = child.id().map(|pid| pid as libc::pid_t);
-        let signal_group = |sig: libc::c_int| {
-            if let Some(g) = group {
-                unsafe { libc::kill(-g, sig) };
-            }
-        };
-        let mut status = tokio::select! {
-            st = child.wait() => Some(st),
-            () = stop.notified() => None,
-        };
-        // No stop reaches this task from here on; one that came as `exec` ended still ends
-        // what it started.
-        self.execs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
-        let stopping = status.is_none()
-            || tokio::time::timeout(Duration::ZERO, stop.notified())
-                .await
-                .is_ok();
-        if stopping {
-            signal_group(libc::SIGTERM);
-            let deadline = tokio::time::Instant::now() + STOP_GRACE;
-            if status.is_none() {
-                status = Some(
-                    match tokio::time::timeout_at(deadline, child.wait()).await {
-                        Ok(st) => st,
-                        Err(_) => {
-                            tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
-                            signal_group(libc::SIGKILL);
-                            let _ = child.start_kill();
-                            child.wait().await
-                        }
-                    },
-                );
-            }
-            // The rest of its group, until the same deadline.
-            if let Some(g) = group {
-                while unsafe { libc::kill(-g, 0) } == 0 {
-                    if tokio::time::Instant::now() >= deadline {
-                        tracing::warn!(launch = %id, "what codex exec started didn't stop; killing it");
-                        signal_group(libc::SIGKILL);
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-        }
-        let status = status.expect("waited for");
-        // A process `exec` left behind may hold its error output open: don't wait for it.
-        let tail = match stderr {
-            Some(h) => {
-                let abort = h.abort_handle();
-                match tokio::time::timeout(Duration::from_secs(2), h).await {
-                    Ok(t) => t.unwrap_or_default(),
-                    Err(_) => {
-                        abort.abort();
-                        Vec::new()
-                    }
-                }
-            }
-            None => Vec::new(),
-        };
-        let ok = status.as_ref().is_ok_and(|s| s.success());
-        let reason = (!ok).then(|| {
-            let why = last_line(&String::from_utf8_lossy(&tail))
-                .map(Text::plain)
-                .unwrap_or_else(Text::exec_ended);
-            without_secret(why, secret)
-        });
-        self.report.exec_exited(id, reason);
-        // Gone: nothing is left to stop.
-        self.report.stopped(id);
     }
 }
 
@@ -1705,97 +1091,6 @@ fn proc_info(pid: i32) -> Option<ProcInfo> {
     })
 }
 
-/// The identity of the `exec` the runner just started.
-fn exec_identity(pid: i32) -> Option<ExecIdentity> {
-    let p = proc_info(pid)?;
-    Some(ExecIdentity {
-        pid: i64::from(pid),
-        start: p.start,
-        exe: p.exe,
-    })
-}
-
-/// Its identity once its executable has settled (a wrapper script, or `/bin/sh`, replaces
-/// itself with what it runs).
-#[cfg(test)]
-async fn settled_identity(pid: i32) -> Option<ExecIdentity> {
-    let mut seen = proc_info(pid)?;
-    for _ in 0..10 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = proc_info(pid)?;
-        if now == seen {
-            break;
-        }
-        seen = now;
-    }
-    Some(ExecIdentity {
-        pid: i64::from(pid),
-        start: seen.start,
-        exe: seen.exe,
-    })
-}
-
-/// `text` (an agent's error output) without the launch's secret, should it echo its prompt.
-/// A text of denrei's own has no secret in it.
-fn without_secret(text: Text, secret: &str) -> Text {
-    if secret.is_empty() || text.detail().is_some() {
-        text
-    } else {
-        Text::plain(text.english().replace(secret, "…"))
-    }
-}
-
-/// The command line of process `pid`. Not held back by the agents' commands, so cleanup
-/// isn't queued behind them.
-async fn command_line(pid: i32) -> Option<String> {
-    let mut ps = tokio::process::Command::new("/bin/ps");
-    ps.args(["-ww", "-o", "command=", "-p", &pid.to_string()]);
-    match run_unthrottled(ps).await {
-        Ok((true, out, _)) => Some(out.trim_end().to_owned()),
-        _ => None,
-    }
-}
-
-/// What a restart's cleanup finds of a leftover `exec`.
-#[derive(Debug, PartialEq)]
-enum Check {
-    /// It is gone (its pid is free or another process's, and no group of it remains).
-    Gone,
-    /// It runs, and is the launch's: same pid, start time and executable, and the
-    /// launch's marker in its command line. `group`: it leads its process group.
-    Ours { group: bool },
-    /// It can't be told: not signalled.
-    Unknown(Text),
-}
-
-async fn check_leftover(l: &Leftover) -> Check {
-    let Ok(pid) = i32::try_from(l.exec.pid) else {
-        return Check::Unknown(Text::bad_pid());
-    };
-    if pid <= 1 {
-        return Check::Unknown(Text::bad_pid());
-    }
-    match proc_info(pid) {
-        // The start time names one process: another one with the pid means the exec
-        // ended, and its group with it (a pid isn't reused while its group exists).
-        Some(p) if p.start != l.exec.start => Check::Gone,
-        Some(p) if p.exe != l.exec.exe => Check::Unknown(Text::exec_replaced()),
-        Some(p) => match command_line(pid).await {
-            Some(c) if c.contains(&format!("[denrei {}]", l.secret.0)) => Check::Ours {
-                group: p.pgid == pid,
-            },
-            Some(_) => Check::Unknown(Text::exec_unrecognized()),
-            None => Check::Unknown(Text::no_process_list()),
-        },
-        None if group_alive(pid) => Check::Unknown(Text::exec_orphans()),
-        None => Check::Gone,
-    }
-}
-
-fn group_alive(pgid: i32) -> bool {
-    (unsafe { libc::kill(-pgid, 0) }) == 0
-}
-
 /// When process `pid` started, as `proc_info` gives it: with the pid, it names one process.
 pub(crate) fn proc_start(pid: u32) -> Option<String> {
     let pid = i32::try_from(pid).ok().filter(|p| *p > 1)?;
@@ -1869,97 +1164,6 @@ pub(crate) fn proc_lookup(pid: u32) -> Lookup {
     }
 }
 
-/// What is left of a leftover found as ours: its process (the same one: pid, start time
-/// and executable), only its group (no process has the pid, so the group can only be the
-/// one it led), or nothing.
-#[derive(Debug, PartialEq)]
-enum Left {
-    Process,
-    Group,
-    Nothing,
-}
-
-fn left_of(l: &Leftover, group: bool) -> Left {
-    let pid = l.exec.pid as i32;
-    match proc_info(pid) {
-        Some(p) if p.start == l.exec.start && p.exe == l.exec.exe => Left::Process,
-        // Another process has the pid now: the exec and its group are gone.
-        Some(_) => Left::Nothing,
-        None if group && group_alive(pid) => Left::Group,
-        None => Left::Nothing,
-    }
-}
-
-/// Signals what is left of leftover `l`, checked right before (no wait in between).
-fn signal_left(l: &Leftover, group: bool, sig: libc::c_int) -> Left {
-    let pid = l.exec.pid as i32;
-    let left = left_of(l, group);
-    match left {
-        Left::Process => unsafe {
-            libc::kill(if group { -pid } else { pid }, sig);
-        },
-        Left::Group => unsafe {
-            libc::kill(-pid, sig);
-        },
-        Left::Nothing => {}
-    }
-    left
-}
-
-/// Terminates the `exec` processes `launches` left (with the groups they lead): `SIGTERM`,
-/// then `SIGKILL` after `STOP_GRACE`. Only a process verified as the launch's is signalled.
-/// Returns, per launch, whether it is gone, or why not.
-async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), Text>)> {
-    let mut out = Vec::new();
-    let mut ours = Vec::new();
-    for l in launches {
-        match check_leftover(l).await {
-            Check::Gone => out.push((l.id.clone(), Ok(()))),
-            Check::Unknown(why) => out.push((l.id.clone(), Err(why))),
-            Check::Ours { group } => {
-                tracing::info!(
-                    pid = l.exec.pid,
-                    "ending an exec left from before the restart"
-                );
-                // Checked again at the signal: the command line was read with a wait.
-                if signal_left(l, group, libc::SIGTERM) == Left::Nothing {
-                    out.push((l.id.clone(), Ok(())));
-                } else {
-                    ours.push((l, group));
-                }
-            }
-        }
-    }
-    let deadline = tokio::time::Instant::now() + STOP_GRACE;
-    while !ours.is_empty() {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // Once seen gone it is done, and never signalled again.
-        ours.retain(|(l, group)| {
-            let runs = left_of(l, *group) != Left::Nothing;
-            if !runs {
-                out.push((l.id.clone(), Ok(())));
-            }
-            runs
-        });
-        if tokio::time::Instant::now() >= deadline {
-            for (l, group) in &ours {
-                tracing::warn!(pid = l.exec.pid, "a leftover exec didn't stop; killing it");
-                signal_left(l, *group, libc::SIGKILL);
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            for (l, group) in ours.drain(..) {
-                let r = if left_of(l, group) != Left::Nothing {
-                    Err(Text::exec_still_running())
-                } else {
-                    Ok(())
-                };
-                out.push((l.id.clone(), r));
-            }
-        }
-    }
-    out
-}
-
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -1976,14 +1180,17 @@ mod tests {
     fn markers() {
         let id = new_id();
         assert!(is_id(&id));
-        let secret = new_secret();
+        let secret = "a".repeat(SECRET_LEN);
         assert_eq!(
-            marker(&launch_prompt(&secret)),
+            marker(&format!("[denrei {secret}] go")),
             Some(Some(Marker::Launch(secret)))
         );
         // A launch marker carries the secret, not an id.
-        assert_eq!(marker(&launch_prompt(&id)), Some(None));
-        assert_eq!(marker(&wake_prompt(&id)), Some(Some(Marker::Wake(id))));
+        assert_eq!(marker(&format!("[denrei {id}] go")), Some(None));
+        assert_eq!(
+            marker(&format!("[denrei-wake {id}] go on")),
+            Some(Some(Marker::Wake(id)))
+        );
         assert_eq!(marker("[denrei nope] x"), Some(None));
         assert_eq!(marker("[denrei-wake ABCDEFGH] x"), Some(None));
         assert_eq!(marker("hello [denrei abcdefgh]"), None);
@@ -2171,188 +1378,6 @@ mod tests {
     }
 
     #[test]
-    fn reasons_leave_out_the_secret() {
-        let secret = new_secret();
-        let text = format!("claude: bad prompt {}", launch_prompt(&secret));
-        let out = without_secret(Text::plain(text), &secret);
-        assert!(!out.english().contains(&secret));
-        assert!(out.english().starts_with("claude: bad prompt"));
-        assert_eq!(without_secret(Text::plain("x"), ""), Text::plain("x"));
-        // denrei's own words are kept as they are.
-        assert_eq!(
-            without_secret(Text::bg_failed(), "failed"),
-            Text::bg_failed()
-        );
-    }
-
-    #[tokio::test]
-    async fn leftovers_are_signalled_only_when_verified() {
-        use std::os::unix::process::CommandExt;
-        let secret = new_secret();
-        // Waits on its input, which stays open, with the marker in its command line.
-        let mut child = std::process::Command::new("/bin/cat")
-            .args(["-", &launch_prompt(&secret)])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = child.id() as i32;
-        let input = child.stdin.take();
-        let reaper = std::thread::spawn(move || child.wait());
-        let exec = settled_identity(pid).await.unwrap();
-        let l = |secret: &str, exec: ExecIdentity| Leftover {
-            id: "abcdefgh".into(),
-            secret: Secret(secret.into()),
-            exec,
-        };
-        // Another launch's secret, or another start time, isn't this process.
-        assert!(matches!(
-            check_leftover(&l(&new_secret(), exec.clone())).await,
-            Check::Unknown(_)
-        ));
-        let other = ExecIdentity {
-            start: "1.000000".into(),
-            ..exec.clone()
-        };
-        assert_eq!(check_leftover(&l(&secret, other)).await, Check::Gone);
-        let ours = l(&secret, exec);
-        assert_eq!(check_leftover(&ours).await, Check::Ours { group: true });
-        let results = kill_leftovers(std::slice::from_ref(&ours)).await;
-        assert_eq!(results, vec![("abcdefgh".to_owned(), Ok(()))]);
-        reaper.join().unwrap().unwrap();
-        drop(input);
-        assert_eq!(check_leftover(&ours).await, Check::Gone);
-    }
-
-    #[test]
-    fn secrets_compare_whole() {
-        let a = new_secret();
-        assert!(is_secret(&a) && same_secret(&a, &a.clone()));
-        assert!(!same_secret(&a, &new_secret()));
-        assert!(!same_secret(&a, &a[..31]));
-    }
-
-    /// Records what the runner reports; everything is still wanted.
-    #[derive(Default)]
-    struct Seen {
-        log: Mutex<Vec<String>>,
-    }
-
-    impl Seen {
-        fn push(&self, s: String) {
-            self.log.lock().unwrap().push(s);
-        }
-        fn all(&self) -> Vec<String> {
-            self.log.lock().unwrap().clone()
-        }
-    }
-
-    impl Report for Seen {
-        fn wanted(&self, _: &str) -> bool {
-            true
-        }
-        fn wake_wanted(&self, _: &str, _: &str) -> bool {
-            true
-        }
-        fn started(&self, _: &str, exec: Option<ExecIdentity>) {
-            self.push(format!("started {}", exec.is_some()));
-        }
-        fn exec_settled(&self, _: &str, _: ExecIdentity) {}
-        fn start_failed(&self, _: &str, reason: Text) {
-            self.push(format!("start_failed {reason}"));
-        }
-        fn exec_exited(&self, _: &str, reason: Option<Text>) {
-            self.push(format!("exec_exited {reason:?}"));
-        }
-        fn stopped(&self, _: &str) {
-            self.push("stopped".into());
-        }
-        fn bind_timeout(&self, _: &str) {}
-        fn wake_failed(&self, _: &str, _: &str, reason: Text) {
-            self.push(format!("wake_failed {reason}"));
-        }
-        fn settings_taken(&self, _: &str, _: &str) {
-            self.push("settings_taken".into());
-        }
-        fn mode_sending(&self, _: &str, _: &str) {
-            self.push("mode_sending".into());
-        }
-        fn mode_not_taken(&self, _: &str, _: &str) {
-            self.push("mode_not_taken".into());
-        }
-        fn wake_timeout(&self, _: &str, _: &str) -> Option<Duration> {
-            None
-        }
-        fn stop_failed(&self, _: &str, _: Text) {}
-        fn command_output(
-            &self,
-            sid: &str,
-            command_id: &str,
-            name: &str,
-            _: &str,
-            result: Result<slash::Output, Text>,
-        ) {
-            let result = result.map(|o| o.text).map_err(|t| t.to_string());
-            self.push(format!("output {sid} {command_id} {name} {result:?}"));
-        }
-        fn codex_compact_wanted(&self, _: &str, _: &str) -> bool {
-            true
-        }
-        fn codex_compacted(&self, _: &str, _: &str, result: Result<(), Text>) {
-            self.push(format!(
-                "codex_compacted {:?}",
-                result.map_err(|t| t.to_string())
-            ));
-        }
-    }
-
-    /// A fake agent that logs its arguments, one per line and a blank line after each run,
-    /// and answers `--bg` with the short id in `$SHORT_FILE`.
-    fn fake_agent(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
-        let log = dir.join(format!("{name}.log"));
-        let short = dir.join("short");
-        let bin = dir.join(name);
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\necho >> '{log}'\n\
-                 if [ \"$1\" = --bg ]; then echo \"backgrounded · $(cat '{short}')\"; fi\n\
-                 if [ \"$1\" = agents ]; then cat '{agents}'; fi\n\
-                 if [ \"$1\" = -p ] && [ -f '{print}' ]; then cat '{print}'; fi\nexit 0\n",
-                log = log.display(),
-                short = short.display(),
-                agents = dir.join("agents.json").display(),
-                print = dir.join("p.out").display()
-            ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (bin, log)
-    }
-
-    fn runs(log: &Path) -> Vec<Vec<String>> {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .split("\n\n")
-            .filter(|r| !r.is_empty())
-            .map(|r| r.lines().map(str::to_owned).collect())
-            .collect()
-    }
-
-    fn runner(dir: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>) -> (Runner, Arc<Seen>) {
-        let seen = Arc::new(Seen::default());
-        let bins = Bins {
-            claude,
-            codex,
-            home: dir.to_owned(),
-            claude_config: dir.join("claude-config"),
-        };
-        (Runner::new(bins, seen.clone()), seen)
-    }
-
-    #[test]
     fn a_directory_is_known_by_more_than_its_path() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap().join("d");
@@ -2418,130 +1443,5 @@ mod tests {
         )
         .unwrap();
         assert!(!claude_service_gone(&config));
-    }
-
-    #[tokio::test]
-    async fn codex_gets_its_settings_at_launch_and_in_a_settings_wake() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
-        let (bin, log) = fake_agent(&dir, "codex");
-        let (r, seen) = runner(&dir, None, Some(bin));
-        let cwd = dir.to_str().unwrap().to_owned();
-        let secret = new_secret();
-        let settings = LaunchSettings {
-            model: Some("gpt-5.2-codex".into()),
-            effort: Some("xhigh".into()),
-            mode: None,
-        };
-        r.act(Action::Start {
-            id: "abcdefgh".into(),
-            secret: Secret(secret.clone()),
-            agent: Agent::Codex,
-            cwd: cwd.clone(),
-            worktree: false,
-            sandbox_flag: true,
-            settings: settings.clone(),
-            resume: None,
-        })
-        .await;
-        let prompt = launch_prompt(&secret);
-        assert_eq!(
-            runs(&log),
-            [vec![
-                "exec",
-                "--skip-git-repo-check",
-                "-s",
-                "workspace-write",
-                "-m",
-                "gpt-5.2-codex",
-                "-c",
-                "model_reasoning_effort=\"xhigh\"",
-                "-C",
-                cwd.as_str(),
-                prompt.as_str()
-            ]]
-        );
-        assert_eq!(seen.all(), ["started true", "exec_exited None", "stopped"]);
-        std::fs::remove_file(&log).unwrap();
-        let (r, seen) = runner(&dir, None, Some(dir.join("codex")));
-        let thread = "01a27876-ba84-7133-bdc9-e83b6569ac35";
-        r.wake(
-            "abcdefgh".into(),
-            "wwwwwwww".into(),
-            thread.into(),
-            cwd.clone(),
-            Some(settings),
-        )
-        .await;
-        let wake = wake_prompt("wwwwwwww");
-        assert_eq!(
-            runs(&log),
-            [
-                vec!["app-server", "daemon", "start"],
-                vec![
-                    "exec",
-                    "resume",
-                    "--remote",
-                    "unix://",
-                    "--skip-git-repo-check",
-                    "-m",
-                    "gpt-5.2-codex",
-                    "-c",
-                    "model_reasoning_effort=\"xhigh\"",
-                    thread,
-                    wake.as_str()
-                ]
-            ]
-        );
-        // A wake's exec isn't stored as the launch's.
-        assert_eq!(seen.all(), ["exec_exited None", "stopped"]);
-    }
-
-    #[tokio::test]
-    async fn codex_gets_its_permission_mode_at_launch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
-        let (bin, log) = fake_agent(&dir, "codex");
-        let cwd = dir.to_str().unwrap().to_owned();
-        for (mode, flags) in [
-            // `--approve-for-me` sets its own sandbox: no `-s` with it.
-            ("auto", vec!["--approve-for-me"]),
-            (
-                "manual",
-                vec![
-                    "-s",
-                    "workspace-write",
-                    "-c",
-                    "approval_policy=\"on-request\"",
-                    "-c",
-                    "approvals_reviewer=\"user\"",
-                ],
-            ),
-        ] {
-            let (r, _seen) = runner(&dir, None, Some(bin.clone()));
-            let secret = new_secret();
-            let settings = LaunchSettings {
-                mode: Some(mode.into()),
-                ..LaunchSettings::default()
-            };
-            r.act(Action::Start {
-                id: "abcdefgh".into(),
-                secret: Secret(secret.clone()),
-                agent: Agent::Codex,
-                cwd: cwd.clone(),
-                worktree: false,
-                // A config's full access doesn't keep a chosen mode from its sandbox.
-                sandbox_flag: settings::codex_sandbox_flag(&settings, Some("danger-full-access")),
-                settings,
-                resume: None,
-            })
-            .await;
-            let prompt = launch_prompt(&secret);
-            let mut want = vec!["exec", "--skip-git-repo-check"];
-            want.extend(flags);
-            want.extend(["-C", cwd.as_str(), prompt.as_str()]);
-            assert_eq!(runs(&log), [want], "{mode}");
-            std::fs::remove_file(&log).unwrap();
-        }
     }
 }

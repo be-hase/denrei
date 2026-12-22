@@ -1,0 +1,2753 @@
+//! Codex threads the daemon runs for sessions launched from a device
+//! (docs/spec/02-agent-adapters.md#codex-1). The thread is on the user's resident Codex
+//! app-server, which a terminal at the Mac uses too: the daemon is one more JSON-RPC client of
+//! it, over `codex app-server proxy`. One driver task per run opens the thread
+//! (`thread/start` or `thread/resume`), turns what Codex reports into the hook calls the
+//! engine knows (`control::run_hook`, marked `owned`), and what the engine decides into
+//! requests: instructions as `turn/start` with the settings of the launch, approvals as
+//! answers to Codex's requests, a stop as `turn/interrupt`, `/compact` as
+//! `thread/compact/start`. A thread the daemon no longer needs is unsubscribed from, and
+//! stays Codex's.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use denrei_proto::text::UnsafeMode;
+use denrei_proto::{Agent, LaunchSettings, Text};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{DENIED_CLOSED, ToDriver, dir_unchanged, lock, sleep_until};
+use crate::control::{SharedEngine, run_hook};
+use crate::engine::{
+    AllowCheck, CloseReason, CodexStart, Delivery, HookReply, PermOutcome, StopPoll, StopWait,
+    WaitSignal, permission_output,
+};
+
+/// The oldest Codex the driver is known to work with: its app-server's requests and
+/// notifications as docs/spec/02-agent-adapters.md#codex-1 describes them.
+pub const CODEX_MINIMUM: &str = "0.179.0";
+
+/// A connection to Codex's app-server: JSON-RPC messages out and in. It closes when `tx` is
+/// dropped; `rx` ends when the app-server closes it.
+pub struct Conn {
+    pub tx: mpsc::UnboundedSender<String>,
+    pub rx: mpsc::UnboundedReceiver<String>,
+}
+
+/// Opens connections to Codex's app-server (a fake one in tests).
+pub trait Connector: Send + Sync {
+    fn connect(&self, cwd: String) -> Pin<Box<dyn Future<Output = Result<Conn, Text>> + Send>>;
+}
+
+/// The user's resident Codex app-server, started if it doesn't run
+/// (`codex app-server daemon start`), reached through `codex app-server proxy`, which
+/// bridges its control socket to a pipe.
+pub struct AppServer {
+    pub bins: crate::launch::Bins,
+}
+
+impl Connector for AppServer {
+    fn connect(&self, cwd: String) -> Pin<Box<dyn Future<Output = Result<Conn, Text>> + Send>> {
+        let bin = self.bins.get(Agent::Codex);
+        Box::pin(async move {
+            let Some(bin) = bin else {
+                return Err(Text::command_not_found("codex"));
+            };
+            crate::launch::codex::start_local(&bin, &cwd).await?;
+            let mut proxy = tokio::process::Command::new(&bin);
+            proxy
+                .args(["app-server", "proxy"])
+                .current_dir(&cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            crate::paths::user_umask(&mut proxy);
+            let mut child = proxy.spawn().map_err(|e| Text::plain(e.to_string()))?;
+            let (Some(out), Some(input)) = (child.stdout.take(), child.stdin.take()) else {
+                return Err(Text::it_failed());
+            };
+            let (ws, _) =
+                tokio_tungstenite::client_async("ws://localhost/", tokio::io::join(out, input))
+                    .await
+                    .map_err(|e| Text::plain(format!("codex app-server proxy: {e}")))?;
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+            let (in_tx, in_rx) = mpsc::unbounded_channel::<String>();
+            tokio::spawn(async move {
+                // The proxy lives as long as the connection: killed when this ends.
+                let _child = child;
+                let (mut sink, mut stream) = ws.split();
+                loop {
+                    tokio::select! {
+                        m = stream.next() => match m {
+                            Some(Ok(Message::Text(t))) => {
+                                if in_tx.send(t.to_string()).is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                            Some(Ok(_)) => {}
+                        },
+                        line = out_rx.recv() => match line {
+                            Some(line) => {
+                                if sink.send(Message::text(line)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            None => {
+                                let _ = sink.send(Message::Close(None)).await;
+                                break;
+                            }
+                        },
+                    }
+                }
+            });
+            Ok(Conn {
+                tx: out_tx,
+                rx: in_rx,
+            })
+        })
+    }
+}
+
+/// How long connecting to the app-server has (its start included).
+const CONNECT_WAIT: Duration = Duration::from_secs(30);
+/// How long a request of the driver's waits for its answer.
+#[cfg(not(test))]
+const CALL_WAIT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const CALL_WAIT: Duration = Duration::from_millis(1500);
+/// How long `thread/unsubscribe` has when the daemon lets a thread go.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// The waits between tries to connect again after the connection was lost.
+const RECONNECT: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// What the driver hears from its helpers.
+enum Event {
+    /// The `Stop` waiter's signal.
+    Wake(u64),
+    Released(u64),
+    /// A device's decision on approval `key`, for Codex's request `request` (`None`: closed
+    /// without one).
+    Decided {
+        request: String,
+        key: u64,
+        outcome: Option<PermOutcome>,
+    },
+}
+
+/// A request of the driver's, by what it is for.
+#[derive(Debug, Clone)]
+enum Call {
+    Init,
+    Read,
+    Start,
+    Resume,
+    Name,
+    /// `thread/read` right before an instruction is sent: for offer `offer`
+    /// (`Thread::offers`), with `turns` turns begun or ended as it was sent.
+    Check {
+        offer: u64,
+        turns: u64,
+    },
+    /// The settings of the launch, set on the thread before `/compact`.
+    Prepare {
+        command_id: String,
+    },
+    Turn {
+        command_id: String,
+    },
+    Compact {
+        command_id: String,
+    },
+    /// `thread/read` right before `thread/compact/start`, after the settings were set.
+    Verify {
+        command_id: String,
+    },
+    /// `thread/read` after `turn/start` or `thread/compact/start` went unanswered.
+    /// `turns`: `Thread::turns` when it was sent.
+    Recover {
+        command_id: String,
+        turns: u64,
+    },
+    /// `thread/turns/list` for the turn that runs: which one it is, and whose. `turns`:
+    /// `Thread::turns` when it was sent.
+    Running {
+        /// The daemon's instruction it may be (a `turn/start` that went unanswered).
+        command_id: Option<String>,
+        turns: u64,
+    },
+    Interrupt {
+        turn_gen: i64,
+    },
+    Unsubscribe,
+}
+
+/// Who started a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// The daemon (an instruction or `/compact`): its `turn/start` named this turn.
+    Ours,
+    /// Another client of the thread (a terminal at the Mac). Its turn runs with the
+    /// settings that client gave it; the daemon mirrors it.
+    Mac,
+    /// Started while the daemon's `turn/start` was unanswered: not told yet. Requests
+    /// of it wait (`Thread::parked`).
+    Unknown,
+    /// Named by the daemon's `turn/start`, but not told by a message of it whether it is
+    /// the instruction's or a turn of the Mac's the instruction was folded into (it ended,
+    /// or was read, before one came): its requests are shown, and nothing is answered for
+    /// the Mac.
+    Unsure,
+}
+
+/// A turn of the thread the driver follows.
+struct Turn {
+    /// Codex's id of it (`None`: found running as the thread was opened again, until a
+    /// notification of it names it).
+    id: Option<String>,
+    owner: Owner,
+    /// The engine shows it running already (it was given its prompt).
+    shown: bool,
+    /// The last reply Codex gave in it.
+    last_text: Option<String>,
+    /// The text of its first user message, once it came.
+    prompt: Option<String>,
+}
+
+/// An approval Codex asked for, shown on devices.
+struct Asking {
+    key: u64,
+    /// The JSON-RPC id to answer.
+    id: Value,
+    /// The item it is for.
+    item: Option<String>,
+    /// Whose turn asked.
+    owner: Owner,
+}
+
+/// A device's decision sent to Codex, until Codex's item says which answer counted.
+struct Answered {
+    key: u64,
+    item: Option<String>,
+    accepted: bool,
+}
+
+struct Thread {
+    engine: SharedEngine,
+    /// The session's key (`launch:<id>` until a new thread is bound).
+    sid: String,
+    launch: String,
+    run: u64,
+    /// Codex's thread id (empty until a new one is started).
+    thread: String,
+    bound: bool,
+    cwd: String,
+    title: Option<String>,
+    settings: LaunchSettings,
+    allow_unsafe: bool,
+    check_idle: bool,
+    /// The thread's rollout.
+    path: Option<String>,
+    /// What the thread runs with, as Codex last said.
+    model: String,
+    effort: Option<String>,
+    approval: Value,
+    sandbox: Value,
+    /// What the session's directory is (`launch::dir_identity`): as the launch keeps it from
+    /// when it was bound, or for a new worktree as made. Each instruction is sent only while
+    /// it is still that directory.
+    dir: Option<crate::launch::DirId>,
+    /// The connection's sending side, while it is up.
+    tx: Option<mpsc::UnboundedSender<String>>,
+    /// Codex closed the thread: the connection is let go of, as when it is lost.
+    gone: bool,
+    next_id: u64,
+    calls: HashMap<u64, (Call, Instant)>,
+    turn: Option<Turn>,
+    /// An instruction given to Codex (`turn/start` or `thread/compact/start` sent), until
+    /// Codex answered it.
+    starting: Option<String>,
+    /// The id of the turn Codex last answered a `turn/start` of the daemon's with.
+    ours_turn: Option<String>,
+    /// The instruction of the daemon's last `turn/start` (a user message of it names it).
+    sent: Option<String>,
+    /// `/compact` given to Codex, until its turn has ended: Codex's answer names no turn,
+    /// so the turn is the daemon's once it shows a compaction item.
+    compacting: Option<String>,
+    /// The instruction offered, while the thread is read right before it is sent.
+    offered: Option<Delivery>,
+    /// Offers made: a read's answer is for the offer it was sent for, never a later one.
+    offers: u64,
+    /// Turns begun or ended: a read sent before the last of them tells of a thread that
+    /// has changed since.
+    turns: u64,
+    /// The thread's environments, as Codex last named them (`None`: never). Each turn gives
+    /// each of them the session's directory.
+    environments: Option<Vec<String>>,
+    /// The settings `/compact` set on the thread, until it is sent.
+    prepared: Option<Value>,
+    /// The thread's settings as Codex last reported them after `prepared` was sent.
+    reported: Option<Value>,
+    waiter: Option<u64>,
+    /// Codex's requests on devices, by request id.
+    asking: HashMap<String, Asking>,
+    /// Decisions sent to Codex, by request id, until the item they are for has ended.
+    answered: HashMap<String, Answered>,
+    /// Requests of a turn whose owner isn't told yet: handled once it is.
+    parked: Vec<(Value, String, Value)>,
+    /// Tool items under way: the tool and input their `PreToolUse` named.
+    items: HashMap<String, (String, Value)>,
+    /// Patches of file changes, by item id (an approval of one shows it).
+    patches: HashMap<String, String>,
+    ev_tx: mpsc::UnboundedSender<Event>,
+    idle_since: Option<Instant>,
+    /// A turn has run on the thread: Codex has its rollout. One with none can't be resumed
+    /// (Codex refuses it, "no rollout found"), so it isn't let go of when idle.
+    ran: bool,
+    /// The thread is open: initialized, and started or resumed.
+    open: bool,
+    closing: bool,
+    close_by: Option<Instant>,
+    /// Why the run ended, when it did for a fault: reported as its end.
+    failure: Option<Text>,
+}
+
+/// Runs the Codex thread of `spec` until the engine lets it go, it fails, or the daemon
+/// stops.
+pub(super) async fn drive(
+    engine: SharedEngine,
+    connector: std::sync::Arc<dyn Connector>,
+    spec: super::Spawn,
+    mut rx: mpsc::UnboundedReceiver<ToDriver>,
+    release_after: Duration,
+) {
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let mut t = Thread {
+        engine: engine.clone(),
+        sid: spec.sid.clone(),
+        launch: spec.launch.clone(),
+        run: spec.run,
+        thread: spec.conversation.clone(),
+        bound: spec.resume,
+        cwd: spec.cwd.clone(),
+        title: spec.name.clone(),
+        settings: spec.settings.clone(),
+        allow_unsafe: spec.allow_unsafe,
+        check_idle: spec.check_idle,
+        path: None,
+        model: String::new(),
+        effort: None,
+        approval: Value::Null,
+        sandbox: Value::Null,
+        dir: None,
+        tx: None,
+        gone: false,
+        next_id: 0,
+        calls: HashMap::new(),
+        turn: None,
+        starting: None,
+        ours_turn: None,
+        sent: None,
+        compacting: None,
+        offered: None,
+        offers: 0,
+        turns: 0,
+        environments: None,
+        prepared: None,
+        reported: None,
+        waiter: None,
+        asking: HashMap::new(),
+        answered: HashMap::new(),
+        parked: Vec::new(),
+        items: HashMap::new(),
+        patches: HashMap::new(),
+        ev_tx,
+        idle_since: None,
+        ran: spec.resume,
+        open: false,
+        closing: false,
+        close_by: None,
+        failure: None,
+    };
+    if spec.worktree {
+        match make_worktree(&engine, &spec).await {
+            Ok(dir) => t.cwd = dir,
+            Err(why) => {
+                t.failure = Some(why);
+                return t.end();
+            }
+        }
+    }
+    if let Err(why) = dir_unchanged(&t.cwd) {
+        t.failure = Some(why);
+        return t.end();
+    }
+    // The directory the launch was bound in, never one found at its path since: one put in
+    // its place while no run had the thread (let go of when idle, or a restart) isn't it. A
+    // worktree just made is the one Git made, checked in `make_worktree`.
+    t.dir = if spec.worktree {
+        crate::launch::dir_identity(&t.cwd)
+    } else {
+        spec.dir
+            .as_ref()
+            .filter(|mark| mark.holds(&t.cwd))
+            .map(|mark| mark.id)
+    };
+    if t.dir.is_none() {
+        t.failure = Some(Text::dir_changed(&t.cwd));
+        return t.end();
+    }
+    let mut tries = 0usize;
+    let mut reconnect_at: Option<Instant> = None;
+    let mut rx_open = true;
+    let mut conn_rx: Option<mpsc::UnboundedReceiver<String>> = None;
+    // Connects at once, then again after a loss, while the engine still wants the run.
+    let mut connect_now = true;
+    loop {
+        if connect_now {
+            connect_now = false;
+            // Connected again in place too only while the directory is the one checked.
+            if let Some(why) = t.dir_moved() {
+                t.failure = Some(why);
+                break;
+            }
+            match t.connect(&connector, &mut rx).await {
+                Ok(Some(r)) => {
+                    conn_rx = Some(r);
+                    t.initialize();
+                }
+                Ok(None) => break,
+                Err(why) => {
+                    tracing::warn!(sid = %t.sid, %why, "Codex's app-server can't be reached");
+                    if t.open_once() && tries < RECONNECT.len() {
+                        reconnect_at = Some(Instant::now() + RECONNECT[tries]);
+                        tries += 1;
+                    } else {
+                        t.failure.get_or_insert(Text::codex_not_started(&why));
+                        break;
+                    }
+                }
+            }
+        }
+        let idle_at = t
+            .idle_since
+            .filter(|_| t.open && t.ran && !t.busy() && !t.closing)
+            .map(|at| at + release_after);
+        let call_at = t.calls.values().map(|(_, at)| *at).min();
+        let connected = conn_rx.is_some();
+        let mut lost = false;
+        tokio::select! {
+            m = recv(&mut conn_rx) => match m {
+                Some(text) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        t.message(v).await;
+                    }
+                }
+                None => lost = true,
+            },
+            Some(e) = ev_rx.recv() => t.event(e).await,
+            m = rx.recv(), if rx_open => match m {
+                Some(ToDriver::Close { interrupt }) => t.close(interrupt),
+                Some(ToDriver::Interrupt { turn_gen }) => t.interrupt(turn_gen),
+                Some(ToDriver::Settings { settings, prev, seq }) => {
+                    // Codex takes settings with each turn: what is asked is what the next turn
+                    // runs with.
+                    let mut e = lock(&t.engine);
+                    for s in super::Setting::ALL {
+                        if s.get(&settings) != s.get(&prev) {
+                            e.owned_settings_taken(&t.sid, t.run, s, seq, s.get(&settings));
+                        }
+                    }
+                }
+                Some(ToDriver::Shutdown) | None => {
+                    // The daemon stops: the thread stays on Codex's app-server, a turn under
+                    // way included; the next start follows it again.
+                    rx_open = false;
+                    t.closing = true;
+                    break;
+                }
+            },
+            () = sleep_until(reconnect_at), if reconnect_at.is_some() && !connected => {
+                reconnect_at = None;
+                connect_now = true;
+            }
+            () = sleep_until(idle_at), if idle_at.is_some() => {
+                t.idle_since = None;
+                lock(&engine).owned_idle(&t.sid, t.run);
+                t.idle_since = Some(Instant::now());
+            }
+            () = sleep_until(call_at), if call_at.is_some() => t.calls_timed_out().await,
+            () = sleep_until(t.close_by), if t.close_by.is_some() => break,
+        }
+        // The tries start again once the thread is open, not as a connection is made.
+        if t.open && !lost && !t.gone {
+            tries = 0;
+        }
+        if lost || t.gone {
+            t.gone = false;
+            conn_rx = None;
+            tracing::warn!(sid = %t.sid, "the connection to Codex's app-server was lost");
+            t.lost();
+            if t.closing {
+                break;
+            }
+            if !t.open_once() || tries >= RECONNECT.len() {
+                t.failure.get_or_insert_with(Text::codex_connection_lost);
+                break;
+            }
+            reconnect_at = Some(Instant::now() + RECONNECT[tries]);
+            tries += 1;
+        }
+        if t.failure.is_some() {
+            break;
+        }
+    }
+    let _ = rx_open;
+    t.end();
+}
+
+/// The next message of a connection, if there is one.
+async fn recv(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> Option<String> {
+    match rx {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Thread {
+    /// The engine's lock.
+    fn e(&self) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
+        lock(&self.engine)
+    }
+
+    /// Whether the thread was open on a connection before (a lost one is opened again).
+    fn open_once(&self) -> bool {
+        self.bound && !self.thread.is_empty()
+    }
+
+    /// Something keeps the thread from being let go of.
+    fn busy(&self) -> bool {
+        self.turn.is_some()
+            || self.starting.is_some()
+            || self.compacting.is_some()
+            || self.offered.is_some()
+            || !self.asking.is_empty()
+    }
+
+    /// Connects, unless the engine lets the run go meanwhile (`Ok(false)`).
+    async fn connect(
+        &mut self,
+        connector: &std::sync::Arc<dyn Connector>,
+        rx: &mut mpsc::UnboundedReceiver<ToDriver>,
+    ) -> Result<Option<mpsc::UnboundedReceiver<String>>, Text> {
+        let fut = tokio::time::timeout(CONNECT_WAIT, connector.connect(self.cwd.clone()));
+        tokio::pin!(fut);
+        loop {
+            tokio::select! {
+                r = &mut fut => {
+                    let conn = match r {
+                        Ok(r) => r?,
+                        Err(_) => return Err(Text::codex_no_answer()),
+                    };
+                    self.tx = Some(conn.tx);
+                    return Ok(Some(conn.rx));
+                }
+                m = rx.recv() => match m {
+                    Some(ToDriver::Close { .. }) | Some(ToDriver::Shutdown) | None => {
+                        self.closing = true;
+                        return Ok(None);
+                    }
+                    Some(ToDriver::Interrupt { turn_gen }) => self.interrupt(turn_gen),
+                    Some(ToDriver::Settings { .. }) => {}
+                },
+            }
+        }
+    }
+
+    fn send(&mut self, msg: Value) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(msg.to_string());
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value, what: Call) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.calls.insert(id, (what, Instant::now() + CALL_WAIT));
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    fn initialize(&mut self) {
+        self.open = false;
+        self.call(
+            "initialize",
+            json!({
+                "clientInfo": crate::launch::codex::client(),
+                // `thread/settings/update` and turns' collaboration modes are experimental.
+                "capabilities": {"experimentalApi": true},
+            }),
+            Call::Init,
+        );
+    }
+
+    /// `initialize` was answered: a Codex denrei knows, which then opens the thread.
+    fn initialized(&mut self, r: &Value) {
+        // Let go of meanwhile (a launch cancelled as it connected): nothing is started.
+        if self.closing {
+            return;
+        }
+        let agent = r.get("userAgent").and_then(Value::as_str).unwrap_or("");
+        match version_of(agent) {
+            Some(v) if !version_ok(&v) => {
+                return self.fail(Text::codex_too_old(&v, CODEX_MINIMUM));
+            }
+            Some(_) => {}
+            None => tracing::warn!(agent, "Codex's version can't be read; going on"),
+        }
+        self.send(json!({"jsonrpc": "2.0", "method": "initialized"}));
+        if self.thread.is_empty() {
+            // A cancel the engine took meanwhile starts nothing, though its close may not
+            // have reached the driver yet.
+            if !self.e().codex_may_start(&self.launch, self.run) {
+                self.closing = true;
+                return self.unsubscribe();
+            }
+            let mut p = json!({"cwd": self.cwd, "serviceName": "denrei"});
+            if let Some(m) = &self.settings.model {
+                p["model"] = json!(m);
+            }
+            self.call("thread/start", p, Call::Start);
+        } else if self.check_idle {
+            self.call(
+                "thread/read",
+                json!({"threadId": self.thread, "includeTurns": false}),
+                Call::Read,
+            );
+        } else {
+            self.resume();
+        }
+    }
+
+    fn resume(&mut self) {
+        let p = json!({"threadId": self.thread, "excludeTurns": true});
+        self.call("thread/resume", p, Call::Resume);
+    }
+
+    /// Reads which turn runs (the latest, with its first message): followed by its id, so
+    /// it can be stopped, and told whose it is (`command_id`: the daemon's instruction it
+    /// may be).
+    fn read_running(&mut self, command_id: Option<String>) {
+        let turns = self.turns;
+        self.call(
+            "thread/turns/list",
+            json!({"threadId": self.thread, "limit": 1, "sortDirection": "desc", "itemsView": "summary"}),
+            Call::Running { command_id, turns },
+        );
+    }
+
+    /// An answer read before a turn started or ended (`turns` then): what it says is of
+    /// before. A turn not told yet is read again; anything else is known already.
+    fn stale_read(&mut self, turns: u64, command_id: Option<String>) -> bool {
+        if turns == self.turns {
+            return false;
+        }
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.owner == Owner::Unknown)
+        {
+            self.read_running(command_id);
+        }
+        true
+    }
+
+    /// Ends the run for a fault, reported as its end.
+    fn fail(&mut self, why: Text) {
+        tracing::warn!(sid = %self.sid, %why, "letting a Codex thread go");
+        self.failure.get_or_insert(why);
+    }
+
+    /// What Codex said the thread runs with (`thread/start`, `thread/resume`).
+    fn note_thread(&mut self, r: &Value) {
+        if let Some(m) = r.get("model").and_then(Value::as_str) {
+            self.model = m.to_owned();
+        }
+        self.effort = r
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.approval = r.get("approvalPolicy").cloned().unwrap_or(Value::Null);
+        self.sandbox = r.get("sandbox").cloned().unwrap_or(Value::Null);
+        if let Some(p) = r.pointer("/thread/path").and_then(Value::as_str) {
+            self.path = Some(p.to_owned());
+        }
+        self.note_environments(r);
+    }
+
+    /// What a `thread/read` says the thread runs with now: its model, effort and
+    /// environments.
+    fn note_read(&mut self, r: &Value) {
+        if let Some(m) = r.pointer("/thread/model").and_then(Value::as_str) {
+            self.model = m.to_owned();
+        }
+        if let Some(e) = r.pointer("/thread/reasoningEffort") {
+            self.effort = e.as_str().map(str::to_owned);
+        }
+        self.note_environments(r);
+    }
+
+    /// The thread's environments in `r` (a `thread/read`, `thread/start` or `thread/resume`
+    /// answer), if it names them: kept until a later answer does.
+    fn note_environments(&mut self, r: &Value) {
+        if let Some(envs) = r.pointer("/thread/environments").and_then(Value::as_array) {
+            self.environments = Some(
+                envs.iter()
+                    .filter_map(|e| e.get("environmentId").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+    }
+
+    async fn message(&mut self, v: Value) {
+        let method = v.get("method").and_then(Value::as_str).map(str::to_owned);
+        match (v.get("id").cloned(), method) {
+            (Some(id), Some(method)) => {
+                let params = v.get("params").cloned().unwrap_or(Value::Null);
+                self.request(id, &method, &params).await;
+            }
+            (Some(id), None) => {
+                let Some(id) = id.as_u64() else {
+                    return;
+                };
+                let Some((call, _)) = self.calls.remove(&id) else {
+                    return;
+                };
+                let r = match v.get("error") {
+                    Some(e) => Err(rpc_error(e)),
+                    None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                self.answer(call, r).await;
+            }
+            (None, Some(method)) => {
+                let params = v.get("params").cloned().unwrap_or(Value::Null);
+                self.notification(&method, &params).await;
+            }
+            (None, None) => {}
+        }
+    }
+
+    async fn answer(&mut self, call: Call, r: Result<Value, String>) {
+        match (call, r) {
+            (Call::Init, Ok(r)) => self.initialized(&r),
+            (Call::Init, Err(why)) => self.fail(Text::plain(format!("initialize: {why}"))),
+            (Call::Read, Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
+                Some("idle" | "notLoaded") => self.resume(),
+                Some("active") => self.fail(Text::resume_running()),
+                _ => self.fail(Text::history_unreadable()),
+            },
+            (Call::Read, Err(why)) => self.fail(Text::plain(format!("thread/read: {why}"))),
+            (Call::Resume, Ok(r)) => {
+                self.ran = true;
+                self.note_thread(&r);
+                let active =
+                    r.pointer("/thread/status/type").and_then(Value::as_str) == Some("active");
+                if let Err(why) = self.unsafe_thread() {
+                    return self.fail(why);
+                }
+                self.opened(active).await;
+            }
+            (Call::Resume, Err(why)) if why.contains("no rollout found") => {
+                // A thread no turn ran in: Codex has nothing of it to open again, now or later.
+                tracing::warn!(sid = %self.sid, why, "Codex can't open a thread no turn ran in");
+                self.e()
+                    .owned_over(&self.sid, Text::codex_thread_never_ran());
+                self.closing = true;
+                self.close_by = Some(Instant::now());
+            }
+            (Call::Resume, Err(why)) => {
+                // Another app-server (the Codex app's) has the thread: never fought over.
+                let why = if why.contains("active writer") {
+                    Text::codex_open_in_app()
+                } else {
+                    Text::plain(format!("thread/resume: {why}"))
+                };
+                self.fail(why);
+            }
+            (Call::Start, Ok(r)) => {
+                self.note_thread(&r);
+                let Some(thread) = r.pointer("/thread/id").and_then(Value::as_str) else {
+                    return self.fail(Text::it_failed());
+                };
+                self.thread = thread.to_owned();
+                if let Some(cwd) = r.get("cwd").and_then(Value::as_str)
+                    && cwd != self.cwd
+                {
+                    // Codex names the thread's directory: it must be the one checked.
+                    if crate::launch::dir_identity(cwd).is_none_or(|d| Some(d) != self.dir) {
+                        return self.fail(Text::dir_changed(cwd));
+                    }
+                    self.cwd = cwd.to_owned();
+                }
+                // A configuration denrei doesn't send instructions to fails the launch before
+                // it binds.
+                if let Err(why) = self.unsafe_thread() {
+                    return self.fail(why);
+                }
+                let title = self.title.clone().unwrap_or_default();
+                let Some(dir) = self.dir else {
+                    return self.fail(Text::dir_changed(&self.cwd));
+                };
+                let sid = self.e().codex_bound(
+                    &self.launch,
+                    self.run,
+                    thread,
+                    &self.cwd,
+                    dir,
+                    title.clone(),
+                );
+                let Some(sid) = sid else {
+                    self.closing = true;
+                    return self.unsubscribe();
+                };
+                tracing::info!(sid, run = self.run, "Codex started the thread");
+                self.sid = sid;
+                self.bound = true;
+                if !title.is_empty() {
+                    self.call(
+                        "thread/name/set",
+                        json!({"threadId": self.thread, "name": title}),
+                        Call::Name,
+                    );
+                }
+                self.opened(false).await;
+            }
+            (Call::Start, Err(why)) => self.fail(Text::plain(format!("thread/start: {why}"))),
+            (Call::Name, r) => {
+                if let Err(why) = r {
+                    tracing::warn!(sid = %self.sid, why, "Codex didn't take the thread's name");
+                }
+            }
+            (Call::Check { offer, turns }, r) => {
+                if offer != self.offers {
+                    // For an offer a later one replaced.
+                    return;
+                }
+                let Some(d) = self.offered.take() else {
+                    return;
+                };
+                if !self.closing && r.is_ok() && turns != self.turns {
+                    // A turn began or ended since it was sent: what it read is past.
+                    if self.turn.is_some() {
+                        tracing::info!(sid = %self.sid, "a turn runs; the instruction waits");
+                        self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                    } else {
+                        self.check(d);
+                    }
+                    return;
+                }
+                if self.closing {
+                    self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                    return;
+                }
+                match r {
+                    Ok(r) => {
+                        let status = r.pointer("/thread/status/type").and_then(Value::as_str);
+                        let idle = matches!(status, Some("idle" | "notLoaded"));
+                        if idle && self.turn.is_none() {
+                            self.note_read(&r);
+                            return self.send_delivery(d).await;
+                        }
+                        if !idle && status != Some("active") {
+                            self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                            let status = status.unwrap_or("not told");
+                            return self
+                                .fail(Text::plain(format!("the thread's status: {status}")));
+                        }
+                        // A turn of the Mac's runs: the instruction waits for its end.
+                        tracing::info!(sid = %self.sid, "the thread runs a turn; the instruction waits");
+                        self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                        if self.turn.is_none() {
+                            self.turn = Some(Turn {
+                                id: None,
+                                owner: Owner::Mac,
+                                shown: false,
+                                last_text: None,
+                                prompt: None,
+                            });
+                        }
+                    }
+                    Err(why) => {
+                        self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                        self.fail(Text::plain(format!("thread/read: {why}")));
+                    }
+                }
+            }
+            (Call::Prepare { command_id }, r) => {
+                if self.starting.as_deref() != Some(command_id.as_str()) {
+                    return;
+                }
+                match r {
+                    Ok(_) if self.closing => {
+                        self.starting = None;
+                        self.compacting = None;
+                        self.e().owned_unwritten(&self.sid, &command_id);
+                    }
+                    Ok(_) => {
+                        // The thread is read again right before `/compact`: settings another
+                        // client changed since aren't compacted with.
+                        self.call(
+                            "thread/read",
+                            json!({"threadId": self.thread, "includeTurns": false}),
+                            Call::Verify { command_id },
+                        );
+                    }
+                    Err(why) => {
+                        self.starting = None;
+                        self.compacting = None;
+                        self.prepared = None;
+                        self.refused(&command_id, Text::plain(why)).await;
+                    }
+                }
+            }
+            (Call::Verify { command_id }, r) => {
+                if self.starting.as_deref() != Some(command_id.as_str()) {
+                    return;
+                }
+                let changed = match &r {
+                    Ok(r) if !self.closing => self.settings_changed(r),
+                    Ok(_) => None,
+                    Err(why) => Some(Text::plain(why.clone())),
+                };
+                self.prepared = None;
+                if self.closing {
+                    self.starting = None;
+                    self.compacting = None;
+                    self.e().owned_unwritten(&self.sid, &command_id);
+                    return;
+                }
+                // The directory too, right before: it may have changed during the round trips.
+                let changed = changed.or_else(|| self.dir_moved());
+                if let Some(why) = changed {
+                    self.starting = None;
+                    self.compacting = None;
+                    return self.refused(&command_id, why).await;
+                }
+                self.call(
+                    "thread/compact/start",
+                    json!({"threadId": self.thread}),
+                    Call::Compact { command_id },
+                );
+            }
+            (Call::Turn { command_id }, r) => {
+                if self.starting.as_deref() == Some(command_id.as_str()) {
+                    self.starting = None;
+                }
+                match r {
+                    Ok(r) => {
+                        let id = r
+                            .pointer("/turn/id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        self.e().owned_written(&self.sid, &command_id);
+                        self.turn_named(id).await;
+                    }
+                    Err(why) => self.refused(&command_id, Text::plain(why)).await,
+                }
+            }
+            (Call::Compact { command_id }, r) => {
+                if self.starting.as_deref() == Some(command_id.as_str()) {
+                    self.starting = None;
+                }
+                match r {
+                    // Its turn is told by its compaction item (`Thread::compacting`).
+                    Ok(_) => self.e().owned_written(&self.sid, &command_id),
+                    Err(why) => {
+                        self.compacting = None;
+                        self.refused(&command_id, Text::plain(why)).await;
+                    }
+                }
+            }
+            (Call::Recover { .. } | Call::Running { .. }, _) if self.closing => {}
+            (Call::Recover { command_id, turns }, _)
+                if self.stale_read(turns, Some(command_id.clone())) => {}
+            (Call::Recover { command_id, .. }, r) => match r {
+                Ok(r) => {
+                    let status = r.pointer("/thread/status/type").and_then(Value::as_str);
+                    if status == Some("active") {
+                        // A turn runs, the instruction's or not: which one, and whose, is
+                        // read next. Its requests wait for that, no longer.
+                        if self.turn.is_none() {
+                            self.turn = Some(Turn {
+                                id: None,
+                                owner: Owner::Unknown,
+                                shown: true,
+                                last_text: None,
+                                prompt: None,
+                            });
+                        }
+                        self.read_running(Some(command_id));
+                    } else if self.turn.is_none() {
+                        // No turn runs: whatever became of the instruction, the session is
+                        // idle again, and the queue goes on.
+                        self.turn = Some(Turn {
+                            id: None,
+                            owner: Owner::Ours,
+                            shown: true,
+                            last_text: None,
+                            prompt: None,
+                        });
+                        self.turn_over(None).await;
+                    } else {
+                        // Its turn ended meanwhile (its end is on its way): what waits on it
+                        // is let go of.
+                        self.turn_is(Owner::Unsure).await;
+                    }
+                }
+                Err(why) => self.fail(Text::plain(format!("thread/read: {why}"))),
+            },
+            (Call::Running { command_id, turns }, _)
+                if self.stale_read(turns, command_id.clone()) => {}
+            (Call::Running { command_id, .. }, r) => {
+                let running = r
+                    .ok()
+                    .and_then(|r| r.pointer("/data/0").cloned())
+                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"));
+                let Some(running) = running else {
+                    // None runs any more: nothing of it waits.
+                    return self.turn_is(Owner::Unsure).await;
+                };
+                let id = running.get("id").and_then(Value::as_str).map(str::to_owned);
+                // Its first message names the client that started it.
+                let first = running
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|i| i.get("type").and_then(Value::as_str) == Some("userMessage"));
+                let client = first
+                    .and_then(|i| i.get("clientId"))
+                    .and_then(Value::as_str);
+                // With no message of it listed, a turn the instruction may have started is
+                // unsure.
+                let owner = match (&command_id, client) {
+                    (Some(c), Some(x)) if c == x => Owner::Ours,
+                    (Some(_), None) if first.is_none() => Owner::Unsure,
+                    _ => Owner::Mac,
+                };
+                let prompt = first.map(user_text);
+                match self.turn.as_mut() {
+                    Some(t) if t.id.is_some() && t.id != id => {
+                        // Not the turn the driver knew of: another one, the Mac's unless told.
+                        t.id = id;
+                        if t.owner != Owner::Unknown {
+                            t.owner = Owner::Mac;
+                        }
+                        t.prompt = prompt.or(t.prompt.take());
+                    }
+                    Some(t) => {
+                        t.id = id;
+                        if t.prompt.is_none() {
+                            t.prompt = prompt;
+                        }
+                    }
+                    None => return,
+                }
+                self.turn_is(owner).await;
+            }
+            (Call::Interrupt { turn_gen }, r) => {
+                if let Err(why) = r {
+                    self.e()
+                        .owned_interrupt_failed(&self.sid, turn_gen, Text::plain(why));
+                }
+            }
+            (Call::Unsubscribe, _) => {
+                self.close_by = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Requests whose answer didn't come in time.
+    async fn calls_timed_out(&mut self) {
+        let now = Instant::now();
+        let late: Vec<u64> = self
+            .calls
+            .iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            let Some((call, _)) = self.calls.remove(&id) else {
+                continue;
+            };
+            match call {
+                // A read sent before a turn began or ended since is past, its running out of
+                // time too: what came since says more.
+                Call::Recover { command_id, turns }
+                    if self.stale_read(turns, Some(command_id.clone())) => {}
+                Call::Running { command_id, turns }
+                    if self.stale_read(turns, command_id.clone()) => {}
+                Call::Init | Call::Read | Call::Resume | Call::Start | Call::Recover { .. } => {
+                    self.fail(Text::codex_no_answer())
+                }
+                Call::Running { .. } => {
+                    // The turn stays followed; a turn not told yet is left to the Mac, so
+                    // nothing of it waits on the answer.
+                    self.turn_is(Owner::Unsure).await;
+                }
+                // A later offer's read has the say.
+                Call::Check { offer, .. } if offer != self.offers => {}
+                Call::Check { .. } => {
+                    if let Some(d) = self.offered.take() {
+                        self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+                    }
+                    self.fail(Text::codex_no_answer());
+                }
+                Call::Prepare { command_id } | Call::Verify { command_id } => {
+                    // Nothing was started for it.
+                    if self.starting.as_deref() == Some(command_id.as_str()) {
+                        self.starting = None;
+                        self.compacting = None;
+                        self.prepared = None;
+                        self.refused(&command_id, Text::codex_no_answer()).await;
+                    }
+                }
+                Call::Turn { command_id } | Call::Compact { command_id } => {
+                    // It may have started: not known. What the thread does now is read, so
+                    // the session follows a turn that runs, and the queue goes on if none
+                    // does.
+                    if self.starting.as_deref() == Some(command_id.as_str()) {
+                        self.starting = None;
+                    }
+                    self.e().owned_unwritten(&self.sid, &command_id);
+                    let turns = self.turns;
+                    self.call(
+                        "thread/read",
+                        json!({"threadId": self.thread, "includeTurns": false}),
+                        Call::Recover { command_id, turns },
+                    );
+                }
+                Call::Interrupt { turn_gen } => {
+                    self.e()
+                        .owned_interrupt_failed(&self.sid, turn_gen, Text::codex_no_answer());
+                }
+                Call::Name => {}
+                Call::Unsubscribe => self.close_by = Some(Instant::now()),
+            }
+        }
+    }
+
+    /// The thread is open (`active`: it runs a turn): what it does first.
+    async fn opened(&mut self, active: bool) {
+        self.open = true;
+        if !active {
+            // A turn followed before the connection was lost is over.
+            self.turn = None;
+        }
+        self.idle_since = Some(Instant::now());
+        let path = self.path.clone();
+        let first = self
+            .e()
+            .codex_started(&self.sid, self.run, path.as_deref(), active);
+        match first {
+            CodexStart::Gone => {
+                self.closing = true;
+                self.unsubscribe();
+            }
+            CodexStart::Wait(reply) => self.take(reply).await,
+            CodexStart::EndTurn => {
+                self.turn = Some(Turn {
+                    id: None,
+                    owner: Owner::Mac,
+                    shown: true,
+                    last_text: None,
+                    prompt: None,
+                });
+                self.turn_over(None).await;
+            }
+            CodexStart::Mirror { shown } => {
+                self.idle_since = None;
+                // The turn followed before the connection was lost keeps its id and owner
+                // until the read of the turn that runs says it is another one (the Mac's
+                // then). One not known of is the Mac's: its requests are shown, and one a
+                // device can't answer is left to the Mac.
+                let known = self
+                    .turn
+                    .take()
+                    .filter(|t| t.id.is_some() && t.owner != Owner::Unknown);
+                self.turn = Some(match known {
+                    Some(t) => Turn { shown, ..t },
+                    None => Turn {
+                        id: None,
+                        owner: Owner::Mac,
+                        shown,
+                        last_text: None,
+                        prompt: None,
+                    },
+                });
+                self.read_running(None);
+            }
+        }
+    }
+
+    /// Why the thread's own settings aren't ones denrei sends instructions to, if they
+    /// aren't (`policy`).
+    fn unsafe_thread(&self) -> Result<(), Text> {
+        self.policy().map(|_| ())
+    }
+
+    /// The base of each hook input made from what Codex reports.
+    fn input(&self, event: &str) -> Value {
+        json!({
+            "session_id": self.thread,
+            "hook_event_name": event,
+            "cwd": self.cwd,
+            "transcript_path": self.path,
+            // Which run it is: a run being let go of may still report as the next one starts.
+            "denrei_run": self.run,
+        })
+    }
+
+    async fn hook(&self, event: &str, input: Value) -> HookReply {
+        run_hook(
+            &self.engine,
+            Agent::Codex,
+            event.to_owned(),
+            input,
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// What the thread does after a turn (or as it opens): wait, or take an instruction.
+    async fn take(&mut self, reply: HookReply) {
+        match reply {
+            HookReply::StopWait(w) => self.wait_for(w),
+            HookReply::Deliver(d) => self.deliver(d).await,
+            HookReply::Done(_) | HookReply::PermWait(_) => {}
+        }
+    }
+
+    fn wait_for(&mut self, w: StopWait) {
+        self.waiter = Some(w.waiter);
+        let (tx, id, mut rx) = (self.ev_tx.clone(), w.waiter, w.rx);
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Some(WaitSignal::Wake) => {
+                        if tx.send(Event::Wake(id)).is_err() {
+                            return;
+                        }
+                    }
+                    Some(WaitSignal::Release) | None => {
+                        let _ = tx.send(Event::Released(id));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Instruction `d` is offered: the thread is read first, so one that runs a turn of
+    /// the Mac's isn't given it (Codex folds a `turn/start` into a running turn, under that
+    /// turn's settings). What is left is the time between the read and the `turn/start`.
+    async fn deliver(&mut self, d: Delivery) {
+        self.waiter = None;
+        if self.turn.is_some() {
+            // A turn runs already: the instruction waits for its end.
+            self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+            return;
+        }
+        self.idle_since = None;
+        self.check(d);
+    }
+
+    /// Reads the thread for offer `d`, which replaces any offer before it.
+    fn check(&mut self, d: Delivery) {
+        self.offers += 1;
+        self.offered = Some(d);
+        let (offer, turns) = (self.offers, self.turns);
+        self.call(
+            "thread/read",
+            json!({"threadId": self.thread, "includeTurns": false}),
+            Call::Check { offer, turns },
+        );
+    }
+
+    /// The thread was found idle right before instruction `d`: it is claimed, and sent with
+    /// the launch's settings.
+    async fn send_delivery(&mut self, mut d: Delivery) {
+        loop {
+            self.waiter = None;
+            if self.e().confirm_delivery(&d).is_some() {
+                break;
+            }
+            let again = self.e().owned_rewait(&self.sid, self.run);
+            match again {
+                HookReply::Deliver(next) => d = next,
+                HookReply::StopWait(w) => return self.wait_for(w),
+                HookReply::Done(_) | HookReply::PermWait(_) => return,
+            }
+        }
+        let settings = self.e().codex_settings(&self.sid);
+        let Some((settings, allow_unsafe)) = settings else {
+            self.e().owned_unwritten(&self.sid, &d.command_id);
+            return;
+        };
+        self.settings = settings;
+        self.allow_unsafe = allow_unsafe;
+        // The directory is checked again as when the run started: the same path, with no
+        // link on the way, and the same directory (a project moved, and a link or another
+        // directory left at its path, isn't where the session runs).
+        if let Some(why) = self.dir_moved() {
+            return self.refused(&d.command_id, why).await;
+        }
+        // `/compact` runs with the launch's settings too: they are set on the thread first.
+        let policy = match self.policy() {
+            Ok(p) => p,
+            Err(why) => return self.refused(&d.command_id, why).await,
+        };
+        let pinned = match self.pinned(&policy) {
+            Ok(p) => p,
+            Err(why) => return self.refused(&d.command_id, why).await,
+        };
+        if d.compact {
+            let mut p = pinned;
+            p["threadId"] = json!(self.thread);
+            self.prepared = Some(p.clone());
+            self.reported = None;
+            self.call(
+                "thread/settings/update",
+                p,
+                Call::Prepare {
+                    command_id: d.command_id.clone(),
+                },
+            );
+            self.compacting = Some(d.command_id.clone());
+        } else {
+            let params = self.turn_params(&d, pinned);
+            // Right before it is sent.
+            if let Some(why) = self.dir_moved() {
+                return self.refused(&d.command_id, why).await;
+            }
+            self.call(
+                "turn/start",
+                params,
+                Call::Turn {
+                    command_id: d.command_id.clone(),
+                },
+            );
+            self.sent = Some(d.command_id.clone());
+        }
+        self.starting = Some(d.command_id);
+        self.idle_since = None;
+    }
+
+    /// Why the session's directory is no longer the one the run checked, if it isn't: the
+    /// same path, with no link on the way, and the same directory (a project moved, and a
+    /// link or another directory left at its path, isn't where the session runs).
+    fn dir_moved(&self) -> Option<Text> {
+        (self.dir.is_none() || crate::launch::dir_identity(&self.cwd) != self.dir)
+            .then(|| Text::dir_changed(&self.cwd))
+    }
+
+    /// Instruction `command_id` wasn't started (Codex refused it, or denrei doesn't send
+    /// instructions to the thread's settings): it is dropped with why, and the thread waits
+    /// for the next one, unless a turn of the Mac's runs.
+    async fn refused(&mut self, command_id: &str, why: Text) {
+        self.e()
+            .codex_turn_refused(&self.sid, self.run, command_id, why);
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.owner == Owner::Unknown)
+        {
+            // It was the Mac's.
+            self.turn_is(Owner::Mac).await;
+        }
+        if self.turn.is_some() {
+            return;
+        }
+        self.after_turn();
+        let again = self.e().owned_rewait(&self.sid, self.run);
+        Box::pin(self.take(again)).await;
+    }
+
+    /// What a turn the daemon starts runs with: computed from the launch's mode, never
+    /// taken from what the thread has (a terminal at the Mac can change that at any time).
+    /// Every turn names its approval policy, reviewer and sandbox. A mode the device chose
+    /// (ADR-0022) asks on request, of the device (`manual`, `plan`) or of Codex's automatic
+    /// review (`auto`), in a read-only sandbox if the thread has one, else the workspace
+    /// one. With no mode chosen, the thread's own approval policy and sandbox are checked
+    /// and named again: a policy that asks (`untrusted`, `on-request`), a read-only
+    /// sandbox, or a workspace one whose extra writable places are all inside the session's
+    /// directory; anything else, absent or not known included, isn't one denrei sends
+    /// instructions to, unless `attach.allow_unsafe_modes` allows it.
+    fn policy(&self) -> Result<Policy, Text> {
+        let kind = self.sandbox.get("type").and_then(Value::as_str);
+        let network = self
+            .sandbox
+            .get("networkAccess")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let flag = |k: &str| {
+            self.sandbox
+                .get(k)
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let workspace = |roots: Vec<String>| {
+            json!({
+                "type": "workspaceWrite",
+                "writableRoots": roots,
+                "networkAccess": network,
+                "excludeTmpdirEnvVar": flag("excludeTmpdirEnvVar"),
+                "excludeSlashTmp": flag("excludeSlashTmp"),
+            })
+        };
+        let read_only = json!({"type": "readOnly", "networkAccess": network});
+        match self.settings.mode.as_deref() {
+            Some(mode) => {
+                let auto = mode == "auto";
+                let sandbox = if !auto && kind == Some("readOnly") {
+                    read_only
+                } else {
+                    workspace(Vec::new())
+                };
+                Ok(Policy {
+                    approval: json!("on-request"),
+                    reviewer: if auto { "auto_review" } else { "user" },
+                    sandbox: Some(sandbox),
+                })
+            }
+            None if self.allow_unsafe => Ok(Policy {
+                approval: if self.approval.is_null() {
+                    json!("on-request")
+                } else {
+                    self.approval.clone()
+                },
+                reviewer: "user",
+                sandbox: (!self.sandbox.is_null()).then(|| self.sandbox.clone()),
+            }),
+            None => {
+                let approval = match self.approval.as_str() {
+                    Some(a @ ("untrusted" | "on-request")) => a.to_owned(),
+                    Some("never") => return Err(Text::launch_never_asks()),
+                    _ => return Err(Text::launch_approval_unknown()),
+                };
+                let sandbox = match kind {
+                    Some("readOnly") => read_only,
+                    Some("workspaceWrite") => workspace(self.writable_roots()?),
+                    Some("dangerFullAccess") => {
+                        return Err(Text::session_unsafe(UnsafeMode::DangerFullAccess));
+                    }
+                    _ => return Err(Text::launch_sandbox_unverified()),
+                };
+                Ok(Policy {
+                    approval: json!(approval),
+                    reviewer: "user",
+                    sandbox: Some(sandbox),
+                })
+            }
+        }
+    }
+
+    /// The thread's extra writable places, each checked to be inside the session's
+    /// directory (`/`, the home directory and anything outside it aren't).
+    fn writable_roots(&self) -> Result<Vec<String>, Text> {
+        let Some(roots) = self.sandbox.get("writableRoots") else {
+            return Ok(Vec::new());
+        };
+        let roots = roots
+            .as_array()
+            .ok_or_else(Text::launch_sandbox_unverified)?;
+        let mut out = Vec::new();
+        for r in roots {
+            let r = r.as_str().ok_or_else(Text::launch_sandbox_unverified)?;
+            match inside(r, &self.cwd) {
+                Some(true) => out.push(r.to_owned()),
+                Some(false) if normal(r).as_deref() == Some("/") => {
+                    return Err(Text::session_unsafe(UnsafeMode::WritesAnywhere));
+                }
+                _ => return Err(Text::launch_writes_outside()),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Why `/compact` isn't sent after its settings were set (`prepared`), if it isn't. Read
+    /// `r` must find the thread idle, with the model and effort set; and Codex must have
+    /// reported the thread's settings since they were set, each one set as it was (the
+    /// directory, the approval policy and reviewer, every field of the sandbox, the model,
+    /// effort and collaboration mode, and environments that name only the directory).
+    /// Anything missing, or not as set, refuses it.
+    fn settings_changed(&self, r: &Value) -> Option<Text> {
+        let Some(p) = self.prepared.as_ref() else {
+            return Some(Text::compact_settings_changed());
+        };
+        let status = r.pointer("/thread/status/type").and_then(Value::as_str);
+        if !matches!(status, Some("idle" | "notLoaded")) || self.turn.is_some() {
+            return Some(Text::compact_settings_changed());
+        }
+        let t = r.get("thread").cloned().unwrap_or(Value::Null);
+        let read_ok = p.get("model").is_none_or(|m| t.get("model") == Some(m))
+            && p.get("effort")
+                .is_none_or(|e| t.get("reasoningEffort") == Some(e));
+        let Some(now) = &self.reported else {
+            return Some(Text::compact_settings_unverified());
+        };
+        let same = |k: &str| p.get(k).is_none_or(|v| now.get(k) == Some(v));
+        let cwd = now.get("cwd").and_then(Value::as_str).and_then(normal) == normal(&self.cwd);
+        // Every field set, as it was set.
+        let fields = |want: Option<&Value>, got: Option<&Value>| {
+            want.is_none_or(|w| {
+                w.as_object()
+                    .is_some_and(|w| w.iter().all(|(k, v)| got.and_then(|g| g.get(k)) == Some(v)))
+            })
+        };
+        let sandbox = fields(p.get("sandboxPolicy"), now.get("sandboxPolicy"));
+        let mode = p.get("collaborationMode").is_none_or(|m| {
+            let got = now.get("collaborationMode");
+            got.and_then(|g| g.get("mode")) == m.get("mode")
+                && fields(
+                    m.get("settings")
+                        .map(|s| json!({"model": s["model"], "reasoning_effort": s["reasoning_effort"]}))
+                        .as_ref(),
+                    got.and_then(|g| g.get("settings")),
+                )
+        });
+        let envs = now
+            .get("environments")
+            .and_then(Value::as_array)
+            .is_some_and(|envs| envs.iter().all(|e| self.dir_only(e)));
+        let ok = read_ok
+            && cwd
+            && sandbox
+            && mode
+            && envs
+            && same("approvalPolicy")
+            && same("approvalsReviewer")
+            && same("model")
+            && same("effort");
+        (!ok).then(Text::compact_settings_changed)
+    }
+
+    /// Environment `env` works in the session's directory and names no other workspace.
+    fn dir_only(&self, env: &Value) -> bool {
+        let cwd = env.get("cwd").and_then(Value::as_str).and_then(normal);
+        let roots = env.get("runtimeWorkspaceRoots").and_then(Value::as_array);
+        cwd == normal(&self.cwd)
+            && roots.is_none_or(|rs| {
+                rs.iter()
+                    .all(|r| r.as_str().and_then(|r| inside(r, &self.cwd)) == Some(true))
+            })
+    }
+
+    /// The settings each instruction the daemon sends names, so none is left to what
+    /// another client of the thread set last (they all hold for later turns too): the
+    /// session's directory, `policy`, and the model, effort and collaboration mode of the
+    /// launch (the thread's own model and effort where the launch chose none).
+    fn pinned(&self, policy: &Policy) -> Result<Value, Text> {
+        let s = &self.settings;
+        let mut p = json!({"cwd": self.cwd});
+        policy.put(&mut p);
+        let model = s.model.clone().unwrap_or_else(|| self.model.clone());
+        let effort = s.effort.clone().or_else(|| self.effort.clone());
+        if !model.is_empty() {
+            p["model"] = json!(model);
+        }
+        if let Some(e) = &effort {
+            p["effort"] = json!(e);
+        }
+        // The collaboration mode is always named (`default` but for `plan`), and needs its
+        // model named.
+        if model.is_empty() {
+            return Err(Text::plain("Codex didn't say which model the thread uses"));
+        }
+        let kind = if s.mode.as_deref() == Some("plan") {
+            "plan"
+        } else {
+            "default"
+        };
+        p["collaborationMode"] = json!({"mode": kind, "settings": {
+            "model": model, "reasoning_effort": effort, "developer_instructions": null}});
+        // Each environment the thread has, as last told, works in the directory alone.
+        let Some(envs) = &self.environments else {
+            return Err(Text::launch_sandbox_unverified());
+        };
+        p["environments"] = envs
+            .iter()
+            .map(|id| json!({"environmentId": id, "cwd": self.cwd, "runtimeWorkspaceRoots": [self.cwd]}))
+            .collect();
+        Ok(p)
+    }
+
+    /// `turn/start` for instruction `d`, with the `pinned` settings. The turn's workspace is
+    /// the session's directory alone: its runtime workspace roots, and each environment the
+    /// thread has, name only it.
+    fn turn_params(&self, d: &Delivery, pinned: Value) -> Value {
+        let mut p = pinned;
+        p["threadId"] = json!(self.thread);
+        p["input"] = json!([{"type": "text", "text": d.text, "text_elements": []}]);
+        p["clientUserMessageId"] = json!(d.command_id);
+        p["runtimeWorkspaceRoots"] = json!([self.cwd]);
+        p
+    }
+
+    async fn event(&mut self, e: Event) {
+        match e {
+            Event::Wake(id) if self.waiter == Some(id) => {
+                if !self.open || self.tx.is_none() {
+                    // Taken once the thread is open again.
+                    return;
+                }
+                let poll = self.e().stop_poll(&self.sid, id);
+                match poll {
+                    StopPoll::Deliver(d) => self.deliver(d).await,
+                    StopPoll::Wait => {}
+                    StopPoll::Release => self.waiter = None,
+                }
+            }
+            Event::Released(id) if self.waiter == Some(id) => self.waiter = None,
+            Event::Wake(_) | Event::Released(_) => {}
+            Event::Decided {
+                request,
+                key,
+                outcome,
+            } => {
+                let Some(a) = self.asking.remove(&request) else {
+                    return;
+                };
+                if a.key != key {
+                    self.asking.insert(request, a);
+                    return;
+                }
+                let allow = outcome.as_ref().is_some_and(|o| {
+                    permission_output(o)
+                        .pointer("/hookSpecificOutput/decision/behavior")
+                        .and_then(Value::as_str)
+                        == Some("allow")
+                });
+                // An allow reaches Codex only after the same final check, and the same
+                // record, as a hook's (`owned_finish_allow`): a stop or rc off since the
+                // tap withholds it.
+                let sent = if allow {
+                    match self.e().owned_finish_allow(&self.sid, key) {
+                        AllowCheck::Allow => Some(true),
+                        AllowCheck::Deny(_) => Some(false),
+                        AllowCheck::HandBack => None,
+                    }
+                } else if outcome.is_some() {
+                    Some(false)
+                } else {
+                    tracing::info!(sid = %self.sid, "{DENIED_CLOSED}");
+                    None
+                };
+                match sent {
+                    Some(accepted) => {
+                        let decision = if accepted { "accept" } else { "decline" };
+                        self.send(
+                            json!({"jsonrpc": "2.0", "id": a.id, "result": {"decision": decision}}),
+                        );
+                        // Which answer counted is told by the item's end.
+                        self.answered.insert(
+                            request,
+                            Answered {
+                                key,
+                                item: a.item,
+                                accepted,
+                            },
+                        );
+                    }
+                    // No device's answer: a turn of the daemon's doesn't wait on nobody.
+                    None if a.owner == Owner::Ours => {
+                        self.send(
+                            json!({"jsonrpc": "2.0", "id": a.id, "result": {"decision": "decline"}}),
+                        );
+                    }
+                    // A turn of the Mac's: its request stays the Mac's to answer.
+                    None => {}
+                }
+                if !self.busy() {
+                    self.idle_since.get_or_insert_with(Instant::now);
+                }
+            }
+        }
+    }
+
+    /// Who started the turn request `p` is of. A request of a turn not followed (begun
+    /// before the thread was opened) starts following it.
+    fn owner_of(&mut self, p: &Value) -> Owner {
+        let turn = p.get("turnId").and_then(Value::as_str);
+        if let Some(id) = turn {
+            self.note_turn(id);
+        }
+        match &self.turn {
+            Some(t) if turn.is_none() || t.id.as_deref() == turn => t.owner,
+            _ => Owner::Mac,
+        }
+    }
+
+    /// A request of Codex's to the client.
+    async fn request(&mut self, id: Value, method: &str, p: &Value) {
+        let thread = p.get("threadId").and_then(Value::as_str);
+        if thread.is_some_and(|t| t != self.thread) {
+            return;
+        }
+        let owner = if p.get("turnId").is_some() {
+            self.owner_of(p)
+        } else {
+            Owner::Mac
+        };
+        if owner == Owner::Unknown {
+            // Handled once Codex has said whose turn it is.
+            self.parked.push((id, method.to_owned(), p.clone()));
+            return;
+        }
+        let key = request_key(&id);
+        let s = |k: &str| p.get(k).and_then(Value::as_str);
+        let set = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+        match method {
+            "item/commandExecution/requestApproval" => {
+                // Only what a device can be shown in full, and answer with allow or deny.
+                let command = s("command").filter(|c| !c.trim().is_empty());
+                let decisions = p.get("availableDecisions").and_then(Value::as_array);
+                let offered = |d: &str| decisions.is_none_or(|ds| ds.iter().any(|x| x == d));
+                let shown = command.is_some()
+                    && s("kind").is_none_or(|k| k == "command")
+                    && !set("additionalPermissions")
+                    && !set("networkApprovalContext")
+                    && offered("accept")
+                    && offered("decline");
+                let Some(command) = command.filter(|_| shown) else {
+                    return self.unshown(id, method, owner);
+                };
+                let mut tool_input = json!({"command": command});
+                if let Some(r) = s("reason") {
+                    tool_input["description"] = json!(r);
+                }
+                let cwd = s("cwd").map(str::to_owned);
+                self.ask(id, key, "Bash", tool_input, p, cwd, owner).await;
+            }
+            "item/fileChange/requestApproval" => {
+                // The change as its item showed it; one not seen, or one that asks for more
+                // places to write, isn't shown.
+                let item = s("itemId").unwrap_or("");
+                let patch = self
+                    .patches
+                    .get(item)
+                    .filter(|patch| patch.contains("\n*** "))
+                    .cloned();
+                let Some(patch) = patch.filter(|_| !set("grantRoot")) else {
+                    return self.unshown(id, method, owner);
+                };
+                self.ask(
+                    id,
+                    key,
+                    "apply_patch",
+                    json!({"command": patch}),
+                    p,
+                    None,
+                    owner,
+                )
+                .await;
+            }
+            "item/tool/requestUserInput" => {
+                // Shown as text. In a turn of the daemon's it is declined, so the model goes
+                // on and the next instruction is the answer; one of the Mac's is the Mac's
+                // to answer.
+                self.ensure_shown(None).await;
+                let text = questions_text(p);
+                self.e().owned_text(&self.sid, &text);
+                match owner {
+                    Owner::Ours => {
+                        self.send(json!({"jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32000,
+                            "message": "The user isn't at this terminal: denrei showed them the questions, and their next message answers them.",
+                        }}));
+                    }
+                    Owner::Unsure => self.left_to_mac(method),
+                    _ => {}
+                }
+            }
+            _ if thread.is_some() => self.unshown(id, method, owner),
+            _ => {}
+        }
+    }
+
+    /// A request denrei doesn't show (or can't show in full): in a turn of the daemon's it
+    /// is declined, so the turn doesn't wait on nobody; in one of the Mac's it is left to
+    /// the Mac. Devices get a notice either way.
+    fn unshown(&mut self, id: Value, method: &str, owner: Owner) {
+        tracing::info!(sid = %self.sid, method, ?owner, "a Codex request denrei doesn't show");
+        if owner == Owner::Unsure {
+            return self.left_to_mac(method);
+        }
+        let text = if owner == Owner::Ours {
+            let msg = match method {
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "decline"}})
+                }
+                _ => json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32000,
+                    "message": "denrei can't show this request to the user, so it is declined.",
+                }}),
+            };
+            self.send(msg);
+            Text::codex_unshown_declined(method)
+        } else {
+            Text::codex_unshown_request(method)
+        };
+        self.e().owned_notice(&self.sid, "approval.unshown", text);
+    }
+
+    /// A request of a turn that may be the Mac's (`Owner::Unsure`) isn't answered for the
+    /// Mac: it is left there, and devices are told.
+    fn left_to_mac(&mut self, method: &str) {
+        let text = Text::codex_left_to_mac(method);
+        self.e().owned_notice(&self.sid, "approval.unshown", text);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(
+        &mut self,
+        id: Value,
+        key: String,
+        tool: &str,
+        tool_input: Value,
+        p: &Value,
+        cwd: Option<String>,
+        owner: Owner,
+    ) {
+        if self.asking.contains_key(&key) {
+            return;
+        }
+        self.ensure_shown(None).await;
+        let item = p.get("itemId").and_then(Value::as_str).map(str::to_owned);
+        let mut input = self.input("PermissionRequest");
+        input["tool_name"] = json!(tool);
+        input["tool_input"] = tool_input;
+        if let Some(item) = &item {
+            input["tool_use_id"] = json!(item);
+        }
+        if let Some(cwd) = cwd {
+            input["cwd"] = json!(cwd);
+        }
+        match self.hook("PermissionRequest", input).await {
+            HookReply::PermWait(w) => {
+                self.asking.insert(
+                    key.clone(),
+                    Asking {
+                        key: w.key,
+                        id,
+                        item,
+                        owner,
+                    },
+                );
+                self.idle_since = None;
+                let tx = self.ev_tx.clone();
+                let approval = w.key;
+                let (engine, sid) = (self.engine.clone(), self.sid.clone());
+                tokio::spawn(async move {
+                    let mut rx = w.rx;
+                    let outcome = tokio::select! {
+                        r = &mut rx => r.ok(),
+                        () = tokio::time::sleep_until(w.deadline.into()) => {
+                            lock(&engine).approval_wait_ended(&sid, approval, CloseReason::Timeout);
+                            rx.await.ok()
+                        }
+                    };
+                    let _ = tx.send(Event::Decided {
+                        request: key,
+                        key: approval,
+                        outcome,
+                    });
+                });
+            }
+            HookReply::Done(Some(out)) => {
+                // Answered at once (rc off, a denial of the daemon's): never an allow of a
+                // device's, which waits.
+                let allow = out
+                    .pointer("/hookSpecificOutput/decision/behavior")
+                    .and_then(Value::as_str)
+                    == Some("allow");
+                if allow || owner == Owner::Ours {
+                    let decision = if allow { "accept" } else { "decline" };
+                    self.send(
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"decision": decision}}),
+                    );
+                }
+            }
+            _ => {
+                // Couldn't be shown: declined in a turn of the daemon's, so it doesn't wait on
+                // a device; the Mac's to answer otherwise.
+                if owner == Owner::Ours {
+                    self.send(
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "decline"}}),
+                    );
+                }
+            }
+        }
+    }
+
+    async fn notification(&mut self, method: &str, p: &Value) {
+        let thread = p.get("threadId").and_then(Value::as_str);
+        if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
+            return;
+        }
+        if let Some(turn) = p.get("turnId").and_then(Value::as_str) {
+            self.note_turn(turn);
+        }
+        match method {
+            "turn/started" => {
+                let id = p
+                    .pointer("/turn/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.turn_started(id);
+            }
+            "turn/completed" => {
+                let turn = p.get("turn").cloned().unwrap_or(Value::Null);
+                let id = turn.get("id").and_then(Value::as_str);
+                let current = match &self.turn {
+                    Some(t) => t.id.is_none() || t.id.as_deref() == id,
+                    // A turn the driver never saw start (begun before the thread was opened).
+                    None => true,
+                };
+                if !current {
+                    return;
+                }
+                if self.turn.is_none() {
+                    self.turn = Some(Turn {
+                        id: id.map(str::to_owned),
+                        owner: Owner::Mac,
+                        shown: false,
+                        last_text: None,
+                        prompt: None,
+                    });
+                }
+                if turn.get("status").and_then(Value::as_str) == Some("failed") {
+                    let why = turn
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("the turn failed");
+                    self.e().owned_notice(
+                        &self.sid,
+                        "turn.failed",
+                        Text::plain(crate::util::truncate_chars(why, 500)),
+                    );
+                }
+                self.turn_over(Some(&turn)).await;
+            }
+            "item/started" => {
+                let item = p.get("item").cloned().unwrap_or(Value::Null);
+                self.item_started(&item).await;
+            }
+            "item/completed" => {
+                let item = p.get("item").cloned().unwrap_or(Value::Null);
+                self.item_completed(&item).await;
+            }
+            "serverRequest/resolved" => {
+                let key = p.get("requestId").map(request_key).unwrap_or_default();
+                if let Some(a) = self.asking.remove(&key) {
+                    // Answered by another client: closed on devices.
+                    self.e().owned_approval_elsewhere(&self.sid, a.key);
+                } else if self.answered.get(&key).is_some_and(|a| a.item.is_none()) {
+                    // Resolved, but by whose answer isn't told: not known to be the device's.
+                    let a = self.answered.remove(&key).expect("checked");
+                    self.e().decision_undelivered(&self.sid, a.key);
+                }
+                self.parked.retain(|(id, _, _)| request_key(id) != key);
+            }
+            "thread/name/updated" => {
+                if let Some(name) = p.get("threadName").and_then(Value::as_str) {
+                    self.e().owned_title(&self.sid, name);
+                }
+            }
+            "thread/settings/updated" => {
+                // What the thread runs with is read at its opening only: each turn of the
+                // daemon's names its own settings.
+                let s = p.get("threadSettings").cloned().unwrap_or(Value::Null);
+                if let Some(m) = s.get("model").and_then(Value::as_str) {
+                    self.model = m.to_owned();
+                }
+                self.effort = s.get("effort").and_then(Value::as_str).map(str::to_owned);
+                if self.prepared.is_some() {
+                    self.reported = Some(s);
+                }
+            }
+            "thread/closed" if !self.closing => {
+                // Codex unloaded the thread: lost, as a connection is.
+                tracing::warn!(sid = %self.sid, "Codex closed the thread");
+                self.gone = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// A notification names turn `id`: a turn followed since before it had a name (the
+    /// thread opened again during it) takes it, so it can be stopped.
+    fn note_turn(&mut self, id: &str) {
+        if let Some(t) = self.turn.as_mut()
+            && t.id.is_none()
+        {
+            t.id = Some(id.to_owned());
+        }
+    }
+
+    fn turn_started(&mut self, id: Option<String>) {
+        self.idle_since = None;
+        self.ran = true;
+        self.turns += 1;
+        match &mut self.turn {
+            Some(t) if t.id.is_none() => t.id = id,
+            Some(t) if t.id == id => {}
+            _ => {
+                // The daemon's only once Codex's answer to its `turn/start` named it; one
+                // that starts while that answer (or a compaction's turn) is still to come
+                // isn't told yet; any other is the Mac's.
+                let owner = if id.is_some() && id == self.ours_turn {
+                    Owner::Ours
+                } else if self.starting.is_some() || self.compacting.is_some() {
+                    Owner::Unknown
+                } else {
+                    Owner::Mac
+                };
+                self.turn = Some(Turn {
+                    id,
+                    owner,
+                    // A turn of the daemon's shows from its instruction; one not told yet
+                    // shows as the instruction's until it is told to be the Mac's.
+                    shown: owner != Owner::Mac,
+                    last_text: None,
+                    prompt: None,
+                });
+            }
+        }
+    }
+
+    /// Codex answered the daemon's `turn/start` with turn `id`.
+    async fn turn_named(&mut self, id: Option<String>) {
+        self.ran = true;
+        self.ours_turn = id.clone();
+        match self.turn.as_mut() {
+            None => {
+                self.turn = Some(Turn {
+                    id,
+                    owner: Owner::Ours,
+                    shown: true,
+                    last_text: None,
+                    prompt: None,
+                });
+            }
+            Some(t) if t.owner == Owner::Unknown => {
+                let named = id.is_some() && (t.id.is_none() || t.id == id);
+                if named && t.id.is_none() {
+                    t.id = id;
+                }
+                // A turn that started before the answer came is the one the instruction
+                // started, or one of the Mac's it was folded into (Codex answers with that
+                // turn's id then): its first message tells, by the client it names.
+                if !named {
+                    self.turn_is(Owner::Mac).await;
+                }
+            }
+            // The Mac's (the instruction was folded into it, or its turn starts after), or
+            // the daemon's already.
+            Some(_) => {}
+        }
+    }
+
+    /// Codex's answer to the daemon's `turn/start` named the turn that runs.
+    fn named(&self) -> bool {
+        self.turn
+            .as_ref()
+            .and_then(|t| t.id.as_deref())
+            .is_some_and(|id| self.ours_turn.as_deref() == Some(id))
+    }
+
+    /// The turn not told yet is `owner`'s: one of the Mac's shows with its prompt, and
+    /// its requests are handled.
+    async fn turn_is(&mut self, owner: Owner) {
+        let Some(t) = self.turn.as_mut() else {
+            return;
+        };
+        if t.owner != Owner::Unknown {
+            return;
+        }
+        t.owner = owner;
+        if owner == Owner::Mac {
+            t.shown = false;
+            let prompt = t.prompt.clone();
+            self.ensure_shown(prompt).await;
+        }
+        for (id, method, p) in std::mem::take(&mut self.parked) {
+            Box::pin(self.request(id, &method, &p)).await;
+        }
+    }
+
+    /// A turn started at the Mac shows in the session once it has its prompt (or its first
+    /// item, if it has none).
+    async fn ensure_shown(&mut self, prompt: Option<String>) {
+        if self.turn.is_none() {
+            self.turn_started(None);
+        }
+        let Some(t) = self.turn.as_mut() else {
+            return;
+        };
+        if t.shown {
+            return;
+        }
+        t.shown = true;
+        let mut input = self.input("UserPromptSubmit");
+        input["prompt"] = json!(prompt.unwrap_or_default());
+        self.hook("UserPromptSubmit", input).await;
+    }
+
+    async fn item_started(&mut self, item: &Value) {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "userMessage" {
+            let text = user_text(item);
+            let client = item.get("clientId").and_then(Value::as_str);
+            let first = self.turn.as_ref().is_some_and(|t| t.prompt.is_none());
+            if let Some(t) = self.turn.as_mut()
+                && t.prompt.is_none()
+            {
+                t.prompt = Some(text.clone());
+            }
+            let owner = self.turn.as_ref().map(|t| t.owner);
+            match owner {
+                // A message that names the daemon's instruction is its turn; one that names
+                // another's, or any in a compaction's turn, is the Mac's.
+                Some(Owner::Unknown) if first => {
+                    if self.compacting.is_some() {
+                        self.turn_is(Owner::Mac).await;
+                    } else {
+                        // Codex gives each user message the `clientUserMessageId` it was sent
+                        // with, and the daemon always sends one: a message with none isn't the
+                        // instruction.
+                        let ours = client.is_some() && self.sent.as_deref() == client;
+                        self.turn_is(if ours { Owner::Ours } else { Owner::Mac })
+                            .await;
+                    }
+                }
+                Some(Owner::Ours | Owner::Unknown | Owner::Unsure) => {}
+                _ => self.ensure_shown(Some(text)).await,
+            }
+            return;
+        }
+        if kind == "contextCompaction" && self.compacting.is_some() {
+            self.turn_is(Owner::Ours).await;
+        }
+        let Some((tool, tool_input)) = tool_of(item) else {
+            return;
+        };
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        // Only a patch made exactly from the item's changes is one an approval shows.
+        if kind == "fileChange"
+            && let Some(patch) = patch_of(item)
+        {
+            self.patches.insert(id.clone(), patch);
+        }
+        self.ensure_shown(None).await;
+        let mut input = self.input("PreToolUse");
+        input["tool_name"] = json!(tool);
+        input["tool_input"] = tool_input.clone();
+        input["tool_use_id"] = json!(id);
+        self.items.insert(id, (tool, tool_input));
+        // Its answer stops nothing here: the plugin's own `PreToolUse` hook, which Codex
+        // runs, has the daemon's word on the call before it runs.
+        self.hook("PreToolUse", input).await;
+    }
+
+    async fn item_completed(&mut self, item: &Value) {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        self.settle_answers(&id, item.get("status").and_then(Value::as_str));
+        match kind {
+            "agentMessage" => {
+                if let (Some(t), Some(text)) =
+                    (self.turn.as_mut(), item.get("text").and_then(Value::as_str))
+                {
+                    t.last_text = Some(text.to_owned());
+                }
+            }
+            "plan" => {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    self.e().owned_text(&self.sid, text);
+                }
+            }
+            "contextCompaction" => {
+                if self.compacting.is_some() {
+                    self.turn_is(Owner::Ours).await;
+                }
+                self.e().owned_compacted(&self.sid, None, None);
+            }
+            _ => {
+                self.patches.remove(&id);
+                let Some((tool, tool_input)) = self.items.remove(&id) else {
+                    return;
+                };
+                let mut input = self.input("PostToolUse");
+                input["tool_name"] = json!(tool);
+                input["tool_input"] = tool_input;
+                input["tool_use_id"] = json!(id);
+                input["tool_response"] = tool_response(&tool, item);
+                self.hook("PostToolUse", input).await;
+            }
+        }
+    }
+
+    /// Item `item` ended with `status`: which answer counted for the decisions sent for it.
+    /// Run (completed or failed) after an accept, or declined after a decline, is the
+    /// device's; the other way round, another client's; anything else (no status, or more
+    /// than one decision for the item) isn't known.
+    fn settle_answers(&mut self, item: &str, status: Option<&str>) {
+        let keys: Vec<String> = self
+            .answered
+            .iter()
+            .filter(|(_, a)| a.item.as_deref() == Some(item))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let single = keys.len() == 1;
+        for k in keys {
+            let a = self.answered.remove(&k).expect("listed");
+            let went = match (status, a.accepted) {
+                (Some("completed" | "failed"), true) | (Some("declined"), false) => Some(true),
+                (Some("declined"), true) | (Some("completed"), false) => Some(false),
+                _ => None,
+            };
+            let mut e = self.e();
+            match went.filter(|_| single) {
+                Some(true) => e.decision_delivered(a.key),
+                Some(false) => e.owned_decided_elsewhere(&self.sid, a.key),
+                None => e.decision_undelivered(&self.sid, a.key),
+            }
+        }
+    }
+
+    /// A turn ended (`turn`: Codex's report of it, `None` when it ended unseen): `Stop`, with
+    /// its last reply, and then the next instruction or a wait for one.
+    async fn turn_over(&mut self, turn: Option<&Value>) {
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.owner == Owner::Unknown)
+        {
+            // Ended before it was told: a compaction's is the daemon's; one its
+            // instruction's answer named may be the daemon's.
+            let owner = if self.compacting.is_some() {
+                Owner::Ours
+            } else if self.named() {
+                Owner::Unsure
+            } else {
+                Owner::Mac
+            };
+            self.turn_is(owner).await;
+        }
+        let Some(t) = self.turn.take() else {
+            return;
+        };
+        self.turns += 1;
+        if !t.shown && turn.is_some() {
+            // A turn of the Mac's the session never showed (no item came): it is shown now,
+            // so that its end is one.
+            self.turn = Some(t);
+            self.ensure_shown(None).await;
+            return Box::pin(self.turn_over(turn)).await;
+        }
+        let mut input = self.input("Stop");
+        if let Some(text) = &t.last_text {
+            input["last_assistant_message"] = json!(text);
+        }
+        self.after_turn();
+        let reply = self.hook("Stop", input).await;
+        self.take(reply).await;
+    }
+
+    /// What a turn left (its tool calls, its requests) is over with it.
+    fn after_turn(&mut self) {
+        self.items.clear();
+        self.patches.clear();
+        self.parked.clear();
+        self.compacting = None;
+        // Codex resolves its requests with the turn. A decision whose item never ended
+        // isn't known to be the one that counted.
+        for (_, a) in std::mem::take(&mut self.answered) {
+            self.e().decision_undelivered(&self.sid, a.key);
+        }
+        self.asking.clear();
+        self.idle_since = Some(Instant::now());
+    }
+
+    /// A stop of turn `turn_gen`: the turn is interrupted, if it is still the one running.
+    fn interrupt(&mut self, turn_gen: i64) {
+        if !self.e().owned_interrupt_due(&self.sid, turn_gen) {
+            return;
+        }
+        let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) else {
+            let why = if self.turn.is_some() {
+                Text::plain("the turn isn't known yet")
+            } else {
+                Text::nothing_running()
+            };
+            self.e().owned_interrupt_failed(&self.sid, turn_gen, why);
+            return;
+        };
+        self.call(
+            "turn/interrupt",
+            json!({"threadId": self.thread, "turnId": turn}),
+            Call::Interrupt { turn_gen },
+        );
+    }
+
+    /// The engine lets the thread go: a turn under way is interrupted first when asked, and
+    /// the daemon unsubscribes from the thread, which stays Codex's.
+    fn close(&mut self, interrupt: bool) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        if interrupt && let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) {
+            self.call(
+                "turn/interrupt",
+                json!({"threadId": self.thread, "turnId": turn}),
+                Call::Interrupt { turn_gen: -1 },
+            );
+        }
+        self.unsubscribe();
+    }
+
+    fn unsubscribe(&mut self) {
+        if self.tx.is_none() || self.thread.is_empty() || !self.open {
+            self.close_by = Some(Instant::now());
+            return;
+        }
+        self.call(
+            "thread/unsubscribe",
+            json!({"threadId": self.thread}),
+            Call::Unsubscribe,
+        );
+        self.close_by = Some(Instant::now() + CLOSE_WAIT);
+    }
+
+    /// The connection is gone: what was in flight on it isn't known to have arrived.
+    fn lost(&mut self) {
+        self.tx = None;
+        self.open = false;
+        self.calls.clear();
+        if let Some(c) = self.starting.take() {
+            self.e().owned_unwritten(&self.sid, &c);
+        }
+        if let Some(d) = self.offered.take() {
+            self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+        }
+        self.compacting = None;
+        self.parked.clear();
+        for (_, a) in std::mem::take(&mut self.asking) {
+            let mut e = self.e();
+            e.owned_approval_cancelled(&self.sid, a.key);
+            e.decision_undelivered(&self.sid, a.key);
+        }
+        for (_, a) in std::mem::take(&mut self.answered) {
+            self.e().decision_undelivered(&self.sid, a.key);
+        }
+    }
+
+    /// The run is over: reported as its end.
+    fn end(mut self) {
+        let closing = self.closing;
+        self.lost();
+        let why = match self.failure.take() {
+            Some(f) => Some(f),
+            None if closing => None,
+            None => Some(Text::codex_connection_lost()),
+        };
+        if self.bound {
+            self.e().owned_exited(&self.sid, self.run, why);
+        } else {
+            self.e().codex_launch_failed(&self.launch, self.run, why);
+        }
+        tracing::info!(sid = %self.sid, run = self.run, "a Codex thread let go of");
+    }
+}
+
+/// Codex's version in its `userAgent` (`<originator>/<version> (…)`).
+fn version_of(agent: &str) -> Option<String> {
+    let first = agent.split_whitespace().next()?;
+    let v = first.split_once('/')?.1;
+    v.chars().next()?.is_ascii_digit().then(|| v.to_owned())
+}
+
+/// Whether version `v` is at least `CODEX_MINIMUM`.
+pub fn version_ok(v: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        v.split(['.', '-', '+'])
+            .take(3)
+            .map(|p| p.parse().ok())
+            .collect()
+    };
+    match (parse(v), parse(CODEX_MINIMUM)) {
+        (Some(have), Some(need)) => have >= need,
+        _ => false,
+    }
+}
+
+/// The approval policy, reviewer and sandbox a turn of the daemon's names
+/// (`Thread::policy`).
+struct Policy {
+    approval: Value,
+    reviewer: &'static str,
+    /// `None`: the thread's own, with `attach.allow_unsafe_modes` and no sandbox reported.
+    sandbox: Option<Value>,
+}
+
+impl Policy {
+    fn put(&self, p: &mut Value) {
+        p["approvalPolicy"] = self.approval.clone();
+        p["approvalsReviewer"] = json!(self.reviewer);
+        if let Some(sb) = &self.sandbox {
+            p["sandboxPolicy"] = sb.clone();
+        }
+    }
+}
+
+/// Absolute path `p` with `.` and `..` resolved by its text (`None`: not absolute, or
+/// above `/`).
+fn normal(p: &str) -> Option<String> {
+    if !p.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+/// Whether path `p` is directory `dir` or inside it, by their text (`None`: one can't be
+/// read as an absolute path).
+fn inside(p: &str, dir: &str) -> Option<bool> {
+    let (p, dir) = (normal(p)?, normal(dir)?);
+    if dir == "/" {
+        // Everything is inside `/`: only a directory below it bounds anything.
+        return Some(false);
+    }
+    Some(p == dir || p.starts_with(&format!("{dir}/")))
+}
+
+/// A JSON-RPC id as a key (a number or a string).
+fn request_key(id: &Value) -> String {
+    id.to_string()
+}
+
+fn rpc_error(e: &Value) -> String {
+    let m = e
+        .get("message")
+        .and_then(Value::as_str)
+        .map_or_else(|| e.to_string(), str::to_owned);
+    crate::util::truncate_chars(&m, 300)
+}
+
+/// The text of a user message item.
+fn user_text(item: &Value) -> String {
+    item.get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The tool and input a tool item is shown as, in the names Codex's hooks use.
+fn tool_of(item: &Value) -> Option<(String, Value)> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or("");
+    match item.get("type").and_then(Value::as_str)? {
+        "commandExecution" => Some(("Bash".to_owned(), json!({"command": s("command")}))),
+        "fileChange" => {
+            let patch = patch_of(item).unwrap_or_else(|| changes_text(item));
+            Some(("apply_patch".to_owned(), json!({"command": patch})))
+        }
+        "mcpToolCall" => Some((
+            format!("mcp__{}__{}", s("server"), s("tool")),
+            item.get("arguments").cloned().unwrap_or(json!({})),
+        )),
+        "webSearch" => Some(("web_search".to_owned(), json!({"query": s("query")}))),
+        _ => None,
+    }
+}
+
+/// A file change item as the patch Codex's `apply_patch` takes, which is what its hooks show,
+/// when it can be made exactly from the item's changes: each file's path, kind and diff,
+/// every line of every hunk kept as it is. `None` when anything is in doubt (a path that
+/// spans lines, a kind not known, a diff that isn't whole hunks), so it isn't shown as if
+/// it were the whole change.
+pub fn patch_of(item: &Value) -> Option<String> {
+    let mut out = String::from("*** Begin Patch\n");
+    for c in item.get("changes")?.as_array()? {
+        let path = c
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| one_line(p))?;
+        let diff = c.get("diff").and_then(Value::as_str).unwrap_or("");
+        match c.pointer("/kind/type").and_then(Value::as_str)? {
+            "add" => {
+                out.push_str(&format!("*** Add File: {path}\n"));
+                for l in lines(diff) {
+                    out.push('+');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+            "delete" => out.push_str(&format!("*** Delete File: {path}\n")),
+            "update" => {
+                out.push_str(&format!("*** Update File: {path}\n"));
+                let to = c.pointer("/kind/move_path").filter(|v| !v.is_null());
+                if let Some(to) = to {
+                    let to = to.as_str().filter(|p| one_line(p))?;
+                    out.push_str(&format!("*** Move to: {to}\n"));
+                }
+                let hunks = hunks(diff)?;
+                if hunks.is_empty() && to.is_none() {
+                    return None;
+                }
+                out.push_str(&hunks);
+            }
+            _ => return None,
+        }
+    }
+    out.push_str("*** End Patch");
+    Some(out)
+}
+
+/// A file change item shown in full where `patch_of` can't make the patch: each file's
+/// path and its diff as Codex gave it.
+fn changes_text(item: &Value) -> String {
+    let mut out = String::from("*** Begin Patch\n");
+    for c in item
+        .get("changes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let path = c.get("path").and_then(Value::as_str).unwrap_or("");
+        let diff = c.get("diff").and_then(Value::as_str).unwrap_or("");
+        out.push_str(&format!("*** File: {path:?}\n{diff}"));
+        if !diff.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push_str("*** End Patch");
+    out
+}
+
+fn one_line(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['\n', '\r'])
+}
+
+/// The lines of `text`, a last line break ending the last one rather than starting another.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    body.split('\n').filter(move |_| !body.is_empty())
+}
+
+/// The hunks of unified diff `diff`, each line as it is, without the file headers outside
+/// them. A hunk's lines are counted by its header, so a line that is part of the change
+/// (`--- a`, `+++ b` inside a hunk) is kept. `None` for anything else outside a hunk, a
+/// line inside one that isn't a context, removed or added line, or a hunk cut short.
+fn hunks(diff: &str) -> Option<String> {
+    const HEADERS: [&str; 13] = [
+        "diff ",
+        "index ",
+        "--- ",
+        "+++ ",
+        "new file mode ",
+        "deleted file mode ",
+        "old mode ",
+        "new mode ",
+        "similarity index ",
+        "rename from ",
+        "rename to ",
+        "copy from ",
+        "copy to ",
+    ];
+    let mut out = String::new();
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut after_line = false;
+    for l in lines(diff) {
+        if old > 0 || new > 0 {
+            match l.as_bytes().first() {
+                Some(b' ') if old > 0 && new > 0 => {
+                    old -= 1;
+                    new -= 1;
+                }
+                Some(b'-') if old > 0 => old -= 1,
+                Some(b'+') if new > 0 => new -= 1,
+                Some(b'\\') if after_line => {}
+                _ => return None,
+            }
+            after_line = !l.starts_with('\\');
+        } else if let Some(rest) = l.strip_prefix("@@ ") {
+            (old, new) = hunk_counts(rest)?;
+            after_line = false;
+        } else if l.starts_with('\\') && after_line {
+            // "\ No newline at end of file", after a hunk's last line.
+            after_line = false;
+        } else if out.is_empty() && HEADERS.iter().any(|h| l.starts_with(h)) {
+            // A file header, before the first hunk.
+            continue;
+        } else {
+            return None;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    (old == 0 && new == 0).then_some(out)
+}
+
+/// The old and new line counts of a hunk header's `-l[,n] +l[,n] @@…` (after its `@@ `).
+fn hunk_counts(rest: &str) -> Option<(usize, usize)> {
+    let mut parts = rest.split(' ');
+    let count = |range: &str, sign: char| -> Option<usize> {
+        let range = range.strip_prefix(sign)?;
+        let (start, n) = range.split_once(',').unwrap_or((range, "1"));
+        start.parse::<usize>().ok()?;
+        n.parse().ok()
+    };
+    let old = count(parts.next()?, '-')?;
+    let new = count(parts.next()?, '+')?;
+    (parts.next()? == "@@").then_some((old, new))
+}
+
+/// What a tool item's `PostToolUse` says it gave, as Codex's hooks do.
+fn tool_response(tool: &str, item: &Value) -> Value {
+    let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+    match tool {
+        "Bash" => json!(
+            item.get("aggregatedOutput")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        ),
+        "apply_patch" => {
+            let code = if status == "completed" { 0 } else { 1 };
+            json!(format!("Exit code: {code}\n"))
+        }
+        _ => item
+            .get("result")
+            .cloned()
+            .or_else(|| item.get("error").cloned())
+            .unwrap_or(Value::Null),
+    }
+}
+
+/// `item/tool/requestUserInput`'s questions as text.
+fn questions_text(p: &Value) -> String {
+    let mut text = String::new();
+    for q in p
+        .get("questions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let question = q.get("question").and_then(Value::as_str).unwrap_or("");
+        text.push_str(&format!("**{question}**\n"));
+        for o in q
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let label = o.get("label").and_then(Value::as_str).unwrap_or("");
+            match o
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+            {
+                Some(d) => text.push_str(&format!("- {label}: {d}\n")),
+                None => text.push_str(&format!("- {label}\n")),
+            }
+        }
+        text.push('\n');
+    }
+    text.trim_end().to_owned()
+}
+
+/// Makes the worktree a new Codex launch runs in, as `codex --worktree` does: a detached
+/// linked worktree of the directory's repository, under `$CODEX_HOME/worktrees/<launch>/`.
+async fn make_worktree(engine: &SharedEngine, spec: &super::Spawn) -> Result<String, Text> {
+    let home = lock(engine).launch_locations().codex;
+    // Made of the directory `launch.start` read, never of one put at its path since: checked
+    // right before Git runs, and the worktree must be of that directory's repository.
+    let changed = || Text::dir_changed(&spec.cwd);
+    if !spec.dir.as_ref().is_some_and(|m| m.holds(&spec.cwd)) {
+        return Err(changed());
+    }
+    let common =
+        crate::launch::common_git_dir(std::path::Path::new(&spec.cwd)).ok_or_else(changed)?;
+    let name = std::path::Path::new(&spec.cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "worktree".to_owned());
+    let dir: PathBuf = home.join("worktrees").join(&spec.launch).join(name);
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Text::plain(e.to_string()))?;
+    }
+    let mut git = tokio::process::Command::new("git");
+    git.arg("-C")
+        .arg(&spec.cwd)
+        .args(["worktree", "add", "--detach"])
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = git
+        .output()
+        .await
+        .map_err(|e| Text::plain(format!("git worktree: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let why = crate::launch::last_line(&err).unwrap_or_else(|| "git worktree failed".into());
+        return Err(Text::plain(why));
+    }
+    let real = std::fs::canonicalize(&dir).map_err(|e| Text::plain(e.to_string()))?;
+    if crate::launch::common_git_dir(&real).as_ref() != Some(&common) {
+        return Err(changed());
+    }
+    real.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Text::plain("the worktree's path isn't UTF-8"))
+}
+
+#[cfg(test)]
+mod tests;

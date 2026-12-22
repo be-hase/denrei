@@ -142,20 +142,19 @@ module lifecycle_test {
       .expect(ok and noQueuedAfterStop and instrState(1) == Discarded and sess(st, "s1").queue == List(3)
               and sess(st, "s1").turn == Stopping)
 
-  // A device launches a Codex session: starting, then bound by its marked
-  // first prompt. The prompt is queued at the bind and delivered only after
-  // the check turn.
+  // A device launches a Codex session: starting, then bound once Codex has
+  // started its thread. The prompt is queued at the bind, and the daemon's
+  // client of the thread starts its turn.
   run launchTest =
     init
       .then(send("d1", LaunchStart, false, V))
       .then(receiveChannel("d1"))
       .expect(ok and st.launches.get(1).state == Starting and instrState(1) == Held)
       .then(launchBind(1, "s2"))
-      .expect(ok and sess(st, "s2").checkTurn and sess(st, "s2").queue == List(1)
-              and st.launches.get(1).state == Bound)
-      .then(finishTurn("s2", false))
+      .expect(ok and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting
+              and sess(st, "s2").queue == List(1) and st.launches.get(1).state == Bound)
       .then(deliver("s2"))
-      .expect(ok and instrState(1) == Delivered)
+      .expect(ok and instrState(1) == Delivered and sess(st, "s2").turn == Running)
 
   // maxLaunched (2) launches count: the next launch.start is refused.
   run launchLimitTest =
@@ -440,117 +439,63 @@ module lifecycle_test {
 
   // ------------------------------------------------------- launch settings
 
-  // Codex: not while a turn runs (busy).
-  run settingsBusyTest =
-    launchTest
-      .then(send("d1", Settings, false, { ...V, session: "s2" }))   // 2
-      .then(receiveChannel("d1"))
-      .expect(ok and L1.settings == 0 and not(st.effects.keys().contains(2)))
-
   // A Codex launch bound to s2, its prompt delivered and its turn over.
   run codexIdleTest =
     init
       .then(send("d1", LaunchStart, false, { ...V, claude: false }))   // 1
       .then(receiveChannel("d1"))
       .then(launchBind(1, "s2"))
-      .then(finishTurn("s2", false))
       .then(deliver("s2"))
       .then(finishTurn("s2", false))
       .expect(ok and not(L1.claude) and sess(st, "s2").turn == Idle and sess(st, "s2").stopWaiting)
 
-  // Codex: the settings show at once, still to apply, and the waiting Stop
-  // hook is released. A second change before they apply keeps the fallback
-  // at the settings Codex took last. The settings wake's turn doesn't start:
-  // back to them, and once its `exec` has exited an ordinary wake delivers
-  // what is queued.
-  run codexRollbackTest =
+  // Codex: the settings show at once, and the next turn takes them. A second
+  // change before that turn replaces the first. The client of the thread
+  // keeps waiting meanwhile.
+  run codexSettingsTest =
     codexIdleTest
       .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
       .then(receiveChannel("d1"))
-      .expect(ok and L1.settings == 1 and L1.pending and L1.prev == 0 and not(sess(st, "s2").stopWaiting))
+      .expect(ok and L1.settings == 1 and L1.taken == 0 and sess(st, "s2").stopWaiting
+              and reachCodexSettingsAhead)
       .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 3
       .then(receiveChannel("d1"))
-      .expect(ok and L1.settings == 2 and L1.prev == 0)
+      .expect(ok and L1.settings == 2 and L1.taken == 0)
       .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 4
       .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(codexSettingsFails(1))
-      .expect(ok and L1.settings == 0 and not(L1.pending) and L1.settingsExec and reachCodexRollback)
-      .then(codexSettingsExecExits(1))
-      .then(codexWakeTurn(1))
-      .then(finishTurn("s2", false))
       .then(deliver("s2"))
-      .expect(ok and instrState(4) == Delivered)
+      .expect(ok and instrState(4) == Delivered and L1.taken == 2 and reachCodexSettingsTaken)
 
-  // The settings wake's turn runs: Codex takes the settings, and they become
-  // the fallback. The wake's Stop returns at once, the session's SessionEnd
-  // closes nothing while its `exec` runs, and after the `exec` an ordinary
-  // wake delivers what is queued. A later change whose settings wake fails
-  // (its `exec` exits before its turn) goes back to those.
-  run codexSettingsTest =
-    codexRollbackTest
-      .then(finishTurn("s2", false))
-      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 5
-      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 6
-      .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(codexSettingsTurn(1))
-      .expect(ok and L1.taken == 2 and L1.prev == 2 and not(L1.pending) and sess(st, "s2").checkTurn
-              and reachCodexSettingsTaken)
-      .then(finishTurn("s2", false))
-      .expect(ok and not(sess(st, "s2").stopWaiting))
-      .then(codexSettingsExecExits(1))
-      .then(codexWakeTurn(1))
-      .then(finishTurn("s2", false))
-      .then(deliver("s2"))
-      .expect(ok and instrState(6) == Delivered)
-      .then(finishTurn("s2", false))
-      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 7
-      .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(codexSettingsExecExits(1))
-      .expect(ok and L1.settings == 2 and not(L1.pending) and st.rollbackTo.contains(2))
-
-  run codexExecSessionEndTest =
-    codexRollbackTest
-      .then(finishTurn("s2", false))
-      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 2 }))   // 5
-      .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(localSessionEnd("s2").fail())
-
-  // A daemon restart while a settings wake's `exec` runs: forgotten, and the
-  // settings stay to apply; the re-sync wake carries them.
-  run codexRestartDuringSettingsWakeTest =
-    codexIdleTest
+  // Codex: settings during a turn are taken; the turn goes on with what it
+  // started with, and the next one names them.
+  run codexSettingsMidTurnTest =
+    launchTest
       .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
       .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
+      .expect(ok and L1.settings == 1 and L1.taken == 0 and st.effects.keys().contains(2))
+      .then(finishTurn("s2", false))
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 3
+      .then(receiveChannel("d1"))
+      .then(deliver("s2"))
+      .expect(ok and instrState(3) == Delivered and L1.taken == 1)
+
+  // A daemon restart: a Codex turn under way is followed on (synced, still
+  // running), and once it ends the next instruction starts a turn. An idle
+  // Codex session waits for its next instruction.
+  run codexRestartTest =
+    launchTest
       .then(restart)
-      .expect(ok and not(L1.settingsExec) and not(L1.settingsWake) and L1.pending and L1.settings == 1)
-      .then(codexSettingsWake(1))
-      .then(codexSettingsTurn(1))
-      .expect(ok and L1.taken == 1 and sess(st, "s2").synced)
-
-  // rc off withdraws a settings wake's marker; its `exec` exiting later
-  // leaves the settings to apply.
-  run codexRcOffTest =
-    codexIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
+      .expect(ok and sess(st, "s2").synced and sess(st, "s2").rc and sess(st, "s2").turn == Running
+              and L1.state == Bound)
+      .then(finishTurn("s2", false))
+      .expect(ok and sess(st, "s2").stopWaiting)
+      .then(restart)
+      .expect(ok and sess(st, "s2").synced and sess(st, "s2").stopWaiting)
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 2
       .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(rcOffPc("s2"))
-      .expect(ok and not(L1.settingsWake) and L1.pending and L1.settings == 1 and L1.prev == 0)
-      .then(codexSettingsExecExits(1))
-      .expect(ok and L1.pending and L1.settings == 1 and L1.prev == 0 and not(L1.settingsExec))
-
-  run codexRcOffNoTurnTest =
-    codexIdleTest
-      .then(send("d1", Settings, false, { ...V, session: "s2", settings: 1 }))   // 2
-      .then(receiveChannel("d1"))
-      .then(codexSettingsWake(1))
-      .then(rcOffPc("s2"))
-      .then(codexSettingsTurn(1).fail())
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered)
 
   // ------------------------------------------- Claude Code: the daemon's process
 
@@ -566,7 +511,7 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and L1.state == Bound and L1.owned and L1.held == Daemon and L1.runs == 1
               and L1.starting and L1.latestRun == 1
-              and sess(st, "s2").rc and sess(st, "s2").synced and not(sess(st, "s2").checkTurn)
+              and sess(st, "s2").rc and sess(st, "s2").synced
               and sess(st, "s2").queue == List(1) and not(sess(st, "s2").stopWaiting)
               and instrState(1) == Queued)
 

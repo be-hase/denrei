@@ -1,0 +1,387 @@
+//! Codex threads the daemon runs for sessions launched from a device
+//! (docs/spec/02-agent-adapters.md#codex-1): the thread is on the user's resident Codex
+//! app-server, and `crate::owned::codex` is one more client of it, reporting back through
+//! the methods here and the owned machinery of `owned.rs`. A new thread has no session until
+//! Codex has started it (`codex_bound`); a resumed one is bound at `launch.start`, as a
+//! Claude Code conversation is.
+
+use denrei_proto::{LaunchSettings, LaunchState, Text};
+
+use super::owned::Held;
+use super::*;
+use crate::owned::{OwnedAction, Spawn};
+
+/// What a thread the driver has just opened does first (`codex_started`).
+pub enum CodexStart {
+    /// Wait for an instruction, or take the one queued.
+    Wait(HookReply),
+    /// The session shows a turn that the thread no longer runs (it ended while the daemon
+    /// wasn't subscribed): it is over, as at a `Stop`.
+    EndTurn,
+    /// The thread runs a turn: it is followed until it ends. `shown`: the session shows a
+    /// turn running already.
+    Mirror { shown: bool },
+    /// The run is no longer the session's: it goes.
+    Gone,
+}
+
+/// The session key of a new Codex thread's run until Codex has started the thread.
+pub fn unbound_key(lid: &str) -> String {
+    format!("launch:{lid}")
+}
+
+impl Engine {
+    /// `launch.start` of Codex. A thread it resumes is bound at once, as a Claude Code
+    /// conversation is, and opened. A new thread is started by the driver first, and the
+    /// launch binds once Codex has (`codex_bound`). `title`: the session's name.
+    pub(super) fn codex_launch_start(&mut self, lid: &str, title: String) {
+        let rec = self.launches[lid].rec.clone();
+        if let Some(thread) = &rec.resume {
+            let sid = format!("codex:{thread}");
+            let input = json!({"session_id": thread, "cwd": rec.cwd});
+            self.hook_transcript = None;
+            self.connect_turn(
+                Agent::Codex,
+                &sid,
+                &input,
+                None,
+                Origin::Device,
+                Surface::Launched,
+                false,
+            );
+            self.codex_bind(lid, &sid, None, title);
+            self.owned_open(&sid);
+            if self
+                .launches
+                .get(lid)
+                .is_some_and(|l| l.held != Held::Daemon)
+            {
+                self.launch_changed(lid);
+            }
+            return;
+        }
+        self.owned_last_run += 1;
+        let run = self.owned_last_run;
+        let allow_unsafe = self.cfg.allow_unsafe_modes;
+        let l = self.launches.get_mut(lid).expect("stored");
+        l.held = Held::Daemon;
+        l.run = run;
+        l.first_run = run;
+        self.owned_actions.push(OwnedAction::Open(Spawn {
+            agent: Agent::Codex,
+            sid: unbound_key(lid),
+            launch: lid.to_owned(),
+            run,
+            conversation: String::new(),
+            cwd: rec.cwd.clone(),
+            worktree: rec.worktree,
+            resume: false,
+            name: Some(title),
+            settings: rec.settings.clone(),
+            allow_unsafe,
+            check_idle: false,
+            dir: rec.dir.clone(),
+        }));
+        tracing::info!(launch = %lid, run, "starting a Codex thread");
+    }
+
+    /// Binds launch `lid` to Codex session `sid` (connected already): its first instruction
+    /// is queued there. `cwd`: where the thread runs, if it isn't the launch's directory (a
+    /// worktree).
+    fn codex_bind(&mut self, lid: &str, sid: &str, cwd: Option<&str>, title: String) {
+        let resumed = self.launches[lid].rec.resume.is_some();
+        let l = self.launches.get_mut(lid).expect("stored");
+        l.rec.state = LaunchState::Bound;
+        l.rec.session_id = Some(sid.to_owned());
+        let r = launches::launch_ref(&l.rec, l.held);
+        let s = self.sessions.get_mut(sid).expect("connected");
+        s.rec.surface = Surface::Launched;
+        if let Some(cwd) = cwd {
+            s.rec.cwd = cwd.to_owned();
+        }
+        if !resumed || s.rec.title.is_none() {
+            s.rec.title = Some(title);
+        }
+        s.launch = Some(r);
+        let epoch = s.rec.rc_epoch;
+        self.dirty.insert(sid.to_owned());
+        self.launches.get_mut(lid).expect("stored").bind_epoch = epoch;
+        tracing::info!(sid, launch = %lid, "launch bound");
+        self.queue_launch_prompt(lid);
+    }
+
+    /// Codex started the thread of new launch `lid`'s run `run` (`thread`, in `cwd`): the
+    /// launch binds to its session, rc on, with its instruction queued. The session's key, or
+    /// `None` when the launch no longer wants it (ended meanwhile): the run then goes.
+    /// Whether run `run` of new launch `lid` may start its thread: asked right before
+    /// `thread/start`, so a cancel the engine has taken starts nothing.
+    pub fn codex_may_start(&self, lid: &str, run: u64) -> bool {
+        self.launches.get(lid).is_some_and(|l| {
+            l.rec.state == LaunchState::Starting && l.run == run && l.held == Held::Daemon
+        })
+    }
+
+    /// `dir`: the directory the driver checked the thread runs in (`cwd`), which the launch
+    /// keeps.
+    pub fn codex_bound(
+        &mut self,
+        lid: &str,
+        run: u64,
+        thread: &str,
+        cwd: &str,
+        dir: crate::launch::DirId,
+        title: String,
+    ) -> Option<String> {
+        let wanted = self.launches.get(lid).is_some_and(|l| {
+            l.rec.state == LaunchState::Starting && l.run == run && l.held == Held::Daemon
+        });
+        if !wanted {
+            return None;
+        }
+        let sid = format!("codex:{thread}");
+        if self.sessions.contains_key(&sid) {
+            // A thread id Codex gave before: never another session's.
+            tracing::warn!(sid, "Codex started a thread denrei already has");
+            self.codex_launch_failed(lid, run, Some(Text::it_failed()));
+            return None;
+        }
+        let input = json!({"session_id": thread, "cwd": cwd});
+        self.hook_transcript = None;
+        self.connect_turn(
+            Agent::Codex,
+            &sid,
+            &input,
+            None,
+            Origin::Device,
+            Surface::Launched,
+            false,
+        );
+        self.launches.get_mut(lid).expect("wanted").rec.dir = Some(crate::launch::DirMark {
+            id: dir,
+            path: cwd.to_owned(),
+        });
+        self.codex_bind(lid, &sid, Some(cwd), title);
+        // The run is the session's from now on: a start for it waits for this one to exit.
+        self.owned_actions.push(OwnedAction::Bound {
+            from: unbound_key(lid),
+            to: sid.clone(),
+            run,
+        });
+        self.launch_changed(lid);
+        self.commit();
+        Some(sid)
+    }
+
+    /// Run `run` of new launch `lid` ended before its thread was bound: the launch fails
+    /// with `why` (if it is still starting), and nothing of it is held.
+    pub fn codex_launch_failed(&mut self, lid: &str, run: u64, why: Option<Text>) {
+        let Some(l) = self.launches.get_mut(lid).filter(|l| l.run == run) else {
+            return;
+        };
+        l.held = Held::Released;
+        let starting = l.rec.state == LaunchState::Starting;
+        if starting {
+            let why = why.unwrap_or_else(Text::it_failed);
+            let why = self.masked_text(&why);
+            tracing::warn!(launch = %lid, %why, "a Codex launch failed");
+            let l = self.launches.get_mut(lid).expect("found");
+            l.rec.state = LaunchState::Failed;
+            l.rec.reason = Some(why);
+        }
+        self.launch_changed(lid);
+        self.commit();
+    }
+
+    /// Run `run` of owned Codex session `sid` has opened its thread, which runs a turn
+    /// (`active`) or doesn't. `path`: the thread's rollout, which is tailed for what the
+    /// turns write between their events.
+    pub fn codex_started(
+        &mut self,
+        sid: &str,
+        run: u64,
+        path: Option<&str>,
+        active: bool,
+    ) -> CodexStart {
+        let current = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon);
+        if !current {
+            return CodexStart::Gone;
+        }
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.ready_run = run;
+            l.unscanned = false;
+            if !l.rec.owned_started {
+                l.rec.owned_started = true;
+            }
+            let lid = l.rec.id.clone();
+            self.launch_changed(&lid);
+        }
+        let turn = self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            // What was written while the daemon didn't follow the thread isn't the next turn's
+            // to mirror.
+            if let Some(p) = path {
+                if s.rec.transcript_path.as_deref() != Some(p) || !turn {
+                    s.rec.transcript_offset = transcript::len(p);
+                    s.tail_hold = None;
+                }
+                s.rec.transcript_path = Some(p.to_owned());
+                s.rollout = Some(p.to_owned());
+            }
+            self.dirty.insert(sid.to_owned());
+        }
+        let r = if active {
+            CodexStart::Mirror { shown: turn }
+        } else if turn {
+            CodexStart::EndTurn
+        } else {
+            CodexStart::Wait(self.owned_wait(sid))
+        };
+        self.commit();
+        r
+    }
+
+    /// The settings the next turn of owned Codex session `sid` runs with, and whether
+    /// `attach.allow_unsafe_modes` is set.
+    pub fn codex_settings(&self, sid: &str) -> Option<(LaunchSettings, bool)> {
+        let l = self.owned_launch(sid)?;
+        Some((l.rec.settings.clone(), self.cfg.allow_unsafe_modes))
+    }
+
+    /// Codex didn't start a turn for instruction `command_id` of run `run` (an error to
+    /// `turn/start`, or a thread denrei doesn't send instructions to): it didn't run.
+    pub fn codex_turn_refused(&mut self, sid: &str, run: u64, command_id: &str, why: Text) {
+        let ours = self
+            .owned_place_mut(sid)
+            .is_some_and(|l| l.unacked.remove(command_id).is_some());
+        if !ours {
+            return;
+        }
+        let why = self.masked_text(&why);
+        tracing::warn!(sid, run, %why, "Codex didn't start the turn");
+        let current = self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.delivery_command_id.as_deref() == Some(command_id));
+        if let Some(s) = self.sessions.get_mut(sid)
+            && current
+        {
+            s.rec.delivery_command_id = None;
+            self.dirty.insert(sid.to_owned());
+        }
+        self.emit(
+            sid,
+            EventBody::prompt_state(
+                command_id.to_owned(),
+                PromptState::Discarded,
+                Some(Text::codex_turn_refused(&why)),
+                None,
+            ),
+        );
+        if current {
+            self.close_approvals(sid, ApprovalResolution::Expired);
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+        self.commit();
+    }
+
+    /// Approval `key` of owned session `sid` was answered by another client of Codex's
+    /// app-server (the terminal at the Mac): it closes on devices, answered at the PC.
+    pub fn owned_approval_elsewhere(&mut self, sid: &str, key: u64) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if let Some(pos) = s.allowing.iter().position(|a| a.key == key) {
+            s.allowing.remove(pos);
+        }
+        let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
+            self.commit();
+            return;
+        };
+        let a = s.approvals.remove(pos);
+        if let Some(n) = a.n {
+            // Not known here whether it was allowed or denied there.
+            let mut rec = Self::approval_rec(sid, &a, "expired");
+            rec.device_open = false;
+            rec.decided_by = Some("pc".to_owned());
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::Pc,
+                    by: Some("pc".to_owned()),
+                },
+            );
+        }
+        self.show_next_approval(sid);
+        self.refresh_turn(sid);
+        self.commit();
+    }
+
+    /// The instruction offered to owned Codex session `sid` (its waiter `waiter`) isn't
+    /// sent: the thread was found running a turn of the Mac's right before. It stays queued
+    /// for the end of that turn, when the driver waits again.
+    pub fn codex_offer_withdrawn(&mut self, sid: &str, waiter: u64) {
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.waiter.take_if(|w| w.id == waiter);
+        }
+    }
+
+    /// A device's decision on approval `key` of owned session `sid` was sent to Codex, but
+    /// the request's item ended the other way: another client of the thread (the terminal
+    /// at the Mac) answered first. What was recorded and shown as the device's decision is
+    /// corrected to an answer at the PC.
+    pub fn owned_decided_elsewhere(&mut self, sid: &str, key: u64) {
+        let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let (_, n, rec) = self.handed_over.remove(pos).expect("found");
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id.clone(),
+            seq: rec.seq,
+            open: false,
+        });
+        if rec.session_id != sid {
+            self.commit();
+            return;
+        }
+        tracing::info!(
+            sid,
+            n,
+            "a request was answered at the Mac before the device"
+        );
+        let rec = ApprovalRec {
+            status: "expired",
+            device_open: false,
+            decided_by: Some("pc".to_owned()),
+            decision: None,
+            reason: None,
+            ..rec
+        };
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n,
+                decision: ApprovalResolution::Pc,
+                by: Some("pc".to_owned()),
+            },
+        );
+        self.commit();
+    }
+
+    /// A notice for owned session `sid` from its driver.
+    pub fn owned_notice(&mut self, sid: &str, code: &str, text: Text) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let text = self.masked_text(&text);
+        self.emit(sid, EventBody::notice(NoticeLevel::Warn, code, text, None));
+        self.commit();
+    }
+}

@@ -1,6 +1,6 @@
 # ADR-0022: Codex permission modes in Claude Code's names, and never full access
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: the daemon starts each turn of a launched Codex thread itself, and names the mode with every `turn/start` (approval policy, reviewer, sandbox and collaboration mode), so no `exec` flag, wake or `thread/settings/update` sets it; the names and "never full access" stand
 - Date: 2026-12-21
 
 ## Context

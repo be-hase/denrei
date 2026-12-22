@@ -1,9 +1,8 @@
 //! Resuming past conversations from a device (`launch.start` `resume`), the list of them
 //! (`launch.history`), and the titles sessions are shown with.
 
-use super::launching::{LSID, Lab, UUID, claude_hook, launch_id, opened};
+use super::launching::{LSID, Lab, THREAD, UUID, claude_hook, launch_id, opened};
 use super::*;
-use crate::launch::launch_prompt;
 
 /// A transcript of Claude Code session `UUID` in the lab's repository, with a title.
 fn transcript(lab: &Lab) {
@@ -192,25 +191,19 @@ fn a_launch_is_titled_after_its_first_instruction() {
         "Write the release notes\nfor 1.2",
     );
     let id = launch_id(&r);
-    e.take_launch_actions();
-    e.launch_started(&id, Some(super::launching::fake_exec(4242)));
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::write(
-        &rollout,
-        format!(
-            "{}\n",
-            json!({"type": "turn_context", "payload": {"cwd": lab.repo, "approval_policy": "on-request",
-                "sandbox_policy": {"type": "workspace-write", "writable_roots": [], "network_access": false}}})
-        ),
-    )
-    .unwrap();
-    super::launching::codex_hook(
-        &mut e,
-        rollout.to_str().unwrap(),
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    );
-    let sid = e.launches[&id].rec.session_id.clone().expect("bound");
+    // The thread is named so when Codex starts it, and the session is too.
+    let spawn = opened(&mut e);
+    assert_eq!(spawn.name.as_deref(), Some("Write the release notes"));
+    let sid = e
+        .codex_bound(
+            &id,
+            spawn.run,
+            THREAD,
+            &lab.repo,
+            (1, 2),
+            spawn.name.unwrap(),
+        )
+        .expect("bound");
     assert_eq!(
         e.session(&sid).unwrap().title.as_deref(),
         Some("Write the release notes")
@@ -218,8 +211,9 @@ fn a_launch_is_titled_after_its_first_instruction() {
 }
 
 #[test]
-fn a_codex_resume_cancelled_before_its_exec_is_free_after_a_restart() {
+fn a_codex_resume_binds_at_once_and_has_the_thread_checked_idle() {
     const THREAD: &str = "01a29b1c-2614-7d71-9349-f4a87b8c52f6";
+    let sid = format!("codex:{THREAD}");
     let lab = Lab::new();
     std::fs::write(
         lab.root.join(format!(
@@ -252,8 +246,18 @@ fn a_codex_resume_cancelled_before_its_exec_is_free_after_a_restart() {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         e.set_launch_locations(lab.locations());
         let id = launch_id(&lab.command(&mut e, &start("c1")));
-        // Cancelled while the runner checks the thread, before any `exec` ran; the daemon
-        // stops before the runner reports.
+        assert_eq!(
+            e.launches[&id].rec.session_id.as_deref(),
+            Some(sid.as_str())
+        );
+        // The driver is to check the thread runs no turn, then resume it.
+        let spawn = opened(&mut e);
+        assert_eq!(
+            (spawn.agent, spawn.sid.as_str(), spawn.conversation.as_str()),
+            (Agent::Codex, sid.as_str(), THREAD)
+        );
+        assert!(spawn.resume && spawn.check_idle && !spawn.worktree);
+        // Ended before the thread opened: the driver is to let it go.
         e.command(
             "phone",
             &cmd(CommandOp::SessionEnd {
@@ -261,19 +265,18 @@ fn a_codex_resume_cancelled_before_its_exec_is_free_after_a_restart() {
                 launch: Some(id.clone()),
             }),
         );
-        assert!(e.launches[&id].rec.stop_pending);
-        assert_eq!(
-            lab.command(&mut e, &start("c2")).code.as_deref(),
-            Some("busy")
-        );
+        assert!(e.take_owned_actions().iter().any(|a| matches!(
+            a,
+            crate::owned::OwnedAction::Close { sid: s, .. } if *s == sid
+        )));
+        assert_eq!(e.launches[&id].rec.state, denrei_proto::LaunchState::Ended);
         id
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     e.set_launch_locations(lab.locations());
-    // Nothing of it is known to run.
-    assert!(!e.launches[&id].rec.stop_pending);
     let next = launch_id(&lab.command(&mut e, &start("c3")));
     assert_ne!(next, id);
+    assert!(opened(&mut e).check_idle);
 }
 
 #[test]
@@ -409,7 +412,6 @@ fn an_ended_worktree_session_is_resumed_in_its_worktree() {
             launch: Some(id.clone()),
         }),
     );
-    e.launch_stopped(&id);
     // A directory of the repository that no agent made is no stand-in for it, and neither
     // is one that only lies under `.claude/worktrees/` in the repository's own work tree.
     let sub = format!("{}/sub", lab.repo);
@@ -512,4 +514,125 @@ fn titles_are_masked_whole_and_names_given_masked() {
         .collect();
     assert_eq!(names.len(), 1);
     assert!(!names[0].contains("sk-"), "{}", names[0]);
+}
+
+/// A `codex exec` an earlier version of denrei ran for a thread may still write it, without
+/// Codex's app-server knowing: known by its pid and start time, it holds the thread (a
+/// resume is refused) until no process has them, and it is never signalled.
+#[test]
+fn a_codex_exec_from_before_holds_its_thread_until_it_is_gone() {
+    const THREAD: &str = "01a29b1c-2614-7d71-9349-f4a87b8c52f7";
+    let lab = Lab::new();
+    std::fs::write(
+        lab.root.join(format!(
+            "codex/sessions/2026/12/15/rollout-2026-12-15T00-00-00-{THREAD}.jsonl"
+        )),
+        format!(
+            "{}\n",
+            json!({"type": "session_meta", "payload": {"id": THREAD, "cwd": lab.repo}})
+        ),
+    )
+    .unwrap();
+    let start = |id: &str| {
+        let mut c = cmd(CommandOp::LaunchStart {
+            agent: Agent::Codex,
+            path: lab.repo.clone(),
+            worktree: false,
+            prompt: None,
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+            resume: Some(THREAD.into()),
+        });
+        c.command_id = id.into();
+        c
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    // A process that runs: this test's own.
+    let me = std::process::id();
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let id = launch_id(&lab.command(&mut e, &start("c1")));
+        // As a launch an earlier version ran with `codex exec` was stored.
+        let l = e.launches.get_mut(&id).unwrap();
+        l.rec.owned = false;
+        l.rec.exec_pid = Some(i64::from(me));
+        l.rec.exec_start = crate::launch::proc_start(me);
+        assert!(l.rec.exec_start.is_some());
+        let rec = l.rec.clone();
+        e.ops.push(StoreOp::Launch(Box::new(rec)));
+        e.commit();
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    e.set_launch_locations(lab.locations());
+    assert_eq!(e.launches[&id].rec.state, denrei_proto::LaunchState::Ended);
+    assert!(e.take_owned_actions().is_empty());
+    // Retention keeps its launch while it may run.
+    e.prune_launches(i64::MAX);
+    assert!(e.launches.contains_key(&id));
+    let r = lab.command(&mut e, &start("c2"));
+    assert_eq!(r.code.as_deref(), Some("busy"), "{r:?}");
+    // Gone: a process that has ended.
+    let mut done = std::process::Command::new("true").spawn().unwrap();
+    let gone = done.id();
+    done.wait().unwrap();
+    e.launches.get_mut(&id).unwrap().rec.exec_pid = Some(i64::from(gone));
+    let r = lab.command(&mut e, &start("c3"));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.launches[&id].rec.exec_pid, None);
+}
+
+#[test]
+fn a_codex_exec_from_before_is_pruned_only_once_it_is_gone() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let me = std::process::id();
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let mut c = cmd(CommandOp::LaunchStart {
+            agent: Agent::Codex,
+            path: lab.repo.clone(),
+            worktree: false,
+            prompt: Some("go".into()),
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+            resume: None,
+        });
+        c.command_id = "c1".into();
+        let id = launch_id(&lab.command(&mut e, &c));
+        let l = e.launches.get_mut(&id).unwrap();
+        l.rec.owned = false;
+        l.rec.exec_pid = Some(i64::from(me));
+        l.rec.exec_start = crate::launch::proc_start(me);
+        let rec = l.rec.clone();
+        e.ops.push(StoreOp::Launch(Box::new(rec)));
+        e.commit();
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    e.set_launch_locations(lab.locations());
+    assert_ne!(
+        e.launches[&id].rec.state,
+        denrei_proto::LaunchState::Starting
+    );
+    e.prune_launches(i64::MAX);
+    assert!(e.launches.contains_key(&id));
+    // The process is gone: the launch is pruned, from the store too.
+    let mut done = std::process::Command::new("true").spawn().unwrap();
+    let gone = done.id();
+    done.wait().unwrap();
+    e.launches.get_mut(&id).unwrap().rec.exec_pid = Some(i64::from(gone));
+    e.prune_launches(i64::MAX);
+    assert!(!e.launches.contains_key(&id));
+    drop(e);
+    let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert!(!e.launches.contains_key(&id));
 }

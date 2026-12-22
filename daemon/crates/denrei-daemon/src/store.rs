@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0027_titles_and_resumes.sql"),
     include_str!("../migrations/0028_owned_launches.sql"),
     include_str!("../migrations/0029_owned_started.sql"),
+    include_str!("../migrations/0030_launch_dirs.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -200,40 +201,43 @@ pub struct LaunchRec {
     pub reason: Option<denrei_proto::Text>,
     pub short_id: Option<String>,
     pub session_id: Option<String>,
-    /// Codex: the running `exec`, by pid, start time and executable (all set, or none).
+    /// Claude Code: the daemon's process, by pid, start time and executable (all set, or
+    /// none).
     pub exec_pid: Option<i64>,
     pub exec_start: Option<String>,
     pub exec_path: Option<String>,
     /// What was started is to be stopped; cleared once the runner has done it.
     pub stop_pending: bool,
-    /// The secret of the launch's marker. Never sent to devices.
+    /// Unused: launches have no marker, so it is empty.
     pub secret: String,
     /// The attachments of its prompt, by id.
     pub attachments: Vec<String>,
     /// The model, effort and mode it runs with (as chosen at launch or changed since).
     pub settings: denrei_proto::LaunchSettings,
-    /// Codex: `/compact` is under way (`restart_reason` `compact`).
+    /// Not set: a column the launch keeps, shown to devices as `launch.restarting`.
     pub restarting: bool,
     /// While `restarting`, why.
     pub restart_reason: Option<String>,
-    /// Codex: the next wake switches the thread to `settings`.
+    /// Unused (false).
     pub settings_pending: bool,
-    /// Codex: the settings the thread runs with, as Codex took them last (at launch, its
-    /// flags: `plan` is `manual` until a wake sets it); put back when the switch to
-    /// `settings` fails.
+    /// Unused: the settings a launch had before its latest change.
     pub prev_settings: denrei_proto::LaunchSettings,
-    /// Codex: a permission mode was sent to the thread and its answer never came, so the
-    /// mode it runs may not be `prev_settings`'.
+    /// Unused (false): a change of the permission mode whose answer never came.
     pub mode_unknown: bool,
     /// It continues a conversation: the agent's id of it (`launch.start` `resume`).
     pub resume: Option<String>,
-    /// Claude Code: the daemon runs the conversation in a process of its own
-    /// (docs/spec/02-agent-adapters.md#claude-code-1). A Claude launch without it is one a
-    /// daemon of an earlier version ran as a background session; it is ended at start.
+    /// The daemon runs the conversation: Claude Code in a process of its own, Codex as a
+    /// client of its thread on the resident app-server
+    /// (docs/spec/02-agent-adapters.md#launching-sessions-from-a-device). A bound launch
+    /// without it is one a daemon of an earlier version ran as a background session or with
+    /// `codex exec`; it is ended at start.
     pub owned: bool,
     /// Owned: Claude Code has begun the conversation (a process reported a turn), so a later
-    /// process resumes it.
+    /// process resumes it; Codex: the daemon has opened the thread, so a later open doesn't
+    /// read it for a turn first.
     pub owned_started: bool,
+    /// Codex: the directory it runs in, from when it was bound.
+    pub dir: Option<crate::launch::DirMark>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -401,10 +405,11 @@ impl Store {
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
-                           waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started)
+                           waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
+                           dir_dev, dir_ino, dir_path)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36,
-                           ?37, ?38)
+                           ?37, ?38, ?39, ?40, ?41)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -418,7 +423,8 @@ impl Store {
                            waking = excluded.waking, restart_reason = excluded.restart_reason,
                            restart_stopping = excluded.restart_stopping,
                            mode_unknown = excluded.mode_unknown, owned = excluded.owned,
-                           owned_started = excluded.owned_started",
+                           owned_started = excluded.owned_started, dir_dev = excluded.dir_dev,
+                           dir_ino = excluded.dir_ino, dir_path = excluded.dir_path",
                         params![
                             l.id,
                             l.device_id,
@@ -461,7 +467,11 @@ impl Store {
                             l.mode_unknown,
                             l.resume,
                             l.owned,
-                            l.owned_started
+                            l.owned_started,
+                            // SQLite's integers are signed: the bits are kept.
+                            l.dir.as_ref().map(|d| d.id.0 as i64),
+                            l.dir.as_ref().map(|d| d.id.1 as i64),
+                            l.dir.as_ref().map(|d| d.path.as_str())
                         ],
                     )?;
                 }
@@ -631,7 +641,8 @@ impl Store {
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
-                    restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started
+                    restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
+                    dir_dev, dir_ino, dir_path
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -685,6 +696,17 @@ impl Store {
                 resume: r.get(35)?,
                 owned: r.get(36)?,
                 owned_started: r.get(37)?,
+                dir: match (
+                    r.get::<_, Option<i64>>(38)?,
+                    r.get::<_, Option<i64>>(39)?,
+                    r.get::<_, Option<String>>(40)?,
+                ) {
+                    (Some(dev), Some(ino), Some(path)) => Some(crate::launch::DirMark {
+                        id: (dev as u64, ino as u64),
+                        path,
+                    }),
+                    _ => None,
+                },
             })
         })?;
         rows.collect()
@@ -721,11 +743,12 @@ impl Store {
         rows.collect()
     }
 
-    /// Forgets launches that ended before `before` and whose session (if any) is gone.
+    /// Forgets launches that ended before `before` and whose session (if any) is gone,
+    /// unless a process of theirs may still run (`exec_pid`).
     pub fn prune_launches(&mut self, before: i64) -> rusqlite::Result<usize> {
         self.conn.execute(
             "DELETE FROM launches WHERE state IN ('failed', 'cancelled', 'ended') AND updated_at < ?1
-               AND stop_pending = 0
+               AND stop_pending = 0 AND exec_pid IS NULL
                AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions))",
             [before],
         )

@@ -1043,23 +1043,6 @@ pub(crate) async fn run_hook(
         .flatten(),
         None => None,
     };
-    // A prompt that may bind a launch: where its session runs.
-    let bind_dir = match Engine::bind_read_wanted(&event, &input) {
-        Some(cwd) => {
-            let given = cwd.clone();
-            // A read that doesn't finish binds nothing (not read again under the lock).
-            let read = bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
-                crate::launch::bind_dir(&cwd)
-            })
-            .await;
-            Some(read.unwrap_or(crate::launch::BindDir {
-                given,
-                real: None,
-                git: None,
-            }))
-        }
-        None => None,
-    };
     // A tool that reads a file: which file it is (denrei's attachments are their
     // session's alone).
     let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
@@ -1075,7 +1058,6 @@ pub(crate) async fn run_hook(
     };
     let (reply, unused) = {
         let mut e = lock(&engine);
-        e.set_hook_bind_dir(bind_dir);
         e.set_hook_last_prompt(last_prompt);
         e.set_hook_read(read_check);
         e.set_hook_image(image);
@@ -1092,7 +1074,6 @@ pub(crate) async fn run_hook(
             arrival: Some(arrival),
             owned,
         });
-        e.set_hook_bind_dir(None);
         e.set_hook_last_prompt(None);
         e.set_hook_read(None);
         let unused = e.take_unused_image().zip(e.attachments_dir());

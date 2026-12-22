@@ -24,9 +24,10 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
 | [Q19](#q19-slash-commands-the-model-cant-run) | Slash commands the model can't run, in launched sessions | Open |
 | [Q20](#q20-new-settings-for-a-claude-background-session) | New settings for a Claude background session | Resolved 2026-12-22: the daemon runs device sessions and changes settings in place ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)) |
-| [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Resolved 2026-12-22 for Claude Code ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)); open for Codex |
-| [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Open |
+| [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Resolved 2026-12-22 for Claude Code, 2026-12-23 for Codex ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)) |
+| [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Narrowed 2026-12-23: Codex is asked ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)); open for a process that writes a thread without holding it |
 | [Q23](#q23-claude-code-session-records-that-cant-be-read) | Claude Code session records that can't be read | Open |
+| [Q24](#q24-starting-a-codex-turn-only-on-an-idle-thread) | Starting a Codex turn only on an idle thread | Open |
 
 ## Questions
 
@@ -216,7 +217,7 @@ Can a launched session be bound without the check prompt, so that its first prom
 - **Impact:** every launch, and every restart and wake of a Claude Code session, runs a check turn: a short model call, a turn in the conversation's history, and the first prompt Codex shows for a launched thread. Claude Code's title for it no longer comes from the check prompt (`--name`, [02-agent-adapters](spec/02-agent-adapters.md#titles)).
 - **What holds:** the environment of the command that starts `claude --bg` reaches neither the session nor its hooks, and `--bg` ignores `--session-id`. An `env` block in a `--settings` file (or inline JSON) does reach the `SessionStart`, `UserPromptSubmit` and `Stop` hooks, and Bash tools. `claude --bg` with no prompt starts an idle session, and `SessionStart` (source `startup`) fires. So a per-launch settings file could carry the secret, and the session could bind at `SessionStart`.
 - **What stands in the way:** a resume with any flag starts a copy ([Q20](#q20-new-settings-for-a-claude-background-session)), so the settings file would have to keep one path for the session's life and be rewritten for each restart; a wake has no instruction of its own to resume with (an unsynced session keeps nothing queued), so it would still need a prompt; `SessionStart` carries no `permission_mode`, so the unsafe-mode check could only come at the first prompt; a Claude launch can bind before `--bg` names its session, and the instruction can't wait for that once it is the prompt; attachments would have to go on the command line; and for Codex, the first turn would run in `exec` with the approvals it routes there. The check turn is also what re-syncs a session in the lifecycle model.
-- **Status: Resolved on 2026-12-22 for Claude Code; open for Codex.** A Claude Code launch runs in the daemon's own process under an id the daemon chose (`--session-id`), so it binds as it starts, and its first input is the user's instruction ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)). Codex launches keep the check prompt.
+- **Status: Resolved on 2026-12-22 for Claude Code, and on 2026-12-23 for Codex.** A Claude Code launch runs in the daemon's own process under an id the daemon chose (`--session-id`), so it binds as it starts, and its first input is the user's instruction ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)). A Codex launch runs as a thread on the resident app-server, which the daemon starts itself (`thread/start`): it binds once Codex answers with the thread's id, and its first turn is the user's instruction (checked with Codex 0.179.0).
 
 ### Q22. Telling that Codex runs a thread elsewhere
 
@@ -224,7 +225,7 @@ How can the daemon tell, before it resumes a Codex thread, that no process of Co
 
 - **Impact:** a resume runs the thread on Codex's local app-server, and `thread/read` there says only whether that app-server runs a turn of it. A terminal at the Mac, a plain `codex exec` or the Codex app may hold the same thread in a process of its own, and the local app-server then reads its rollout and reports it `notLoaded` or `idle`. Two processes writing one rollout would interleave two conversations. The daemon refuses a thread whose rollout was written to in the last 2 minutes ([02-agent-adapters](spec/02-agent-adapters.md#resuming-a-conversation)), which is conservative but not sure: a turn of another process that writes nothing for longer (a long tool call, a question waiting at a terminal) isn't seen, and a thread that just ended can't be resumed for 2 minutes.
 - **How to check:** whether Codex records which process holds a thread (a lock on the rollout, a field of its state database, a status a `thread/list` on another app-server reports); whether its TUI and app connect to the local app-server daemon, so that its status would cover them; whether `codex exec resume` refuses a thread another process holds.
-- **Status: Open.** Seen with Codex CLI 0.179.0 on 2026-12-22.
+- **Status: Narrowed on 2026-12-23** (Codex 0.179.0). The daemon resumes a thread on the resident app-server itself, as a client of it ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)), and asks Codex rather than reading the rollout: `thread/read` there shows a turn that app-server runs, the terminal's included, and `thread/resume` is refused ("already has an active writer") while another app-server holds the thread, as the Codex app's does. The 2-minute guard is gone. Still open: whether every process that writes a thread holds it that way (a plain `codex exec` with its own app-server, an older TUI), which only Codex can say. A `codex exec` an earlier version of denrei ran for a launch is known by its pid and start time, and holds its thread until it is gone ([03-session-lifecycle](spec/03-session-lifecycle.md#daemon-restart)).
 
 ### Q23. Claude Code session records that can't be read
 
@@ -233,6 +234,20 @@ Does Claude Code ever leave a record in `sessions/` that can't be read for long:
 - **Impact:** right before it starts a process for a conversation, the daemon counts such a record as one that may have the conversation open at the Mac, and starts nothing until it can be read ([02-agent-adapters](spec/02-agent-adapters.md#where-a-claude-code-conversation-is)). A record that stays that way would stop every start of the daemon's, with "Claude Code's session records couldn't be read", until it is removed. Being written as it is read is covered by reading again (three reads, 100 ms apart).
 - **How to check:** how Claude Code writes a record (in place or by renaming a temporary file, and that file's name), and whether a process killed while writing it leaves a partial file; whether files other than `<pid>.json` appear there.
 - **Status: Open.** Raised on 2026-12-22, with Claude Code 2.1.354.
+
+### Q24. Starting a Codex turn only on an idle thread
+
+Can the daemon start a turn on a shared Codex thread so that Codex refuses it, rather than folds it in, when another client's turn runs?
+
+- **Impact:** the daemon reads the thread right before each `turn/start` and sends nothing into a running turn ([02-agent-adapters](spec/02-agent-adapters.md#codex-1)). A turn a terminal starts between that read and the `turn/start` takes the device's instruction as more input, under the settings that terminal gave its turn, which may be full access.
+- **How to check:** whether a later Codex has a `turn/start` that fails on an active thread (an expected status, or `turn/steer`'s `expectedTurnId` the other way round), or a queue (`thread/queue/add`) whose entries start as turns of their own with the settings they name.
+- **Status: Open.** Raised on 2026-12-23, with Codex 0.179.0.
+- **Note (2026-12-23):** whose turn it is in that moment is told by the turn's first user message (its `clientId`); a turn whose first message wasn't seen is unsure, and the daemon answers nothing in it for the Mac. Checked the same day against a throwaway Codex 0.179.0 app-server (its own `CODEX_HOME`, two clients on it: the daemon's driver through `denrei dev-client`, and a scripted client standing in for a terminal):
+  - A `turn/start` sent while another client's turn runs is folded into that turn: Codex answers with that turn's id. On the sender's connection, that turn's `turn/started` and its first user message come before the answer.
+  - A user message carries the `clientUserMessageId` it was sent with as its `clientId`, the folded one included; a client that sends none gets `null`.
+  - A turn that names `cwd`, `runtimeWorkspaceRoots` and `environments` runs there whatever another client set before (`pwd` is the session's directory), and a write outside it is denied by the sandbox. Named none, the turn runs in the directory the other client moved the thread to.
+  - A turn that names `sandboxPolicy` and `approvalPolicy` replaces a permission profile another client chose (`:danger-full-access` with `never`): the profile is cleared and the write outside is denied, while without them the same write succeeds.
+  - A thread no turn has run in yet has no rollout, and another client can't resume it until one has.
 
 ## Checked behavior
 

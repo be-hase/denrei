@@ -1,6 +1,6 @@
 # ADR-0023: Resuming conversations from a device, as launches of the same session
 
-- Status: Accepted, amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: a Claude Code conversation is resumed in the daemon's own process (`claude -p --resume <id>`), not as a background session
+- Status: Accepted, amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: a Claude Code conversation is resumed in the daemon's own process (`claude -p --resume <id>`), not as a background session; and on 2026-12-23: a Codex thread is resumed by the daemon as a client of the resident app-server (`thread/read`, then `thread/resume`), with no `codex exec`, no check prompt and no 2-minute guard: a thread another app-server holds is refused by Codex itself
 - Date: 2026-12-22
 
 ## Context

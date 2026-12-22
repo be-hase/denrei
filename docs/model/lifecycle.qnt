@@ -76,7 +76,6 @@ module lifecycle {
     stopRequested: bool, // stop_requested: waits for the PC's decision, then for the next tool
     queue: List[int],    // instruction ids (= command ids), in arrival order
     appr: int,           // the latest approval of the session, 0 for none
-    checkTurn: bool,     // a Codex launch's check turn: no tools, not mirrored
     launch: int,         // the launch the session is bound to, 0 for none
     pcTurnAt: int,       // when the latest turn started at the PC
     connectedBy: str,    // "pc" or "launch": how the current rc on came about
@@ -130,12 +129,6 @@ module lifecycle {
     // launch.settings (02, Settings)
     settings: int,       // the settings stored with the launch and shown
     taken: int,          // ghost: the settings the agent last took (the process's, the thread's)
-    // Codex: from the next turn
-    prev: int,           // the settings it had (prev_settings), a failed settings wake's fallback
-    pending: bool,       // settings still to apply, which the next wake carries
-    settingsWake: bool,  // a settings wake whose marker is still taken (its turn not started)
-    settingsExec: bool,  // the settings wake's `exec` runs (until it exits)
-    settingsGen: int,    // the turn the settings wake started
     // Claude Code: the daemon's process (02, Where a Claude Code conversation is)
     owned: bool,         // run in a process of the daemon's (false: a background session of an earlier version)
     held: Holder,        // where the conversation is
@@ -227,7 +220,6 @@ module lifecycle {
     // arrived, sent_at on the device's clock, whether it took effect: false
     // for one that changed nothing, the turn already stopping; command_id).
     stopsApplied: str -> Set[(str, int, bool, int, Set[int], int, bool, int)],
-    rollbackTo: Set[int],             // the settings failed Codex settings wakes went back to
     notices: Set[(str, str)],         // ghost: notices to devices of the daemon's Claude processes (session, kind)
     // ghost: how the daemon let go of its Claude processes: "idle", "release",
     // "afterTurn" (release during a turn), "interrupt", "mac" (opened there
@@ -285,15 +277,14 @@ module lifecycle {
   pure val NO_SESSION: Session = {
     status: NoSession, incarnation: 0, rc: false, epoch: 0, epochStart: 0, synced: true,
     turn: Idle, gen: 0, stopWaiting: false, stopRequested: false,
-    queue: List(), appr: 0, checkTurn: false, launch: 0, pcTurnAt: 0,
+    queue: List(), appr: 0, launch: 0, pcTurnAt: 0,
     connectedBy: "none", offered: 0, offerRun: 0, rewaitRun: 0,
   }
 
   pure val UNUSED_LAUNCH: Launch = {
     state: Unused, session: "", device: "", requestOk: false,
     everBound: false, boundEpoch: 0, prompt: 0,
-    claude: true, settings: 0, taken: 0, prev: 0, pending: false, settingsWake: false,
-    settingsExec: false, settingsGen: 0,
+    claude: true, settings: 0, taken: 0,
     owned: false, held: Released, macOpen: false, releaseAfterTurn: false,
     releasingTo: Released, releaseAsked: false, latestRun: 0, firstRun: 0, starting: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
     changes: List(), midTurn: false,
@@ -522,27 +513,11 @@ module lifecycle {
       and not(otherLaunch) and not(stillHeld)
   }
 
-  // rc off (and rc on again) withdraws a Codex settings wake's marker (no
-  // longer taken; its `exec` exits in its own time). The settings still to
-  // apply stay so.
-  pure def withdrawSettings(st: State, s: str): State = {
-    val l = launchOf(st, s)
-    if (l == 0) st
-    else setL(st, l, { ...st.launches.get(l), settingsWake: false })
-  }
-
-  // Codex: the settings wake's `exec` runs for session s. Its hooks are an
-  // exec's: its Stop returns at once and its SessionEnd closes nothing.
-  pure def execRunning(st: State, s: str): bool = {
-    val l = launchOf(st, s)
-    l > 0 and st.launches.get(l).settingsExec
-  }
-
   // Whether a Stop hook of session s waits for a device. In a session the
   // daemon runs, its current process waits after a turn; one it is letting go
   // of waits for nothing (what is queued goes to the next one).
   pure def stopWaits(st: State, s: str): bool =
-    sess(st, s).rc and not(execRunning(st, s)) and (not(isOwned(st, s)) or daemonRuns(st, s))
+    sess(st, s).rc and (not(isOwned(st, s)) or daemonRuns(st, s))
 
   // Approvals closed by a new turn: one handed back to the terminal counts as
   // decided at the PC (denied there); one still open on devices expires.
@@ -664,7 +639,7 @@ module lifecycle {
   }
 
   // rcOff: discard queued instructions, close approvals on devices (they stay
-  // pending at the PC), release a waiting Stop hook, withdraw a settings wake.
+  // pending at the PC), release a waiting Stop hook.
   // A conversation the daemon runs: its approval is denied, and its launch
   // ends. Its process is let go of (it exits later; one still to start
   // starts only to go, or doesn't start): held, the conversation is
@@ -675,7 +650,7 @@ module lifecycle {
   pure def doRcOff(st: State, s: str): State = {
     val l = ownedOf(st, s)
     val st0 = if (l > 0) denyPending(st, s) else st
-    val st1 = withdrawSettings(closeOnDevices(discardQueue(st0, s), s), s)
+    val st1 = closeOnDevices(discardQueue(st0, s), s)
     val L1 = getOr(st1.launches, l, UNUSED_LAUNCH)
     val st2 = if (l > 0)
         setL(st1, l, { ...L1, state: Ended,
@@ -852,7 +827,6 @@ module lifecycle {
       recordEffect(setInstr(st1, L.prompt, i => { ...i, state: Discarded }), c)
     } else if (L.state == Bound) {
       val s = L.session
-      // (rc off withdraws a settings wake of the launch first)
       val st1 = if (sess(st, s).status == Active) doRcOff(applyStop(st, s), s) else st
       recordEffect({ ...st1, launches: st1.launches.set(l, { ...st1.launches.get(l), state: Ended }) }, c)
     } else st
@@ -869,9 +843,9 @@ module lifecycle {
     val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
     if (ss.status == Active and not(ss.rc) and inEpoch(ss, c) and ss.turn != Stopping
         and not(ss.stopRequested) and not(ss.launch > 0 and Set(Starting, Bound).contains(L.state))) {
-      val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st, s), s), s), s)
+      val st1 = expireApprovals(markUnknown(discardQueue(st, s), s), s)
       recordEffect(setS(st1, s, { ...sess(st1, s),
-        status: Closed, turn: Idle, stopWaiting: false, checkTurn: false }), c)
+        status: Closed, turn: Idle, stopWaiting: false }), c)
     } else st
   }
 
@@ -880,7 +854,7 @@ module lifecycle {
   // binds at once: the session of its conversation (a new one, or the one it
   // resumes: closed or rc off, with no other launch of it starting or bound,
   // else it is refused) is created or opened again as by rc on, rc on in a
-  // new epoch, with no check turn; the launch's prompt is queued as its first
+  // new epoch; the launch's prompt is queued as its first
   // instruction, and the daemon's process starts.
   pure def handleLaunchStart(st: State, c: Cmd): State = {
     val count = countingLaunches(st)
@@ -912,7 +886,7 @@ module lifecycle {
                            i => { ...i, session: s, epoch: e, state: Queued })
         val st4 = setS(setL(st3, l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e, owned: true }), s,
           { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
-            turn: Idle, stopWaiting: false, stopRequested: false, queue: List(c.id), checkTurn: false,
+            turn: Idle, stopWaiting: false, stopRequested: false, queue: List(c.id),
             launch: l, connectedBy: "launch" })
         startProcess(st4, s)
       }
@@ -925,30 +899,20 @@ module lifecycle {
   //   shows them at once; the daemon's process is sent the change
   //   (ownedSettingsTaken, ownedSettingsRefused). Without a running process
   //   they are stored, and the next one starts with them.
-  // - Codex: only while the session is idle (no turn, approval or stop under
-  //   way, no instruction being delivered, no wake in flight; otherwise
-  //   `busy`). The launch shows the new settings at once, still to apply, and
-  //   a waiting Stop hook is released, so that the next instruction starts a
-  //   turn, which a settings wake runs. A failure goes back to the settings
-  //   Codex took last: `prev` keeps them while settings are still to apply.
+  // - Codex: at any time, a turn under way included. The launch shows them at
+  //   once, and the next turn the daemon starts names them (`deliver`): a turn
+  //   under way goes on with what it started with.
   pure def handleSettings(st: State, c: Cmd): State = {
     val ss = sess(st, c.session)
     val l = launchOf(st, c.session)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val live = l > 0 and L.state == Bound and ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
     val unchanged = c.settings == L.settings
-    val busy = ss.turn != Idle or ss.stopRequested or pendingAppr(st, c.session)
-      or (ss.stopWaiting and ss.queue.length() > 0) or L.settingsWake or L.settingsExec
     if (not(live) or unchanged) st
     else if (L.claude)
       recordEffect(setL(st, l, { ...L, settings: c.settings,
         changes: if (daemonRuns(st, c.session)) L.changes.append((c.settings, L.settings)) else L.changes }), c)
-    else if (busy) st
-    else {
-      val st1 = { ...st, launches: st.launches.set(l, { ...L,
-        prev: if (L.pending) L.prev else L.settings, settings: c.settings, pending: true }) }
-      recordEffect(setS(st1, c.session, { ...ss, stopWaiting: false }), c)
-    }
+    else recordEffect(setL(st, l, { ...L, settings: c.settings }), c)
   }
 
   // session.release (02, Where a Claude Code conversation is): for a session
@@ -1249,9 +1213,8 @@ module lifecycle {
   action rcOn(s: str): bool = {
     val ss = sess(st, s)
     val t = st.now + 1
-    // rc on again while on: the previous epoch's queue is discarded, and a
-    // settings wake of its launch withdrawn.
-    val st0 = if (ss.status == Active and ss.rc) withdrawSettings(discardQueue(st, s), s) else st
+    // rc on again while on: the previous epoch's queue is discarded.
+    val st0 = if (ss.status == Active and ss.rc) discardQueue(st, s) else st
     val st1 = expireApprovals(markUnknown({ ...st0, now: t }, s), s)
     all {
       st.now < MAX_TIME,
@@ -1260,7 +1223,7 @@ module lifecycle {
       st' = setS(st1, s, { ...created(ss),
         status: Active, rc: true, epoch: ss.epoch + 1, epochStart: t, synced: true,
         turn: Running, gen: ss.gen + 1, stopWaiting: false,
-        stopRequested: false, queue: List(), checkTurn: false, pcTurnAt: t, connectedBy: "pc" }),
+        stopRequested: false, queue: List(), pcTurnAt: t, connectedBy: "pc" }),
     }
   }
 
@@ -1293,7 +1256,7 @@ module lifecycle {
       not(isOwned(st, s)),
       st' = setS(st2, s, { ...ss,
         synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
-        stopRequested: false, queue: keep, checkTurn: false, pcTurnAt: t }),
+        stopRequested: false, queue: keep, pcTurnAt: t }),
     }
   }
 
@@ -1308,8 +1271,7 @@ module lifecycle {
       agentHook(st, s),
       ss.turn == Running or ss.turn == Stopping or not(ss.synced),
       if (not(ss.synced) and ss.turn != Stopping)
-        st' = setS(st, s, { ...ss, synced: true, turn: Running, gen: if (sameTurn) ss.gen else ss.gen + 1,
-                            checkTurn: ss.checkTurn and sameTurn })
+        st' = setS(st, s, { ...ss, synced: true, turn: Running, gen: if (sameTurn) ss.gen else ss.gen + 1 })
       else if (ss.turn == Running and ss.stopRequested)
         st' = setS(ackTurn(st, s), s, { ...ss, turn: Stopping, stopRequested: false })
       else
@@ -1333,8 +1295,7 @@ module lifecycle {
   // It is open on devices unless it can only be answered at the PC (input too
   // large to show). Otherwise the terminal asks and nothing is recorded; in a
   // session the daemon runs, which has no terminal, it is denied at once and
-  // nothing is recorded either (so `open` is true there). A check turn's
-  // tools are denied before they get here.
+  // nothing is recorded either (so `open` is true there).
   action permissionRequest(s: str, open: bool): bool = {
     val ss = sess(st, s)
     val n = st.nextAppr
@@ -1343,7 +1304,7 @@ module lifecycle {
       by: "", byAuthorized: false, answer: "", decisions: 0, ran: false,
     }
     all {
-      ss.status == Active, ss.rc, ss.synced, ss.turn == Running, not(ss.checkTurn),
+      ss.status == Active, ss.rc, ss.synced, ss.turn == Running,
       not(ss.stopRequested),
       agentHook(st, s), open or not(isOwned(st, s)),
       st' = setS({ ...ackTurn(st, s), approvals: st.approvals.put(n, a), nextAppr: n + 1 }, s,
@@ -1389,7 +1350,7 @@ module lifecycle {
       ss.turn == Running or (interrupt and ss.turn == AwaitingApproval),
       st' = turnOver(setS(st1, s, { ...ss,
         synced: true, turn: Idle, gen: if (ss.synced) ss.gen else ss.gen + 1,
-        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }), s),
+        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false }), s),
     }
   }
 
@@ -1398,7 +1359,7 @@ module lifecycle {
     val ss = sess(st, s)
     all {
       ss.status == Active, not(ss.synced), ss.turn != Stopping, not(isOwned(st, s)),
-      st' = setS(st, s, { ...ss, synced: true, turn: Idle, checkTurn: false,
+      st' = setS(st, s, { ...ss, synced: true, turn: Idle,
                           gen: if (sameTurn) ss.gen else ss.gen + 1, stopWaiting: stopWaits(st, s) }),
     }
   }
@@ -1413,7 +1374,7 @@ module lifecycle {
       agentHook(st, s), not(interrupt and isOwned(st, s)),
       st' = turnOver(setS(if (interrupt) st else ackTurn(st, s), s, { ...ss,
         synced: true, turn: Idle, gen: if (ss.synced or sameTurn) ss.gen else ss.gen + 1,
-        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false, checkTurn: false }), s),
+        stopWaiting: stopWaits(st, s) and not(interrupt), stopRequested: false }), s),
     }
   }
 
@@ -1429,7 +1390,7 @@ module lifecycle {
       not(isOwned(st, s)),
       st' = setS(st1, s, { ...ss,
         synced: true, turn: if (running) Running else Idle, gen: ss.gen + 1,
-        stopWaiting: stopWaits(st, s) and not(running), stopRequested: false, checkTurn: false }),
+        stopWaiting: stopWaits(st, s) and not(running), stopRequested: false }),
     }
   }
 
@@ -1447,7 +1408,11 @@ module lifecycle {
     val l = ownedOf(st, s)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val id = ss.queue.head()
-    val st1 = setInstr(st, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
+    // A Codex launch's turn names its settings: the thread takes them.
+    val c = launchOf(st, s)
+    val C = getOr(st.launches, c, UNUSED_LAUNCH)
+    val st0 = if (c > 0 and C.state == Bound and not(C.claude)) setL(st, c, { ...C, taken: C.settings }) else st
+    val st1 = setInstr(st0, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
                                       revokedBefore: st.revoked.contains(i.device),
                                       process: if (l > 0) L.runs else 0 })
     setS({ ...st1, deliverCount: inc(st1.deliverCount, id) }, s, { ...ss,
@@ -1527,8 +1492,7 @@ module lifecycle {
   }
 
   // localSessionEnd: SessionEnd closes the session and sets rc off. The turn
-  // counts as ended and pending approvals expire. A Codex settings wake's
-  // `exec` sends one that closes nothing. A launch still bound to the session
+  // counts as ended and pending approvals expire. A launch still bound to the session
   // ends with it (its process ended), so it no longer keeps the conversation
   // from a resume; a prompt it still held is dropped, as at purge. A
   // SessionEnd of a session already closed (idleClose) only ends its bound
@@ -1541,16 +1505,15 @@ module lifecycle {
       setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
                i => if (i.state == Held) { ...i, state: Discarded } else i)
       else st
-    val st1 = withdrawSettings(expireApprovals(markUnknown(discardQueue(st0, s), s), s), s)
+    val st1 = expireApprovals(markUnknown(discardQueue(st0, s), s), s)
     all {
       not(isOwned(st, s)),
       any {
         all {
           ss.status == Active,
-          not(execRunning(st, s)),
           st' = setS(st1, s, { ...sess(st1, s),
             status: Closed, rc: false, turn: Idle, stopWaiting: false,
-            stopRequested: false, checkTurn: false }),
+            stopRequested: false }),
         },
         all {
           ss.status == Closed,
@@ -1567,7 +1530,7 @@ module lifecycle {
     all {
       ss.status == Active, not(ss.rc), ss.turn == Idle, ss.queue.length() == 0,
       not(pendingAppr(st, s)), not(ss.stopRequested),
-      st' = setS(st, s, { ...ss, status: Closed, stopWaiting: false, checkTurn: false }),
+      st' = setS(st, s, { ...ss, status: Closed, stopWaiting: false }),
     }
   }
 
@@ -1594,16 +1557,18 @@ module lifecycle {
   // Launches
   // ---------------------------------------------------------------------------
 
-  // launchBind (Codex): the marked first prompt of a starting launch, for a
+  // launchBind (Codex): Codex has started the thread of a starting launch on
+  // the resident app-server (a new one), or the daemon binds a launch that
+  // resumes a thread (at once in the daemon; a step of its own here), for a
   // session the daemon doesn't know yet, or (a launch that resumes a
   // conversation) for that conversation's session, closed or rc off with no
   // other launch of it starting or bound. The session is created, or opened
   // again as by rc on (instructions of unknown delivery reported, approvals
-  // expired), rc on in a new epoch, and its check turn runs. The launch's
-  // prompt is queued as the first instruction. The model lets any launch
-  // resume. (The daemon also refuses a resume at launch.start while an
-  // earlier launch of the conversation is still stopping what it started; the
-  // model has no agent processes, so that guard isn't in it.) A Claude launch
+  // expired), rc on in a new epoch, idle. The launch's prompt is queued as
+  // the first instruction, and the daemon's client of the thread waits for
+  // instructions as a Stop hook does, with no time limit: each starts a turn
+  // (`deliver`), one at a time, and what the app-server reports of a turn
+  // stands for its hooks. The model lets any launch resume. A Claude launch
   // binds at launch.start (handleLaunchStart).
   action launchBind(l: int, s: str): bool = {
     val L = st.launches.get(l)
@@ -1621,15 +1586,15 @@ module lifecycle {
       st' = setS({ ...st1,
           launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e }) }, s,
         { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
-          turn: Running, gen: ss.gen + 1, stopWaiting: false,
-          stopRequested: false, queue: List(L.prompt), checkTurn: true,
+          turn: Idle, stopWaiting: true,
+          stopRequested: false, queue: List(L.prompt),
           launch: l, connectedBy: "launch" }),
     }
   }
 
-  // launchFail (Codex): not bound within 2 minutes, the agent's command
-  // failed, or an unsafe mode at binding. What was started is stopped; the
-  // prompt is dropped.
+  // launchFail (Codex): the thread didn't start (Codex can't be reached, is
+  // too old, or refused it), or an unsafe mode at binding. The prompt is
+  // dropped.
   action launchFail(l: int): bool = {
     val L = st.launches.get(l)
     all {
@@ -1892,102 +1857,6 @@ module lifecycle {
   }
 
   // ---------------------------------------------------------------------------
-  // Codex: launch settings and wakes (02-agent-adapters, Codex; Settings)
-  // ---------------------------------------------------------------------------
-
-  // Codex: a wake carrying the settings still to apply (a settings wake, by
-  // `codex exec resume`), sent for an instruction while no Stop hook waits, or
-  // to re-sync after a daemon restart. The model lets it come whenever the
-  // session is idle with rc on and no Stop hook waiting. Its marker is taken
-  // and its `exec` runs.
-  action codexSettingsWake(l: int): bool = {
-    val L = st.launches.get(l)
-    val ss = sess(st, L.session)
-    all {
-      L.state == Bound, not(L.claude), L.pending, not(L.settingsWake), not(L.settingsExec),
-      launchOf(st, L.session) == l,
-      ss.status == Active, ss.rc, ss.turn == Idle, not(ss.stopWaiting),
-      st' = { ...st, launches: st.launches.set(l, { ...L, settingsWake: true, settingsExec: true }) },
-    }
-  }
-
-  // Codex: the settings wake's marked prompt starts its turn, with rc on. The
-  // thread takes the settings: they are no longer to apply, and a later
-  // failure goes back to them. The turn is a check turn like the bind turn;
-  // approvals left are closed as at the PC. Its Stop returns at once (its
-  // `exec` runs), and the `exec`'s exit then lets an ordinary wake deliver
-  // what is queued.
-  action codexSettingsTurn(l: int): bool = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val ss = sess(st, s)
-    val st1 = closeAtPc(markUnknown(st, s), s)
-    all {
-      L.settingsWake, L.state == Bound,
-      ss.status == Active, ss.rc,
-      st' = setS({ ...st1, launches: st1.launches.set(l, { ...L, settingsWake: false, pending: false,
-                                                             prev: L.settings, taken: L.settings,
-                                                             settingsGen: ss.gen + 1 }) }, s,
-        { ...sess(st1, s), synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
-          stopRequested: false, checkTurn: true }),
-    }
-  }
-
-  // Codex: the settings wake's turn doesn't start within 2 minutes: its
-  // marker is withdrawn, the launch goes back to the settings Codex had, and
-  // its `exec` is stopped (it exits later).
-  action codexSettingsFails(l: int): bool = {
-    val L = st.launches.get(l)
-    all {
-      L.settingsWake,
-      st' = { ...st,
-        launches: st.launches.set(l, { ...L, settingsWake: false, pending: false, settings: L.prev }),
-        rollbackTo: st.rollbackTo.union(Set(L.prev)) },
-    }
-  }
-
-  // Codex: the settings wake's `exec` exits. Before its turn started (its
-  // marker still taken), the settings wake failed: the launch goes back to the
-  // settings Codex had. Withdrawn before (rc off), it leaves the settings to
-  // apply. The turn it started, if still the current one, is over.
-  action codexSettingsExecExits(l: int): bool = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val ss = sess(st, s)
-    val L2 = if (L.settingsWake) { ...L, settingsWake: false, pending: false, settings: L.prev } else L
-    val st1 = { ...st, launches: st.launches.set(l, { ...L2, settingsExec: false }),
-                       rollbackTo: if (L.settingsWake) st.rollbackTo.union(Set(L.prev)) else st.rollbackTo }
-    val itsTurn = launchOf(st, s) == l and ss.status == Active and ss.gen == L.settingsGen
-      and ss.turn != Idle and not(ss.stopWaiting)
-    all {
-      L.settingsExec,
-      st' = if (itsTurn)
-          setS(expireApprovals(st1, s), s, { ...ss, turn: Idle, checkTurn: false, stopRequested: false })
-        else st1,
-    }
-  }
-
-  // Codex: an ordinary wake (`codex queue`) for what is queued, or to re-sync
-  // after a daemon restart, while no Stop hook waits, no settings are to
-  // apply and no `exec` runs. Sending it and its marked prompt starting its
-  // check turn are one step here; its Stop then waits, and gets what is
-  // queued.
-  action codexWakeTurn(l: int): bool = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val ss = sess(st, s)
-    val st1 = closeAtPc(markUnknown(st, s), s)
-    all {
-      L.state == Bound, not(L.claude), not(L.pending), not(L.settingsWake), not(L.settingsExec),
-      launchOf(st, s) == l,
-      ss.status == Active, ss.rc, ss.turn == Idle, not(ss.stopWaiting),
-      ss.queue.length() > 0 or not(ss.synced),
-      st' = setS(st1, s, { ...sess(st1, s), synced: true, turn: Running, gen: ss.gen + 1,
-                           stopRequested: false, checkTurn: true }),
-    }
-  }
-
-  // ---------------------------------------------------------------------------
   // Daemon restart
   // ---------------------------------------------------------------------------
 
@@ -1996,8 +1865,12 @@ module lifecycle {
   // queued instructions are discarded; delivered ones no hook has shown are
   // reported; starting launches fail. A turn the daemon last saw running
   // stays so (the agent may still run it), and one awaiting an approval is
-  // running, the approval expired. A Codex settings wake (its marker and
-  // `exec`) is forgotten; its settings stay to apply.
+  // running, the approval expired.
+  //
+  // A bound Codex launch: its thread stayed on the resident app-server, a
+  // turn under way included. Its session is synced again; a turn under way
+  // is followed until it ends (what the app-server reports stands for its
+  // hooks), and an idle one waits for its next instruction.
   //
   // The daemon's Claude processes: none is still to start, and the drivers'
   // offers and waits are gone. Stopped as it should be (`killed` false), the
@@ -2061,25 +1934,27 @@ module lifecycle {
         val a1 = setL(acc, l, { ...L, held: if (leftIn.contains(s)) Releasing else Released,
                                 macOpen: false, releaseAfterTurn: false, changes: List(),
                                 releasingTo: Released, releaseAsked: false })
-        val a2 = setS(a1, s, { ...sess(a1, s), synced: true, turn: Idle, stopRequested: false, checkTurn: false })
+        val a2 = setS(a1, s, { ...sess(a1, s), synced: true, turn: Idle, stopRequested: false })
         val a3 = if (L.held == Releasing) { ...a2, events: a2.events.union(Set("restartReleasing")) } else a2
         if (sess(st, s).turn != Idle)
           { ...a3, notices: a3.notices.union(Set((s, "turn.stopped"))), letGoBy: a3.letGoBy.union(Set("restart")) }
         else a3
+      } else if (L.state == Bound and not(L.claude)) {
+        val ss1 = sess(acc, s)
+        if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l)
+          setS(acc, s, { ...ss1, synced: true, stopWaiting: ss1.turn == Idle })
+        else acc
       } else if (L.state == Bound and L.claude) {
         val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended }) }, s,
-                      { ...sess(acc, s), synced: true, checkTurn: false })
+                      { ...sess(acc, s), synced: true })
         if (sess(a1, s).status == Active) doRcOff(a1, s) else a1
       } else acc
     })
-    // What the daemon keeps of launches only in memory is gone: a settings
-    // wake's marker and its `exec` (nothing identifies it, so it isn't a
-    // leftover: its end is no longer heard of). Settings still to apply stay
-    // so; the re-sync wake carries them.
+    // What the daemon keeps of its Claude processes only in memory is gone.
     val st2b = { ...st2,
                  launches: LAUNCHES.mapBy(l => {
                    val L = st2.launches.get(l)
-                   val L1 = { ...L, settingsWake: false, settingsExec: false, starting: false,
+                   val L1 = { ...L, starting: false,
                               leftover: left.contains(l), leftoverDue: left.contains(l),
                               unscanned: L.owned and (L.state == Bound or L.state == Ended),
                               latestRun: 0, firstRun: 0 }
@@ -2192,7 +2067,6 @@ module lifecycle {
     deliverCount: Map(),
     launchStartCounts: Set(),
     stopsApplied: SESSIONS.mapBy(s => Set()),
-    rollbackTo: Set(),
     notices: Set(),
     letGoBy: Set(),
     lastRun: 0,
@@ -2211,9 +2085,9 @@ module lifecycle {
   // launched a Claude session on s1 (launch 1), which the daemon runs, and a
   // Codex session on s2 (launch 2). Both are bound, rc on in epoch 1, and
   // their prompts (commands 1 and 2) delivered. The Claude session's first
-  // turn runs in the daemon's process; the Codex session's is over, and its
-  // Stop hook waits. From `init` a run seldom gets this far and then on to a
-  // release, the Mac or a settings wake.
+  // turn runs in the daemon's process; the Codex session's is over, and the
+  // daemon's client of its thread waits. From `init` a run seldom gets this
+  // far and then on to a release, the Mac or a settings change.
   pure def launchedBound(l: int, s: str, claude: bool): Launch = {
     ...UNUSED_LAUNCH, state: Bound, session: s, device: "d1", requestOk: true,
     everBound: true, boundEpoch: 1, prompt: l, claude: claude,
@@ -2276,12 +2150,8 @@ module lifecycle {
         ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
         leftoverDone(l, flag),
       },
-      // launch settings, and Codex's wakes
-      any {
-        ownedSettingsTaken(l), ownedSettingsRefused(l),
-        codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l),
-      },
+      // launch settings
+      any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
       // devices
       deviceSend(d, op, sealed),
       // the network, the daemon's checks and the clock
@@ -2294,10 +2164,10 @@ module lifecycle {
   // The steps of `step`, with the steps of launched sessions, the commands
   // for them (launch.settings, session.release, instructions and stops), the
   // channel that carries them, the daemon's processes starting and exiting,
-  // the Mac, and the steps that take a turn, a settings change or a settings
-  // wake through, made more likely: for runs from `initLaunched`
+  // the Mac, and the steps that take a turn or a settings change through,
+  // made more likely: for runs from `initLaunched`
   // (`--init=initLaunched --step=stepLaunched`), which otherwise seldom get a
-  // launched session through a release, the Mac or a settings wake and back.
+  // launched session through a release, the Mac or a settings change and back.
   action stepLaunched: bool = {
     nondet l = LAUNCHES.oneOf()
     nondet s = SESSIONS.oneOf()
@@ -2309,16 +2179,9 @@ module lifecycle {
         ownedStarts(l, true), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s), ownedIdle(s),
         ownedOffer(s), ownedRewait(s), leftoverDone(l, true),
       },
-      any {
-        ownedSettingsTaken(l), ownedSettingsRefused(l),
-        codexSettingsWake(l), codexSettingsTurn(l), codexSettingsFails(l),
-        codexSettingsExecExits(l), codexWakeTurn(l),
-      },
+      any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
       any { deviceSend(d, op, false), receiveChannel(d) },
-      any {
-        ownedSettingsTaken(l), codexSettingsWake(l), codexSettingsTurn(l),
-        codexSettingsExecExits(l), codexWakeTurn(l), finishTurn(s, false), deliver(s),
-      },
+      any { ownedSettingsTaken(l), finishTurn(s, false), deliver(s) },
     }
   }
 
@@ -2440,7 +2303,7 @@ module lifecycle {
       val ss = sess(st, s)
       and {
         ss.status != Active implies and {
-          not(ss.rc), ss.queue.length() == 0, not(ss.stopWaiting), not(ss.checkTurn),
+          not(ss.rc), ss.queue.length() == 0, not(ss.stopWaiting),
           not(ss.stopRequested),
           ss.turn == Idle or ss.turn == Stopping,
           not(pendingAppr(st, s)),
@@ -2665,16 +2528,13 @@ module lifecycle {
 
   // The settings a launch shows are the ones its agent took last, except
   // while they change: a Claude process with changes not yet answered (one
-  // with none runs with the settings shown), a Codex launch's settings still
-  // to apply. The settings a failed Codex settings wake goes back to (`prev`)
-  // are always the ones Codex took last, however many changes came while
-  // settings were still to apply.
+  // with none runs with the settings shown). A Codex launch's are those its
+  // next turn names.
   val settingsRollback: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
-      if (L.claude)
-        (L.state == Bound and L.owned and daemonRuns(st, L.session) and L.changes.length() == 0) implies L.settings == L.taken
-      else and { L.prev == L.taken, not(L.pending) implies L.settings == L.taken }
+      (L.claude and L.state == Bound and L.owned and daemonRuns(st, L.session) and L.changes.length() == 0)
+        implies L.settings == L.taken
     })
 
   // Every invariant 03 lists, and those of launched sessions.
@@ -2799,16 +2659,11 @@ module lifecycle {
   // A Claude process took new settings during a turn; one refused them.
   val reachClaudeSettingsMidTurn: bool = LAUNCHES.exists(l => st.launches.get(l).midTurn)
   val reachClaudeSettingsRefused: bool = st.notices.exists(n => n._2 == "launch.settings_failed")
-  // Codex took new settings; a settings wake failed and the launch went back.
+  // A Codex turn took new settings; a Codex launch shows settings its next
+  // turn is still to take.
   val reachCodexSettingsTaken: bool =
     LAUNCHES.exists(l => not(st.launches.get(l).claude) and st.launches.get(l).taken != 0)
-  val reachCodexRollback: bool = st.rollbackTo.size() > 0
-  // An instruction delivered to a Codex session after its settings changed.
-  val reachCodexDeliveredAfterSettings: bool =
-    st.instrs.keys().exists(id => {
-      val i = st.instrs.get(id)
-      val l = launchOf(st, i.session)
-      i.state == Delivered and l > 0 and not(st.launches.get(l).claude) and st.launches.get(l).taken != 0
-        and i.gen > st.launches.get(l).settingsGen
-    })
+  val reachCodexSettingsAhead: bool =
+    LAUNCHES.exists(l => not(st.launches.get(l).claude) and st.launches.get(l).state == Bound
+      and st.launches.get(l).settings != st.launches.get(l).taken)
 }

@@ -1,9 +1,9 @@
-//! Launches from devices: candidates, start, binding by the marker of the first prompt,
-//! Codex wakes, End, limits and restart recovery. The agents' commands are not run: the
-//! tests read the actions the engine hands its runner and report back as the runner would.
+//! Launches from devices: candidates, start, binding, End, limits and restart recovery. The
+//! agents are not run: the tests read the actions the engine hands its drivers and report
+//! back as the drivers would.
 
 use super::*;
-use crate::launch::{Action, Locations, launch_prompt, wake_prompt};
+use crate::launch::Locations;
 use denrei_proto::{LaunchInfo, LaunchState};
 
 pub(super) struct Lab {
@@ -115,11 +115,6 @@ impl Lab {
     }
 }
 
-/// The answer that lets a marked prompt run.
-pub(super) fn confirmed() -> Option<Value> {
-    Some(json!({ crate::engine::LAUNCH_CONFIRMED: true }))
-}
-
 pub(super) fn launch_id(r: &CommandResult) -> String {
     assert!(r.ok, "{r:?}");
     r.data.as_ref().unwrap()["launch"]
@@ -137,36 +132,6 @@ pub(super) fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
         .collect()
 }
 
-/// An identity of a running `exec`, as the runner reports it.
-pub(super) fn fake_exec(pid: i64) -> crate::launch::ExecIdentity {
-    crate::launch::ExecIdentity {
-        pid,
-        start: "1765700000.000001".into(),
-        exe: "/opt/codex".into(),
-    }
-}
-
-/// The tests name a launch's marker by its id (`launch_prompt(&id)`): as the agent would,
-/// the hook carries the launch's secret instead, from the launch's directory.
-fn as_agent_would(e: &Engine, input: &mut Value, has_cwd: bool) {
-    let Some(prompt) = input["prompt"].as_str() else {
-        return;
-    };
-    let Some(id) = prompt
-        .strip_prefix("[denrei ")
-        .and_then(|r| r.split_once(']'))
-        .map(|(id, _)| id)
-    else {
-        return;
-    };
-    if let Some(l) = e.launches.get(id) {
-        input["prompt"] = json!(launch_prompt(&l.rec.secret));
-        if !has_cwd {
-            input["cwd"] = json!(l.rec.cwd);
-        }
-    }
-}
-
 /// A Claude hook of session `uuid`: for a session the daemon runs, one its driver makes of
 /// the process's output.
 pub(super) fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookReply {
@@ -175,7 +140,6 @@ pub(super) fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value)
     for (k, x) in extra.as_object().unwrap() {
         input[k] = x.clone();
     }
-    as_agent_would(e, &mut input, extra.get("cwd").is_some());
     e.hook(HookCall {
         agent: Agent::Claude,
         event: event.into(),
@@ -337,11 +301,7 @@ fn a_launch_still_running_is_ended_rather_than_closed() {
     let id = resident_codex(&lab, &mut e, &rollout);
     let close =
         |e: &mut Engine| e.command("phone", &cmd(CommandOp::SessionClose { s: CSID.into() }));
-    assert!(
-        e.command("phone", &cmd(CommandOp::SessionRcOff { s: CSID.into() }))
-            .ok
-    );
-    assert_eq!(close(&mut e).code.as_deref(), Some("launch_active"));
+    assert_eq!(close(&mut e).code.as_deref(), Some("rc_on"));
     let end = cmd(CommandOp::SessionEnd {
         s: Some(CSID.into()),
         launch: None,
@@ -362,14 +322,23 @@ fn a_launch_still_running_is_ended_rather_than_closed() {
     assert!(e.take_launch_actions().is_empty());
 }
 
-/// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one).
+/// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one): for a
+/// thread the daemon runs, one its driver makes of what Codex reports.
 pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
     let mut input = json!({"session_id": THREAD, "turn_id": "01a27876-ce8e-7e90-9f2d-c0beee775766",
         "transcript_path": rollout, "cwd": "/tmp", "hook_event_name": event, "permission_mode": "default"});
     for (k, x) in extra.as_object().unwrap() {
         input[k] = x.clone();
     }
-    as_agent_would(e, &mut input, extra.get("cwd").is_some());
+    let owned = e.is_owned(CSID);
+    if owned {
+        let run = e.owned_launch(CSID).map(|l| l.run).unwrap_or_default();
+        input["denrei_run"] = json!(run);
+        if let Some(o) = input.as_object_mut() {
+            o.remove("turn_id");
+            o.remove("permission_mode");
+        }
+    }
     let sandbox = e
         .sandbox_wanted(Agent::Codex, event, &input)
         .map(|p| (p.clone(), crate::codex::sandbox(&p)));
@@ -384,104 +353,49 @@ pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Valu
         turn_gen: None,
         base: None,
         arrival: None,
-        owned: false,
+        owned,
     })
+}
+
+/// Codex started thread `THREAD` for run `run` of new launch `id` in `cwd`, and it is open:
+/// what it does first.
+pub(super) fn codex_opened(
+    e: &mut Engine,
+    id: &str,
+    run: u64,
+    cwd: &str,
+    rollout: &str,
+) -> crate::engine::CodexStart {
+    let sid = e.codex_bound(id, run, THREAD, cwd, (1, 2), "a title".into());
+    assert_eq!(sid.as_deref(), Some(CSID));
+    e.codex_started(CSID, run, Some(rollout), false)
+}
+
+/// Starts a Codex launch in `lab.repo` with instruction `prompt` (none if empty), as its
+/// driver would: Codex starts thread `THREAD`, which takes the instruction (its turn runs,
+/// as Codex says it started) or waits. Returns the launch's id.
+pub(super) fn codex_launch(lab: &Lab, e: &mut Engine, rollout: &str, prompt: &str) -> String {
+    let id = launch_id(&lab.start(e, Agent::Codex, &lab.repo, prompt));
+    let spawn = opened(e);
+    assert_eq!(spawn.sid, format!("launch:{id}"));
+    match codex_opened(e, &id, spawn.run, &lab.repo, rollout) {
+        crate::engine::CodexStart::Wait(HookReply::Deliver(d)) => {
+            assert!(e.confirm_delivery(&d).is_some());
+            e.owned_written(CSID, &d.command_id);
+        }
+        crate::engine::CodexStart::Wait(HookReply::StopWait(_)) => assert!(prompt.is_empty()),
+        _ => panic!("the thread neither waits nor takes its instruction"),
+    }
+    id
+}
+
+/// A Codex launch in `lab.repo` that waits for an instruction.
+pub(super) fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
+    codex_launch(lab, e, rollout, "")
 }
 
 pub(super) const THREAD: &str = "01a27876-ba84-7133-bdc9-e83b6569ac35";
 pub(super) const CSID: &str = "codex:01a27876-ba84-7133-bdc9-e83b6569ac35";
-
-#[test]
-fn a_codex_launch_is_woken_for_its_prompt() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let mut events = e.subscribe();
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "add a test"));
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Start {
-            sandbox_flag: true,
-            ..
-        }]
-    ));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    assert_eq!(
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)})
-        )),
-        confirmed()
-    );
-    assert!(e.session(CSID).unwrap().rc);
-    // The bind turn's Stop returns at once, so that exec exits.
-    assert_eq!(
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "Stop",
-            json!({"last_assistant_message": "ready", "stop_hook_active": false})
-        )),
-        None
-    );
-    assert!(e.take_launch_actions().is_empty());
-    e.launch_exec_exited(&id, None);
-    let wake = match &e.take_launch_actions()[..] {
-        [
-            Action::Wake {
-                id: l,
-                wake,
-                thread,
-                ..
-            },
-        ] => {
-            assert_eq!((l, thread.as_str()), (&id, THREAD));
-            wake.clone()
-        }
-        other => panic!("expected a wake, got {other:?}"),
-    };
-    // One wake at a time.
-    assert!(lab_send(&mut e, CSID, "more").ok);
-    assert!(e.take_launch_actions().is_empty());
-    // The wake's turn: not mirrored, and its Stop gets the queued prompt.
-    let turn2 =
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-000000000001"});
-    assert_eq!(
-        done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn2)),
-        confirmed()
-    );
-    drain(&mut events);
-    match codex_hook(
-        &mut e,
-        &rollout,
-        "Stop",
-        json!({"last_assistant_message": "ready", "turn_id": "01a27877-0000-7000-8000-000000000001", "stop_hook_active": false}),
-    ) {
-        HookReply::Deliver(d) => assert_eq!(d.text, "[denrei] add a test"),
-        _ => panic!("expected the prompt"),
-    }
-    assert!(
-        !drain(&mut events)
-            .iter()
-            .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
-    );
-    // The wake's marker is used up.
-    let out = done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27878-0000-7000-8000-000000000001"}),
-    ));
-    assert_eq!(out.unwrap()["decision"], "block");
-}
 
 pub(super) fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
     e.command(
@@ -497,62 +411,6 @@ pub(super) fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
     )
 }
 
-#[test]
-fn a_wake_that_doesnt_start_is_withdrawn() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "Stop",
-        json!({"stop_hook_active": false}),
-    ));
-    e.launch_exec_exited(&id, None);
-    e.take_launch_actions();
-    // Nothing queued: no wake.
-    let r = lab_send(&mut e, CSID, "go");
-    assert!(r.message.unwrap().contains("resuming"));
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    let mut events = e.subscribe();
-    e.launch_wake_timeout(&id, &wake);
-    assert!(
-        drain(&mut events)
-            .iter()
-            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "launch.wake_failed"))
-    );
-    assert_eq!(e.session(CSID).unwrap().queue, 1);
-    // Its late turn is blocked; the next instruction wakes it again.
-    let late = done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27879-0000-7000-8000-000000000001"}),
-    ));
-    assert_eq!(late.unwrap()["decision"], "block");
-    assert!(lab_send(&mut e, CSID, "again").ok);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
 /// A failed launch's reason keeps its code, also read back after a restart.
 #[test]
 fn a_failed_launch_keeps_its_reason_code() {
@@ -564,7 +422,8 @@ fn a_failed_launch_keeps_its_reason_code() {
         e.set_launch_locations(lab.locations());
         let mut events = e.subscribe();
         let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
-        e.launch_start_failed(&id, Text::command_not_found("codex"));
+        let run = opened(&mut e).run;
+        e.codex_launch_failed(&id, run, Some(Text::command_not_found("codex")));
         let l = launches(&drain(&mut events));
         let last = l.last().unwrap();
         assert_eq!(last.state, LaunchState::Failed);
@@ -590,50 +449,26 @@ fn launches_after_a_restart() {
     let lab = Lab::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let (starting_codex, bound_codex) = {
+    let rollout = lab_rollout(&lab);
+    let (starting, bound) = {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         e.set_launch_locations(lab.locations());
-        let b = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
-        e.launch_started(&b, Some(fake_exec(1)));
-        let c = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "x"));
-        e.launch_started(&c, Some(fake_exec(2)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&c)}),
-        ));
-        (b, c)
+        let starting = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
+        e.take_owned_actions();
+        let bound = resident_codex(&lab, &mut e, &rollout);
+        (starting, bound)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let actions = e.take_launch_actions();
-    let Some(Action::KillLeftovers { launches, then }) = actions
-        .iter()
-        .find(|a| matches!(a, Action::KillLeftovers { .. }))
-    else {
-        panic!("{actions:?}")
-    };
-    let ids: Vec<&String> = launches.iter().map(|l| &l.id).collect();
-    assert!(ids.contains(&&starting_codex) && ids.contains(&&bound_codex));
-    // The wake waits until what the launches left is gone.
-    assert!(matches!(&then[..], [Action::Wake { id, .. }] if *id == bound_codex));
-    assert!(!actions.iter().any(|a| matches!(a, Action::Wake { .. })));
-    assert_eq!(e.launches[&starting_codex].rec.state, LaunchState::Failed);
+    // A thread Codex hadn't started is the launch's failure; one that waits stays bound, and
+    // waits on Codex's app-server for the next instruction: nothing is opened for it.
+    assert_eq!(e.launches[&starting].rec.state, LaunchState::Failed);
     assert_eq!(
-        e.launches[&starting_codex]
-            .rec
-            .reason
-            .as_ref()
-            .map(Text::english),
+        e.launches[&starting].rec.reason.as_ref().map(Text::english),
         Some("the denrei daemon restarted")
     );
+    assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
+    assert!(e.take_owned_actions().is_empty());
+    assert!(e.take_launch_actions().is_empty());
     let s = e.session(CSID).unwrap();
     assert_eq!(
         s.launch.unwrap().attach_hint,
@@ -679,39 +514,6 @@ fn a_path_is_matched_where_it_leads() {
     assert_eq!(e.launches[&id].rec.cwd, lab.repo);
 }
 
-#[test]
-fn codex_exec_ending_mid_turn_ends_the_turn_and_wakes() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-    // A Stop before the runner reported the exec still returns at once.
-    assert!(e.launches[&id].exec_running);
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    e.take_launch_actions();
-    // exec ends before its turn's Stop.
-    e.launch_exec_exited(&id, Some(Text::plain("killed")));
-    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    // rc off withdraws the wake.
-    let off = cmd(CommandOp::SessionRcOff { s: CSID.into() });
-    assert!(e.command("phone", &off).ok);
-    assert!(!e.launch_wake_wanted(&id, &wake));
-}
-
 pub(super) fn turn_of(e: &Engine, sid: &str) -> TurnState {
     e.sessions[sid].rec.turn
 }
@@ -742,296 +544,6 @@ fn ending_a_launch_whose_session_is_gone_leaves_other_sessions() {
     assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
 }
 
-#[test]
-fn ending_a_codex_launch_in_its_exec_settles_the_turn() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    // The instruction is queued; the launch keeps no copy.
-    assert!(e.launches[&id].rec.prompt.is_empty());
-    let end = cmd(CommandOp::SessionEnd {
-        s: Some(CSID.into()),
-        launch: None,
-    });
-    assert!(e.command("phone", &end).ok);
-    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-    e.launch_exec_exited(&id, None);
-    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
-}
-
-#[test]
-fn the_session_end_of_a_launch_exec_keeps_the_session() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "Stop",
-        json!({"stop_hook_active": false}),
-    ));
-    // exec ends its session as it exits.
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "SessionEnd",
-        json!({"reason": "other"}),
-    ));
-    let s = e.session(CSID).unwrap();
-    assert!(s.rc);
-    assert_eq!(s.queue, 1);
-    e.take_launch_actions();
-    e.launch_exec_exited(&id, None);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-#[test]
-fn ending_a_resident_codex_turn_waits_for_codex() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "Stop",
-        json!({"stop_hook_active": false}),
-    ));
-    e.take_launch_actions();
-    e.launch_exec_exited(&id, None);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    let turn =
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-000000000009"});
-    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
-    let end = cmd(CommandOp::SessionEnd {
-        s: Some(CSID.into()),
-        launch: None,
-    });
-    assert!(e.command("phone", &end).ok);
-    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-    // No exec to end: nothing is left for the runner, and the turn is Codex's to end.
-    assert!(
-        !e.take_launch_actions()
-            .iter()
-            .any(|a| matches!(a, Action::Stop { .. }))
-    );
-    assert!(!e.launches[&id].rec.stop_pending);
-    e.launch_stopped(&id);
-    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-}
-
-#[test]
-fn a_turn_stopping_in_an_exec_from_before_a_restart_ends_with_it() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        let stop = cmd(CommandOp::TurnStop {
-            s: CSID.into(),
-            generation: None,
-        });
-        assert!(e.command("phone", &stop).ok);
-        assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-    // No wake while the stop is unconfirmed; the cleanup ends the exec, and its turn.
-    match &e.take_launch_actions()[..] {
-        [Action::KillLeftovers { then, .. }] => assert!(then.is_empty()),
-        other => panic!("expected the cleanup, got {other:?}"),
-    }
-    e.launch_stopped(&id);
-    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-/// A bound Codex launch whose exec has ended, its session resident and idle.
-pub(super) fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
-    let id = launch_id(&lab.start(e, Agent::Codex, &lab.repo, ""));
-    e.launch_started(&id, Some(fake_exec(4242)));
-    done(codex_hook(
-        e,
-        rollout,
-        "UserPromptSubmit",
-        json!({"prompt": launch_prompt(&id)}),
-    ));
-    done(codex_hook(
-        e,
-        rollout,
-        "Stop",
-        json!({"stop_hook_active": false}),
-    ));
-    e.launch_exec_exited(&id, None);
-    e.take_launch_actions();
-    id
-}
-
-#[test]
-fn a_wake_waits_for_a_stop_in_progress() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    resident_codex(&lab, &mut e, &rollout);
-    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Stopping;
-    assert!(!e.maybe_wake(CSID, true));
-    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Idle;
-    assert!(e.maybe_wake(CSID, true));
-}
-
-#[test]
-fn a_stale_offer_lets_the_next_instruction_wake() {
-    let lab = Lab::new();
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let mut e = lab.engine(Config::default());
-    resident_codex(&lab, &mut e, &rollout);
-    assert!(lab_send(&mut e, CSID, "first").ok);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    let turn =
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-00000000000a"});
-    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
-    let HookReply::Deliver(offer) = codex_hook(
-        &mut e,
-        &rollout,
-        "Stop",
-        json!({"turn_id": "01a27877-0000-7000-8000-00000000000a", "stop_hook_active": false}),
-    ) else {
-        panic!("expected the instruction")
-    };
-    // The phone stops it before Codex takes it, and sends another.
-    let stop = cmd(CommandOp::TurnStop {
-        s: CSID.into(),
-        generation: None,
-    });
-    assert!(e.command("phone", &stop).ok);
-    assert!(lab_send(&mut e, CSID, "second").ok);
-    assert!(e.take_launch_actions().is_empty());
-    // The offer comes back unused: the thread is free, so the second wakes it.
-    assert!(e.confirm_delivery(&offer).is_none());
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-#[test]
-fn an_exec_from_before_a_restart_keeps_its_session() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab.root.join("rollout.jsonl");
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
-        &rollout,
-    )
-    .unwrap();
-    let rollout = rollout.to_str().unwrap().to_owned();
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // The old exec ends as it is terminated: its SessionEnd keeps the session.
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "SessionEnd",
-        json!({"reason": "other"}),
-    ));
-    assert!(e.session(CSID).unwrap().rc);
-    e.launch_stopped(&id);
-    assert!(!e.launches[&id].exec_running);
-}
-
 /// A copy of the Codex rollout fixture in `lab`.
 pub(super) fn lab_rollout(lab: &Lab) -> String {
     let rollout = lab.root.join("rollout.jsonl");
@@ -1041,246 +553,6 @@ pub(super) fn lab_rollout(lab: &Lab) -> String {
     )
     .unwrap();
     rollout.to_str().unwrap().to_owned()
-}
-
-#[test]
-fn an_exec_not_known_at_a_restart_is_left_alone() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab_rollout(&lab);
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-        // The exec binds before the runner stores what it is; then the daemon goes away.
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // Nothing that can't be told from other processes is signalled.
-    assert!(
-        !e.take_launch_actions()
-            .iter()
-            .any(|a| matches!(a, Action::KillLeftovers { .. }))
-    );
-    assert!(!e.launches[&id].exec_running && !e.launches[&id].rec.stop_pending);
-}
-
-#[test]
-fn a_leftover_not_ended_is_tried_again_by_end() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab_rollout(&lab);
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let mut events = e.subscribe();
-    e.take_launch_actions();
-    // The cleanup couldn't end it: shown, as an exec was known to run.
-    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
-    assert!(e.launches[&id].rec.stop_pending);
-    let shown = |evs: &[EventBody]| {
-        evs.iter().any(|b| {
-            matches!(b, EventBody::Notice { code, launch: Some(l), .. }
-                if code == "launch.stop_failed" && *l == id)
-        })
-    };
-    assert!(shown(&drain(&mut events)));
-    let end = || {
-        cmd(CommandOp::SessionEnd {
-            s: None,
-            launch: Some(id.clone()),
-        })
-    };
-    assert!(e.command("phone", &end()).ok);
-    let again = |e: &mut Engine| {
-        e.take_launch_actions().iter().any(|a| {
-            matches!(a, Action::KillLeftovers { launches, then }
-                if then.is_empty() && launches.len() == 1 && launches[0].id == id)
-        })
-    };
-    assert!(again(&mut e));
-    // Ended now; while that try runs, End has nothing more to do.
-    let r = e.command("phone", &end());
-    assert_eq!(r.message.as_deref(), Some("already ended"));
-    assert!(!again(&mut e));
-    // It fails too: shown, and End tries again.
-    drain(&mut events);
-    e.launch_stop_failed(&id, Text::plain("processes couldn't be listed"));
-    assert!(shown(&drain(&mut events)));
-    let r = e.command("phone", &end());
-    assert_eq!(r.message.as_deref(), Some("stopping"));
-    assert!(again(&mut e));
-    // Its success is told too.
-    e.launch_stopped(&id);
-    assert!(!e.launches[&id].rec.stop_pending);
-    assert!(drain(&mut events).iter().any(|b| {
-        matches!(b, EventBody::Notice { code, launch: Some(l), .. }
-            if code == "launch.stopped" && *l == id)
-    }));
-    let r = e.command("phone", &end());
-    assert_eq!(r.message.as_deref(), Some("already ended"));
-}
-
-#[test]
-fn a_session_resumed_during_cleanup_is_woken_for_its_queue() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab_rollout(&lab);
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        // Bound, its exec still running at the restart.
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "Stop",
-            json!({"stop_hook_active": false}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // The recovery wake waits for the cleanup; the PC turns rc on again meanwhile, which
-    // withdraws it.
-    let Action::KillLeftovers { then, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected the cleanup")
-    };
-    assert!(matches!(&then[..], [Action::Wake { .. }]));
-    e.launches.get_mut(&id).unwrap().wake = None;
-    e.sessions.get_mut(CSID).unwrap().rec.synced = true;
-    assert!(lab_send(&mut e, CSID, "next").ok);
-    // In the exec phase until the cleanup ends: no wake yet.
-    e.launches.get_mut(&id).unwrap().exec_running = true;
-    assert!(!e.maybe_wake(CSID, false));
-    e.launch_stopped(&id);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-#[test]
-fn a_wake_turn_that_never_runs_is_withdrawn() {
-    let lab = Lab::new();
-    let rollout = lab_rollout(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = resident_codex(&lab, &mut e, &rollout);
-    assert!(lab_send(&mut e, CSID, "first").ok);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    // Let run, but the hook client never hears it and blocks the prompt.
-    let turn =
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-00000000000b"});
-    assert_eq!(
-        done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn)),
-        confirmed()
-    );
-    assert_eq!(turn_of(&e, CSID), TurnState::Running);
-    // The timer, set when the wake was sent, finds the turn younger than the timeout.
-    assert!(e.launch_wake_timeout(&id, &wake).is_some());
-    e.launches.get_mut(&id).unwrap().woke.as_mut().unwrap().at -= 121_000;
-    let mut events = e.subscribe();
-    assert!(e.launch_wake_timeout(&id, &wake).is_none());
-    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
-    assert!(
-        drain(&mut events)
-            .iter()
-            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "launch.wake_failed"))
-    );
-    assert_eq!(e.session(CSID).unwrap().queue, 1);
-    assert!(lab_send(&mut e, CSID, "again").ok);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-#[test]
-fn a_wake_turn_that_runs_outlives_the_timeout() {
-    let lab = Lab::new();
-    let rollout = lab_rollout(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = resident_codex(&lab, &mut e, &rollout);
-    assert!(lab_send(&mut e, CSID, "first").ok);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    let turn_id = "01a27877-0000-7000-8000-00000000000c";
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "UserPromptSubmit",
-        json!({"prompt": wake_prompt(&wake), "turn_id": turn_id}),
-    ));
-    // A later hook of the turn shows it ran.
-    done(codex_hook(
-        &mut e,
-        &rollout,
-        "PreToolUse",
-        json!({"turn_id": turn_id, "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}),
-    ));
-    assert!(e.launches[&id].woke.is_none());
-    assert!(e.launch_wake_timeout(&id, &wake).is_none());
-    assert_eq!(turn_of(&e, CSID), TurnState::Running);
-}
-
-#[test]
-fn an_ended_wake_turn_that_never_runs_is_settled() {
-    let lab = Lab::new();
-    let rollout = lab_rollout(&lab);
-    let mut e = lab.engine(Config::default());
-    let id = resident_codex(&lab, &mut e, &rollout);
-    assert!(lab_send(&mut e, CSID, "first").ok);
-    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a wake")
-    };
-    let turn =
-        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-00000000000d"});
-    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
-    let end = cmd(CommandOp::SessionEnd {
-        s: Some(CSID.into()),
-        launch: None,
-    });
-    assert!(e.command("phone", &end).ok);
-    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-    // The ended launch keeps the wake's timer.
-    assert!(
-        !e.launch_actions
-            .iter()
-            .any(|a| matches!(a, Action::Forget { .. }))
-    );
-    // No hook ever comes: the wake's timeout ends the turn.
-    e.launches.get_mut(&id).unwrap().woke.as_mut().unwrap().at -= 121_000;
-    assert!(e.launch_wake_timeout(&id, &wake).is_none());
-    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
 }
 
 #[test]
@@ -1316,110 +588,6 @@ fn staleness_is_measured_on_the_daemon_clock() {
 }
 
 #[test]
-fn a_cleanup_that_failed_is_tried_again_by_the_next_instruction() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab_rollout(&lab);
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "Stop",
-            json!({"stop_hook_active": false}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let Action::KillLeftovers { then, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected the cleanup")
-    };
-    let [Action::Wake { wake, .. }] = &then[..] else {
-        panic!("expected a wake after it")
-    };
-    // The cleanup fails, and with it the wake that waited for it.
-    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
-    e.launch_wake_failed(
-        &id,
-        wake,
-        Text::plain("the exec from before the restart couldn't be ended"),
-    );
-    // Still unsynced: the instruction is refused, and the cleanup tried again.
-    let r = lab_send(&mut e, CSID, "go");
-    assert!(!r.ok);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::KillLeftovers { launches, .. }] if launches[0].id == id
-    ));
-    // Once the exec is gone, the session is woken.
-    e.launch_stopped(&id);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
-}
-
-#[test]
-fn an_ended_launch_ends_its_timers() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
-    e.take_launch_actions();
-    e.launch_bind_timeout(&id);
-    assert!(
-        e.launch_actions
-            .iter()
-            .any(|a| matches!(a, Action::Forget { id: f } if *f == id))
-    );
-}
-
-#[test]
-fn a_failed_cleanup_is_tried_again_while_its_turn_stops() {
-    let lab = Lab::new();
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    let rollout = lab_rollout(&lab);
-    let id = {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        e.set_launch_locations(lab.locations());
-        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
-        e.launch_started(&id, Some(fake_exec(4242)));
-        done(codex_hook(
-            &mut e,
-            &rollout,
-            "UserPromptSubmit",
-            json!({"prompt": launch_prompt(&id)}),
-        ));
-        id
-    };
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::KillLeftovers { .. }, ..]
-    ));
-    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
-    // Re-synced, its turn being stopped: the instruction is queued, and the cleanup tried.
-    let s = e.sessions.get_mut(CSID).unwrap();
-    s.rec.turn = TurnState::Stopping;
-    s.rec.synced = true;
-    assert!(lab_send(&mut e, CSID, "go").ok);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::KillLeftovers { launches, .. }] if launches[0].id == id
-    ));
-}
-
-#[test]
 fn launch_updates_name_their_command() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
@@ -1431,4 +599,38 @@ fn launch_updates_name_their_command() {
     assert_eq!(first.state, LaunchState::Starting);
     assert_eq!(first.command_id.as_deref(), Some(r.command_id.as_str()));
     assert_eq!(first.device, "phone");
+}
+
+/// A Codex launch cancelled before Codex has started its thread (as its driver connects,
+/// or its device revoked): its driver is told to go by the launch's key, so it starts no
+/// thread.
+#[test]
+fn a_codex_launch_cancelled_before_its_thread_lets_its_driver_go() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let closes = |e: &mut Engine, key: &str| {
+        e.take_owned_actions()
+            .iter()
+            .filter(|a| matches!(a, crate::owned::OwnedAction::Close { sid, .. } if sid == key))
+            .count()
+    };
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    opened(&mut e);
+    let r = e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: None,
+            launch: Some(id.clone()),
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Cancelled);
+    assert_eq!(closes(&mut e, &format!("launch:{id}")), 1);
+    // Revoked: the same.
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    opened(&mut e);
+    let owner = e.launches[&id].rec.device_id.clone();
+    e.cancel_launches_of(&owner, Text::sender_revoked());
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Cancelled);
+    assert_eq!(closes(&mut e, &format!("launch:{id}")), 1);
 }

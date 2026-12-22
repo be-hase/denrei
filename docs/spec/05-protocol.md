@@ -318,7 +318,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?`, true while a Codex session compacts; `restart_reason?`, while it does: `compact`; `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (open at the Mac; instructions are refused) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (open at the Mac; instructions are refused) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)), `background?` (Claude Code: the background tasks its turn left running, each with `id`, `kind` (`shell`, `subagent`, or another the agent names), `description?` and `agent_type?`; while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -374,10 +374,10 @@ Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as
 | --- | --- |
 | `allow`, `allow_session`, `deny` | Decided from a device; `by` names it |
 | `expired` | The request went away without a decision: the turn ended, the session closed, or the daemon restarted |
-| `pc` | Decided at the PC after it was handed back |
+| `pc` | Decided at the PC after it was handed back. For a Codex thread the daemon runs, also answered at the Mac first: while it waited for a device, or before a device's decision that a later `approval.resolved` corrects |
 | `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, input at the Mac in a turn started there, rc off, a lost hook, or a Codex allow withheld by the last sandbox check |
 
-A Codex allow is resolved only after that sandbox check, so its `approval.decide` result can come before the `approval.resolved`.
+A Codex allow is resolved only after that sandbox check (for a thread the daemon runs, its final check of the session and the turn), so its `approval.decide` result can come before the `approval.resolved`. A request can be resolved twice: a decision is corrected to `expired` when it didn't reach the agent, or, for a thread the daemon runs, when it isn't known to be the answer that counted, and to `pc` when the Mac's answer counted.
 
 #### prompt.state
 
@@ -563,6 +563,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `delivering` | delivering |
 | `queued_waking` | queued; resuming the Codex session to deliver it |
 | `queued_starting` | queued; starting Claude Code to deliver it |
+| `queued_opening` | queued; opening the Codex thread to deliver it |
 | `releasing` | denrei is letting go of the conversation; continue it at the Mac once it says it has |
 | `release_after_turn` | denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has |
 | `queued_not_waiting` | queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends |
@@ -694,6 +695,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `resume_failed` | the session couldn't be resumed |
 | `conversation_cleared` | the conversation was cleared, and goes on as a new session |
 | `ran_in_background` | it ran as a background session, which denrei doesn't drive; resume the conversation to go on |
+| `ran_with_exec` | it ran with codex exec, which denrei doesn't drive; resume the conversation to go on |
 
 **Why a launch failed, or ended.**
 
@@ -704,13 +706,18 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `launch_bypasses` | the session bypasses permission prompts (bypassPermissions) |
 | `launch_never_asks` | the session never asks for approval |
 | `launch_sandbox_unverified` | the session's sandbox can't be verified |
+| `launch_approval_unknown` | the session's approval policy isn't one denrei knows |
+| `launch_writes_outside` | the session's sandbox lets it write outside its directory |
+| `compact_settings_changed` | the thread's settings changed before /compact |
+| `compact_settings_unverified` | Codex didn't report the thread's settings before /compact |
+| `codex_thread_never_ran` | the Codex thread had no turn yet, and Codex can't open it again; launch a new session |
 | `directory_moved` | the directory changed before the agent started |
 | `bg_start_unnamed` | claude --bg didn't name the session it started |
 | `exec_ended` | codex exec ended |
 | `exec_ended_early` | codex exec ended before the launch was confirmed |
 | `session_closed` | its session was closed |
 
-**Why a restart with new settings, a stop, a wake or a command failed, or a Claude session wasn't resumed.**
+**Why a restart with new settings, a stop, a wake or a command failed, a Claude session wasn't resumed, or a Codex thread wasn't opened.**
 
 | `code` | English |
 | --- | --- |
@@ -743,6 +750,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `command_slow` | it didn't finish in time |
 | `nothing_said` | it said nothing |
 | `unsafe_start` | Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it |
+| `codex_no_answer` | Codex didn't answer |
+| `codex_open_in_app` | the thread is open in the Codex app; close it there, then send again |
+| `codex_connection_lost` | the connection to Codex's app-server was lost |
 | `no_answer` | Claude Code didn't answer |
 
 **Versions.** When one side is too old for the other ([Versions and compatibility](#versions-and-compatibility)).
@@ -808,17 +818,25 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `unsafe_mode_off` | `mode` | The session {mode}, so rc was turned off. |
 | `approval_at_pc` | `why` (`too_many_waiting`: too many requests waiting on devices; `too_large`: too large to show on a device), `summary` | Approval needed at the PC ({why}): {summary} |
 | `approval_unshown` | `why` (as for `approval_at_pc`), `summary` | Denied a request devices can't show ({why}): {summary} |
+| `codex_unshown_request` | `method` (the app-server's request) | Codex asked for something denrei can't show ({method}); answer it at the Mac |
+| `codex_unshown_declined` | `method` (the app-server's request) | Codex asked for something denrei can't show in full ({method}), so denrei declined it |
+| `codex_left_to_mac` | `method` (the app-server's request) | Codex asked for something ({method}) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there |
 | `launch_stopped` | `agent` (claude: the Claude session; codex: the codex exec) | denrei stopped {agent} this launch started. |
 | `launch_stop_failed` | `agent`, `reason` | denrei couldn't stop {agent} this launch started ({reason}). End tries again; it can also be ended at the PC. |
 | `claude_settings_kept` | `reason` | Claude Code couldn't restart with the new settings ({reason}). It keeps running with its previous settings. |
 | `claude_settings_refused` | `reason` | Claude Code didn't take the new settings ({reason}). It keeps running with its previous settings. |
 | `released` | `hint` | denrei let go of the conversation; continue it at the Mac with {hint} |
 | `claude_too_old` | `version`, `minimum` | Claude Code {version} is older than {minimum}, the oldest denrei runs; update Claude Code |
+| `codex_too_old` | `version`, `minimum` | Codex {version} is older than {minimum}, the oldest denrei runs; update Codex |
 | `dir_changed` | `path` | the conversation's directory isn't the one it ran in any more ({path}); resume it from a new session |
 | `interrupt_failed` | `reason` | Claude Code didn't stop the turn ({reason}); it goes on |
+| `codex_interrupt_failed` | `reason` | Codex didn't stop the turn ({reason}); it goes on |
+| `codex_turn_refused` | `reason` | Codex didn't start the turn ({reason}) |
 | `claude_not_started` | `reason` | Claude Code didn't start ({reason}); send the instruction again to try once more |
+| `codex_not_started` | `reason` | denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more |
 | `records_unreadable` | | Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac |
 | `claude_exited` | `reason` | Claude Code ended ({reason}). The next instruction starts it again. |
+| `codex_exited` | `reason` | denrei lost the Codex thread ({reason}). The next instruction opens it again. |
 | `claude_settings_stopped` | `reason`, `hint` | Claude Code couldn't restart with the new settings ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `codex_settings_kept` | `reason` | Codex couldn't switch to the new settings ({reason}). It runs with the settings it had. |
 | `wake_failed` | `reason` | Codex didn't resume this session ({reason}). Queued instructions stay queued; the next one tries again. |
@@ -926,7 +944,7 @@ A launch's `state`:
 ```
 
 - `path` is the candidate directory the conversation ran in, or whose agent-made worktree it ran in (a linked Git worktree of its repository under `.claude/worktrees/` or `$CODEX_HOME/worktrees/`); or that worktree itself (a session's `cwd` when it ran in one), which stands for the candidate it is a worktree of.
-- Refused: an id that isn't a UUID (`bad_request`, `resume_bad_id`), with `worktree` (`bad_request`, `resume_no_worktree`), a conversation the agent doesn't have (`not_found`, `resume_not_found`) or one of another directory (`not_found`, `resume_other_dir`), and one that runs or is held in denrei, an earlier launch of it still stopping what it started included (`busy`, `resume_running`). When whether it runs can't be read: `unavailable` (`history_unreadable`). A Codex thread is checked again as the launch starts, which fails with `resume_running`, `resume_recent` (its rollout was written to in the last 2 minutes) or `history_unreadable`.
+- Refused: an id that isn't a UUID (`bad_request`, `resume_bad_id`), with `worktree` (`bad_request`, `resume_no_worktree`), a conversation the agent doesn't have (`not_found`, `resume_not_found`) or one of another directory (`not_found`, `resume_other_dir`), and one that runs or is held in denrei, an earlier launch of it still stopping what it started included (`busy`, `resume_running`). When whether it runs can't be read: `unavailable` (`history_unreadable`). A Codex thread is checked again as the daemon opens it, until it has once opened it ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)), which drops the instruction with `resume_running` or `history_unreadable`.
 - Once bound, the launch's `session` is the conversation's own session id (`<agent>:<resume>`). A session the device already has is opened again, with its history: a new `session.connected`, the same `s`.
 - A Claude Code conversation goes on in the daemon's process with the settings given ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)).
 - A daemon that doesn't know the field ignores it and starts a new conversation; `launch.models` says whether it takes it (`resume`, below).
@@ -965,14 +983,14 @@ A value outside these, or an empty one, is refused (`bad_setting`, with `message
 
 - A session not launched from a device, or whose launch isn't bound to it any more, is refused (`not_launched`).
 - The session must be rc on and synced, and the command fresh, as for an instruction (`rc_off`, `unsynced`, `stale`).
-- A Codex session must be idle: no turn, approval or stop under way, no instruction being delivered, no wake in flight, no compaction under way and no stop of its process still to do. Otherwise it is refused (`busy`, with `message` saying what it waits for). A Claude Code session takes new settings at any time.
+- Both agents take new settings at any time, a turn under way included.
 - A Codex session that has a model, effort or permission mode can't go back to the default for it (`bad_setting`).
 - The same settings again answer ok with `message` "unchanged".
 
 The answer doesn't wait for the change:
 
 - **Claude Code** answers ok with "Claude Code runs with the new settings." (`claude_settings_taken`): the daemon's process takes them in place, a turn under way included, and the session's `settings` change at once. Devices get a `launch.settings_changed` notice; if Claude Code refuses one, or doesn't answer within 30 seconds, a `launch.settings_failed` notice ("Claude Code didn't take the new settings (…). It keeps running with its previous settings.", `claude_settings_refused`) and the settings go back. Settings changed while no process runs, or while one is being let go of, go to the next process as its flags.
-- **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice. If Codex can't switch at its next turn, a `launch.settings_failed` notice says so and `settings` go back to what Codex runs with. Settings the thread took before its turn failed stay, with a `launch.wake_failed` notice instead. A Codex launch in `plan` runs `manual` until a wake has set plan mode on its thread, and shows `manual` if that fails.
+- **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice ("The new settings apply from Codex's next turn."), and the next turn the daemon starts names them (its `turn/start`). A turn under way goes on with what it started with. A turn Codex refuses for them drops its instruction with Codex's error (`codex_turn_refused`), and the settings stay.
 
 Launch commands are a paired device's. From a local client they are refused (`not_allowed`) unless the daemon's config allows it for development (`[launch] dev_local_clients`, [02](02-agent-adapters.md#limits)).
 
@@ -1034,7 +1052,7 @@ A device offers a session's slash commands in its composer. How each one runs, a
 ```
 
 - `btw` needs a question (`bad_request`, "say what to ask after the command").
-- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; `at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it must be idle (`busy`, "a turn is running; try again when it is idle") with no instruction queued (`busy`, "an instruction is being delivered; try again in a moment"); the session's `launch` shows `restarting: true` with `restart_reason: "compact"` until it is done, `prompt.send` meanwhile is queued ("queued; it will be delivered once the conversation is compacted"), and `launch.settings` is `busy` ("the session is being compacted; try again when it has finished"). Devices then get a `command.compacted` notice ("Compacted the conversation.") or a `command.failed` one.
+- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; `at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
 - Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` (Claude Code: the instructions for the summary), `btw` (the question) and `review` (what to review, in place of the uncommitted changes); the others ignore it.
 - `session.command` is stored and de-duplicated like other commands, and goes over a channel only.
 

@@ -8,10 +8,10 @@ stdio`: it answers the daemon's `initialize` (its version and permission mode) a
 the PreToolUse hook the daemon registers there before each tool, instructions come in as user
 messages and it answers with the stream's messages, asks for approvals as control requests,
 takes the daemon's control requests (settings, interrupt), and writes a transcript and a
-session record as Claude Code does. The Codex fake plays Codex
-through `denrei hook`, as the plugin does: `codex exec` runs one turn and exits; `codex exec
-resume --remote` runs one turn of a thread and exits; `codex queue` runs a turn of the thread
-with the message.
+session record as Claude Code does. The Codex fake plays Codex's resident app-server, which
+the daemon reaches through `codex app-server proxy`: it starts and resumes threads, runs
+turns, asks for approvals, compacts, and keeps its threads across connections and a daemon
+restart.
 
 A device client (`denrei dev-client`) lists the candidates from a temporary Claude and Codex
 history. It launches Claude Code with a model, effort and permission mode, and checks the
@@ -23,11 +23,15 @@ process. The daemon lets go of the idle process (`release_after` is 5 seconds he
 next instruction resumes it with `--resume`. `/release` lets go at once, after a turn, or with
 an interrupt; each says it has, with the command for the Mac, only once the process has
 exited. A session record of another process (a terminal at the Mac) makes instructions
-refused until it goes, and lets go of the process when a turn under way ends. Codex launches,
-takes its settings with its next wake, lists its skills, runs `/diff`, `/review` and `/compact`,
-and is resumed from its history. Then the daemon is killed during a Claude turn: after the
-restart the turn shows interrupted and the next instruction resumes the conversation. Last, the
-first Claude conversation, ended, is listed with its title and resumed under its own id.
+refused until it goes, and lets go of the process when a turn under way ends. Codex launches a
+thread; instructions sent during a turn follow it in order; an approval is answered from the
+device, and one answered at the Mac closes on it; Stop interrupts the turn; new settings go
+with the next turn; it lists its skills, runs `/diff`, `/review` and `/compact`; a turn goes on
+across a daemon restart and is followed again; and the thread is resumed from its history,
+once refused while the Codex app has it open. Then the daemon is killed during a Claude turn:
+after the restart the turn shows interrupted and the next instruction resumes the
+conversation. Last, the first Claude conversation, ended, is listed with its title and resumed
+under its own id.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
@@ -39,7 +43,6 @@ Claude or Codex setup.
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -252,48 +255,13 @@ def owned(a):
         record(exited=sid, pid=os.getpid())
         os.remove(mine)
 
-def codex_turn(thread, turn, prompt, cwd, rollout):
-    base = {"session_id": thread, "turn_id": turn, "transcript_path": rollout, "cwd": cwd,
-            "model": "gpt-test", "permission_mode": "default"}
-    if blocked(hook("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit", prompt=prompt))):
-        return
-    said, active = "ready", False
-    while True:
-        out = hook("Stop", dict(base, hook_event_name="Stop", stop_hook_active=active,
-                                last_assistant_message=said))
-        if not blocked(out):
-            return
-        record(delivered=out["reason"])
-        said, active = "done", True
-
 a = sys.argv[1:]
-if a[:1] == ["--turn"]:
-    codex_turn(*a[1:])
-elif AGENT == "claude" and a[:1] == ["-p"] and "--permission-prompt-tool" in a:
+if AGENT == "claude" and a[:1] == ["-p"] and "--permission-prompt-tool" in a:
     owned(a)
 elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
     # No background session runs: the conversations listed are free to resume.
     record(argv=a, cwd=os.getcwd())
     print("[]")
-elif AGENT == "codex" and a[:4] == ["exec", "resume", "--remote", "unix://"]:
-    # One turn of the app-server's thread; the thread's session doesn't end with it.
-    record(argv=a, cwd=os.getcwd())
-    thread = a[-2]
-    t = json.load(open(os.path.join(STATE, thread)))
-    codex_turn(thread, str(uuid.uuid4()), a[-1], t["cwd"], t["rollout"])
-elif AGENT == "codex" and a[:1] == ["exec"]:
-    record(argv=a, cwd=os.getcwd())
-    cwd = a[a.index("-C") + 1]
-    thread = str(uuid.uuid4())
-    rollout = os.path.join(STATE, f"rollout-{thread}.jsonl")
-    shutil.copy(ROLLOUT, rollout)
-    with open(os.path.join(STATE, thread), "w") as f:
-        json.dump({"cwd": cwd, "rollout": rollout}, f)
-    codex_turn(thread, str(uuid.uuid4()), a[-1], cwd, rollout)
-    # exec ends its session as it exits; the thread stays.
-    hook("SessionEnd", {"session_id": thread, "transcript_path": rollout, "cwd": cwd,
-                        "hook_event_name": "SessionEnd", "model": "gpt-test",
-                        "permission_mode": "default", "reason": "other"})
 elif AGENT == "codex" and a == ["debug", "models"]:
     # The catalog, shaped as Codex prints it: levels as objects, a hidden model.
     record(argv=a, cwd=os.getcwd())
@@ -405,8 +373,14 @@ elif AGENT == "codex" and a == ["app-server", "--disable", "hooks"]:
             say({"method": "item/completed", "params": {"threadId": "review-thread", "turnId": "t1",
                  "item": {"type": "exitedReviewMode", "id": "i1", "review": "No issues found."}}})
 elif AGENT == "codex" and a == ["app-server", "proxy"]:
-    # The local app-server's control socket: a WebSocket on stdio. /compact of a thread.
-    import base64, hashlib, struct
+    # The resident app-server, through its proxy: a WebSocket on stdio. The threads live in
+    # STATE (a file per thread, which `thread/list` reads too), so that each connection
+    # (each proxy the daemon runs) sees the same ones. A turn's instruction says what it
+    # does, as for the Claude fake: `approve: <command>` asks for an approval a device
+    # answers; `mac-approves: <command>` asks for one a terminal at the Mac answers;
+    # `slow: ...` runs until it is interrupted or the file `finish` appears, and goes on
+    # without the connection. `STATE/<thread>.desktop` makes the thread the Codex app's.
+    import base64, hashlib, queue, struct, threading
     record(argv=a, cwd=os.getcwd())
     rd, wr = sys.stdin.buffer, sys.stdout.buffer
     key = ""
@@ -422,11 +396,12 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
     wr.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
               "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
     wr.flush()
-    def recv():
+    inbox = queue.Queue()
+    def reader():
         while True:
             h = rd.read(2)
             if len(h) < 2:
-                return None
+                break
             op, n = h[0] & 15, h[1] & 127
             if n == 126:
                 n = struct.unpack(">H", rd.read(2))[0]
@@ -435,64 +410,175 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             mask = rd.read(4) if h[1] & 128 else bytes(4)
             data = bytes(b ^ mask[i % 4] for i, b in enumerate(rd.read(n)))
             if op == 8:
-                return None
+                break
             if op in (1, 2):
-                return json.loads(data)
+                inbox.put(json.loads(data))
+        inbox.put(None)
+    threading.Thread(target=reader, daemon=True).start()
     def send(v):
         data = json.dumps(v).encode()
         n = len(data)
-        head = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + struct.pack(">H", n)
+        head = bytes([0x81, n]) if n < 126 else (bytes([0x81, 126]) + struct.pack(">H", n) if n < 65536
+                                                  else bytes([0x81, 127]) + struct.pack(">Q", n))
         wr.write(head + data)
         wr.flush()
+    def note(method, **params):
+        send({"method": method, "params": params})
+    state = lambda t: os.path.join(STATE, t)
+    def answer_of(t, status):
+        info = json.load(open(state(t)))
+        return {"thread": {"id": t, "path": info["rollout"], "status": {"type": status},
+                           "environments": [{"environmentId": "local", "cwd": info["cwd"],
+                                             "runtimeWorkspaceRoots": [info["cwd"]]}]},
+                "model": "gpt-test", "reasoningEffort": "low", "cwd": info["cwd"],
+                "approvalPolicy": "on-request",
+                "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False}}
+    thread, turn, ask_id = None, None, [1000]
+    # What the thread runs with, as the last turn or settings update named it.
+    current = {"model": "gpt-test", "effort": "low"}
+    def end_turn(status="completed", said=None):
+        global turn
+        if said:
+            note("item/completed", threadId=thread, turnId=turn["id"],
+                 item={"type": "agentMessage", "id": "m-" + turn["id"], "text": said})
+        note("turn/completed", threadId=thread, turn={"id": turn["id"], "status": status})
+        if os.path.exists(state(thread) + ".turn"):
+            os.remove(state(thread) + ".turn")
+        turn = None
+    def ask(method, **params):
+        ask_id[0] += 1
+        send({"id": ask_id[0], "method": method, "params": dict(threadId=thread, turnId=turn["id"], **params)})
+        return ask_id[0]
+    def begin(t):
+        """What turn `t` does first."""
+        text = t["text"]
+        if text.startswith("approve: ") or text.startswith("mac-approves: "):
+            command = text.split(": ", 1)[1]
+            note("item/started", threadId=thread, turnId=t["id"], item={
+                "type": "commandExecution", "id": "c-" + t["id"], "command": command, "status": "inProgress"})
+            t["asked"] = ask("item/commandExecution/requestApproval", itemId="c-" + t["id"],
+                             command=command, cwd=os.getcwd())
+            if text.startswith("mac-approves: "):
+                t["resolve_at"] = time.time() + 2
+        elif text.startswith("slow: "):
+            with open(state(thread) + ".turn", "w") as f:
+                f.write(t["id"])
+        else:
+            end_turn(said="done: " + text)
     while True:
-        m = recv()
+        try:
+            m = inbox.get(timeout=0.1)
+        except queue.Empty:
+            m = ""
         if m is None:
             break
-        method = m.get("method")
+        if m == "":
+            if turn and turn.get("resolve_at") and time.time() >= turn["resolve_at"]:
+                # A terminal at the Mac answered first.
+                record(resolved_elsewhere=turn["asked"])
+                note("serverRequest/resolved", threadId=thread, requestId=turn["asked"])
+                note("item/completed", threadId=thread, turnId=turn["id"], item={
+                    "type": "commandExecution", "id": "c-" + turn["id"], "status": "completed"})
+                end_turn(said="ran it, approved at the Mac")
+            elif turn and turn["text"].startswith("slow: ") and os.path.exists(os.path.join(STATE, "finish")):
+                os.remove(os.path.join(STATE, "finish"))
+                end_turn(said="finished")
+            continue
+        method, mid, p = m.get("method"), m.get("id"), m.get("params") or {}
+        if method is None:
+            # The daemon's answer to a request of the fake's.
+            if turn and mid == turn.get("asked"):
+                record(answer=m.get("result"), sid=thread)
+                note("serverRequest/resolved", threadId=thread, requestId=mid)
+                accepted = (m.get("result") or {}).get("decision") == "accept"
+                # Which answer counted is told by the item's end.
+                note("item/completed", threadId=thread, turnId=turn["id"], item={
+                    "type": "commandExecution", "id": "c-" + turn["id"],
+                    "status": "completed" if accepted else "declined"})
+                end_turn(said="ran it" if accepted else "it was declined")
+            continue
         if method == "initialize":
-            caps = m["params"].get("capabilities") or {}
+            caps = p.get("capabilities") or {}
             record(experimental=bool(caps.get("experimentalApi")))
-            send({"id": m["id"], "result": {"userAgent": "fake"}})
-        elif method == "thread/resume":
-            record(resume=m["params"])
-            send({"id": m["id"], "result": {"model": "gpt-test", "reasoningEffort": "low",
-                                            "thread": {"id": m["params"]["threadId"],
-                                                       "status": {"type": "idle"}}}})
+            send({"id": mid, "result": {"userAgent": "codex_cli_rs/0.179.0 (fake)"}})
+        elif method == "initialized":
+            pass
+        elif method == "thread/start":
+            record(thread_start=p)
+            thread = str(uuid.uuid4())
+            day = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "12", "22")
+            os.makedirs(day, exist_ok=True)
+            rollout = os.path.join(day, f"rollout-2026-12-22T00-00-00-{thread}.jsonl")
+            with open(rollout, "w") as f:
+                f.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": p["cwd"]}}) + "\n")
+            with open(state(thread), "w") as f:
+                json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
+            send({"id": mid, "result": answer_of(thread, "idle")})
         elif method == "thread/read":
-            record(read=m["params"])
-            # Its rollout, as Codex gives it (`path`): the daemon checks when it was written.
-            thread = m["params"]["threadId"]
-            sessions = os.path.join(os.environ.get("CODEX_HOME", ""), "sessions")
-            path = None
-            for root, _, files in os.walk(sessions):
-                for name in files:
-                    if name.endswith(f"-{thread}.jsonl"):
-                        path = os.path.join(root, name)
-            send({"id": m["id"], "result": {"thread": {"id": thread, "path": path,
-                                                       "status": {"type": "notLoaded"}}}})
+            record(read=p)
+            t = p["threadId"]
+            busy = os.path.exists(state(t) + ".turn") or (t == thread and turn is not None)
+            loaded = t == thread
+            status = "active" if busy else ("idle" if loaded else "notLoaded")
+            send({"id": mid, "result": {"thread": {"id": t, "status": {"type": status},
+                                                   "model": current["model"],
+                                                   "reasoningEffort": current["effort"]}}})
+        elif method == "thread/resume":
+            t = p["threadId"]
+            record(resume=p)
+            if os.path.exists(state(t) + ".desktop"):
+                send({"id": mid, "error": {"code": -32600, "message": f"thread {t} already has an active writer"}})
+                continue
+            thread = t
+            running = state(t) + ".turn"
+            if os.path.exists(running):
+                # A slow turn that went on without the connection.
+                turn = {"id": open(running).read(), "text": "slow: (still)"}
+            send({"id": mid, "result": answer_of(t, "active" if turn else "idle")})
+        elif method == "thread/turns/list":
+            record(turns_list=p)
+            running = [{"id": turn["id"], "status": "inProgress", "items": []}] if turn else []
+            send({"id": mid, "result": {"data": running, "nextCursor": None}})
+        elif method == "thread/name/set":
+            record(name=p)
+            send({"id": mid, "result": {}})
+        elif method == "turn/start":
+            record(turn_start=p)
+            current.update({k: p[k] for k in ("model", "effort") if p.get(k)})
+            text = p["input"][0]["text"]
+            record(delivered=text, sid=thread)
+            turn = {"id": str(uuid.uuid4()), "text": text}
+            send({"id": mid, "result": {"turn": {"id": turn["id"], "status": "inProgress", "items": []}}})
+            note("turn/started", threadId=thread, turn={"id": turn["id"], "status": "inProgress"})
+            begin(turn)
+        elif method == "turn/interrupt":
+            record(interrupt=p)
+            send({"id": mid, "result": {}})
+            if turn and turn["id"] == p.get("turnId"):
+                end_turn(status="interrupted")
         elif method == "thread/settings/update":
-            record(settings_update=m["params"])
-            send({"id": m["id"], "result": {}})
+            record(settings_update=p)
+            current.update({k: p[k] for k in ("model", "effort") if p.get(k)})
+            # Codex reports the thread's settings as they now are, then answers.
+            note("thread/settings/updated", threadId=p["threadId"], threadSettings={
+                k: p.get(k) for k in ("cwd", "approvalPolicy", "approvalsReviewer", "sandboxPolicy",
+                                      "model", "effort", "collaborationMode", "environments")})
+            send({"id": mid, "result": {}})
         elif method == "thread/compact/start":
-            thread = m["params"]["threadId"]
-            record(compact=thread)
-            send({"id": m["id"], "result": {}})
-            # A turn that ended before completes late: none of the compaction's.
-            send({"method": "turn/completed", "params": {"threadId": thread,
-                  "turn": {"id": "t0", "status": "completed"}}})
-            send({"method": "turn/started", "params": {"threadId": thread,
-                  "turn": {"id": "c1", "status": "inProgress"}}})
-            send({"method": "item/completed", "params": {"threadId": thread, "turnId": "c1",
-                  "item": {"type": "contextCompaction", "id": "i1"}}})
-            send({"method": "turn/completed", "params": {"threadId": thread,
-                  "turn": {"id": "c1", "status": "completed"}}})
+            record(compact=p["threadId"])
+            send({"id": mid, "result": {}})
+            note("turn/started", threadId=thread, turn={"id": "k1", "status": "inProgress"})
+            note("item/completed", threadId=thread, turnId="k1",
+                 item={"type": "contextCompaction", "id": "k1-i"})
+            note("turn/completed", threadId=thread, turn={"id": "k1", "status": "completed"})
+        elif method == "thread/unsubscribe":
+            record(unsubscribe=p["threadId"])
+            send({"id": mid, "result": {"status": "unsubscribed"}})
+        else:
+            record(rpc=method, unknown=True)
+            send({"id": mid, "error": {"code": -32601, "message": "unknown method"}})
 elif AGENT == "codex" and a[:3] == ["app-server", "daemon", "start"]:
     record(argv=a)
-elif AGENT == "codex" and a[:1] == ["queue"]:
-    record(argv=a, cwd=os.getcwd())
-    thread, message = a[a.index("--thread") + 1], a[a.index("--message") + 1]
-    t = json.load(open(os.path.join(STATE, thread)))
-    detach(["--turn", thread, str(uuid.uuid4()), message, t["cwd"], t["rollout"]])
 else:
     record(argv=a, unknown=True)
     sys.exit(2)
@@ -565,12 +651,6 @@ def owned_gone(seconds=10):
         if not live:
             return
         time.sleep(0.1)
-
-
-def is_marker(prompt, launch_id):
-    """Whether prompt starts with a launch marker: a 32-character secret, not the launch id."""
-    m = re.match(r"\[denrei ([a-z2-7]{32})\] ", prompt)
-    return bool(m) and launch_id not in m.group(1)
 
 
 def main(work):
@@ -883,7 +963,10 @@ def main(work):
         exited(pid, "the ended process")
         print("End ended the process")
 
-        # Codex: exec binds and exits, a wake delivers the instruction, End.
+        # Codex: a thread on its resident app-server, which the daemon talks to through
+        # `codex app-server proxy`. It binds once Codex has started the thread, which is named
+        # after the instruction, and its turn takes the instruction as written.
+        codex_runs = lambda key: [r[key] for r in records(log) if key in r and r["agent"] == "codex"]
         send("/candidates codex repo")
         until(lambda l: l.strip().startswith("1."), "the Codex candidates")
         send("/launch codex 1 add a test")
@@ -892,15 +975,58 @@ def main(work):
         line = until(lambda l: f"] launch {codex_id} " in l and " bound:" in l, "the Codex binding")
         assert "codex resume " in line, line
         session = line.split("→ ", 1)[1].split(";")[0].strip()
-        run = wait_for(log, lambda r: r.get("argv", [None])[0] == "exec", "codex exec")
-        assert is_marker(run["argv"][-1], codex_id) and "-C" in run["argv"], run
-        queued = wait_for(log, lambda r: r.get("argv", [None])[0] == "queue", "codex queue")
-        assert queued["cwd"] == repo and "--resume" in queued["argv"], queued
-        got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "codex", "the Codex instruction")
-        assert got["delivered"] == "[denrei] add a test", got
-        print("a Codex launch bound, was woken, and got its instruction")
-        send("/ls")
+        thread = session.split(":", 1)[1]
+        got = wait_for(log, lambda r: r.get("delivered") == "add a test" and r["agent"] == "codex",
+                       "the Codex instruction")
+        assert got["sid"] == thread, got
+        assert codex_runs("thread_start")[-1] == {"cwd": repo, "serviceName": "denrei"}, codex_runs("thread_start")
+        assert codex_runs("name")[-1] == {"threadId": thread, "name": "add a test"}
+        started = codex_runs("turn_start")[-1]
+        assert started["approvalPolicy"] == "on-request" and started["sandboxPolicy"]["type"] == "workspaceWrite", started
+        assert started["approvalsReviewer"] == "user", started
+        # It runs in the session's directory alone.
+        assert (started["cwd"], started["runtimeWorkspaceRoots"]) == (repo, [repo]), started
+        # Each instruction is sent once the thread is read idle.
+        assert codex_runs("read")[-1] == {"threadId": thread, "includeTurns": False}
+        assert codex_runs("experimental")[-1] is True
+        assert [r for r in records(log) if r.get("argv") == ["app-server", "proxy"]][-1]["cwd"] == repo
+        assert [r for r in records(log) if r.get("argv", [None])[:3] == ["app-server", "daemon", "start"]]
+        assert not [r for r in records(log) if r.get("argv", [None])[0] in ("exec", "queue")]
+        print("a Codex launch started a thread on the app-server, bound, and its turn took the instruction")
         send(f"/use {session}")
+        # Instructions during a turn wait for it, and follow in order.
+        send("slow: build it")
+        wait_for(log, lambda r: r.get("delivered") == "slow: build it", "the slow Codex turn")
+        send("then lint")
+        send("then test")
+        time.sleep(0.5)
+        assert "then lint" not in [r.get("delivered") for r in records(log)]
+        finish()
+        wait_for(log, lambda r: r.get("delivered") == "then test", "the queued Codex instructions")
+        order = [r["delivered"] for r in records(log) if r.get("delivered") and r["agent"] == "codex"]
+        assert order[-3:] == ["slow: build it", "then lint", "then test"], order
+        print("instructions sent during a Codex turn waited for it and followed in order")
+        # An approval, answered from the device.
+        send("approve: npm test")
+        until(lambda l: "⚠ approval #" in l and "npm test" in l, "the Codex approval")
+        send("/allow")
+        answer = wait_for(log, lambda r: "answer" in r and r["agent"] == "codex", "the Codex approval's answer")
+        assert answer["answer"] == {"decision": "accept"}, answer
+        # One a terminal at the Mac answers first: closed on the device.
+        send("mac-approves: make deploy")
+        until(lambda l: "⚠ approval #" in l and "make deploy" in l, "the approval the Mac answers")
+        until(lambda l: "approval #" in l and "by pc" in l, "the approval closed when the Mac answered", 10)
+        wait_for(log, lambda r: "resolved_elsewhere" in r, "the Mac's answer")
+        assert len([r for r in records(log) if "answer" in r and r["agent"] == "codex"]) == 1
+        print("a Codex approval was answered from the device; one answered at the Mac closed on it")
+        # Stop: the turn is interrupted.
+        send("slow: a long Codex job")
+        wait_for(log, lambda r: r.get("delivered") == "slow: a long Codex job", "the long Codex turn")
+        send("/stop")
+        interrupt = wait_for(log, lambda r: "interrupt" in r, "the Codex interrupt")["interrupt"]
+        assert interrupt["threadId"] == thread, interrupt
+        until(lambda l: "turn: Idle" in l, "the Codex turn over after the stop")
+        print("Stop interrupted the Codex turn")
         # The models of Codex's catalog, read with `codex debug models`; then an effort only
         # the catalog has for the model is taken.
         send("/models codex")
@@ -919,31 +1045,18 @@ def main(work):
         init = [r for r in records(log) if r.get("argv", [None])[0] == "-p"][-1]
         assert init["cwd"] == "/" and "--input-format" in init["argv"], init
         print("Claude Code's models came from its answer to initialize")
-        # New settings: the next wake sets the permission mode on the thread through the
-        # local app-server, then runs a turn of `codex exec resume --remote` with the model
-        # and effort; then `codex queue` delivers the instruction.
+        # New settings go with the next turn, which names them all.
         send("/settings model=gpt-test-2 effort=persistent mode=plan")
-        until(lambda l: l.strip() == "ok: applies from the next turn", "the Codex launch.settings result", 10)
+        until(lambda l: l.strip().startswith("ok: ") and "next turn" in l, "the Codex launch.settings result", 10)
         send("run the tests")
-        resumed = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"],
-                           "codex exec resume")
-        a = resumed["argv"]
-        assert a[:-2] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
-                          "-m", "gpt-test-2", "-c", 'model_reasoning_effort="persistent"'], a
-        assert a[-1].startswith("[denrei-wake "), a
-        update = [r for r in records(log) if "settings_update" in r][-1]["settings_update"]
-        assert update == {"threadId": session.split(":", 1)[1], "approvalPolicy": "on-request",
-                          "approvalsReviewer": "user", "model": "gpt-test-2", "effort": "persistent",
-                          "collaborationMode": {"mode": "plan", "settings": {
-                              "model": "gpt-test-2", "reasoning_effort": "persistent",
-                              "developer_instructions": None}}}, update
-        assert [r for r in records(log) if "experimental" in r][-1]["experimental"] is True
-        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] run the tests",
-                       "the instruction after the settings wake")
-        assert got["agent"] == "codex", got
-        queues = [r for r in records(log) if r.get("argv", [None])[0] == "queue"]
-        assert len(queues) == 2, queues
-        print("new Codex settings went with its next wake, then the instruction")
+        wait_for(log, lambda r: r.get("delivered") == "run the tests", "the instruction with the new settings")
+        started = codex_runs("turn_start")[-1]
+        assert (started["model"], started["effort"]) == ("gpt-test-2", "persistent"), started
+        assert (started["approvalPolicy"], started["approvalsReviewer"]) == ("on-request", "user"), started
+        assert started["sandboxPolicy"]["type"] == "workspaceWrite", started
+        assert started["collaborationMode"] == {"mode": "plan", "settings": {
+            "model": "gpt-test-2", "reasoning_effort": "persistent", "developer_instructions": None}}, started
+        print("new Codex settings went with the next turn")
         send("/commands")
         until_all(["/model [settings] - Choose what model and reasoning effort to use",
                    "/compact [daemon] - Summarize the conversation to free up context",
@@ -955,9 +1068,7 @@ def main(work):
         server = [r for r in records(log) if r.get("argv") == ["app-server"]]
         assert len(server) == 1, server
         send("/run cgreet Frank")
-        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] $cgreet Frank",
-                       "the Codex skill delivered")
-        assert got["agent"] == "codex", got
+        wait_for(log, lambda r: r.get("delivered") == "$cgreet Frank", "the Codex skill delivered")
         send("/cmd context")
         until(lambda l: "error (bad_command): this session doesn't offer this command" in l,
               "a built-in Codex sessions don't offer refused", 10)
@@ -975,23 +1086,43 @@ def main(work):
         assert asked["target"] == {"type": "custom", "instructions": "look at the tests"}, asked
         assert [r for r in records(log) if r.get("argv") == ["app-server", "--disable", "hooks"]][-1]["cwd"] == repo
         print("/diff and /review came back as command output")
-        # /compact: on the local app-server, through its proxy; the Stop hook that waited is let
-        # go, and the next instruction goes by a wake as ever.
-        thread = session.split(":", 1)[1]
+        # /compact: on the thread, in turn with what is queued.
         send("/cmd compact")
-        until_all(["ok: compacting", "(restarting: compact)"], "the Codex compact result", 10)
+        until(lambda l: l.strip() == "ok: compacting", "the Codex compact result", 10)
         until(lambda l: "! Info: Compacted the conversation." in l, "the Codex compaction's notice")
-        assert [r for r in records(log) if r.get("compact")][-1]["compact"] == thread
-        assert [r for r in records(log) if r.get("resume")][-1]["resume"] == {
-            "threadId": thread, "excludeTurns": True}
-        assert [r for r in records(log) if r.get("argv") == ["app-server", "proxy"]][-1]["cwd"] == repo
+        assert codex_runs("compact")[-1] == thread
+        prepared = codex_runs("settings_update")[-1]
+        assert prepared["threadId"] == thread and prepared["approvalsReviewer"] == "user", prepared
+        assert prepared["cwd"] == codex_runs("turn_start")[-1]["cwd"] and "model" in prepared, prepared
         send("after the compaction")
-        wait_for(log, lambda r: r.get("delivered") == "[denrei] after the compaction",
+        wait_for(log, lambda r: r.get("delivered") == "after the compaction",
                  "the instruction after the Codex compaction")
-        print("/compact compacted the Codex thread on its app-server; the next instruction went by a wake")
+        print("/compact compacted the Codex thread; the next instruction followed")
+        # The daemon dies during a turn: the turn goes on in Codex, and after the restart the
+        # daemon follows it again until it ends.
+        send("slow: across a restart")
+        wait_for(log, lambda r: r.get("delivered") == "slow: across a restart", "the turn across a restart")
+        client.kill()
+        client = None
+        daemon.proc.kill()
+        daemon.proc.wait()
+        resumes = len(codex_runs("resume"))
+        daemon.restart()
+        client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        read_until(client, lambda l: "/help for commands" in l, "the welcome after the restart")
+        wait_for(log, lambda r: len(codex_runs("resume")) > resumes, "the thread followed again")
+        assert codex_runs("resume")[-1] == {"threadId": thread, "excludeTurns": True}
+        send(f"/use {session}")
+        finish()
+        until(lambda l: "turn: Idle" in l, "the Codex turn's end after the restart", 20)
+        send("go on after the restart")
+        wait_for(log, lambda r: r.get("delivered") == "go on after the restart",
+                 "the Codex instruction after the restart")
+        print("a Codex turn went on across a daemon restart, and the daemon followed it again")
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
-        print("End ended the Codex launch")
+        wait_for(log, lambda r: r.get("unsubscribe") == thread, "the thread let go of")
+        print("End ended the Codex launch, and the daemon let go of the thread")
         # Its launch ended, the session stays disconnected until the device takes it off the
         # list; a stop still under way refuses that for a moment.
         for _ in range(20):
@@ -1006,44 +1137,42 @@ def main(work):
         print("/close took the ended Codex session off the list")
 
         # Resume: the thread is listed in its directory, and a launch continues it, as the
-        # same session.
-        thread = session.split(":", 1)[1]
-        rollout = os.path.join(codex_home, "sessions", "2026", "12", "22",
-                               f"rollout-2026-12-22T00-00-00-{thread}.jsonl")
-        os.makedirs(os.path.dirname(rollout), exist_ok=True)
-        with open(rollout, "w") as f:
-            f.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": repo}}) + "\n")
-        # Written to just now, it might be open elsewhere: the resume fails, and the launch
-        # says why.
-        send("/history codex 1")
-        until(lambda l: l.strip().startswith("1. "), "the Codex history")
-        send("/resume codex 1 1 more tests")
-        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
-        recent_id = line.split()[1]
-        line = until(lambda l: f"launch {recent_id} (codex) failed" in l, "the refused Codex resume")
-        assert "last 2 minutes" in line, line
-        print("a Codex thread written to in the last 2 minutes wasn't resumed")
-        # Last written a while ago.
-        old = time.time() - 10 * 60
-        os.utime(rollout, (old, old))
+        # same session. Open in the Codex app, it is refused with what to do.
+        open(os.path.join(work, "fake-state", thread + ".desktop"), "w").close()
+        send("/candidates codex repo")
+        until(lambda l: l.strip().startswith("1."), "the Codex candidates after the restart")
         send("/history codex 1")
         line = until(lambda l: l.strip().startswith("1. "), "the Codex history")
         assert line.strip() == f"1. {thread} add a test [{session}]", line
         listed = [r for r in records(log) if "thread_list" in r][-1]["thread_list"]
-        assert listed["cwd"] == repo and "exec" in listed["sourceKinds"], listed
+        assert listed["cwd"] == repo, listed
+        send("/resume codex 1 1 more tests")
+        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
+        refused_id = line.split()[1]
+        line = until(lambda l: "instruction: Discarded" in l, "the instruction refused in the Codex app")
+        assert "the thread is open in the Codex app; close it there, then send again" in line, line
+        assert "more tests" not in [r.get("delivered") for r in records(log)]
+        send(f"/end {refused_id}")
+        until(lambda l: f"] launch {refused_id} " in l and " ended:" in l, "the refused resume's end")
+        print("a Codex thread open in the Codex app wasn't resumed, and the device was told why")
+        os.remove(os.path.join(work, "fake-state", thread + ".desktop"))
+        for _ in range(20):
+            send("/close")
+            line = until(lambda l: l.strip() == "ok: closed" or "error (busy)" in l,
+                         "the result of /close", 10)
+            if line.strip() == "ok: closed":
+                break
+            time.sleep(0.5)
+        send("/history codex 1")
+        until(lambda l: l.strip().startswith("1. "), "the Codex history")
         send("/resume codex 1 1 more tests")
         line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
         resumed_id = line.split()[1]
         line = until(lambda l: f"] launch {resumed_id} " in l and " bound:" in l, "the resumed binding")
         assert f"→ {session};" in line, line
-        run = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"] and
-                       is_marker(r["argv"][-1], resumed_id), "codex exec resume of the launch")
-        assert run["argv"][:-1] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
-                                    thread], run
-        assert run["cwd"] == repo, run
-        assert [r for r in records(log) if r.get("read") == {"threadId": thread, "includeTurns": False}]
-        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] more tests", "the resumed instruction")
-        assert got["agent"] == "codex", got
+        got = wait_for(log, lambda r: r.get("delivered") == "more tests", "the resumed instruction")
+        assert got["sid"] == thread, got
+        assert codex_runs("read")[-1] == {"threadId": thread, "includeTurns": False}
         send(f"/end {resumed_id}")
         until(lambda l: f"] launch {resumed_id} " in l and " ended:" in l, "the resumed launch's end")
         print("a closed Codex session was listed and resumed as the same session, and got its instruction")

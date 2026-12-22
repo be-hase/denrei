@@ -49,6 +49,10 @@ pub enum OwnedAction {
         pid: u32,
         start: String,
     },
+    /// Run `run`, started under key `from` (a new Codex thread's launch), is session `to`
+    /// from now on: a later start for `to` waits until it has exited, and its end is
+    /// reported as `to`'s.
+    Bound { from: String, to: String, run: u64 },
     /// New settings for run `run`, from `prev`: change `seq` of the launch's settings.
     Settings {
         sid: String,
@@ -59,14 +63,20 @@ pub enum OwnedAction {
     },
 }
 
-/// A process to start.
+/// A process to start (Claude Code), or a Codex thread to open on Codex's app-server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spawn {
+    pub agent: Agent,
+    /// The session's key. A new Codex thread has none yet: `launch:<launch id>` until its
+    /// thread is started (`Engine::codex_bound`).
     pub sid: String,
+    /// The launch it is for.
+    pub launch: String,
     /// Names this process in the driver's reports: a later one of the same session has a
     /// higher number.
     pub run: u64,
-    /// Claude Code's session id of the conversation.
+    /// Claude Code's session id of the conversation, or the Codex thread's id (empty for a
+    /// thread still to start).
     pub conversation: String,
     pub cwd: String,
     /// Start it in a new worktree of `cwd` (`--worktree`).
@@ -80,6 +90,11 @@ pub struct Spawn {
     /// `attach.allow_unsafe_modes`: a process found in `bypassPermissions` without it is
     /// ended before it runs a tool.
     pub allow_unsafe: bool,
+    /// Codex: a thread `launch.start` resumes is opened only if it runs no turn.
+    pub check_idle: bool,
+    /// Codex: the directory the launch runs in, as it keeps it (`LaunchRec::dir`); for the
+    /// first open of a launch in a new worktree, the directory it is made of.
+    pub dir: Option<crate::launch::DirMark>,
 }
 
 /// A started process: its pipes, its pid (which leads its process group) and start time,
@@ -454,6 +469,7 @@ pub async fn run(
     engine: SharedEngine,
     mut rx: mpsc::UnboundedReceiver<OwnedAction>,
     spawner: Arc<dyn Spawner>,
+    connector: Arc<dyn codex::Connector>,
     release_after: Duration,
     sessions_dir: Option<PathBuf>,
 ) {
@@ -475,10 +491,14 @@ pub async fn run(
         let (tx, drx) = mpsc::unbounded_channel();
         running.insert(spec.sid.clone(), Running { run: spec.run, tx });
         let (engine, spawner, done) = (engine.clone(), spawner.clone(), done_tx.clone());
+        let connector = connector.clone();
         let dir = sessions_dir.clone();
         tasks.spawn(async move {
             let (sid, run) = (spec.sid.clone(), spec.run);
-            drive(engine, spawner, spec, drx, release_after, dir).await;
+            match spec.agent {
+                Agent::Claude => drive(engine, spawner, spec, drx, release_after, dir).await,
+                Agent::Codex => codex::drive(engine, connector, spec, drx, release_after).await,
+            }
             let _ = done.send((sid, run));
         });
     };
@@ -501,17 +521,19 @@ pub async fn run(
                         {
                             dropped.insert(sid.clone(), spec.run);
                         }
-                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                        // By the run: a new Codex thread's run started under its launch's key.
+                        if let Some(r) = running.values().find(|r| r.run == run) {
                             let _ = r.tx.send(ToDriver::Close { interrupt });
                         }
                     }
                     OwnedAction::Interrupt { sid, run, turn_gen } => {
-                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                        let _ = sid;
+                        if let Some(r) = running.values().find(|r| r.run == run) {
                             let _ = r.tx.send(ToDriver::Interrupt { turn_gen });
                         }
                     }
                     OwnedAction::Settings { sid, run, mut settings, prev, seq } => {
-                        if let Some(r) = running.get(&sid).filter(|r| r.run == run) {
+                        if let Some(r) = running.values().find(|r| r.run == run) {
                             let _ = r.tx.send(ToDriver::Settings { settings, prev, seq });
                         } else if let Some(n) = next.get_mut(&sid).filter(|n| n.run == run) {
                             // For a process still to start: it starts with them, so they are
@@ -523,8 +545,17 @@ pub async fn run(
                                 }
                             }
                             drop(e);
-                            settings.mode.get_or_insert_with(|| "manual".to_owned());
+                            if n.agent == Agent::Claude {
+                                settings.mode.get_or_insert_with(|| "manual".to_owned());
+                            }
                             n.settings = settings;
+                        }
+                    }
+                    OwnedAction::Bound { from, to, run } => {
+                        if running.get(&from).is_some_and(|r| r.run == run)
+                            && let Some(r) = running.remove(&from)
+                        {
+                            running.insert(to, r);
                         }
                     }
                     OwnedAction::Leftover { launch, pid, start } => {
@@ -535,6 +566,12 @@ pub async fn run(
                 }
             }
             Some((sid, run)) = done_rx.recv() => {
+                // By the run: one bound since it started is under its session's key.
+                let sid = running
+                    .iter()
+                    .find(|(_, r)| r.run == run)
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or(sid);
                 if running.get(&sid).is_some_and(|r| r.run == run) {
                     running.remove(&sid);
                 }
@@ -2008,6 +2045,7 @@ pub fn open_elsewhere(dir: &std::path::Path, conversation: &str, ours: &[u32]) -
     (!unknown).then_some(false)
 }
 
+pub mod codex;
 #[cfg(test)]
 mod tests;
 

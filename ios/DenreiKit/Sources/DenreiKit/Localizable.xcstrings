@@ -353,6 +353,52 @@
         }
       }
     },
+    "Codex %@ is older than %@, the oldest denrei runs; update Codex" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex %1$@ is older than %2$@, the oldest denrei runs; update Codex"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex %1$@は、denreiが動かせる最も古いバージョン%2$@より古いです。Codexをアップデートしてください"
+          }
+        }
+      }
+    },
+    "Codex asked for something (%@) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexが求めた内容（%@）はMacで始まったターンのものかもしれないため、denreiはMacに任せました。Macで応答してください"
+          }
+        }
+      }
+    },
+    "Codex asked for something denrei can't show (%@); answer it at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexがdenreiで表示できない内容を求めています（%@）。Macで応答してください"
+          }
+        }
+      }
+    },
+    "Codex asked for something denrei can't show in full (%@), so denrei declined it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexがdenreiで全体を表示できない内容を求めたため（%@）、denreiが拒否しました"
+          }
+        }
+      }
+    },
     "Codex can't take a running session back to its default model, effort or permission mode; choose one" : {
       "localizations" : {
         "ja" : {
@@ -373,12 +419,52 @@
         }
       }
     },
+    "Codex didn't answer" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexが応答しませんでした"
+          }
+        }
+      }
+    },
+    "Codex didn't report the thread's settings before /compact" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/compactの前にCodexがスレッドの設定を報告しませんでした"
+          }
+        }
+      }
+    },
     "Codex didn't resume this session (%@). Queued instructions stay queued; the next one tries again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexがこのセッションを再開しませんでした（%@）。キューの指示はそのまま待機し、次の指示でもう一度試します。"
+          }
+        }
+      }
+    },
+    "Codex didn't start the turn (%@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexはターンを開始しませんでした（%@）"
+          }
+        }
+      }
+    },
+    "Codex didn't stop the turn (%@); it goes on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexはターンを停止しませんでした（%@）。ターンは続きます"
           }
         }
       }
@@ -1490,6 +1576,16 @@
         }
       }
     },
+    "denrei couldn't open the Codex thread (%@); send the instruction again to try once more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはCodexのスレッドを開けませんでした（%@）。もう一度試すには指示を再送信してください"
+          }
+        }
+      }
+    },
     "denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac." : {
       "localizations" : {
         "en" : {
@@ -1618,6 +1714,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このターンが終わるとdenreiはこの会話を手放します。会話が空いてから、もう一度送信してください"
+          }
+        }
+      }
+    },
+    "denrei lost the Codex thread (%@). The next instruction opens it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはCodexのスレッドを見失いました（%@）。次の指示で再び開きます。"
           }
         }
       }
@@ -1778,6 +1884,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiが操作しないバックグラウンドのセッションとして実行されていました。続けるには会話を再開してください"
+          }
+        }
+      }
+    },
+    "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが操作しないcodex execで実行されていました。続けるには会話を再開してください"
           }
         }
       }
@@ -2112,6 +2228,16 @@
         }
       }
     },
+    "queued; opening the Codex thread to deliver it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加しました。届けるためにCodexのスレッドを開いています"
+          }
+        }
+      }
+    },
     "queued; resuming the Claude session to deliver it if it is idle" : {
       "localizations" : {
         "ja" : {
@@ -2313,6 +2439,16 @@
         }
       }
     },
+    "the Codex thread had no turn yet, and Codex can't open it again; launch a new session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのスレッドにまだターンがないため、Codexが再び開けません。新しいセッションを起動してください"
+          }
+        }
+      }
+    },
     "the Mac is busy with other connections" : {
       "localizations" : {
         "ja" : {
@@ -2429,6 +2565,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続が遅すぎて追いつけません"
+          }
+        }
+      }
+    },
+    "the connection to Codex's app-server was lost" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのapp-serverとの接続が切れました"
           }
         }
       }
@@ -2944,6 +3090,16 @@
         }
       }
     },
+    "the session's approval policy isn't one denrei knows" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの承認ポリシーがdenreiの知らないものです"
+          }
+        }
+      }
+    },
     "the session's directory changed" : {
       "localizations" : {
         "ja" : {
@@ -2964,12 +3120,42 @@
         }
       }
     },
+    "the session's sandbox lets it write outside its directory" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションのサンドボックスがディレクトリの外への書き込みを許しています"
+          }
+        }
+      }
+    },
     "the thread id isn't a UUID" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "スレッドIDがUUIDではありません"
+          }
+        }
+      }
+    },
+    "the thread is open in the Codex app; close it there, then send again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このスレッドはCodexアプリで開かれています。Codexアプリで閉じてから、もう一度送信してください"
+          }
+        }
+      }
+    },
+    "the thread's settings changed before /compact" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/compactの前にスレッドの設定が変わりました"
           }
         }
       }

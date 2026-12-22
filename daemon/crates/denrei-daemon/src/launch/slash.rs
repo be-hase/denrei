@@ -35,8 +35,6 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `/context` or `/usage` may take.
 pub const REPORT_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long the `-p` step of `/compact` may take: the model writes the summary.
-pub const COMPACT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The most entries offered, the longest description and hint, and the most bytes of the
 /// list as sent.
 pub const MAX_ENTRIES: usize = 200;
@@ -59,12 +57,6 @@ const MAX_FRONT_MATTER: u64 = 64 * 1024;
 /// have places of their own, so they never hold the runner's, which stops and resumes need.
 pub const MAX_READS: usize = 2;
 pub static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_READS);
-/// How many `/compact` runs go at once. A restart that compacts takes one before it stops
-/// the session, and keeps it until the compaction is over: a compaction never waits for a
-/// place with the session stopped, and never holds one of the runner's.
-pub const MAX_COMPACTIONS: usize = 2;
-pub static COMPACT_SLOTS: tokio::sync::Semaphore =
-    tokio::sync::Semaphore::const_new(MAX_COMPACTIONS);
 /// What a built-in the daemon ran says (`command.output`): its text, and what the text is
 /// (`format`; `None` for Markdown).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1310,85 +1302,6 @@ fn report_result(result: Option<Value>, ran: Result<Ran, String>) -> Result<Stri
         return Err(Text::nothing_said());
     }
     Ok(text.to_owned())
-}
-
-/// The `-p` step of `/compact`: `claude -p --resume <uuid> <settings> "/compact <args>"` in
-/// `cwd`, with no hook (the session's own `SessionStart` and `SessionEnd` would come while
-/// it restarts) and no MCP server. The caller holds one of `COMPACT_SLOTS`; `cancel` says
-/// the restart was withdrawn, which ends it. Compacted only if Claude Code said so (a
-/// `compact_boundary`) and its run then ended well for this session; the token counts
-/// before and after, when it gave them.
-pub async fn claude_compact(
-    bin: &Path,
-    uuid: &str,
-    cwd: &str,
-    settings: &denrei_proto::LaunchSettings,
-    args: &str,
-    cancel: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<Option<(u64, u64)>, Text> {
-    if !super::is_uuid(uuid) {
-        return Err(Text::session_not_uuid());
-    }
-    let mut argv: Vec<String> = [
-        "-p",
-        "--resume",
-        uuid,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--strict-mcp-config",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    argv.extend(super::settings::claude_args(settings));
-    argv.extend(["--settings".to_owned(), NO_HOOKS.to_owned()]);
-    argv.push(command_text(Agent::Claude, "compact", args));
-    let mut counts: Option<Option<(u64, u64)>> = None;
-    let mut result: Option<Value> = None;
-    let ran = run_lines(
-        bin,
-        &argv,
-        Path::new(cwd),
-        Vec::new(),
-        COMPACT_TIMEOUT,
-        None,
-        Some(cancel),
-        |v| {
-            let kind = v.get("type").and_then(Value::as_str);
-            if kind == Some("system")
-                && v.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
-            {
-                let n = |k: &str| {
-                    v.pointer(&format!("/compact_metadata/{k}"))
-                        .and_then(Value::as_u64)
-                };
-                counts = Some(n("pre_tokens").zip(n("post_tokens")));
-            } else if kind == Some("result") {
-                result = Some(v);
-            }
-            Flow::Next
-        },
-    )
-    .await;
-    let finished = result.as_ref().is_some_and(|r| {
-        r.get("is_error").and_then(Value::as_bool) != Some(true)
-            && r.get("subtype").and_then(Value::as_str) == Some("success")
-            && r.get("session_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.eq_ignore_ascii_case(uuid))
-    });
-    match (counts, &ran) {
-        (Some(c), Ok(r)) if r.ok && finished => Ok(c),
-        // Ended before it finished: whatever it wrote isn't taken as a compaction.
-        (Some(_), _) => Err(match ran {
-            Err(why) => Text::plain(why),
-            Ok(r) => r.err.map(Text::plain).unwrap_or_else(Text::it_failed),
-        }),
-        // Not compacted: what Claude Code said instead (`Not enough messages to compact.`).
-        (None, _) => Err(report_result(result, ran)
-            .err()
-            .unwrap_or_else(|| Text::plain("it didn't compact"))),
-    }
 }
 
 /// What `run_lines` does after a line of output.

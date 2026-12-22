@@ -361,10 +361,7 @@ fn diff_and_btw_run_for_any_session() {
         resume,
         cwd,
         ..
-    } = e.take_launch_actions().remove(0)
-    else {
-        panic!("expected a report")
-    };
+    } = e.take_launch_actions().remove(0);
     assert_eq!(
         (name.as_str(), resume, cwd.as_str()),
         ("diff", None, "/tmp")
@@ -387,10 +384,7 @@ fn diff_and_btw_run_for_any_session() {
         resume,
         args,
         ..
-    } = e.take_launch_actions().remove(0)
-    else {
-        panic!("expected a report")
-    };
+    } = e.take_launch_actions().remove(0);
     assert_eq!(
         (resume.as_deref(), args.as_str()),
         (Some("s1"), "which file?")
@@ -433,94 +427,41 @@ fn resident(lab: &Lab, e: &mut Engine) -> String {
 }
 
 #[test]
-fn codex_compacts_on_its_app_server_and_wakes_for_what_waited() {
+fn codex_compacts_through_its_thread_in_turn() {
     let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
     let mut e = lab.engine(Config::default());
-    let id = resident(&lab, &mut e);
+    codex_launch(&lab, &mut e, &rollout, "first");
+    let HookReply::StopWait(w) = codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"stop_hook_active": false, "last_assistant_message": "done"}),
+    ) else {
+        panic!("expected a wait")
+    };
     let mut events = e.subscribe();
     let r = builtin(&mut e, CSID, "compact", None);
     assert!(r.ok, "{r:?}");
     assert_eq!(r.message.as_deref(), Some("compacting"));
-    let token = match &e.take_launch_actions()[..] {
-        [
-            Action::CodexCompact {
-                id: l,
-                token,
-                thread,
-                ..
-            },
-        ] => {
-            assert_eq!((l.as_str(), thread.as_str()), (id.as_str(), THREAD));
-            token.clone()
-        }
-        other => panic!("expected a compaction, got {other:?}"),
+    // What comes after it waits for it, in the queue.
+    assert!(lab_send(&mut e, CSID, "go on").ok);
+    let StopPoll::Deliver(d) = e.stop_poll(CSID, w.waiter) else {
+        panic!("expected a delivery")
     };
-    let shown = e.session(CSID).unwrap().launch.clone().unwrap();
-    assert!(shown.restarting && shown.restart_reason.as_deref() == Some("compact"));
-    // Meanwhile: queued, with no wake; no second compaction.
-    let sent = lab_send(&mut e, CSID, "go on");
-    assert_eq!(
-        sent.message.as_deref(),
-        Some("queued; it will be delivered once the conversation is compacted")
-    );
+    assert!(d.compact && d.text == "$compact", "{d:?}");
+    assert!(e.confirm_delivery(&d).is_some());
+    e.owned_written(CSID, &d.command_id);
+    e.owned_compacted(CSID, None, None);
+    let reply = codex_hook(&mut e, &rollout, "Stop", json!({"stop_hook_active": false}));
+    let HookReply::Deliver(next) = reply else {
+        panic!("expected the next instruction")
+    };
+    assert!(!next.compact && next.text == "go on");
     assert!(e.take_launch_actions().is_empty());
-    assert_eq!(
-        builtin(&mut e, CSID, "compact", None).code.as_deref(),
-        Some("busy")
-    );
-    // A turn typed at the PC meanwhile: its Stop hook neither takes what is queued nor holds
-    // the turn open for the compaction to wait on.
-    let rollout = lab.root.join("rollout.jsonl");
-    let rollout = rollout.to_str().unwrap();
-    let pc = json!({"turn_id": "01a27877-0000-7000-8000-00000000beef"});
-    let mut prompt = pc.clone();
-    prompt["prompt"] = json!("at the PC");
-    done(codex_hook(&mut e, rollout, "UserPromptSubmit", prompt));
-    let mut stop = pc.clone();
-    stop["stop_hook_active"] = json!(false);
-    let reply = codex_hook(&mut e, rollout, "Stop", stop);
-    assert!(matches!(reply, HookReply::Done(None)));
-    assert_eq!(e.sessions[CSID].queue.len(), 1);
-    e.launch_codex_compacted(&id, &token, Ok(()));
-    assert!(!e.session(CSID).unwrap().launch.clone().unwrap().restarting);
-    assert!(matches!(
-        &e.take_launch_actions()[..],
-        [Action::Wake { .. }]
-    ));
     assert_eq!(
         notices(&drain(&mut events), "command.compacted"),
         ["Compacted the conversation."]
-    );
-}
-
-#[test]
-fn rc_off_ends_the_wait_for_a_codex_compaction() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let id = resident(&lab, &mut e);
-    assert!(builtin(&mut e, CSID, "compact", None).ok);
-    let Action::CodexCompact { token, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a compaction")
-    };
-    assert!(e.codex_compact_wanted(&id, &token));
-    e.command("phone", &cmd(CommandOp::SessionRcOff { s: CSID.into() }));
-    assert!(!e.codex_compact_wanted(&id, &token));
-    let mut events = e.subscribe();
-    e.launch_codex_compacted(&id, &token, Err(Text::plain("late")));
-    assert!(notices(&drain(&mut events), "command.failed").is_empty());
-    // A failure is told.
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let id = resident(&lab, &mut e);
-    let mut events = e.subscribe();
-    assert!(builtin(&mut e, CSID, "compact", None).ok);
-    let Action::CodexCompact { token, .. } = e.take_launch_actions().remove(0) else {
-        panic!("expected a compaction")
-    };
-    e.launch_codex_compacted(&id, &token, Err(Text::plain("usage limit")));
-    assert_eq!(
-        notices(&drain(&mut events), "command.failed"),
-        ["/compact failed (usage limit)."]
     );
 }
 

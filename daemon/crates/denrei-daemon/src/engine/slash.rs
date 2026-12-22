@@ -196,8 +196,9 @@ impl Engine {
         let question = args.trim();
         match (agent, b.name) {
             (Agent::Codex, "compact") => {
-                let lid = lid.expect("launched");
-                self.codex_compact(id, &lid, sid)
+                // The thread the daemon runs is compacted in place of its next turn.
+                let owner = Self::owner_of(device, device_id);
+                self.owned_compact(cmd, sid, device, &owner, args.trim())
             }
             (Agent::Claude, "btw") if question.is_empty() => {
                 err("bad_request", Text::command_needs_args())

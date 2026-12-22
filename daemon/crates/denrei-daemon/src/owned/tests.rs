@@ -81,6 +81,19 @@ impl Spawner for FakeSpawner {
     }
 }
 
+/// No Codex app-server: these are Claude Code's runs.
+struct NoCodex;
+
+impl codex::Connector for NoCodex {
+    fn connect(
+        &self,
+        _: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<codex::Conn, Text>> + Send>>
+    {
+        Box::pin(async { Err(Text::plain("no Codex here")) })
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     repo: String,
@@ -130,6 +143,7 @@ impl Rig {
             engine.clone(),
             rx,
             spawner.clone(),
+            Arc::new(NoCodex),
             release_after,
             Some(root.join("claude/sessions")),
         ));
@@ -630,6 +644,10 @@ fn the_arguments_name_the_conversation_and_settings() {
     let spec = Spawn {
         sid: SID.into(),
         run: 1,
+        agent: Agent::Claude,
+        launch: "abcdefgh".into(),
+        check_idle: false,
+        dir: None,
         conversation: UUID.into(),
         cwd: "/tmp".into(),
         worktree: true,

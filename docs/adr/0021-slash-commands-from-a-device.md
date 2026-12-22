@@ -1,6 +1,6 @@
 # ADR-0021: Slash commands from a device: the model runs custom ones, the daemon runs built-ins
 
-- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them
+- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them; and by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: Codex's `/compact` runs on the thread the daemon holds on the resident app-server, in turn with the instructions
 - Date: 2026-12-21
 
 ## Context

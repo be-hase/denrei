@@ -134,6 +134,7 @@ fixed! {
     closed = "closed";
     already_closed = "already closed";
     queued_starting = "queued; starting Claude Code to deliver it";
+    queued_opening = "queued; opening the Codex thread to deliver it";
 
     // Why a command was refused.
     unknown_session = "unknown session";
@@ -161,6 +162,9 @@ fixed! {
     release_after_turn = "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has";
     unsafe_start = "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it";
     no_answer = "Claude Code didn't answer";
+    codex_no_answer = "Codex didn't answer";
+    codex_open_in_app = "the thread is open in the Codex app; close it there, then send again";
+    codex_connection_lost = "the connection to Codex's app-server was lost";
     file_changed_denied = "the file changed since this request was shown, so it was denied";
     wait_ended_denied = "the wait for this request ended, so it was denied";
     old_turn = "the turn this stop was meant for has ended";
@@ -248,6 +252,7 @@ fixed! {
     resume_failed = "the session couldn't be resumed";
     conversation_cleared = "the conversation was cleared, and goes on as a new session";
     ran_in_background = "it ran as a background session, which denrei doesn't drive; resume the conversation to go on";
+    ran_with_exec = "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on";
 
     // Why a launch failed, or ended.
     bound_elsewhere = "bound to a session it didn't start";
@@ -255,6 +260,11 @@ fixed! {
     launch_bypasses = "the session bypasses permission prompts (bypassPermissions)";
     launch_never_asks = "the session never asks for approval";
     launch_sandbox_unverified = "the session's sandbox can't be verified";
+    launch_approval_unknown = "the session's approval policy isn't one denrei knows";
+    launch_writes_outside = "the session's sandbox lets it write outside its directory";
+    compact_settings_changed = "the thread's settings changed before /compact";
+    compact_settings_unverified = "Codex didn't report the thread's settings before /compact";
+    codex_thread_never_ran = "the Codex thread had no turn yet, and Codex can't open it again; launch a new session";
     directory_moved = "the directory changed before the agent started";
     bg_start_unnamed = "claude --bg didn't name the session it started";
     exec_ended = "codex exec ended";
@@ -666,6 +676,88 @@ impl Text {
         .with_text("reason", reason)
     }
 
+    /// Codex is older than denrei needs to drive its app-server.
+    pub fn codex_too_old(version: &str, minimum: &str) -> Self {
+        Self::coded(
+            "codex_too_old",
+            format!(
+                "Codex {version} is older than {minimum}, the oldest denrei runs; update Codex"
+            ),
+        )
+        .with("version", version)
+        .with("minimum", minimum)
+    }
+
+    /// An instruction wasn't delivered: the Codex thread couldn't be opened.
+    pub fn codex_not_started(reason: &Text) -> Self {
+        Self::coded(
+            "codex_not_started",
+            format!(
+                "denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more"
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `session.exited`: denrei lost the Codex thread, mid-turn or idle.
+    pub fn codex_exited(reason: &Text) -> Self {
+        Self::coded(
+            "codex_exited",
+            format!(
+                "denrei lost the Codex thread ({reason}). The next instruction opens it again."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// An instruction Codex didn't start a turn for.
+    pub fn codex_turn_refused(reason: &Text) -> Self {
+        Self::coded(
+            "codex_turn_refused",
+            format!("Codex didn't start the turn ({reason})"),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `turn.stop_failed`: Codex didn't take the interrupt.
+    pub fn codex_interrupt_failed(reason: &Text) -> Self {
+        Self::coded(
+            "codex_interrupt_failed",
+            format!("Codex didn't stop the turn ({reason}); it goes on"),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `approval.unshown`: Codex asked something no device can answer.
+    pub fn codex_unshown_request(method: &str) -> Self {
+        Self::coded(
+            "codex_unshown_request",
+            format!("Codex asked for something denrei can't show ({method}); answer it at the Mac"),
+        )
+        .with("method", method)
+    }
+
+    /// Notice `approval.unshown`: Codex asked, in a turn denrei started, for something no
+    /// device can be shown in full, so denrei declined it.
+    pub fn codex_unshown_declined(method: &str) -> Self {
+        Self::coded(
+            "codex_unshown_declined",
+            format!("Codex asked for something denrei can't show in full ({method}), so denrei declined it"),
+        )
+        .with("method", method)
+    }
+
+    /// Notice `approval.unshown`: Codex asked something in a turn that may be one started
+    /// at the Mac (denrei's instruction may have been folded into it), so denrei left it to
+    /// the Mac.
+    pub fn codex_left_to_mac(method: &str) -> Self {
+        Self::coded(
+            "codex_left_to_mac",
+            format!("Codex asked for something ({method}) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there"),
+        )
+        .with("method", method)
+    }
+
     /// Notice `launch.stopped` (`agent`: claude or codex).
     pub fn launch_stopped(agent: &str) -> Self {
         Self::coded(
@@ -879,6 +971,14 @@ impl Text {
             Text::interrupt_failed(&Text::plain("no turn to interrupt")),
             Text::claude_not_started(&Text::plain("exit status 1")),
             Text::claude_exited(&Text::plain("exit status 1")),
+            Text::codex_too_old("0.170.0", "0.179.0"),
+            Text::codex_not_started(&Text::codex_open_in_app()),
+            Text::codex_exited(&Text::codex_connection_lost()),
+            Text::codex_turn_refused(&Text::plain("turn/start: thread not found")),
+            Text::codex_interrupt_failed(&Text::plain("no active turn")),
+            Text::codex_unshown_request("mcpServer/elicitation/request"),
+            Text::codex_unshown_declined("item/permissions/requestApproval"),
+            Text::codex_left_to_mac("item/tool/requestUserInput"),
             Text::launch_stopped("claude"),
             Text::launch_stopped("codex"),
             Text::launch_stop_failed("codex", &Text::claude_stop_failed(&Text::it_failed())),

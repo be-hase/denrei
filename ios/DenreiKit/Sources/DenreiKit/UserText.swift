@@ -395,6 +395,38 @@ public struct MacText: Hashable, Sendable {
             return LocalizedStringResource(
                 "Claude Code couldn't restart with the new settings (\(why)). The session was stopped and rc is off; continue it at the Mac with \(hint).",
                 bundle: kit)
+        case "codex_too_old":
+            guard let version = string("version"), let minimum = string("minimum") else { return nil }
+            return LocalizedStringResource(
+                "Codex \(version) is older than \(minimum), the oldest denrei runs; update Codex", bundle: kit)
+        case "codex_not_started":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "denrei couldn't open the Codex thread (\(why)); send the instruction again to try once more",
+                bundle: kit)
+        case "codex_exited":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "denrei lost the Codex thread (\(why)). The next instruction opens it again.", bundle: kit)
+        case "codex_turn_refused":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource("Codex didn't start the turn (\(why))", bundle: kit)
+        case "codex_interrupt_failed":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource("Codex didn't stop the turn (\(why)); it goes on", bundle: kit)
+        case "codex_unshown_request":
+            guard let method = string("method") else { return nil }
+            return LocalizedStringResource(
+                "Codex asked for something denrei can't show (\(method)); answer it at the Mac", bundle: kit)
+        case "codex_unshown_declined":
+            guard let method = string("method") else { return nil }
+            return LocalizedStringResource(
+                "Codex asked for something denrei can't show in full (\(method)), so denrei declined it", bundle: kit)
+        case "codex_left_to_mac":
+            guard let method = string("method") else { return nil }
+            return LocalizedStringResource(
+                "Codex asked for something (\(method)) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there",
+                bundle: kit)
         case "codex_settings_kept":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
@@ -491,6 +523,8 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("queued; resuming the Codex session to deliver it", bundle: kit)
         case "queued_starting":
             LocalizedStringResource("queued; starting Claude Code to deliver it", bundle: kit)
+        case "queued_opening":
+            LocalizedStringResource("queued; opening the Codex thread to deliver it", bundle: kit)
         // A conversation the daemon runs, let go or open at the Mac.
         case "busy_releasing":
             LocalizedStringResource(
@@ -504,6 +538,16 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource(
                 "it ran as a background session, which denrei doesn't drive; resume the conversation to go on",
                 bundle: kit)
+        case "ran_with_exec":
+            LocalizedStringResource(
+                "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on", bundle: kit)
+        case "codex_open_in_app":
+            LocalizedStringResource(
+                "the thread is open in the Codex app; close it there, then send again", bundle: kit)
+        case "codex_no_answer":
+            LocalizedStringResource("Codex didn't answer", bundle: kit)
+        case "codex_connection_lost":
+            LocalizedStringResource("the connection to Codex's app-server was lost", bundle: kit)
         case "queued_not_waiting":
             LocalizedStringResource("queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends", bundle: kit)
         // What changing a launched session's settings does.
@@ -710,6 +754,17 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the session bypasses permission prompts (bypassPermissions)", bundle: kit)
         case "launch_never_asks": LocalizedStringResource("the session never asks for approval", bundle: kit)
         case "launch_sandbox_unverified": LocalizedStringResource("the session's sandbox can't be verified", bundle: kit)
+        case "launch_approval_unknown":
+            LocalizedStringResource("the session's approval policy isn't one denrei knows", bundle: kit)
+        case "launch_writes_outside":
+            LocalizedStringResource("the session's sandbox lets it write outside its directory", bundle: kit)
+        case "compact_settings_changed":
+            LocalizedStringResource("the thread's settings changed before /compact", bundle: kit)
+        case "compact_settings_unverified":
+            LocalizedStringResource("Codex didn't report the thread's settings before /compact", bundle: kit)
+        case "codex_thread_never_ran":
+            LocalizedStringResource(
+                "the Codex thread had no turn yet, and Codex can't open it again; launch a new session", bundle: kit)
         case "directory_moved":
             LocalizedStringResource("the directory changed before the agent started", bundle: kit)
         case "bg_start_unnamed":

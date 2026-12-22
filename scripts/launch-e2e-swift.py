@@ -7,7 +7,7 @@ Codex history), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit,
 outside Git and a directory that isn't a candidate, launches Claude Code (seeing the
 launch's first update before the answer, the binding, the session it names and the fake
 getting its first instruction), ends it (and ends it again), is refused an unknown
-launch, then launches Codex in a worktree and ends it.
+launch, then launches Codex in a worktree the daemon makes of the repository, and ends it.
 
     cargo build --manifest-path daemon/Cargo.toml
     swift build --package-path ios/DenreiKit
@@ -21,6 +21,7 @@ import argparse
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -36,7 +37,11 @@ spec.loader.exec_module(launch)
 def main(work, swift):
     work = os.path.realpath(work)
     repo, plain = os.path.join(work, "repo"), os.path.join(work, "plain")
-    os.makedirs(os.path.join(repo, ".git"))
+    # A repository with a commit: the daemon makes a Codex launch's worktree of it.
+    os.makedirs(repo)
+    git = ["git", "-C", repo, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
     os.makedirs(plain)
     bin_dir, log = launch.write_fakes(work)
     os.environ["CLAUDE_CONFIG_DIR"], os.environ["CODEX_HOME"] = launch.write_history(work, repo, plain)
@@ -135,6 +140,11 @@ def main(work, swift):
         assert first["launch"] == cid and first["state"] == "starting" and first["worktree"], first
         ev = update(lambda m: m.get("launch") == cid and m["state"] in ("bound", "failed"), "the Codex binding")
         assert ev["state"] == "bound" and ev["attach_hint"].startswith("codex resume "), ev
+        # The thread runs in a worktree of the repository under Codex's home.
+        started = launch.wait_for(log, lambda r: "thread_start" in r, "the Codex thread")["thread_start"]
+        worktrees = os.path.realpath(os.path.join(os.environ["CODEX_HOME"], "worktrees"))
+        assert started["cwd"].startswith(worktrees + "/" + cid + "/") and started["cwd"].endswith("/repo"), started
+        launch.wait_for(log, lambda r: r.get("delivered") == "add a test", "the Codex instruction")
         send(f"/end launch {cid}")
         update(lambda m: m.get("launch") == cid and m["state"] in ("ended", "cancelled"), "the Codex launch ended")
         assert result("End of the Codex launch")["ok"]

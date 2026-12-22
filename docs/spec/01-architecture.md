@@ -23,8 +23,9 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 | Store | `store.rs`, `../migrations/` | SQLite through `rusqlite`, in WAL mode. The engine's in-memory state is authoritative while the daemon runs; the store makes it survive a restart. Each engine operation is written in one transaction, together with the events it emitted |
 | LocalControl | `control.rs`, `codesign.rs` | The Unix socket that hooks, the CLI and the Mac app use ([below](#local-control-socket)), and the check of the code signature of the process at its other end. It also runs the reads a hook needs (diffs, transcripts, Codex rollouts, file checks, images) off the engine lock, each with a time limit |
 | AttachedSessions | `engine.rs` | The session, turn, instruction and approval state machines ([03-session-lifecycle](03-session-lifecycle.md)). It answers hook requests and device commands |
-| Launches | `launch.rs`, `engine/launches.rs` | Starts sessions that devices ask for (`codex exec`, binding it when its first hook arrives), wakes idle launched Codex sessions, changes their settings (a Codex settings wake), and stops what it started ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)). The agents' commands run in a runner off the engine lock |
+| Launches | `launch.rs`, `engine/launches.rs` | Takes the launches devices ask for (candidates, limits, worktrees, settings, resuming) and binds each to its session, which the daemon then runs ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)). The agents' commands run in a runner off the engine lock |
 | Claude Code processes | `owned.rs`, `engine/owned.rs` | Runs the Claude Code sessions devices launch or resume, one `claude -p` process each with stream-json on its pipes: what it reports goes through the same hook handling as a plugin's hooks, and what the engine decides goes back as user messages and control responses. Lets an idle process go, and watches Claude Code's session records for the conversation opened at the Mac ([02-agent-adapters](02-agent-adapters.md#claude-code-1)) |
+| Codex threads | `owned/codex.rs`, `engine/owned_codex.rs` | Runs the Codex sessions devices launch or resume as threads on the user's resident Codex app-server, as one more JSON-RPC client of it (`codex app-server proxy`): what the app-server reports goes through the same hook handling, and instructions, approvals, stops and `/compact` go back as its requests and answers. Lets an idle thread go, and connects again after a lost connection ([02-agent-adapters](02-agent-adapters.md#codex-1)) |
 | Mirror | `engine.rs`, `diff.rs`, `transcript.rs` | Turns hook input into events: user prompts, assistant text, tool calls with diffs and output excerpts, approvals and notices. It also reads the transcript for assistant text written between tool calls. Outgoing text is masked (`redact.rs`, [06-security](06-security.md#masking)), except the ids and protocol values that route events |
 | EventLog | `engine.rs`, `store.rs` | Appends events per session with a sequence number, serves resume requests and prunes old events ([Retention](#retention)) |
 | Attachments | `attach.rs`, `engine/attachments.rs` | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent. Stores copies of images the agents read ([02-agent-adapters](02-agent-adapters.md#attachments)) |
@@ -177,11 +178,11 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 [Device] launch.start {agent, path, worktree, prompt?, attachments, model?, effort?, mode?}
   → Claude: the session is created rc on at once; the daemon runs claude -p --session-id <id> (or --resume <id>)
             and writes the prompt to it as the first user message
-  → Codex: codex exec "<launch check with marker>"
+  → Codex: codex app-server daemon start, then codex app-server proxy; initialize, thread/start {cwd}
   → EventLog: launch.updated {state: starting}
-[Agent] Codex: first UserPromptSubmit carries the marker → bind: the session is created rc on
+[Agent] Codex: thread/start answered → bind: the session codex:<thread id> is created rc on
   → EventLog: launch.updated {state: bound, session}, session.connected {by: device}
-  → Codex: exec exits; a wake (codex queue … --resume) starts a turn whose Stop hook receives it
+  → Codex: turn/start with the prompt and the launch's settings; item/* and turn/* are mirrored
 ```
 
 ## Persistence (daemon SQLite)
@@ -217,7 +218,7 @@ CREATE TABLE sessions (
   last_seq            INTEGER NOT NULL DEFAULT 0,  -- the session's latest event
   transcript_path     TEXT,                -- read for assistant text between tool calls
   transcript_offset   INTEGER NOT NULL DEFAULT 0,
-  check_turn          INTEGER NOT NULL DEFAULT 0   -- the current turn is a launch's check turn
+  check_turn          INTEGER NOT NULL DEFAULT 0   -- unused (0)
 );
 
 -- Instructions from devices (FIFO by arrival order)
@@ -301,7 +302,7 @@ CREATE TABLE sealed_results (
 
 CREATE TABLE launches (
   id             TEXT PRIMARY KEY,         -- 8 characters, shown to devices
-  secret         TEXT NOT NULL,            -- 32 characters, in the marker [denrei <secret>] (Codex); never sent or logged
+  secret         TEXT NOT NULL,            -- unused (empty)
   device_id      TEXT NOT NULL,
   device_name    TEXT NOT NULL,
   command_id     TEXT NOT NULL UNIQUE,     -- of launch.start; a retry gets the same launch, and the prompt keeps it
@@ -316,18 +317,21 @@ CREATE TABLE launches (
   reason         TEXT,
   short_id       TEXT,                     -- a background session's short id (claude --bg), for its attach hint
   session_id     TEXT,                     -- once bound
-  exec_pid       INTEGER,                  -- Codex: the exec process while it runs; Claude Code: the daemon's process
+  exec_pid       INTEGER,                  -- Claude Code: the daemon's process
   exec_start     TEXT,                     -- ... its start time
   exec_path      TEXT,                     -- ... and its executable
   stop_pending   INTEGER NOT NULL,         -- what was started is still to be stopped
   model          TEXT,                     -- the settings chosen by the device; NULL: the agent's default
   effort         TEXT,
   mode           TEXT,                     -- Claude Code's permission mode
-  restarting     INTEGER NOT NULL,         -- Codex: /compact under way
+  restarting     INTEGER NOT NULL,         -- unused
   waking         INTEGER NOT NULL,         -- unused
-  settings_pending INTEGER NOT NULL,       -- Codex: the next wake switches the thread to the settings
-  owned          INTEGER NOT NULL,         -- Claude Code: the daemon runs the conversation in a process of its own
-  owned_started  INTEGER NOT NULL,         -- ... and Claude Code has begun it: later processes resume it
+  settings_pending INTEGER NOT NULL,       -- unused
+  owned          INTEGER NOT NULL,         -- the daemon runs the conversation: Claude Code in a process of its own, Codex as a client of its thread
+  owned_started  INTEGER NOT NULL,         -- ... and Claude Code has begun it (later processes resume it), or the daemon has opened the Codex thread (later opens don't read it for a turn first)
+  dir_dev        INTEGER,                  -- Codex: the directory its thread runs in, from its bind: device,
+  dir_ino        INTEGER,                  -- ... inode
+  dir_path       TEXT,                     -- ... and canonical path; every later open checks it is still there
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );
@@ -401,7 +405,7 @@ The daemon runs its maintenance hourly:
 | Events | Per session, the newest `events.retain_per_session` (default 5,000, at least 100) or those of the last 30 days, whichever keeps more |
 | Sessions | Closed for `attach.closed_session_retention` (default 7 days): deleted with their events and attachments ([03-session-lifecycle](03-session-lifecycle.md#transitions)). |
 | `commands_seen`, `sealed_results`, prompts no longer queued | 7 days |
-| Launches | Ended (failed, cancelled or ended) for `attach.closed_session_retention`, with nothing left to stop and no session |
+| Launches | Ended (failed, cancelled or ended) for `attach.closed_session_retention`, with nothing left to stop, no process of theirs that may still run (a `codex exec` of an earlier version is looked up first, by its pid and start time), and no session |
 | Attachments | [02-agent-adapters](02-agent-adapters.md#attachments) |
 
 ## Repository layout

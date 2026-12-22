@@ -108,7 +108,7 @@ impl Engine {
 
     /// Owned session `sid`'s launch, bound or since ended, while the session still shows
     /// it: where its conversation is is followed for as long as a device may be shown it.
-    fn owned_place_mut(&mut self, sid: &str) -> Option<&mut launches::Launch> {
+    pub(super) fn owned_place_mut(&mut self, sid: &str) -> Option<&mut launches::Launch> {
         let id = self.sessions.get(sid)?.launch.as_ref()?.id.clone();
         self.launches.get_mut(&id).filter(|l| {
             l.rec.owned
@@ -221,10 +221,17 @@ impl Engine {
             self.commit();
             return;
         }
-        settings.mode.get_or_insert_with(|| "manual".to_owned());
+        let agent = l.rec.agent;
+        // Codex's settings go with each turn the daemon starts: one left out is the thread's.
+        if agent == Agent::Claude {
+            settings.mode.get_or_insert_with(|| "manual".to_owned());
+        }
         self.owned_last_run += 1;
         let run = self.owned_last_run;
         let l = self.owned_launch_mut(sid).expect("checked");
+        // Codex: a thread `launch.start` resumes is checked to run no turn until the daemon
+        // has once opened it (stored: a refused open, or a restart, doesn't change that).
+        let check_idle = agent == Agent::Codex && !l.rec.owned_started && l.rec.resume.is_some();
         l.held = Held::Daemon;
         l.run = run;
         // It starts with the settings as saved.
@@ -238,11 +245,14 @@ impl Engine {
         l.mac_open = false;
         // A conversation Claude Code has begun is resumed, never started anew under its id:
         // if it can't be resumed, the process says so.
-        let started = l.rec.owned_started || l.rec.resume.is_some();
+        // A bound Codex session's thread exists already.
+        let started = l.rec.owned_started || l.rec.resume.is_some() || agent == Agent::Codex;
         let spawn = Spawn {
+            agent,
             sid: sid.to_owned(),
+            launch: l.rec.id.clone(),
             run,
-            conversation: sid.strip_prefix("claude:").unwrap_or("").to_owned(),
+            conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
             cwd,
             // The worktree is made by the first start only: later ones run in it.
             worktree: l.rec.worktree && !started,
@@ -250,6 +260,8 @@ impl Engine {
             name: title.filter(|_| !started),
             settings,
             allow_unsafe,
+            check_idle,
+            dir: l.rec.dir.clone(),
         };
         let lid = l.rec.id.clone();
         self.launch_changed(&lid);
@@ -257,14 +269,15 @@ impl Engine {
             sid,
             run = spawn.run,
             resume = spawn.resume,
-            "starting Claude Code"
+            agent = agent.as_str(),
+            "starting the agent"
         );
         self.owned_actions.push(OwnedAction::Open(spawn));
     }
 
     /// Lets owned session `sid`'s process go (`to`: where the conversation is then). What
     /// waits for it (its `Stop` waiter) ends; an interrupt goes first when `interrupt`.
-    fn owned_close(&mut self, sid: &str, to: Held, interrupt: bool) {
+    pub(super) fn owned_close(&mut self, sid: &str, to: Held, interrupt: bool) {
         let Some(l) = self.owned_launch_mut(sid) else {
             return;
         };
@@ -296,7 +309,7 @@ impl Engine {
                 run,
                 interrupt,
             });
-            tracing::info!(sid, to = to.as_str(), "letting Claude Code go");
+            tracing::info!(sid, to = to.as_str(), "letting the conversation go");
         }
         if was != now {
             self.launch_changed(&lid);
@@ -330,8 +343,13 @@ impl Engine {
         l.release_after_turn = false;
         l.release_asked = false;
         l.mac_open = false;
+        // A new Codex thread's run has no session yet: it goes by its launch's key, whatever
+        // state the launch was just given (a cancel sets it first).
+        let key = l.rec.session_id.clone().or_else(|| {
+            (l.rec.agent == Agent::Codex).then(|| super::owned_codex::unbound_key(lid))
+        });
         if matches!(was, Held::Daemon | Held::Releasing)
-            && let Some(sid) = l.rec.session_id.clone()
+            && let Some(sid) = key
         {
             let run = l.run;
             self.owned_actions.push(OwnedAction::Close {
@@ -452,19 +470,18 @@ impl Engine {
         if s.rec.turn_gen != turn_gen || s.rec.turn != TurnState::Stopping {
             return;
         }
-        tracing::warn!(sid, %why, "Claude Code didn't take the interrupt");
+        tracing::warn!(sid, %why, "the agent didn't take the interrupt");
+        let text = match s.rec.agent {
+            Agent::Claude => Text::interrupt_failed(&why),
+            Agent::Codex => Text::codex_interrupt_failed(&why),
+        };
         s.rec.stop_requested = false;
         self.dirty.insert(sid.to_owned());
         self.set_turn(sid, TurnState::Running, None);
         self.refresh_turn(sid);
         self.emit(
             sid,
-            EventBody::notice(
-                NoticeLevel::Warn,
-                "turn.stop_failed",
-                Text::interrupt_failed(&why),
-                None,
-            ),
+            EventBody::notice(NoticeLevel::Warn, "turn.stop_failed", text, None),
         );
         self.commit();
     }
@@ -477,6 +494,14 @@ impl Engine {
             .owned_place_mut(sid)
             .is_some_and(|l| l.unacked.remove(command_id).is_some());
         if current {
+            // Codex reports no hook that settles it later: delivered is what it stays.
+            if let Some(s) = self.sessions.get_mut(sid)
+                && s.rec.agent == Agent::Codex
+                && s.rec.delivery_command_id.as_deref() == Some(command_id)
+            {
+                s.rec.delivery_command_id = None;
+                self.dirty.insert(sid.to_owned());
+            }
             self.emit(
                 sid,
                 EventBody::prompt_state(command_id.to_owned(), PromptState::Delivered, None, None),
@@ -541,7 +566,7 @@ impl Engine {
 
     /// Owned session `sid` waits for an instruction, with no turn ending (its process just
     /// started): a waiter that no time ends, or the instruction queued.
-    fn owned_wait(&mut self, sid: &str) -> HookReply {
+    pub(super) fn owned_wait(&mut self, sid: &str) -> HookReply {
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
         }
@@ -683,7 +708,7 @@ impl Engine {
         if held == Some(Held::Daemon) && why.is_none() {
             // Let go by the driver itself: the daemon stops. The next start finds the turn
             // that was under way, if one was, and says it was interrupted (`recover_owned`).
-            tracing::info!(sid, "Claude Code ended with the daemon");
+            tracing::info!(sid, "the run ended with the daemon");
             return;
         }
         self.release_waiter(sid);
@@ -702,7 +727,9 @@ impl Engine {
         if held == Some(Held::Daemon) {
             // It ended without being let go: what it was given isn't known to be done.
             let why = why.unwrap_or_else(Text::it_failed);
-            tracing::warn!(sid, %why, "Claude Code ended on its own");
+            tracing::warn!(sid, %why, "the run ended on its own");
+            // A Codex thread that never opened (its resume refused, say) wasn't lost.
+            let opened = self.owned_launch(sid).is_some_and(|l| l.ready_run == run);
             let mut at_mac = false;
             if let Some(l) = self.owned_launch_mut(sid) {
                 // Nothing is left to let go of after the turn; a conversation already open
@@ -716,20 +743,28 @@ impl Engine {
                 self.owned_check_free(&id);
                 at_mac |= self.launches.get(&id).is_some_and(|l| l.held == Held::Mac);
             }
+            let codex = self
+                .sessions
+                .get(sid)
+                .is_some_and(|s| s.rec.agent == Agent::Codex);
             let reason = if at_mac {
                 Text::open_at_mac()
+            } else if codex {
+                Text::codex_not_started(&why)
             } else {
                 Text::claude_not_started(&why)
             };
             self.discard_queue(sid, reason);
+            let notice = if codex && !opened {
+                Text::codex_not_started(&why)
+            } else if codex {
+                Text::codex_exited(&why)
+            } else {
+                Text::claude_exited(&why)
+            };
             self.emit(
                 sid,
-                EventBody::notice(
-                    NoticeLevel::Warn,
-                    "session.exited",
-                    Text::claude_exited(&why),
-                    None,
-                ),
+                EventBody::notice(NoticeLevel::Warn, "session.exited", notice, None),
             );
             if let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) {
                 self.launch_changed(&lid);
@@ -739,7 +774,7 @@ impl Engine {
             // Gone: the conversation is free, or the Mac's.
             let l = self.launches.get_mut(&lid).expect("found");
             l.held = l.releasing_to;
-            tracing::info!(sid, held = l.held.as_str(), "Claude Code let go of");
+            tracing::info!(sid, held = l.held.as_str(), "the run let go of");
             self.owned_tell_released(&lid);
         }
         self.launch_changed(&lid);
@@ -833,7 +868,7 @@ impl Engine {
         if busy {
             return;
         }
-        tracing::info!(sid, "Claude Code was idle; letting it go");
+        tracing::info!(sid, "the conversation was idle; letting it go");
         self.owned_close(sid, Held::Released, false);
         self.commit();
     }
@@ -1067,15 +1102,21 @@ impl Engine {
 
     /// Claude Code went on as a new conversation (`/clear`): the session it was is over.
     pub fn owned_reset(&mut self, sid: &str) {
+        tracing::info!(sid, "the conversation was cleared");
+        self.owned_over(sid, Text::conversation_cleared());
+    }
+
+    /// The conversation of owned session `sid` can't go on (`why`): its launch ends, and
+    /// the session is set rc off, so nothing starts it again.
+    pub fn owned_over(&mut self, sid: &str, why: Text) {
         let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) else {
             return;
         };
-        tracing::info!(sid, "the conversation was cleared");
         self.owned_stop(&lid);
-        self.rc_off(sid, Origin::Pc, Text::conversation_cleared());
+        self.rc_off(sid, Origin::Pc, why.clone());
         if let Some(l) = self.launches.get_mut(&lid) {
             l.rec.state = LaunchState::Ended;
-            l.rec.reason = Some(Text::conversation_cleared());
+            l.rec.reason = Some(why);
         }
         self.launch_changed(&lid);
         self.commit();
@@ -1194,17 +1235,21 @@ impl Engine {
                 seq,
             });
         }
+        let (notice, result) = match self.launches.get(lid).map(|l| l.rec.agent) {
+            Some(Agent::Codex) => (Text::codex_settings_changed(), Text::next_turn()),
+            _ => (Text::claude_settings_taken(), Text::claude_settings_taken()),
+        };
         self.emit(
             sid,
             EventBody::notice(
                 NoticeLevel::Info,
                 "launch.settings_changed",
-                Text::claude_settings_taken(),
+                notice,
                 Some(lid.to_owned()),
             ),
         );
         tracing::info!(sid, launch = %lid, "launch settings changed");
-        CommandResult::ok(command_id, Some(Text::claude_settings_taken()))
+        CommandResult::ok(command_id, Some(result))
     }
 
     /// `session.release`: the daemon lets owned session `sid`'s process go, now if it is
@@ -1356,9 +1401,10 @@ impl Engine {
         })
     }
 
-    /// Claude Code `/compact` (`session.command`) of owned session `sid`: queued as an
-    /// instruction, which the process runs as the command when it is next idle. Its
-    /// `compact_boundary` then says how far it compacted (`owned_compacted`).
+    /// `/compact` (`session.command`) of owned session `sid`: queued as an instruction, which
+    /// Claude Code's process runs as the command when it is next idle (its
+    /// `compact_boundary` then says how far it compacted, `owned_compacted`), and which a
+    /// Codex thread runs as `thread/compact/start` in place of a turn.
     pub(super) fn owned_compact(
         &mut self,
         cmd: &Command,
@@ -1376,6 +1422,7 @@ impl Engine {
         }
         let limit = self.cfg.queue_limit;
         let s = self.sessions.get_mut(sid).expect("checked");
+        let agent = s.rec.agent;
         if s.queue.len() >= limit {
             return CommandResult::err(id, "queue_full", Text::queue_full(s.queue.len()));
         }
@@ -1387,7 +1434,7 @@ impl Engine {
             command_id: id.to_owned(),
             session_id: sid.to_owned(),
             device_id: device.to_owned(),
-            text: command.text(Agent::Claude),
+            text: command.text(agent),
             attachments: Vec::new(),
             sent_at: cmd.sent_at,
             received_at: now_ms(),
@@ -1689,6 +1736,17 @@ impl Engine {
         s.rec.stop_requested = false;
         s.rec.check_turn = false;
         self.dirty.insert(sid.clone());
+        if s.rec.agent == Agent::Codex {
+            // The thread stayed on Codex's app-server, a turn under way included: what was
+            // asked on devices went with the daemon, and a turn under way is followed again
+            // at once, until it ends.
+            let turn = s.rec.turn != TurnState::Idle;
+            self.close_approvals(&sid, ApprovalResolution::Expired);
+            if turn {
+                self.owned_open(&sid);
+            }
+            return;
+        }
         if s.rec.turn != TurnState::Idle {
             self.close_approvals(&sid, ApprovalResolution::Expired);
             self.set_turn(&sid, TurnState::Idle, None);

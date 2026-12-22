@@ -1822,6 +1822,12 @@
     },
     {
       "detail": {
+        "code": "queued_opening"
+      },
+      "english": "queued; opening the Codex thread to deliver it"
+    },
+    {
+      "detail": {
         "code": "unknown_session"
       },
       "english": "unknown session"
@@ -1969,6 +1975,24 @@
         "code": "no_answer"
       },
       "english": "Claude Code didn't answer"
+    },
+    {
+      "detail": {
+        "code": "codex_no_answer"
+      },
+      "english": "Codex didn't answer"
+    },
+    {
+      "detail": {
+        "code": "codex_open_in_app"
+      },
+      "english": "the thread is open in the Codex app; close it there, then send again"
+    },
+    {
+      "detail": {
+        "code": "codex_connection_lost"
+      },
+      "english": "the connection to Codex's app-server was lost"
     },
     {
       "detail": {
@@ -2470,6 +2494,12 @@
     },
     {
       "detail": {
+        "code": "ran_with_exec"
+      },
+      "english": "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on"
+    },
+    {
+      "detail": {
         "code": "bound_elsewhere"
       },
       "english": "bound to a session it didn't start"
@@ -2497,6 +2527,36 @@
         "code": "launch_sandbox_unverified"
       },
       "english": "the session's sandbox can't be verified"
+    },
+    {
+      "detail": {
+        "code": "launch_approval_unknown"
+      },
+      "english": "the session's approval policy isn't one denrei knows"
+    },
+    {
+      "detail": {
+        "code": "launch_writes_outside"
+      },
+      "english": "the session's sandbox lets it write outside its directory"
+    },
+    {
+      "detail": {
+        "code": "compact_settings_changed"
+      },
+      "english": "the thread's settings changed before /compact"
+    },
+    {
+      "detail": {
+        "code": "compact_settings_unverified"
+      },
+      "english": "Codex didn't report the thread's settings before /compact"
+    },
+    {
+      "detail": {
+        "code": "codex_thread_never_ran"
+      },
+      "english": "the Codex thread had no turn yet, and Codex can't open it again; launch a new session"
     },
     {
       "detail": {
@@ -3059,6 +3119,67 @@
         "reason": "exit status 1"
       },
       "english": "Claude Code ended (exit status 1). The next instruction starts it again."
+    },
+    {
+      "detail": {
+        "code": "codex_too_old",
+        "minimum": "0.179.0",
+        "version": "0.170.0"
+      },
+      "english": "Codex 0.170.0 is older than 0.179.0, the oldest denrei runs; update Codex"
+    },
+    {
+      "detail": {
+        "code": "codex_not_started",
+        "reason": {
+          "code": "codex_open_in_app"
+        }
+      },
+      "english": "denrei couldn't open the Codex thread (the thread is open in the Codex app; close it there, then send again); send the instruction again to try once more"
+    },
+    {
+      "detail": {
+        "code": "codex_exited",
+        "reason": {
+          "code": "codex_connection_lost"
+        }
+      },
+      "english": "denrei lost the Codex thread (the connection to Codex's app-server was lost). The next instruction opens it again."
+    },
+    {
+      "detail": {
+        "code": "codex_turn_refused",
+        "reason": "turn/start: thread not found"
+      },
+      "english": "Codex didn't start the turn (turn/start: thread not found)"
+    },
+    {
+      "detail": {
+        "code": "codex_interrupt_failed",
+        "reason": "no active turn"
+      },
+      "english": "Codex didn't stop the turn (no active turn); it goes on"
+    },
+    {
+      "detail": {
+        "code": "codex_unshown_request",
+        "method": "mcpServer/elicitation/request"
+      },
+      "english": "Codex asked for something denrei can't show (mcpServer/elicitation/request); answer it at the Mac"
+    },
+    {
+      "detail": {
+        "code": "codex_unshown_declined",
+        "method": "item/permissions/requestApproval"
+      },
+      "english": "Codex asked for something denrei can't show in full (item/permissions/requestApproval), so denrei declined it"
+    },
+    {
+      "detail": {
+        "code": "codex_left_to_mac",
+        "method": "item/tool/requestUserInput"
+      },
+      "english": "Codex asked for something (item/tool/requestUserInput) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there"
     },
     {
       "detail": {
