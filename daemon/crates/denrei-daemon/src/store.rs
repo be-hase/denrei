@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_owned_started.sql"),
     include_str!("../migrations/0030_launch_dirs.sql"),
     include_str!("../migrations/0031_codex_turns.sql"),
+    include_str!("../migrations/0032_codex_sent.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -1586,59 +1587,83 @@ mod shown_tests {
         assert_eq!(store.sealed_results("d1").unwrap().len(), 1);
     }
 
+    /// A database at schema `version` with one bound Codex launch, every column that must
+    /// have a value given one.
+    fn launch_at_schema(path: &Path, version: usize) {
+        let conn = Connection::open(path).unwrap();
+        for sql in &MIGRATIONS[..version] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", version as i64)
+            .unwrap();
+        let mut cols = Vec::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(launches)").unwrap();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .unwrap();
+        for row in rows {
+            let (name, ty, notnull, default) = row.unwrap();
+            if (notnull == 1 && default.is_none()) || name == "id" {
+                let v = match (name.as_str(), ty.as_str()) {
+                    ("id", _) => "'l1'".to_owned(),
+                    ("agent", _) => "'codex'".to_owned(),
+                    ("state", _) => "'bound'".to_owned(),
+                    (_, "INTEGER") => "0".to_owned(),
+                    _ => "''".to_owned(),
+                };
+                cols.push((name, v));
+            }
+        }
+        drop(stmt);
+        let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+        let values: Vec<&str> = cols.iter().map(|(_, v)| v.as_str()).collect();
+        conn.execute_batch(&format!(
+            "INSERT INTO launches ({}) VALUES ({})",
+            names.join(", "),
+            values.join(", ")
+        ))
+        .unwrap();
+    }
+
     /// Launches stored before their thread's turns were are taken to have run, so none is
     /// asked of Codex as a new thread at a restart, nor ended for a rollout not found.
     #[test]
     fn earlier_launches_are_taken_to_have_run() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("denrei.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for sql in &MIGRATIONS[..30] {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 30).unwrap();
-            // A row with every column that must have a value given one.
-            let mut cols = Vec::new();
-            let mut stmt = conn.prepare("PRAGMA table_info(launches)").unwrap();
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                })
-                .unwrap();
-            for row in rows {
-                let (name, ty, notnull, default) = row.unwrap();
-                if (notnull == 1 && default.is_none()) || name == "id" {
-                    let v = match (name.as_str(), ty.as_str()) {
-                        ("id", _) => "'l1'".to_owned(),
-                        ("agent", _) => "'codex'".to_owned(),
-                        ("state", _) => "'bound'".to_owned(),
-                        (_, "INTEGER") => "0".to_owned(),
-                        _ => "''".to_owned(),
-                    };
-                    cols.push((name, v));
-                }
-            }
-            drop(stmt);
-            let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
-            let values: Vec<&str> = cols.iter().map(|(_, v)| v.as_str()).collect();
-            conn.execute_batch(&format!(
-                "INSERT INTO launches ({}) VALUES ({})",
-                names.join(", "),
-                values.join(", ")
-            ))
-            .unwrap();
-        }
+        launch_at_schema(&path, 30);
         let store = Store::open(&path).unwrap();
         let launches = store.load_launches().unwrap();
         assert_eq!(launches.len(), 1);
         assert!(launches[0].turn_ran);
         assert_eq!(launches[0].codex_turn, None);
+        assert_eq!(launches[0].codex_sent, None);
+    }
+
+    /// A database with the launches' turns but not the instruction sent last opens, and
+    /// stores it from then on.
+    #[test]
+    fn launches_get_the_instruction_sent_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("denrei.db");
+        launch_at_schema(&path, 31);
+        let mut store = Store::open(&path).unwrap();
+        let mut l = store.load_launches().unwrap().remove(0);
+        assert_eq!(l.codex_sent, None);
+        l.codex_sent = Some("c1".into());
+        store.apply(&[StoreOp::Launch(Box::new(l))]).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.load_launches().unwrap()[0].codex_sent.as_deref(),
+            Some("c1")
+        );
     }
 
     /// A database at schema 11, with `shown` already there or not.

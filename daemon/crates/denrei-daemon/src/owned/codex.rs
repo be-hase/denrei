@@ -264,6 +264,8 @@ struct Asking {
     item: Option<String>,
     /// Whose turn asked.
     owner: Owner,
+    /// The turn it is of, by Codex's id.
+    turn: Option<String>,
 }
 
 /// A device's decision sent to Codex, until Codex's item says which answer counted.
@@ -336,6 +338,9 @@ struct Thread {
     answered: HashMap<String, Answered>,
     /// Requests of a turn whose owner isn't told yet: handled once it is.
     parked: Vec<(Value, String, Value)>,
+    /// Requests left to the Mac in an unsure turn (its id, method and turn), until Codex
+    /// resolves them or the turn ends: answered as the daemon's if the turn turns out to be.
+    left: Vec<(Value, String, Option<String>)>,
     /// The turns that ended last, by Codex's id: a late word of one (its completion, or the
     /// answer to the `turn/start` that began it) brings none of them back.
     ended: std::collections::VecDeque<String>,
@@ -421,6 +426,7 @@ pub(super) async fn drive(
         asking: HashMap::new(),
         answered: HashMap::new(),
         parked: Vec::new(),
+        left: Vec::new(),
         ended: std::collections::VecDeque::new(),
         reconciling: false,
         held: Vec::new(),
@@ -762,52 +768,53 @@ impl Thread {
             .unwrap_or_default();
         let id_of = |t: &Value| t.get("id").and_then(Value::as_str).map(str::to_owned);
         let latest = turns.first().cloned();
-        let latest_id = latest.as_ref().and_then(id_of);
-        // What Codex sent meanwhile of a turn the read lists before the latest (or of the one
-        // kept, if it isn't the latest) is of a turn over already: dropped, so it never ends
-        // or replaces the one the read found. Anything else (the latest's, a turn begun since)
-        // is handled as it comes.
-        let mut older: Vec<String> = turns.iter().skip(1).filter_map(id_of).collect();
-        if let Some(kept) = self.turn.as_ref().and_then(|t| t.id.clone())
-            && latest_id.as_ref() != Some(&kept)
-        {
-            older.push(kept);
-        }
-        let mut held = Vec::new();
+        let id = latest.as_ref().and_then(id_of);
+        let kept = self.turn.as_ref().and_then(|t| t.id.clone());
+        // The turns the read lists before the latest (but the one kept) are over: each is
+        // taken as ended, and what Codex sent meanwhile of one is dropped, so neither a late
+        // word nor anything held of it ever ends or replaces the one the read found. The turn
+        // kept, if it isn't the latest, ended before it: what Codex sent of it meanwhile (its
+        // last output, its end) is handled first, as it came. Anything else (the latest's, a
+        // turn begun since) is handled after the read, as it came.
+        let older: Vec<String> = turns
+            .iter()
+            .skip(1)
+            .filter_map(id_of)
+            .filter(|o| kept.as_ref() != Some(o))
+            .collect();
+        let (mut before, mut held) = (Vec::new(), Vec::new());
         for v in std::mem::take(&mut self.held) {
             match turn_of(&v) {
-                Some(t) if older.iter().any(|o| o == t) => {
-                    let t = t.to_owned();
-                    self.note_ended(&t);
-                }
+                Some(t) if kept.as_deref() == Some(t) && id.as_deref() != Some(t) => before.push(v),
+                Some(t) if older.iter().any(|o| o == t) => {}
                 _ => held.push(v),
             }
         }
-        let running = latest
-            .filter(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"))
-            .filter(|_| !latest_id.as_ref().is_some_and(|i| self.ended.contains(i)));
-        let Some(running) = running else {
-            // None runs any more: the turn followed is over, and a late word of the latest is
-            // past.
-            if let Some(id) = &latest_id {
-                self.note_ended(id);
-            }
-            self.turn_is(Owner::Unsure).await;
-            self.turn_over(None).await;
-            return self.replay(held, None).await;
-        };
-        let id = latest_id;
-        // Its first message names the client that started it: as the read lists it, or as
-        // Codex sent it meanwhile.
+        for o in &older {
+            self.note_ended(o);
+        }
+        for v in before {
+            Box::pin(self.message(v)).await;
+        }
+        if self.reconciling {
+            // Read again meanwhile: what is left waits for that read, which decides.
+            held.append(&mut self.held);
+            self.held = held;
+            return;
+        }
+        // Whose the latest turn is, and whether it is the one the session shows, decided
+        // once. Its first message names the client that started it: as the read lists it, or
+        // as Codex sent it meanwhile.
         let is_message = |i: &&Value| i.get("type").and_then(Value::as_str) == Some("userMessage");
-        let listed = running
-            .get("items")
+        let listed = latest
+            .as_ref()
+            .and_then(|t| t.get("items"))
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .find(is_message)
             .cloned();
-        let sent = held
+        let came = held
             .iter()
             .filter(|v| {
                 matches!(
@@ -818,7 +825,7 @@ impl Thread {
             .filter_map(|v| v.pointer("/params/item"))
             .find(is_message)
             .cloned();
-        let first = listed.or(sent);
+        let first = listed.or(came);
         let client = first
             .as_ref()
             .and_then(|i| i.get("clientId"))
@@ -834,23 +841,37 @@ impl Thread {
         // The turn followed stays the one the session shows only on positive evidence that
         // it is this one: known by this id, or not known by any and its first message naming
         // the instruction.
-        let same = self.turn.as_ref().is_some_and(|t| match &t.id {
-            Some(known) => id.as_ref() == Some(known),
-            None => owner == Some(Owner::Ours),
-        });
+        let same = id.is_some()
+            && self.turn.as_ref().is_some_and(|t| match &t.id {
+                Some(known) => id.as_ref() == Some(known),
+                None => owner == Some(Owner::Ours),
+            });
+        let running = latest
+            .as_ref()
+            .is_some_and(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"))
+            && !id.as_ref().is_some_and(|i| self.ended.contains(i));
+        if !running {
+            let end_held = held.iter().any(|v| {
+                v.get("method").and_then(Value::as_str) == Some("turn/completed")
+                    && turn_of(v) == id.as_deref()
+            });
+            if same && end_held {
+                // The turn followed is the latest, and its end, with its last output, came
+                // meanwhile: handled as it came.
+                self.keep(id.clone(), prompt, owner).await;
+                return self.replay(held, None).await;
+            }
+            // None runs any more: the turn followed is over (how isn't known), and a late
+            // word of the latest is past.
+            if let Some(id) = &id {
+                self.note_ended(id);
+            }
+            self.turn_is(Owner::Unsure).await;
+            self.turn_over(None).await;
+            return self.replay(held, None).await;
+        }
         if same {
-            if let Some(t) = self.turn.as_mut() {
-                t.id = id.clone();
-                if t.prompt.is_none() {
-                    t.prompt = prompt;
-                }
-            }
-            if let Some(owner) = owner {
-                self.turn_is(owner).await;
-                if owner == Owner::Ours {
-                    self.promote();
-                }
-            }
+            self.keep(id.clone(), prompt, owner).await;
         } else {
             // Another turn: the one followed ended (how isn't known), and this one is a turn
             // of its own, never under the one before's generation.
@@ -869,6 +890,23 @@ impl Thread {
             }
         }
         self.replay(held, id).await;
+    }
+
+    /// The turn followed is turn `id` the read found: it keeps its generation, and is
+    /// `owner`'s if that is told (an unsure one becomes the daemon's, never the Mac's).
+    async fn keep(&mut self, id: Option<String>, prompt: Option<String>, owner: Option<Owner>) {
+        if let Some(t) = self.turn.as_mut() {
+            t.id = id;
+            if t.prompt.is_none() {
+                t.prompt = prompt;
+            }
+        }
+        if let Some(owner) = owner {
+            self.turn_is(owner).await;
+            if owner == Owner::Ours {
+                self.promote();
+            }
+        }
     }
 
     /// What was held while the turns were read is handled, in order; then a stop that
@@ -917,10 +955,29 @@ impl Thread {
     /// is the daemon's. Evidence that it is makes it so at any time; nothing makes a turn of
     /// the daemon's anything else.
     fn promote(&mut self) {
-        if let Some(t) = self.turn.as_mut()
-            && t.owner == Owner::Unsure
-        {
-            t.owner = Owner::Ours;
+        let Some(t) = self.turn.as_mut().filter(|t| t.owner == Owner::Unsure) else {
+            return;
+        };
+        t.owner = Owner::Ours;
+        let turn = t.id.clone();
+        // Its requests still open are the daemon's turn's from now on: one waiting for a
+        // device is declined if its wait ends unanswered, and one left to the Mac is
+        // answered as in a turn of the daemon's, so the turn waits on nobody.
+        for a in self.asking.values_mut() {
+            if a.owner == Owner::Unsure && a.turn == turn {
+                a.owner = Owner::Ours;
+            }
+        }
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.left)
+            .into_iter()
+            .partition(|(_, _, t)| *t == turn);
+        self.left = others;
+        for (id, method, _) in mine {
+            if method == "item/tool/requestUserInput" {
+                self.decline_question(id);
+            } else {
+                self.unshown(id, &method, Owner::Ours, turn.as_deref());
+            }
         }
     }
 
@@ -2096,7 +2153,7 @@ impl Thread {
                     && offered("accept")
                     && offered("decline");
                 let Some(command) = command.filter(|_| shown) else {
-                    return self.unshown(id, method, owner);
+                    return self.unshown(id, method, owner, turn);
                 };
                 let mut tool_input = json!({"command": command});
                 if let Some(r) = s("reason") {
@@ -2115,7 +2172,7 @@ impl Thread {
                     .filter(|patch| patch.contains("\n*** "))
                     .cloned();
                 let Some(patch) = patch.filter(|_| !set("grantRoot")) else {
-                    return self.unshown(id, method, owner);
+                    return self.unshown(id, method, owner, turn);
                 };
                 self.ask(
                     id,
@@ -2136,17 +2193,12 @@ impl Thread {
                 let text = questions_text(p);
                 self.e().owned_text(&self.sid, &text);
                 match owner {
-                    Owner::Ours => {
-                        self.send(json!({"jsonrpc": "2.0", "id": id, "error": {
-                            "code": -32000,
-                            "message": "The user isn't at this terminal: denrei showed them the questions, and their next message answers them.",
-                        }}));
-                    }
-                    Owner::Unsure => self.left_to_mac(method),
+                    Owner::Ours => self.decline_question(id),
+                    Owner::Unsure => self.left_to_mac(id, method, turn),
                     _ => {}
                 }
             }
-            _ if thread.is_some() => self.unshown(id, method, owner),
+            _ if thread.is_some() => self.unshown(id, method, owner, turn),
             _ => {}
         }
     }
@@ -2154,10 +2206,10 @@ impl Thread {
     /// A request denrei doesn't show (or can't show in full): in a turn of the daemon's it
     /// is declined, so the turn doesn't wait on nobody; in one of the Mac's it is left to
     /// the Mac. Devices get a notice either way.
-    fn unshown(&mut self, id: Value, method: &str, owner: Owner) {
+    fn unshown(&mut self, id: Value, method: &str, owner: Owner, turn: Option<&str>) {
         tracing::info!(sid = %self.sid, method, ?owner, "a Codex request denrei doesn't show");
         if owner == Owner::Unsure {
-            return self.left_to_mac(method);
+            return self.left_to_mac(id, method, turn);
         }
         let text = if owner == Owner::Ours {
             let msg = match method {
@@ -2179,9 +2231,20 @@ impl Thread {
 
     /// A request of a turn that may be the Mac's (`Owner::Unsure`) isn't answered for the
     /// Mac: it is left there, and devices are told.
-    fn left_to_mac(&mut self, method: &str) {
+    fn left_to_mac(&mut self, id: Value, method: &str, turn: Option<&str>) {
         let text = Text::codex_left_to_mac(method);
         self.e().owned_notice(&self.sid, "approval.unshown", text);
+        self.left
+            .push((id, method.to_owned(), turn.map(str::to_owned)));
+    }
+
+    /// The daemon's answer to question `id` in a turn of its own: the user answers with
+    /// the next message.
+    fn decline_question(&mut self, id: Value) {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32000,
+            "message": "The user isn't at this terminal: denrei showed them the questions, and their next message answers them.",
+        }}));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2218,6 +2281,7 @@ impl Thread {
                         id,
                         item,
                         owner,
+                        turn: p.get("turnId").and_then(Value::as_str).map(str::to_owned),
                     },
                 );
                 self.idle_since = None;
@@ -2340,7 +2404,8 @@ impl Thread {
             }
             "item/completed" => {
                 let item = p.get("item").cloned().unwrap_or(Value::Null);
-                self.item_completed(&item).await;
+                let turn = p.get("turnId").and_then(Value::as_str).map(str::to_owned);
+                self.item_completed(&item, turn.as_deref()).await;
             }
             "serverRequest/resolved" => {
                 let key = p.get("requestId").map(request_key).unwrap_or_default();
@@ -2353,6 +2418,7 @@ impl Thread {
                     self.e().decision_undelivered(&self.sid, a.key);
                 }
                 self.parked.retain(|(id, _, _)| request_key(id) != key);
+                self.left.retain(|(id, _, _)| request_key(id) != key);
             }
             "thread/name/updated" => {
                 if let Some(name) = p.get("threadName").and_then(Value::as_str) {
@@ -2506,49 +2572,58 @@ impl Thread {
         self.hook("UserPromptSubmit", input).await;
     }
 
+    /// A user message of turn `turn` (its start or its end, whichever comes first): the
+    /// first of the turn that follows tells whose the turn is, as its prompt.
+    async fn user_message(&mut self, item: &Value, turn: Option<&str>) {
+        // Of the turn followed only: one Codex names by another id says nothing of it.
+        if turn.is_some()
+            && self
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.id.is_some() && t.id.as_deref() != turn)
+        {
+            return;
+        }
+        let text = user_text(item);
+        let client = item.get("clientId").and_then(Value::as_str);
+        let first = self.turn.as_ref().is_some_and(|t| t.prompt.is_none());
+        // Codex gives each user message the `clientUserMessageId` it was sent with, and the
+        // daemon always sends one: a message with none isn't the instruction.
+        let names_ours = client.is_some() && self.sent.as_deref() == client;
+        // A first message of the turn that names the instruction makes an unsure turn the
+        // daemon's.
+        if first
+            && names_ours
+            && self.compacting.is_none()
+            && self.turn.as_ref().is_some_and(|t| {
+                t.owner == Owner::Unsure && t.id.is_some() && t.id.as_deref() == turn
+            })
+        {
+            self.promote();
+        }
+        if let Some(t) = self.turn.as_mut()
+            && t.prompt.is_none()
+        {
+            t.prompt = Some(text.clone());
+        }
+        let owner = self.turn.as_ref().map(|t| t.owner);
+        match owner {
+            // A message that names the daemon's instruction is its turn; one that names
+            // another's, or any in a compaction's turn, is the Mac's.
+            Some(Owner::Unknown) if first => {
+                let ours = names_ours && self.compacting.is_none();
+                self.turn_is(if ours { Owner::Ours } else { Owner::Mac })
+                    .await;
+            }
+            Some(Owner::Ours | Owner::Unknown | Owner::Unsure) => {}
+            _ => self.ensure_shown(Some(text)).await,
+        }
+    }
+
     async fn item_started(&mut self, item: &Value, turn: Option<&str>) {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
         if kind == "userMessage" {
-            let text = user_text(item);
-            let client = item.get("clientId").and_then(Value::as_str);
-            let first = self.turn.as_ref().is_some_and(|t| t.prompt.is_none());
-            // A first message of the turn that names the instruction makes an unsure turn the
-            // daemon's: Codex gives it the instruction's `clientUserMessageId`.
-            let names_ours = client.is_some() && self.sent.as_deref() == client;
-            if first
-                && names_ours
-                && self.compacting.is_none()
-                && self.turn.as_ref().is_some_and(|t| {
-                    t.owner == Owner::Unsure && t.id.is_some() && t.id.as_deref() == turn
-                })
-            {
-                self.promote();
-            }
-            if let Some(t) = self.turn.as_mut()
-                && t.prompt.is_none()
-            {
-                t.prompt = Some(text.clone());
-            }
-            let owner = self.turn.as_ref().map(|t| t.owner);
-            match owner {
-                // A message that names the daemon's instruction is its turn; one that names
-                // another's, or any in a compaction's turn, is the Mac's.
-                Some(Owner::Unknown) if first => {
-                    if self.compacting.is_some() {
-                        self.turn_is(Owner::Mac).await;
-                    } else {
-                        // Codex gives each user message the `clientUserMessageId` it was sent
-                        // with, and the daemon always sends one: a message with none isn't the
-                        // instruction.
-                        let ours = client.is_some() && self.sent.as_deref() == client;
-                        self.turn_is(if ours { Owner::Ours } else { Owner::Mac })
-                            .await;
-                    }
-                }
-                Some(Owner::Ours | Owner::Unknown | Owner::Unsure) => {}
-                _ => self.ensure_shown(Some(text)).await,
-            }
-            return;
+            return self.user_message(item, turn).await;
         }
         if kind == "contextCompaction" && self.compacting.is_some() {
             self.turn_is(Owner::Ours).await;
@@ -2578,8 +2653,12 @@ impl Thread {
         self.hook("PreToolUse", input).await;
     }
 
-    async fn item_completed(&mut self, item: &Value) {
+    async fn item_completed(&mut self, item: &Value, turn: Option<&str>) {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "userMessage" {
+            // Its start may not have come (lost with a connection): its end tells the same.
+            return self.user_message(item, turn).await;
+        }
         let id = item
             .get("id")
             .and_then(Value::as_str)
@@ -2670,6 +2749,8 @@ impl Thread {
         let Some(t) = self.turn.take() else {
             return;
         };
+        // Codex resolves a turn's requests with its end.
+        self.left.retain(|(_, _, turn)| *turn != t.id);
         self.turns += 1;
         if let Some(id) = &t.id {
             self.note_ended(id);
@@ -2695,7 +2776,8 @@ impl Thread {
         if self.ended.iter().any(|e| e == id) {
             return;
         }
-        if self.ended.len() == 16 {
+        // Room for several reads' lists of turns (`READ_TURNS` each).
+        if self.ended.len() == 4 * READ_TURNS as usize {
             self.ended.pop_front();
         }
         self.ended.push_back(id.to_owned());
@@ -2808,6 +2890,7 @@ impl Thread {
         }
         self.compacting = None;
         self.parked.clear();
+        self.left.clear();
         for (_, a) in std::mem::take(&mut self.asking) {
             let mut e = self.e();
             e.owned_approval_cancelled(&self.sid, a.key);

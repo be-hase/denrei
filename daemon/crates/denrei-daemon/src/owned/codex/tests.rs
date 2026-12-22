@@ -3850,3 +3850,177 @@ async fn a_turn_not_told_yet_across_a_restart(listed: bool) {
     assert_eq!(lock(&rig.engine).session_turn_gen(SID), before, "{listed}");
     rig.driver.abort();
 }
+
+#[tokio::test]
+async fn a_late_start_of_a_turn_the_read_lists_before_the_latest_brings_nothing_back() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    let old = lock(&rig.engine).session_turn_gen(SID);
+    drop(c);
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    // The read finds the Mac's C running, and lists B, over, before it; nothing of B came.
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "c", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "uc", "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}]},
+            {"id": "b", "status": "completed", "items": []}], "nextCursor": null}),
+    );
+    rig.until("C shows", |e| e.session_turn_gen(SID) == old + 1)
+        .await;
+    // B's word comes late: it changes nothing.
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "b", "status": "inProgress"}}),
+    );
+    c.completed("b");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), old + 1);
+    c.completed("c");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("next").ok);
+    let p = c.turn("t2").await;
+    assert_eq!(p["input"][0]["text"], "next");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn requests_of_an_unsure_turn_found_to_be_the_daemons_are_answered_as_its() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, lid, _, client) = an_unnamed_turn_lost(&mut rig, true).await;
+    // While the read is under way, t2 asks for an approval and a question.
+    c.ask(
+        74,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": THREAD, "turnId": "t2", "itemId": "c4", "command": "make"}),
+    );
+    c.ask(
+        75,
+        "item/tool/requestUserInput",
+        json!({"threadId": THREAD, "turnId": "t2", "itemId": "q1",
+            "questions": [{"id": "a", "question": "Which one?", "options": [{"label": "A"}]}]}),
+    );
+    // The read lists no message of t2: unsure; the approval waits for a device, and the
+    // question is left to the Mac.
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t2", "status": "inProgress", "items": []}], "nextCursor": null}),
+    );
+    rig.until("the approval is shown", |e| e.session_approvals(SID) == 1)
+        .await;
+    assert!(!c.answered(75).await);
+    // Its first message, ending only (its start was missed), names the instruction: the
+    // daemon's turn. The question is declined so the next instruction answers it.
+    c.note(
+        "item/completed",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": client, "content": [{"type": "text", "text": "second"}]}}),
+    );
+    let e = c.error(75).await;
+    assert!(e["message"].as_str().is_some(), "{e}");
+    // The approval's wait ends unanswered: declined, so the turn waits on nobody.
+    let key = lock(&rig.engine).session_approval_keys(SID)[0];
+    lock(&rig.engine).approval_wait_ended(SID, key, crate::engine::CloseReason::Timeout);
+    assert_eq!(c.answer(74).await, json!({"decision": "decline"}));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn the_end_of_the_turn_kept_that_came_with_the_read_is_its_own() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    let old = lock(&rig.engine).session_turn_gen(SID);
+    drop(c);
+    let (c, lid) = reconnected_active(&mut rig).await;
+    let mut events = lock(&rig.engine).subscribe();
+    // t1 fails while the read is under way; its last output and its end come meanwhile.
+    c.reply_text("t1", "almost");
+    c.note(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": "t1", "status": "failed",
+            "error": {"message": "the model is overloaded"}}}),
+    );
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t1", "status": "failed", "items": []}], "nextCursor": null}),
+    );
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let evs = drain(&mut events);
+    let failed = notices(&evs, "turn.failed");
+    assert_eq!(failed.len(), 1, "{evs:?}");
+    assert!(failed[0].contains("overloaded"), "{failed:?}");
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), old);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn the_end_of_the_turn_kept_that_came_before_a_later_turn_is_its_own() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    let old = lock(&rig.engine).session_turn_gen(SID);
+    drop(c);
+    let (c, lid) = reconnected_active(&mut rig).await;
+    let mut events = lock(&rig.engine).subscribe();
+    // t1 fails, then the Mac's C begins, all while the read is under way.
+    c.note(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": "t1", "status": "failed",
+            "error": {"message": "the model is overloaded"}}}),
+    );
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "c", "status": "inProgress"}}),
+    );
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "c", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "uc", "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}]},
+            {"id": "t1", "status": "failed", "items": []}], "nextCursor": null}),
+    );
+    rig.until("C shows", |e| e.session_turn_gen(SID) == old + 1)
+        .await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    let evs = drain(&mut events);
+    assert_eq!(notices(&evs, "turn.failed").len(), 1, "{evs:?}");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_message_of_another_turn_doesnt_tell_whose_the_turn_followed_is() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("second").ok);
+    c.check("idle").await;
+    let (sid, p) = c.call("turn/start").await;
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t2", "status": "inProgress"}}),
+    );
+    // A message Codex names by another turn's id: it says nothing of t2.
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "m9", "item": {"type": "userMessage", "id": "u9",
+            "clientId": "tui", "content": [{"type": "text", "text": "elsewhere"}]}}),
+    );
+    c.reply(&sid, json!({"turn": {"id": "t2", "status": "inProgress"}}));
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
+    );
+    c.ask(
+        83,
+        "item/tool/requestUserInput",
+        json!({"threadId": THREAD, "turnId": "t2", "itemId": "q1",
+            "questions": [{"id": "a", "question": "Which one?", "options": [{"label": "A"}]}]}),
+    );
+    let e = c.error(83).await;
+    assert!(e["message"].as_str().is_some(), "{e}");
+    rig.driver.abort();
+}

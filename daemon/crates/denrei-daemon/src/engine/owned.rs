@@ -1800,6 +1800,12 @@ impl Engine {
         self.sessions.get(sid).map_or(0, |s| s.approvals.len())
     }
 
+    pub fn session_approval_keys(&self, sid: &str) -> Vec<u64> {
+        self.sessions
+            .get(sid)
+            .map_or_else(Vec::new, |s| s.approvals.iter().map(|a| a.key).collect())
+    }
+
     pub fn session_turn_gen(&self, sid: &str) -> i64 {
         self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen)
     }
