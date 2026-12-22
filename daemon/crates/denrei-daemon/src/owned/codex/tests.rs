@@ -2611,3 +2611,26 @@ fn versions_and_settings_are_checked() {
     // Nothing is bounded by `/`.
     assert_eq!(inside("/etc", "/"), Some(false));
 }
+
+#[test]
+fn a_command_that_failed_or_exited_non_zero_is_not_shown_as_succeeded() {
+    let item = |status: &str, code: Value| {
+        json!({"type": "commandExecution", "command": "touch /etc/x", "status": status,
+               "exitCode": code, "aggregatedOutput": "Operation not permitted\n"})
+    };
+    let ok = |status: &str, code: Value| {
+        crate::diff::tool_ok("Bash", &tool_response("Bash", &item(status, code)))
+    };
+    assert!(ok("completed", json!(0)));
+    assert!(ok("completed", Value::Null));
+    assert!(!ok("completed", json!(1)));
+    assert!(!ok("failed", json!(1)));
+    assert!(!ok("failed", Value::Null));
+    assert!(!ok("declined", Value::Null));
+    // The output is still shown.
+    let r = tool_response("Bash", &item("failed", json!(1)));
+    assert_eq!(
+        crate::diff::tool_excerpt("Bash", &r).as_deref(),
+        Some("Operation not permitted")
+    );
+}

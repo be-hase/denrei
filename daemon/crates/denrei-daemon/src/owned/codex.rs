@@ -2654,11 +2654,20 @@ fn hunk_counts(rest: &str) -> Option<(usize, usize)> {
 fn tool_response(tool: &str, item: &Value) -> Value {
     let status = item.get("status").and_then(Value::as_str).unwrap_or("");
     match tool {
-        "Bash" => json!(
-            item.get("aggregatedOutput")
+        "Bash" => {
+            let out = item
+                .get("aggregatedOutput")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-        ),
+                .unwrap_or("");
+            // A command that failed, was declined, or exited non-zero (the sandbox refusing
+            // it, for one) is reported as an error, so it isn't shown as having succeeded.
+            let code = item.get("exitCode").and_then(Value::as_i64);
+            if status == "completed" && code.is_none_or(|c| c == 0) {
+                json!(out)
+            } else {
+                json!({"stdout": out, "stderr": "", "is_error": true})
+            }
+        }
         "apply_patch" => {
             let code = if status == "completed" { 0 } else { 1 };
             json!(format!("Exit code: {code}\n"))
