@@ -177,6 +177,11 @@ enum Call {
     Turn {
         command_id: String,
     },
+    /// `thread/turns/list` to find the user message that opened turn `turn`, unsure, a later
+    /// message of which names the instruction.
+    Opening {
+        turn: String,
+    },
     Compact {
         command_id: String,
     },
@@ -253,6 +258,11 @@ struct Turn {
     last_text: Option<String>,
     /// The text of its first user message, once it came.
     prompt: Option<String>,
+    /// The driver had its start on the connection it has now, so the first user message of
+    /// it that comes is the one that opened it: only that one tells whose it is.
+    opened: bool,
+    /// The turns were read again to find the message that opened it (`Call::Opening`).
+    asked: bool,
 }
 
 /// An approval Codex asked for, shown on devices.
@@ -814,8 +824,15 @@ impl Thread {
             .flatten()
             .find(is_message)
             .cloned();
+        // One that came meanwhile tells only if its start came first, on this connection:
+        // then the first that followed opened it.
+        let start = held.iter().position(|v| {
+            v.get("method").and_then(Value::as_str) == Some("turn/started")
+                && turn_of(v) == id.as_deref()
+        });
         let came = held
             .iter()
+            .skip(start.map_or(held.len(), |i| i + 1))
             .filter(|v| {
                 matches!(
                     v.get("method").and_then(Value::as_str),
@@ -1255,6 +1272,8 @@ impl Thread {
                                 shown: false,
                                 last_text: None,
                                 prompt: None,
+                                opened: false,
+                                asked: false,
                             });
                         }
                     }
@@ -1365,6 +1384,8 @@ impl Thread {
                                 shown: true,
                                 last_text: None,
                                 prompt: None,
+                                opened: false,
+                                asked: false,
                             });
                         }
                         self.read_running(Some(command_id));
@@ -1377,6 +1398,8 @@ impl Thread {
                             shown: true,
                             last_text: None,
                             prompt: None,
+                            opened: false,
+                            asked: false,
                         });
                         self.turn_over(None).await;
                     } else {
@@ -1395,6 +1418,37 @@ impl Thread {
                 };
                 self.reads_failed = 0;
                 self.reconciled(&r, command_id).await;
+            }
+            (Call::Opening { turn }, r) => {
+                // The turn's first user message, as Codex lists it, is the one that opened
+                // it: if it names the instruction, the turn is the daemon's. Anything else
+                // (another client's, none listed, an error) leaves it as it is.
+                let Ok(r) = r else { return };
+                let opening = r
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(turn.as_str()))
+                    .and_then(|t| t.get("items"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|i| i.get("type").and_then(Value::as_str) == Some("userMessage"))
+                    .and_then(|i| i.get("clientId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let ours = opening.is_some() && opening == self.sent;
+                let owner = self
+                    .turn
+                    .as_ref()
+                    .filter(|t| t.id.as_deref() == Some(turn.as_str()))
+                    .map(|t| t.owner);
+                match owner {
+                    Some(Owner::Unknown) if ours => self.turn_is(Owner::Ours).await,
+                    Some(Owner::Unsure) if ours => self.promote(),
+                    _ => {}
+                }
             }
             (Call::Interrupt { turn_gen }, r) => {
                 if let Err(why) = r {
@@ -1468,7 +1522,8 @@ impl Thread {
                     self.e()
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::codex_no_answer());
                 }
-                Call::Name => {}
+                // Unanswered: the turn stays as it is.
+                Call::Name | Call::Opening { .. } => {}
                 Call::Unsubscribe => self.close_by = Some(Instant::now()),
             }
         }
@@ -1508,6 +1563,8 @@ impl Thread {
                     shown: true,
                     last_text: None,
                     prompt: None,
+                    opened: false,
+                    asked: false,
                 });
                 self.turn_over(None).await;
             }
@@ -1528,16 +1585,26 @@ impl Thread {
                         shown,
                         last_text: None,
                         prompt: None,
+                        opened: false,
+                        asked: false,
                     })
                 });
                 let turn = match kept {
-                    Some(t) => Turn { shown, ..t },
+                    // What came while the connection was lost isn't known: the message
+                    // that opened it may have been among it.
+                    Some(t) => Turn {
+                        shown,
+                        opened: false,
+                        ..t
+                    },
                     None => Turn {
                         id: None,
                         owner: Owner::Unknown,
                         shown,
                         last_text: None,
                         prompt: None,
+                        opened: false,
+                        asked: false,
                     },
                 };
                 // Whose a turn not told yet is, its first message tells: by the instruction
@@ -2362,7 +2429,15 @@ impl Thread {
                     // daemon wasn't connected), and the session shows its end first.
                     self.turn_over(None).await;
                 }
-                self.turn_started(id);
+                self.turn_started(id.clone());
+                // Its start came on this connection: the first message of it that follows
+                // opened it.
+                if let Some(t) = self.turn.as_mut()
+                    && t.id == id
+                    && t.prompt.is_none()
+                {
+                    t.opened = true;
+                }
             }
             "turn/completed" => {
                 let turn = p.get("turn").cloned().unwrap_or(Value::Null);
@@ -2382,6 +2457,8 @@ impl Thread {
                         shown: false,
                         last_text: None,
                         prompt: None,
+                        opened: false,
+                        asked: false,
                     });
                 }
                 if turn.get("status").and_then(Value::as_str) == Some("failed") {
@@ -2483,6 +2560,8 @@ impl Thread {
                     shown: owner != Owner::Mac,
                     last_text: None,
                     prompt: None,
+                    opened: false,
+                    asked: false,
                 });
             }
         }
@@ -2506,12 +2585,21 @@ impl Thread {
                     shown: true,
                     last_text: None,
                     prompt: None,
+                    opened: false,
+                    asked: false,
                 });
             }
             Some(t) if t.owner == Owner::Unknown => {
                 let named = id.is_some() && (t.id.is_none() || t.id == id);
                 if named && t.id.is_none() {
                     t.id = id;
+                }
+                if named && !t.opened {
+                    // Named, but its start didn't come on this connection, so the message
+                    // that opened it won't be known by what comes: unsure (a later message
+                    // naming the instruction has its opening read).
+                    self.turn_is(Owner::Unsure).await;
+                    return;
                 }
                 // A turn that started before the answer came is the one the instruction
                 // started, or one of the Mac's it was folded into (Codex answers with that
@@ -2587,30 +2675,50 @@ impl Thread {
         let text = user_text(item);
         let client = item.get("clientId").and_then(Value::as_str);
         let first = self.turn.as_ref().is_some_and(|t| t.prompt.is_none());
+        // Only the message that opened the turn tells whose it is: the first that comes
+        // after its start came on this connection. Codex folds an instruction sent while a
+        // turn of the Mac's begins into that turn, so a later message naming the instruction
+        // says nothing of whose the turn is.
+        let opening = first && self.turn.as_ref().is_some_and(|t| t.opened);
         // Codex gives each user message the `clientUserMessageId` it was sent with, and the
         // daemon always sends one: a message with none isn't the instruction.
         let names_ours = client.is_some() && self.sent.as_deref() == client;
-        // A first message of the turn that names the instruction makes an unsure turn the
-        // daemon's.
-        if first
-            && names_ours
-            && self.compacting.is_none()
-            && self.turn.as_ref().is_some_and(|t| {
-                t.owner == Owner::Unsure && t.id.is_some() && t.id.as_deref() == turn
-            })
-        {
-            self.promote();
+        let same_turn = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.id.is_some() && t.id.as_deref() == turn);
+        let owner = self.turn.as_ref().map(|t| t.owner);
+        if names_ours && self.compacting.is_none() && same_turn {
+            if opening && owner == Some(Owner::Unsure) {
+                // It opened an unsure turn: the daemon's.
+                self.promote();
+            } else if !opening
+                && first
+                && matches!(owner, Some(Owner::Unsure | Owner::Unknown))
+                && let Some(t) = self.turn.as_mut().filter(|t| !t.asked)
+            {
+                // Whether it opened the turn isn't known: Codex's list of the turn tells,
+                // read once.
+                t.asked = true;
+                self.call(
+                    "thread/turns/list",
+                    json!({"threadId": self.thread, "limit": READ_TURNS, "sortDirection": "desc", "itemsView": "summary"}),
+                    Call::Opening {
+                        turn: turn.unwrap_or_default().to_owned(),
+                    },
+                );
+            }
         }
         if let Some(t) = self.turn.as_mut()
             && t.prompt.is_none()
         {
             t.prompt = Some(text.clone());
         }
-        let owner = self.turn.as_ref().map(|t| t.owner);
         match owner {
-            // A message that names the daemon's instruction is its turn; one that names
-            // another's, or any in a compaction's turn, is the Mac's.
-            Some(Owner::Unknown) if first => {
+            // The message that opened it tells: one that names the daemon's instruction
+            // makes it its turn; one that names another's, or any in a compaction's turn,
+            // the Mac's.
+            Some(Owner::Unknown) if opening => {
                 let ours = names_ours && self.compacting.is_none();
                 self.turn_is(if ours { Owner::Ours } else { Owner::Mac })
                     .await;

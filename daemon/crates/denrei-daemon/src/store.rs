@@ -50,6 +50,9 @@ const DIFFS_SQL: &str = "SELECT body_json FROM events WHERE session_id = ?1
 
 /// The index of migration 0012, which adds `attachments.shown`.
 const SHOWN_MIGRATION: usize = 11;
+/// The index of the migration that adds `launches.codex_sent`, which a build of the
+/// daemon added with its schema 31 already: one it is there in is taken as applied.
+const CODEX_SENT_MIGRATION: usize = 31;
 /// Marks the attachments that stored events name: an id string in an object of a
 /// `message.user`'s `attachments` array, or a `tool.finished`'s `image.id`. Anything else
 /// (an event that isn't JSON, other shapes) names none. CASE is evaluated lazily, so the
@@ -392,6 +395,10 @@ impl Store {
                 }
                 // Attachments that events already name.
                 tx.execute_batch(SHOWN_BACKFILL)?;
+            } else if i == CODEX_SENT_MIGRATION {
+                if !has_column(&tx, "launches", "codex_sent")? {
+                    tx.execute_batch(sql)?;
+                }
             } else {
                 tx.execute_batch(sql)?;
             }
@@ -1647,14 +1654,30 @@ mod shown_tests {
         assert_eq!(launches[0].codex_sent, None);
     }
 
-    /// A database with the launches' turns but not the instruction sent last opens, and
-    /// stores it from then on.
+    /// A database with the launches' turns opens, whether or not it has the instruction
+    /// sent last already (a build gave schema 31 that column), and stores it from then on.
     #[test]
     fn launches_get_the_instruction_sent_last() {
+        for with_sent in [false, true] {
+            launches_get_the_instruction_sent_last_at_31(with_sent);
+        }
+    }
+
+    fn launches_get_the_instruction_sent_last_at_31(with_sent: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("denrei.db");
         launch_at_schema(&path, 31);
+        if with_sent {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[CODEX_SENT_MIGRATION])
+                .unwrap();
+        }
         let mut store = Store::open(&path).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let mut l = store.load_launches().unwrap().remove(0);
         assert_eq!(l.codex_sent, None);
         l.codex_sent = Some("c1".into());
