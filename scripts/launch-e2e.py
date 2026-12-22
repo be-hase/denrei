@@ -520,9 +520,15 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             busy = os.path.exists(state(t) + ".turn") or (t == thread and turn is not None)
             loaded = t == thread
             status = "active" if busy else ("idle" if loaded else "notLoaded")
-            send({"id": mid, "result": {"thread": {"id": t, "status": {"type": status},
-                                                   "model": current["model"],
-                                                   "reasoningEffort": current["effort"]}}})
+            read = {"id": t, "status": {"type": status}, "model": current["model"],
+                    "reasoningEffort": current["effort"]}
+            if os.path.exists(state(t)):
+                # Where the thread runs, as Codex reads it.
+                cwd = json.load(open(state(t)))["cwd"]
+                read["cwd"] = cwd
+                read["environments"] = [{"environmentId": "local", "cwd": cwd,
+                                         "runtimeWorkspaceRoots": [cwd]}]
+            send({"id": mid, "result": {"thread": read}})
         elif method == "thread/resume":
             t = p["threadId"]
             record(resume=p)

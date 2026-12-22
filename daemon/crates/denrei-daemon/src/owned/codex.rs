@@ -309,6 +309,12 @@ struct Thread {
     answered: HashMap<String, Answered>,
     /// Requests of a turn whose owner isn't told yet: handled once it is.
     parked: Vec<(Value, String, Value)>,
+    /// The turns that ended last, by Codex's id: a late word of one (its completion, or the
+    /// answer to the `turn/start` that began it) brings none of them back.
+    ended: std::collections::VecDeque<String>,
+    /// The turn followed is one kept from before the connection was lost: another turn
+    /// Codex names before a read of the thread's turns says which runs means it is over.
+    kept: bool,
     /// Tool items under way: the tool and input their `PreToolUse` named.
     items: HashMap<String, (String, Value)>,
     /// Patches of file changes, by item id (an approval of one shows it).
@@ -373,6 +379,8 @@ pub(super) async fn drive(
         asking: HashMap::new(),
         answered: HashMap::new(),
         parked: Vec::new(),
+        ended: std::collections::VecDeque::new(),
+        kept: false,
         items: HashMap::new(),
         patches: HashMap::new(),
         ev_tx,
@@ -620,6 +628,11 @@ impl Thread {
             None => tracing::warn!(agent, "Codex's version can't be read; going on"),
         }
         self.send(json!({"jsonrpc": "2.0", "method": "initialized"}));
+        // Right before the thread is opened: the directory may have changed while Codex
+        // answered.
+        if let Some(why) = self.dir_moved() {
+            return self.fail(why);
+        }
         if self.thread.is_empty() {
             // A cancel the engine took meanwhile starts nothing, though its close may not
             // have reached the driver yet.
@@ -756,6 +769,11 @@ impl Thread {
         match (call, r) {
             (Call::Init, Ok(r)) => self.initialized(&r),
             (Call::Init, Err(why)) => self.fail(Text::plain(format!("initialize: {why}"))),
+            (Call::Read | Call::Resume, Ok(_)) if self.dir_moved().is_some() => {
+                // Opened while the directory changed: not the session's.
+                let why = self.dir_moved().expect("checked");
+                self.fail(why);
+            }
             (Call::Read, Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
                 Some("idle" | "notLoaded") => self.resume(),
                 Some("active") => self.fail(Text::resume_running()),
@@ -795,15 +813,17 @@ impl Thread {
                     return self.fail(Text::it_failed());
                 };
                 self.thread = thread.to_owned();
-                if let Some(cwd) = r.get("cwd").and_then(Value::as_str)
-                    && cwd != self.cwd
-                {
-                    // Codex names the thread's directory: it must be the one checked.
-                    if crate::launch::dir_identity(cwd).is_none_or(|d| Some(d) != self.dir) {
-                        return self.fail(Text::dir_changed(cwd));
-                    }
-                    self.cwd = cwd.to_owned();
+                // The directory Codex names (or the one asked for) must still be the one
+                // checked, the same path or not.
+                let cwd = r
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&self.cwd)
+                    .to_owned();
+                if self.dir.is_none() || crate::launch::dir_identity(&cwd) != self.dir {
+                    return self.fail(Text::dir_changed(&cwd));
                 }
+                self.cwd = cwd;
                 // A configuration denrei doesn't send instructions to fails the launch before
                 // it binds.
                 if let Err(why) = self.unsafe_thread() {
@@ -1024,13 +1044,27 @@ impl Thread {
             (Call::Running { command_id, turns }, _)
                 if self.stale_read(turns, command_id.clone()) => {}
             (Call::Running { command_id, .. }, r) => {
-                let running = r
-                    .ok()
-                    .and_then(|r| r.pointer("/data/0").cloned())
+                let Ok(r) = r else {
+                    // Not told: nothing of the turn waits on it.
+                    return self.turn_is(Owner::Unsure).await;
+                };
+                self.kept = false;
+                let latest = r.pointer("/data/0").cloned();
+                let running = latest
+                    .clone()
                     .filter(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"));
                 let Some(running) = running else {
-                    // None runs any more: nothing of it waits.
-                    return self.turn_is(Owner::Unsure).await;
+                    // None runs any more (and nothing began or ended since the read was sent):
+                    // the turn followed is over, and a late word of the latest is past.
+                    if let Some(id) = latest
+                        .as_ref()
+                        .and_then(|t| t.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        self.note_ended(id);
+                    }
+                    self.turn_is(Owner::Unsure).await;
+                    return self.turn_over(None).await;
                 };
                 let id = running.get("id").and_then(Value::as_str).map(str::to_owned);
                 // Its first message names the client that started it.
@@ -1051,15 +1085,27 @@ impl Thread {
                     _ => Owner::Mac,
                 };
                 let prompt = first.map(user_text);
-                match self.turn.as_mut() {
-                    Some(t) if t.id.is_some() && t.id != id => {
-                        // Not the turn the driver knew of: another one, the Mac's unless told.
-                        t.id = id;
-                        if t.owner != Owner::Unknown {
-                            t.owner = Owner::Mac;
-                        }
-                        t.prompt = prompt.or(t.prompt.take());
+                if self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| t.id.is_some() && t.id != id)
+                {
+                    // Not the turn the driver knew of, which is over: it ends in the session,
+                    // and the one that runs is followed as a turn of its own.
+                    self.turn_over(None).await;
+                    self.turn_started(id.clone());
+                    if let Some(t) = self.turn.as_mut() {
+                        t.owner = Owner::Unknown;
+                        t.shown = false;
+                        t.prompt = prompt.clone();
                     }
+                    self.turn_is(owner).await;
+                    if self.turn.as_ref().is_some_and(|t| !t.shown) {
+                        self.ensure_shown(prompt).await;
+                    }
+                    return;
+                }
+                match self.turn.as_mut() {
                     Some(t) => {
                         t.id = id;
                         if t.prompt.is_none() {
@@ -1164,6 +1210,11 @@ impl Thread {
         let first = self
             .e()
             .codex_started(&self.sid, self.run, path.as_deref(), active);
+        if !matches!(first, CodexStart::Gone) {
+            // Opened: a connection made again in place resumes it at once, as the engine
+            // stores (`owned_started`).
+            self.check_idle = false;
+        }
         match first {
             CodexStart::Gone => {
                 self.closing = true;
@@ -1190,6 +1241,7 @@ impl Thread {
                     .turn
                     .take()
                     .filter(|t| t.id.is_some() && t.owner != Owner::Unknown);
+                self.kept = known.is_some();
                 self.turn = Some(match known {
                     Some(t) => Turn { shown, ..t },
                     None => Turn {
@@ -1506,9 +1558,19 @@ impl Thread {
             return Some(Text::compact_settings_changed());
         }
         let t = r.get("thread").cloned().unwrap_or(Value::Null);
+        // The read names the thread's directory and environments too: both must be told,
+        // and be the session's.
+        let (Some(read_cwd), Some(read_envs)) = (
+            t.get("cwd").and_then(Value::as_str),
+            t.get("environments").and_then(Value::as_array),
+        ) else {
+            return Some(Text::compact_settings_unverified());
+        };
         let read_ok = p.get("model").is_none_or(|m| t.get("model") == Some(m))
             && p.get("effort")
-                .is_none_or(|e| t.get("reasoningEffort") == Some(e));
+                .is_none_or(|e| t.get("reasoningEffort") == Some(e))
+            && normal(read_cwd) == normal(&self.cwd)
+            && read_envs.iter().all(|e| self.dir_only(e));
         let Some(now) = &self.reported else {
             return Some(Text::compact_settings_unverified());
         };
@@ -1920,11 +1982,37 @@ impl Thread {
                     .pointer("/turn/id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                if id.is_some()
+                    && self
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| t.id.is_some() && t.id != id)
+                {
+                    // Another turn starts: the one followed is over (its end came while the
+                    // daemon wasn't connected), and the session shows its end first.
+                    self.turn_over(None).await;
+                }
                 self.turn_started(id);
             }
             "turn/completed" => {
                 let turn = p.get("turn").cloned().unwrap_or(Value::Null);
                 let id = turn.get("id").and_then(Value::as_str);
+                if id.is_some_and(|i| self.ended.iter().any(|e| e == i)) {
+                    // Over already.
+                    return;
+                }
+                if self.kept
+                    && let Some(i) = id
+                    && self
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| t.id.as_deref().is_some_and(|k| k != i))
+                {
+                    // A turn that ran while the daemon wasn't connected ended: the one kept
+                    // from before is over too.
+                    self.note_ended(i);
+                    return self.turn_over(None).await;
+                }
                 let current = match &self.turn {
                     Some(t) => t.id.is_none() || t.id.as_deref() == id,
                     // A turn the driver never saw start (begun before the thread was opened).
@@ -2047,6 +2135,8 @@ impl Thread {
         self.ran = true;
         self.ours_turn = id.clone();
         match self.turn.as_mut() {
+            // Over already (its completion came before the answer): nothing runs.
+            None if id.as_ref().is_some_and(|i| self.ended.contains(i)) => {}
             None => {
                 self.turn = Some(Turn {
                     id,
@@ -2273,6 +2363,10 @@ impl Thread {
             return;
         };
         self.turns += 1;
+        self.kept = false;
+        if let Some(id) = &t.id {
+            self.note_ended(id);
+        }
         if !t.shown && turn.is_some() {
             // A turn of the Mac's the session never showed (no item came): it is shown now,
             // so that its end is one.
@@ -2287,6 +2381,17 @@ impl Thread {
         self.after_turn();
         let reply = self.hook("Stop", input).await;
         self.take(reply).await;
+    }
+
+    /// Turn `id` is over: a late word of it is past.
+    fn note_ended(&mut self, id: &str) {
+        if self.ended.iter().any(|e| e == id) {
+            return;
+        }
+        if self.ended.len() == 16 {
+            self.ended.pop_front();
+        }
+        self.ended.push_back(id.to_owned());
     }
 
     /// What a turn left (its tool calls, its requests) is over with it.
@@ -2359,7 +2464,24 @@ impl Thread {
     fn lost(&mut self) {
         self.tx = None;
         self.open = false;
+        // A stop that may not have reached Codex is told to have failed, so the device can
+        // ask again; the turn goes on as far as denrei knows.
+        let stops: Vec<i64> = self
+            .calls
+            .values()
+            .filter_map(|(c, _)| match c {
+                Call::Interrupt { turn_gen } if *turn_gen >= 0 => Some(*turn_gen),
+                _ => None,
+            })
+            .collect();
         self.calls.clear();
+        for turn_gen in stops {
+            self.e().owned_interrupt_failed(
+                &self.sid,
+                turn_gen,
+                Text::plain("the connection to Codex was lost"),
+            );
+        }
         if let Some(c) = self.starting.take() {
             self.e().owned_unwritten(&self.sid, &c);
         }

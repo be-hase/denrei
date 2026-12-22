@@ -126,6 +126,11 @@ module lifecycle {
     boundEpoch: int,
     prompt: int,         // the instruction id of its prompt
     claude: bool,        // the agent: Claude Code, or else Codex
+    // Codex: bound to a session the daemon didn't know, which stands for a new
+    // thread here, and the session's turn generation then: with no turn
+    // since, Codex has no rollout of the thread and can't open it again.
+    fresh: bool,
+    bindGen: int,
     // launch.settings (02, Settings)
     settings: int,       // the settings stored with the launch and shown
     taken: int,          // ghost: the settings the agent last took (the process's, the thread's)
@@ -284,7 +289,7 @@ module lifecycle {
   pure val UNUSED_LAUNCH: Launch = {
     state: Unused, session: "", device: "", requestOk: false,
     everBound: false, boundEpoch: 0, prompt: 0,
-    claude: true, settings: 0, taken: 0,
+    claude: true, fresh: false, bindGen: 0, settings: 0, taken: 0,
     owned: false, held: Released, macOpen: false, releaseAfterTurn: false,
     releasingTo: Released, releaseAsked: false, latestRun: 0, firstRun: 0, starting: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
     changes: List(), midTurn: false,
@@ -1584,7 +1589,8 @@ module lifecycle {
       not(L.claude),
       resumable(st, l, s),
       st' = setS({ ...st1,
-          launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e }) }, s,
+          launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true, boundEpoch: e,
+                                          fresh: ss.status == NoSession, bindGen: ss.gen }) }, s,
         { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
           turn: Idle, stopWaiting: true,
           stopRequested: false, queue: List(L.prompt),
@@ -1870,7 +1876,9 @@ module lifecycle {
   // A bound Codex launch: its thread stayed on the resident app-server, a
   // turn under way included. Its session is synced again; a turn under way
   // is followed until it ends (what the app-server reports stands for its
-  // hooks), and an idle one waits for its next instruction.
+  // hooks), and an idle one waits for its next instruction. A new thread no
+  // turn has run in can't be opened again: its launch ends, and its session
+  // goes rc off.
   //
   // The daemon's Claude processes: none is still to start, and the drivers'
   // offers and waits are gone. Stopped as it should be (`killed` false), the
@@ -1941,7 +1949,11 @@ module lifecycle {
         else a3
       } else if (L.state == Bound and not(L.claude)) {
         val ss1 = sess(acc, s)
-        if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l)
+        if (L.fresh and ss1.gen == L.bindGen) {
+          val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended }) }, s,
+                        { ...ss1, synced: true })
+          if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l) doRcOff(a1, s) else a1
+        } else if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l)
           setS(acc, s, { ...ss1, synced: true, stopWaiting: ss1.turn == Idle })
         else acc
       } else if (L.state == Bound and L.claude) {

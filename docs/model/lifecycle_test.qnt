@@ -497,6 +497,16 @@ module lifecycle_test {
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered)
 
+  // A new Codex thread no turn has run in can't be opened again after a
+  // restart: its launch ends, and its session goes rc off.
+  run codexNeverRanRestartTest =
+    init
+      .then(send("d1", LaunchStart, false, { ...V, claude: false }))   // 1
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2"))
+      .then(restart)
+      .expect(ok and L1.state == Ended and not(sess(st, "s2").rc))
+
   // ------------------------------------------- Claude Code: the daemon's process
 
   // A Claude launch.start for s2 (a new conversation, or the one it resumes).

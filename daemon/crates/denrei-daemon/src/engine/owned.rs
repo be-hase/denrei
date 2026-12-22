@@ -1737,6 +1737,26 @@ impl Engine {
         s.rec.check_turn = false;
         self.dirty.insert(sid.clone());
         if s.rec.agent == Agent::Codex {
+            // A new thread no turn has run in: Codex has no rollout of it, so it can't be
+            // opened again, and the launch ends now rather than at its next instruction.
+            let never_ran = s.rec.turn_gen == 0
+                && s.rec.turn == TurnState::Idle
+                && s.rec
+                    .transcript_path
+                    .as_deref()
+                    .is_none_or(|p| !std::path::Path::new(p).is_file())
+                && self
+                    .launches
+                    .get(lid)
+                    .is_some_and(|l| l.rec.resume.is_none());
+            if never_ran {
+                tracing::warn!(sid, "a Codex thread no turn ran in can't be opened again");
+                self.owned_over(&sid, Text::codex_thread_never_ran());
+                return;
+            }
+            let Some(s) = self.sessions.get(&sid) else {
+                return;
+            };
             // The thread stayed on Codex's app-server, a turn under way included: what was
             // asked on devices went with the daemon, and a turn under way is followed again
             // at once, until it ends.
@@ -1790,6 +1810,10 @@ impl Engine {
 
     pub fn session_approvals(&self, sid: &str) -> usize {
         self.sessions.get(sid).map_or(0, |s| s.approvals.len())
+    }
+
+    pub fn session_turn_gen(&self, sid: &str) -> i64 {
+        self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen)
     }
 }
 

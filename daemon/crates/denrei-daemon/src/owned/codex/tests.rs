@@ -167,6 +167,12 @@ impl Server {
     }
 }
 
+/// The thread as a read right before `/compact` finds it: as the daemon set it.
+fn verified(cwd: &str) -> Value {
+    json!({"model": "gpt-test", "reasoningEffort": "medium", "cwd": cwd,
+        "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}]})
+}
+
 fn thread_answer(cwd: &str, rollout: &str, status: &str) -> Value {
     json!({
         "thread": {"id": THREAD, "path": rollout, "status": {"type": status},
@@ -916,8 +922,7 @@ async fn compact_runs_on_the_thread_in_turn() {
         json!({"threadId": THREAD, "threadSettings": reported(&p)}),
     );
     c.reply(&id, json!({}));
-    c.check_thread(json!({"model": "gpt-test", "reasoningEffort": "medium"}))
-        .await;
+    c.check_thread(verified(&rig.repo)).await;
     let (id, p) = c.call("thread/compact/start").await;
     assert_eq!(p, json!({"threadId": THREAD}));
     c.reply(&id, json!({}));
@@ -994,8 +999,7 @@ async fn compact_isnt_sent_after_its_settings_changed() {
             "thread/settings/updated",
             json!({"threadId": THREAD, "threadSettings": other}),
         );
-        c.check_thread(json!({"model": "gpt-test", "reasoningEffort": "medium"}))
-            .await;
+        c.check_thread(verified(&rig.repo)).await;
         let states = discarded(&mut events).await;
         assert_eq!(states.last(), Some(&PromptState::Discarded), "{change}");
         assert!(!c.answered(-1).await);
@@ -1035,8 +1039,7 @@ async fn compact_isnt_sent_once_the_directory_changed_while_its_settings_were_se
     // Another real directory takes the project's path before the thread is read again.
     std::fs::rename(&rig.repo, format!("{}-moved", rig.repo)).unwrap();
     std::fs::create_dir_all(&rig.repo).unwrap();
-    c.check_thread(json!({"model": "gpt-test", "reasoningEffort": "medium"}))
-        .await;
+    c.check_thread(verified(&rig.repo)).await;
     let states = discarded(&mut events).await;
     assert_eq!(states.last(), Some(&PromptState::Discarded));
     assert!(!c.answered(-1).await);
@@ -1330,6 +1333,277 @@ async fn a_lost_connection_isnt_made_again_in_another_directory_at_its_path() {
     );
     rig.until("let go of", |e| e.launch_held(&id) != Some("daemon"))
         .await;
+    rig.driver.abort();
+}
+
+fn stop(rig: &Rig, generation: Option<i64>) -> CommandResult {
+    rig.command(CommandOp::TurnStop {
+        s: SID.into(),
+        generation,
+    })
+}
+
+/// A thread opened again after its connection was lost, found running a turn: the read of
+/// its turns that follows, unanswered.
+async fn reconnected_active(rig: &mut Rig) -> (Server, Value) {
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    let (lid, _) = c.call("thread/turns/list").await;
+    (c, lid)
+}
+
+#[tokio::test]
+async fn a_resumed_thread_whose_connection_is_lost_during_its_turn_is_resumed_again_at_once() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch_with("long job", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    c.check("idle").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    c.turn("t1").await;
+    rig.until("the turn runs", |e| {
+        e.session(SID).is_some_and(|s| s.turn == TurnState::Running)
+    })
+    .await;
+    drop(c);
+    let (c, lid) = reconnected_active(&mut rig).await;
+    assert!(c.skipped.iter().all(|m| m["method"] != "thread/read"));
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t1", "status": "inProgress", "items": []}], "nextCursor": null}),
+    );
+    c.completed("t1");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_turn_the_mac_began_while_the_connection_was_lost_is_a_turn_of_its_own() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    let old = lock(&rig.engine).session_turn_gen(SID);
+    drop(c);
+    // Meanwhile t1 ended, and the Mac began t9.
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t9", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "u9", "clientId": "tui", "content": [{"type": "text", "text": "at the Mac"}]}]}],
+            "nextCursor": null}),
+    );
+    rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > old)
+        .await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    // A stop of the turn before reaches nothing.
+    let r = stop(&rig, Some(old));
+    assert!(!r.ok, "{r:?}");
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    let (iid, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t9");
+    c.reply(&iid, json!({}));
+    c.note(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": "t9", "status": "interrupted"}}),
+    );
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_before_the_read_of_the_turns_comes_back_ends_the_one_kept() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    drop(c);
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    // t1 ended while the connection was lost; the Mac's t9 ends before the read is answered.
+    c.completed("t9");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t9", "status": "inProgress", "items": []}], "nextCursor": null}),
+    );
+    assert!(rig.send("next").ok);
+    let p = c.turn("t2").await;
+    assert_eq!(p["input"][0]["text"], "next");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_read_that_finds_no_turn_running_ends_the_one_kept() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    drop(c);
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t1", "status": "completed", "items": []}], "nextCursor": null}),
+    );
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    let before = lock(&rig.engine).session_turn_gen(SID);
+    // Its completion, late, brings nothing back.
+    c.completed("t1");
+    assert!(rig.send("next").ok);
+    let p = c.turn("t2").await;
+    assert_eq!(p["input"][0]["text"], "next");
+    rig.until("the turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before + 1);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_stop_lost_with_the_connection_can_be_asked_again() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("long job", "t1").await;
+    assert!(stop(&rig, None).ok);
+    c.call("turn/interrupt").await;
+    drop(c);
+    rig.until("the stop failed", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let (mut c, lid) = reconnected_active(&mut rig).await;
+    c.reply(
+        &lid,
+        json!({"data": [{"id": "t1", "status": "inProgress", "items": []}], "nextCursor": null}),
+    );
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    let (iid, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t1");
+    c.reply(&iid, json!({}));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_before_its_start_is_answered_holds_up_nothing() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("second").ok);
+    c.check("idle").await;
+    let (sid, p) = c.call("turn/start").await;
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t2", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
+    );
+    c.completed("t2");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    // The answer comes last.
+    c.reply(
+        &sid,
+        json!({"turn": {"id": "t2", "status": "inProgress", "items": []}}),
+    );
+    assert!(rig.send("third").ok);
+    let p = c.turn("t3").await;
+    assert_eq!(p["input"][0]["text"], "third");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_thread_isnt_started_in_a_directory_put_at_the_path_while_codex_answered() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let id = rig.launch("first");
+    let mut c = rig.conn().await;
+    let (iid, _) = c.call("initialize").await;
+    std::fs::rename(&rig.repo, format!("{}-moved", rig.repo)).unwrap();
+    std::fs::create_dir_all(&rig.repo).unwrap();
+    c.reply(
+        &iid,
+        json!({"userAgent": "codex_cli_rs/0.179.0 (Mac OS 26.1.0; arm64)"}),
+    );
+    rig.until("the launch failed", |e| {
+        e.launch_info(&id).unwrap().state == LaunchState::Failed
+    })
+    .await;
+    assert!(!c.answered(-1).await);
+    assert!(c.skipped.iter().all(|m| m["method"] != "thread/start"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_thread_started_in_a_directory_put_at_the_path_meanwhile_isnt_bound() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let id = rig.launch("first");
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (sid, _) = c.call("thread/start").await;
+    std::fs::rename(&rig.repo, format!("{}-moved", rig.repo)).unwrap();
+    std::fs::create_dir_all(&rig.repo).unwrap();
+    c.reply(&sid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    rig.until("the launch failed", |e| {
+        e.launch_info(&id).unwrap().state == LaunchState::Failed
+    })
+    .await;
+    assert!(lock(&rig.engine).session(SID).is_none());
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn after_a_restart_a_thread_no_turn_ran_in_ends_its_launch() {
+    let (dir, root, repo, rollout, db) = lab_with_db();
+    let keep = tempfile::tempdir().unwrap();
+    let mut rig = Rig::with(
+        keep,
+        root.clone(),
+        repo.clone(),
+        rollout.clone(),
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let id = rig.launch("");
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    // Codex names the rollout it will write with the first turn.
+    let unwritten = root.join("codex/sessions/2026/12/15/rollout-unwritten.jsonl");
+    c.started(&rig.repo.clone(), unwritten.to_str().unwrap())
+        .await;
+    rig.until("bound", |e| e.session(SID).is_some()).await;
+    lock(&rig.engine).stop_owned_driver();
+    let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+    drop(rig);
+    let mut rig = Rig::with(
+        dir,
+        root,
+        repo,
+        rollout,
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let info = lock(&rig.engine).launch_info(&id).unwrap();
+    assert_eq!(info.state, LaunchState::Ended);
+    assert_eq!(
+        info.reason.as_deref(),
+        Some(Text::codex_thread_never_ran().english())
+    );
+    assert!(!lock(&rig.engine).session(SID).unwrap().rc);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), rig.conns.recv())
+            .await
+            .is_err()
+    );
     rig.driver.abort();
 }
 
@@ -2547,8 +2821,7 @@ async fn compact_isnt_sent_without_the_threads_settings_reported() {
     c.check("idle").await;
     let (id, _) = c.call("thread/settings/update").await;
     c.reply(&id, json!({}));
-    c.check_thread(json!({"model": "gpt-test", "reasoningEffort": "medium"}))
-        .await;
+    c.check_thread(verified(&rig.repo)).await;
     let states = discarded(&mut events).await;
     assert_eq!(states.last(), Some(&PromptState::Discarded));
     assert!(!c.answered(-1).await);
