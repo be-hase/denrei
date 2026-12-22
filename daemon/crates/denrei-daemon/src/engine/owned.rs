@@ -262,6 +262,7 @@ impl Engine {
             allow_unsafe,
             check_idle,
             dir: l.rec.dir.clone(),
+            ran: l.rec.turn_ran || l.rec.resume.is_some(),
         };
         let lid = l.rec.id.clone();
         self.launch_changed(&lid);

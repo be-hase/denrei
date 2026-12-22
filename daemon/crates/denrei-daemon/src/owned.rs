@@ -95,6 +95,10 @@ pub struct Spawn {
     /// Codex: the directory the launch runs in, as it keeps it (`LaunchRec::dir`); for the
     /// first open of a launch in a new worktree, the directory it is made of.
     pub dir: Option<crate::launch::DirMark>,
+    /// Codex: a turn is known to have run in the thread (the launch stores one did, or it
+    /// resumes a conversation), so Codex has a rollout of it: its refusal to open it for
+    /// none is a failure of that open, not the end of the launch.
+    pub ran: bool,
 }
 
 /// A started process: its pipes, its pid (which leads its process group) and start time,

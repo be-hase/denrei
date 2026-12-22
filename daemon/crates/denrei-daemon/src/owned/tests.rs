@@ -648,6 +648,7 @@ fn the_arguments_name_the_conversation_and_settings() {
         launch: "abcdefgh".into(),
         check_idle: false,
         dir: None,
+        ran: false,
         conversation: UUID.into(),
         cwd: "/tmp".into(),
         worktree: true,

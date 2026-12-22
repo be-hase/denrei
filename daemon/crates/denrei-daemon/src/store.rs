@@ -1578,6 +1578,61 @@ mod shown_tests {
         assert_eq!(store.sealed_results("d1").unwrap().len(), 1);
     }
 
+    /// Launches stored before their thread's turns were are taken to have run, so none is
+    /// asked of Codex as a new thread at a restart, nor ended for a rollout not found.
+    #[test]
+    fn earlier_launches_are_taken_to_have_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("denrei.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..30] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 30).unwrap();
+            // A row with every column that must have a value given one.
+            let mut cols = Vec::new();
+            let mut stmt = conn.prepare("PRAGMA table_info(launches)").unwrap();
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                })
+                .unwrap();
+            for row in rows {
+                let (name, ty, notnull, default) = row.unwrap();
+                if (notnull == 1 && default.is_none()) || name == "id" {
+                    let v = match (name.as_str(), ty.as_str()) {
+                        ("id", _) => "'l1'".to_owned(),
+                        ("agent", _) => "'codex'".to_owned(),
+                        ("state", _) => "'bound'".to_owned(),
+                        (_, "INTEGER") => "0".to_owned(),
+                        _ => "''".to_owned(),
+                    };
+                    cols.push((name, v));
+                }
+            }
+            drop(stmt);
+            let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+            let values: Vec<&str> = cols.iter().map(|(_, v)| v.as_str()).collect();
+            conn.execute_batch(&format!(
+                "INSERT INTO launches ({}) VALUES ({})",
+                names.join(", "),
+                values.join(", ")
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let launches = store.load_launches().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].turn_ran);
+        assert_eq!(launches[0].codex_turn, None);
+    }
+
     /// A database at schema 11, with `shown` already there or not.
     fn at_schema_11(path: &Path, with_shown: bool) {
         let conn = Connection::open(path).unwrap();

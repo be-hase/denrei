@@ -16,8 +16,9 @@ pub enum CodexStart {
     /// Wait for an instruction, or take the one queued.
     Wait(HookReply),
     /// The session shows a turn that the thread no longer runs (it ended while the daemon
-    /// wasn't subscribed): it is over, as at a `Stop`.
-    EndTurn,
+    /// wasn't subscribed): it is over, as at a `Stop`. `known`: Codex's id of that turn, as
+    /// stored for it, so a late word of it is past.
+    EndTurn { known: Option<String> },
     /// The thread runs a turn: it is followed until it ends. `shown`: the session shows a
     /// turn running already. `known`: Codex's id of that turn and whose it is, as stored
     /// for the turn the session shows (none when it shows none, or the id wasn't known).
@@ -85,6 +86,7 @@ impl Engine {
             allow_unsafe,
             check_idle: false,
             dir: rec.dir.clone(),
+            ran: false,
         }));
         tracing::info!(launch = %lid, run, "starting a Codex thread");
     }
@@ -246,7 +248,9 @@ impl Engine {
         let r = if active {
             CodexStart::Mirror { shown: turn, known }
         } else if turn {
-            CodexStart::EndTurn
+            CodexStart::EndTurn {
+                known: known.map(|(id, _)| id),
+            }
         } else {
             CodexStart::Wait(self.owned_wait(sid))
         };
