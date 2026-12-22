@@ -309,17 +309,25 @@ extension SessionModel {
     /// A launched session still open: it has settings a device may change.
     var hasSettings: Bool { summary.surface == .launched && summary.status != .closed }
 
-    /// Why its settings can't be changed now, if they can't: only while it is idle.
+    /// Why its settings can't be changed now, if they can't: only while it is idle, but for
+    /// Claude Code in the Mac's denrei.
     func settingsBlocked(in host: HostConnection) -> String? {
         if host.state != .online { return String(localized: "Settings can be changed only while connected to the Mac.") }
         if !summary.rc { return String(localized: "This session isn't under remote control, so its settings can't be changed here.") }
         if summary.launchRestarting { return String(localized: "The session is restarting with the new settings.") }
+        // Claude Code that the Mac's denrei runs takes them at any time, a turn under way
+        // included; a Mac that doesn't say where the conversation is restarts it for them.
+        if takesSettingsAnytime { return nil }
         if approval != nil || summary.turn == .awaitingApproval {
             return String(localized: "An approval is waiting. Settings can be changed once it is answered and the turn has ended.")
         }
         if summary.turn != .idle { return String(localized: "A turn is running. Settings can be changed once it has ended.") }
         return nil
     }
+
+    /// Claude Code takes new settings in place, during a turn too: a session the Mac's denrei
+    /// runs (one whose summary says where its conversation is).
+    var takesSettingsAnytime: Bool { summary.agent == .claude && held != nil }
 
     /// What its launch started couldn't be stopped, and no stop since was told.
     func stopFailed(in host: HostConnection) -> Bool {
@@ -348,6 +356,8 @@ enum LaunchRefusal {
         case remove
         /// A launch that resumes a conversation; its refusals read as a start's otherwise.
         case resume
+        /// Continue at Mac (`session.release`).
+        case release
 
         init?(_ op: DenreiKit.Command.Op) {
             switch op {
@@ -356,6 +366,7 @@ enum LaunchRefusal {
             case .launchSettings: self = .settings
             case .sessionEnd: self = .end
             case .sessionClose: self = .remove
+            case .sessionRelease: self = .release
             default: return nil
             }
         }
@@ -367,6 +378,12 @@ enum LaunchRefusal {
         if kind == .remove {
             return failed.code == "unsupported"
                 ? String(localized: "Update denrei for Mac to remove sessions from the list on this device.")
+                : failed.userText
+        }
+        // Continue at Mac reads as any other command, but on an older Mac.
+        if kind == .release {
+            return failed.code == "unsupported"
+                ? String(localized: "Update denrei for Mac to continue sessions at the Mac from this device.")
                 : failed.userText
         }
         if kind == .resume {

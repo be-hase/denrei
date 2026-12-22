@@ -583,6 +583,16 @@
         }
       }
     },
+    "A Claude Code process from before denrei restarted may still run this conversation. End it at the Mac first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが再起動する前のClaude Codeのプロセスが、まだこの会話を実行しているかもしれません。先にMacで終了してください。"
+          }
+        }
+      }
+    },
     "A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel." : {
       "localizations" : {
         "ja" : {
@@ -683,6 +693,16 @@
         }
       }
     },
+    "A turn is running. denrei lets go of the conversation when it ends, or now if you stop it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンが実行中です。denreiはターンが終わると会話を手放します。ターンを停止すると、すぐに手放します。"
+          }
+        }
+      }
+    },
     "AI Model" : {
       "localizations" : {
         "ja" : {
@@ -761,6 +781,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理者"
+          }
+        }
+      }
+    },
+    "After This Turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンのあと"
           }
         }
       }
@@ -1271,6 +1301,16 @@
         }
       }
     },
+    "Claude Code goes on with a summary of the conversation so far in place of it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが、これまでの会話の代わりにその要約を持って続けます。"
+          }
+        }
+      }
+    },
     "Claude Code goes on with the settings this session last ran with." : {
       "localizations" : {
         "ja" : {
@@ -1321,6 +1361,36 @@
         }
       }
     },
+    "Claude Code switches to Plan mode at once, with the same model and effort. It plans, and asks before it changes anything." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが、同じモデルとエフォートのまますぐにプランモードに切り替わります。計画を立て、変更する前に確認します。"
+          }
+        }
+      }
+    },
+    "Claude Code takes new settings at once; the conversation goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは新しい設定をすぐに反映します。会話はそのまま続きます。"
+          }
+        }
+      }
+    },
+    "Claude Code takes the new mode at once; the conversation goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは新しいモードをすぐに反映します。会話はそのまま続きます。"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "ja" : {
@@ -1337,6 +1407,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切断"
+          }
+        }
+      }
+    },
+    "Close it there to continue here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで閉じると、ここで続けられます。"
           }
         }
       }
@@ -1645,6 +1725,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "続行"
+          }
+        }
+      }
+    },
+    "Continue at Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで続ける"
+          }
+        }
+      }
+    },
+    "Continue at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで続けますか？"
           }
         }
       }
@@ -2017,6 +2117,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "確認しない"
+          }
+        }
+      }
+    },
+    "Don't open it at the Mac until then: denrei still runs it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "それまではMacで開かないでください。まだdenreiが実行しています。"
           }
         }
       }
@@ -2537,6 +2647,16 @@
         }
       }
     },
+    "In use" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
+          }
+        }
+      }
+    },
     "Input" : {
       "localizations" : {
         "ja" : {
@@ -2763,6 +2883,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動できるのは、Macに接続しているときだけです。"
+          }
+        }
+      }
+    },
+    "Letting go of the conversation…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を手放しています…"
           }
         }
       }
@@ -3384,22 +3514,22 @@
         }
       }
     },
+    "Open at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで使用中"
+          }
+        }
+      }
+    },
     "Open on Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで開く"
-          }
-        }
-      }
-    },
-    "Open on the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで開いています"
           }
         }
       }
@@ -4213,6 +4343,16 @@
         }
       }
     },
+    "Stop the Turn and Continue" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンを停止して続ける"
+          }
+        }
+      }
+    },
     "Stop trying to tell %@?" : {
       "localizations" : {
         "ja" : {
@@ -4285,6 +4425,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "プランモードに切り替え"
+          }
+        }
+      }
+    },
+    "Switch to Plan mode" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プランモードに切り替えます"
           }
         }
       }
@@ -4777,6 +4927,16 @@
         }
       }
     },
+    "The connection to the Mac was lost, so where the conversation is can't be confirmed." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの接続が切れたため、会話がどこにあるか確認できません。"
+          }
+        }
+      }
+    },
     "The connection was refused. If this device was removed at the Mac, pair again." : {
       "localizations" : {
         "ja" : {
@@ -4959,6 +5119,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このMacはローカルネットワークだけを使います。Macと同じWi-Fiにつなぐか、このiPhoneのインターネット共有にMacをつないでください。"
+          }
+        }
+      }
+    },
+    "This conversation is open at the Mac. Close it there to continue here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacで使用中です。ここで続けるには、Macで閉じてください。"
+          }
+        }
+      }
+    },
+    "This conversation is open at the Mac. Close it there to resume it here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacで使用中です。ここで再開するには、Macで閉じてください。"
           }
         }
       }
@@ -5185,6 +5365,16 @@
         }
       }
     },
+    "To continue here again, close it at the Mac, then send an instruction." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで再び続けるには、Macで閉じてから指示を送信してください。"
+          }
+        }
+      }
+    },
     "To do" : {
       "localizations" : {
         "ja" : {
@@ -5372,6 +5562,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@のdenrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac to continue sessions at the Mac from this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macをアップデートすると、このデバイスからセッションをMacで続けられます。"
           }
         }
       }
@@ -5707,6 +5907,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この起動で開始したものを、Macで停止できませんでした。"
+          }
+        }
+      }
+    },
+    "denrei let go of this conversation. Run this in a terminal on the Mac to continue it there:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはこの会話を手放しました。Macで続けるには、ターミナルで次を実行してください："
+          }
+        }
+      }
+    },
+    "denrei lets go of this conversation when this turn ends. The command to continue it at the Mac shows here then." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンが終わると、denreiはこの会話を手放します。そのとき、Macで続けるためのコマンドがここに表示されます。"
           }
         }
       }

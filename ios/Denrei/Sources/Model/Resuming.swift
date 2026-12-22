@@ -12,12 +12,17 @@ struct PastConversation: Identifiable, Equatable {
     var title: String?
     /// When it was last used.
     var updated: Date?
-    /// Open on the Mac now: it can't be resumed until it closes there.
+    /// It may be running, in denrei or at the Mac: it can't be resumed until it ends.
     var running: Bool
+    /// Claude Code: open at the Mac (`at_mac`), so it can't be resumed until it is closed
+    /// there.
+    var atMac = false
     /// denrei's session for it, when denrei has one (remote control was on in it).
     var session: String?
 
     var denrei: Bool { session != nil }
+    /// Whether it may be picked to resume.
+    var available: Bool { !running && !atMac }
 }
 
 /// The `launch.history` requests of one New Session sheet: only the latest one's answer
@@ -68,7 +73,8 @@ struct PastConversations: Equatable {
                 var session: String?
                 if case .string(let s)? = e["session"], !s.isEmpty { session = s }
                 list.append(PastConversation(
-                    id: id, title: title, updated: updated, running: e["running"] == .bool(true), session: session))
+                    id: id, title: title, updated: updated, running: e["running"] == .bool(true),
+                    atMac: e["at_mac"] == .bool(true), session: session))
             }
         }
         conversations = list

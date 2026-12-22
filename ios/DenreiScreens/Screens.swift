@@ -345,6 +345,47 @@ final class Screens: XCTestCase {
         try check(app, "32e-new-session-resume")
     }
 
+    /// Continue at Mac: a launched Claude Code session open at the Mac, its row and its screen;
+    /// the session's menu, and the sheet with the command that opens it there.
+    @MainActor func test33ContinueAtMac() throws {
+        var app = launch("at-mac")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+        sleep(1)
+        try check(app, "33-sessions-open-at-mac")
+        tapSession(app, "shop")
+        sleep(2)
+        try check(app, "33b-session-open-at-mac")
+
+        app = launch("sessions")
+        open(app, "shop")
+        sleep(1)
+        // The menu's button, last in the bar (its name differs by language).
+        let bar = app.navigationBars.firstMatch.buttons
+        bar.element(boundBy: bar.count - 1).tap()
+        sleep(1)
+        try check(app, "33c-session-menu-continue-at-mac")
+        app.buttons[japanese ? "Macで続ける" : "Continue at Mac"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "Macで続ける" : "Continue at Mac"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "33d-continue-at-mac-sheet")
+
+        // New session's past conversations: one open at the Mac can't be picked.
+        app = launch("sessions")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        app.staticTexts["my-app"].firstMatch.tap()
+        sleep(1)
+        let past = app.staticTexts[japanese ? "画像のアップロードを速くする" : "Speed up the image upload"].firstMatch
+        for _ in 0..<8 where !(past.exists && past.isHittable) { app.swipeUp(velocity: .slow) }
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        try check(app, "33e-new-session-open-at-mac")
+    }
+
     /// The row of a session in Closed, the section opened.
     @MainActor private func closedRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
         XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))

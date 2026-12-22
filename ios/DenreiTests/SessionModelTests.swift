@@ -7,8 +7,8 @@ import Testing
 struct SessionModelTests {
     let sid = "claude:a"
 
-    func summary(turn: String = "idle", status: String = "active", lastSeq: Int64) throws -> SessionSummary {
-        let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"id":"\#(sid)","agent":"claude","cwd":"/w","surface":"terminal","rc":true,"status":"\#(status)","turn":"\#(turn)","last_seq":\#(lastSeq)}]}"#
+    func summary(turn: String = "idle", status: String = "active", lastSeq: Int64, agent: String = "claude") throws -> SessionSummary {
+        let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"id":"\#(sid)","agent":"\#(agent)","cwd":"/w","surface":"terminal","rc":true,"status":"\#(status)","turn":"\#(turn)","last_seq":\#(lastSeq)}]}"#
         guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
             throw DenreiError.malformed("welcome")
         }
@@ -290,8 +290,19 @@ struct SessionModelTests {
         #expect(Delivery.unconfirmed.text == "May not have arrived")
     }
 
-    @Test func aCodexInstructionIsSentThenDelivered() throws {
+    @Test func aClaudeInstructionSentToTheMacsProcessShowsAsSendingUntilDelivered() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"sent""#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"message.user","origin":"device","command_id":"c1","text":"go""#), live: true)
+        let row = try #require(model.items.last)
+        #expect(model.delivery(of: row) == .sending)
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c1","state":"delivered""#), live: true)
+        #expect(model.delivery(of: row) == .delivered)
+        #expect(notices(model).isEmpty)
+    }
+
+    @Test func aCodexInstructionIsSentThenDelivered() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0, agent: "codex"))
         // Another device's: no row on its way here, but its message shows how far it got.
         try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"sent""#), live: true)
         try model.apply(event(2, at: 2, #""kind":"message.user","origin":"device","command_id":"c1","text":"go""#), live: true)

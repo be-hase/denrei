@@ -385,8 +385,8 @@ struct NewSessionView: View {
                     PastConversationRow(conversation: c, selected: resumed?.id == c.id)
                 }
                 .buttonStyle(.plain)
-                // Open on the Mac: it can't go on here until it closes there.
-                .disabled(c.running)
+                // In use, or open at the Mac: it can't go on here until it ends there.
+                .disabled(!c.available)
                 .accessibilityAddTraits(resumed?.id == c.id ? .isSelected : [])
             }
             if historyLoading {
@@ -926,7 +926,6 @@ struct OpenOnMacSheet: View {
     let agent: Agent
     let hint: String
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
 
     var body: some View {
         NavigationStack {
@@ -934,17 +933,7 @@ struct OpenOnMacSheet: View {
                 Text(agent == .codex
                      ? "Codex can't run this session in two places. End it here first, then run this in a terminal on the Mac:"
                      : "Run this in a terminal on the Mac to continue this session there:")
-                Text(hint)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    UIPasteboard.general.string = hint
-                    copied = true
-                }
-                .buttonStyle(.borderedProminent)
+                CommandToCopy(command: hint)
                 Spacer()
             }
             .padding()
@@ -1218,9 +1207,13 @@ struct LaunchSettingsSheet: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         if let blocked { Text(blocked) }
-                        Text(session.summary.agent == .claude
-                             ? "Claude Code restarts to take new settings; the conversation goes on."
-                             : "New settings apply from Codex's next turn.")
+                        if session.summary.agent == .codex {
+                            Text("New settings apply from Codex's next turn.")
+                        } else if session.takesSettingsAnytime {
+                            Text("Claude Code takes new settings at once; the conversation goes on.")
+                        } else {
+                            Text("Claude Code restarts to take new settings; the conversation goes on.")
+                        }
                     }
                 }
                 .disabled(sending)

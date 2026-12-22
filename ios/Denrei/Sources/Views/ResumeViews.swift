@@ -12,6 +12,8 @@ struct ResumeSheet: View {
     @State private var error: String?
     /// The command id of the request last sent, kept while it has no answer.
     @State private var attempts = ResumeAttempts()
+    /// Its conversation is open at the Mac, as the directory's past conversations say.
+    @State private var atMac = false
     @Environment(\.dismiss) private var dismiss
 
     init(host: HostConnection, session: SessionModel) {
@@ -57,6 +59,13 @@ struct ResumeSheet: View {
                     }
                     .disabled(sending)
                 }
+                if atMac {
+                    Section {
+                        Label("This conversation is open at the Mac. Close it there to resume it here.",
+                              systemImage: "desktopcomputer")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if host.state != .online {
                     Section {
                         Text("Launches are sent only while connected to the Mac.").foregroundStyle(.secondary)
@@ -73,7 +82,7 @@ struct ResumeSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if sending {
                         ProgressView()
-                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online {
+                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online || atMac {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
                     } else {
@@ -81,7 +90,10 @@ struct ResumeSheet: View {
                     }
                 }
             }
-            .task(id: host.state == .online) { await host.loadModels(s.agent) }
+            .task(id: host.state == .online) {
+                await host.loadModels(s.agent)
+                await checkAtMac()
+            }
             .onChange(of: host.models[s.agent] ?? [], initial: true) { _, catalog in
                 draft.use(catalog)
                 draft.listedModes = host.permissionModes[s.agent] ?? draft.listedModes
@@ -94,10 +106,21 @@ struct ResumeSheet: View {
         }
     }
 
-    /// A Claude Code session launched from a device: Claude Code keeps it among its
-    /// background sessions, which go on as they last ran, so no settings are offered.
+    /// A Claude Code session launched from a device by a Mac that ran it as a background
+    /// session (one that doesn't say where its conversations are): those go on as they last
+    /// ran, so no settings are offered. The Mac's denrei takes the settings given.
     private var keepsItsSettings: Bool {
-        session.summary.agent == .claude && session.summary.surface == .launched
+        session.summary.agent == .claude && session.summary.surface == .launched && session.held == nil
+    }
+
+    /// Whether its conversation is open at the Mac: Claude Code's, in the first page of its
+    /// directory's past conversations. Nothing is said when it can't be told.
+    private func checkAtMac() async {
+        let s = session.summary
+        guard s.agent == .claude, host.state == .online, host.resumeAgents.contains(s.agent),
+              let id = session.conversationID,
+              let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: nil) else { return }
+        atMac = page.conversations.first { $0.id == id }?.atMac ?? false
     }
 
     private func start() {
@@ -134,7 +157,7 @@ struct PastConversationRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(conversation.title ?? String(localized: "Untitled conversation"))
                     .lineLimit(2)
-                    .foregroundStyle(conversation.running ? .secondary : .primary)
+                    .foregroundStyle(conversation.available ? .primary : .secondary)
                 HStack(spacing: 6) {
                     if let updated = conversation.updated {
                         ElapsedText(since: updated)
@@ -145,8 +168,10 @@ struct PastConversationRow: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.tint.opacity(0.15), in: Capsule())
                     }
-                    if conversation.running {
-                        Text("Open on the Mac")
+                    if conversation.atMac {
+                        Text("Open at the Mac")
+                    } else if conversation.running {
+                        Text("In use")
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary)

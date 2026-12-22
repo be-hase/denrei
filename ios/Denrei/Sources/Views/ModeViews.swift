@@ -115,9 +115,13 @@ struct ModeSheet: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if let error { Text(error).foregroundStyle(Color.badText) }
                         if let blocked { Text(blocked) }
-                        Text(agent == .claude
-                             ? "Claude Code restarts to change its mode; the conversation goes on."
-                             : "Codex takes the new mode from its next turn.")
+                        if agent == .codex {
+                            Text("Codex takes the new mode from its next turn.")
+                        } else if session.takesSettingsAnytime {
+                            Text("Claude Code takes the new mode at once; the conversation goes on.")
+                        } else {
+                            Text("Claude Code restarts to change its mode; the conversation goes on.")
+                        }
                     }
                 }
                 .disabled(blocked != nil || applying != nil)

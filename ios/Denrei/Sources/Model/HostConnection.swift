@@ -1376,6 +1376,8 @@ final class HostConnection: Identifiable {
         /// What the user is told: by the code, with the Mac's own words when they add something.
         var errorDescription: String? {
             guard let known else {
+                // Words that say all there is, in the Mac's own terms.
+                if let message, let said = message.code, Self.standalone.contains(said) { return message.userText }
                 return message.map { String(localized: "The Mac refused: \($0.userText)") }
                     ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
             }
@@ -1405,7 +1407,12 @@ final class HostConnection: Identifiable {
             "handed_back": ["answer_at_pc", "wait_ended", "request_gone"],
             "unsupported": ["unknown_command"],
             "outdated": ["app_too_old", "mac_too_old"],
+            "at_mac": ["open_at_mac"],
         ]
+
+        /// The texts (by their codes) the Mac gives that are shown as they are, whatever the
+        /// code: they say why and what to do.
+        private static let standalone: Set<String> = ["busy_releasing"]
 
         private var known: String? {
             switch code {
@@ -1421,6 +1428,7 @@ final class HostConnection: Identifiable {
             case "not_latest": String(localized: "A newer approval request has taken this one's place.")
             case "closed": String(localized: "This request is no longer open.")
             case "handed_back": String(localized: "This request went back to the Mac. Answer it at the Mac.")
+            case "at_mac": String(localized: "This conversation is open at the Mac. Close it there to continue here.")
             case "too_large": String(localized: "Too long to send.")
             // This app's own: the Mac took a launch, and its answer names none.
             case "bad_response": String(localized: "The Mac didn't say which launch it started.")

@@ -425,6 +425,10 @@ private struct SessionRow: View {
         let place = s.place
         // Running and stopping share a section: only the stop is said.
         if s.turn == .stopping { return "\(s.agent.displayName) · \(place) · \(String(localized: "Stopping…"))" }
+        // Instructions wait for it to be closed at the Mac.
+        if s.launchHeld == ConversationPlace.mac.rawValue, s.rc, s.status != .closed {
+            return "\(s.agent.displayName) · \(place) · \(String(localized: "Open at the Mac"))"
+        }
         return "\(s.agent.displayName) · \(place)"
     }
 }

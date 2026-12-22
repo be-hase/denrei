@@ -48,7 +48,8 @@ enum Delivery: Equatable {
     /// Handed to the Mac: no answer yet.
     case sending
     case queued(position: Int?)
-    /// Codex: handed to its `Stop` hook; delivered once Codex goes on with it.
+    /// Codex: handed to its `Stop` hook; delivered once Codex goes on with it. (A Claude Code
+    /// process the Mac runs reports it too, shown as `sending` until it is written.)
     case sent
     case delivered
     /// Handed to the agent, with no sign it got it.
@@ -641,7 +642,9 @@ final class SessionModel: Identifiable {
                 || items.contains { $0.commandID == commandID }
             var kept = false
             if let delivery = Delivery(state, position: position) {
-                noteDelivery(commandID, delivery)
+                // A Claude Code process the Mac's denrei runs: `sent` is only its input still to
+                // be written, and `delivered` follows (docs/spec/05-protocol.md#promptstate).
+                noteDelivery(commandID, delivery == .sent && summary.agent == .claude ? .sending : delivery)
                 if let i = pending.firstIndex(where: { $0.commandID == commandID }) {
                     // Handed to the agent (its own row comes next), or dropped: no longer on its way.
                     if [.notDelivered, .sent, .delivered].contains(delivery) {

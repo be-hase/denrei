@@ -8,6 +8,10 @@ struct SessionView: View {
     @State private var error: String?
     @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
+    /// Continue at Mac asked for while a turn runs: after it, or stopping it.
+    @State private var askingRelease = false
+    /// Continue at Mac's sheet, which asks the Mac to let go as it opens.
+    @State private var continuing: ContinueAtMac?
     @State private var confirmingEnd = false
     @State private var showingSettings = false
     /// The composer's mode button's sheet.
@@ -101,6 +105,9 @@ struct SessionView: View {
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
                     showingRunning = true
                 }
+                if session.openAtMac, session.summary.rc {
+                    AtMacBanner()
+                }
                 if session.summary.status == .closed, session.resumable(in: host) {
                     // Ended: in place of the composer, what goes on with its conversation.
                     ProminentButton("Resume") { resuming = true }
@@ -109,7 +116,8 @@ struct SessionView: View {
                         .padding(.vertical, 8)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 } else {
-                    Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
+                    Composer(session: session, host: host,
+                             online: host.state == .online && session.summary.rc && !session.openAtMac, voice: voice,
                              handsFree: handsFree, openSettings: { showingSettings = true },
                              openModes: { showingModes = true },
                              stop: { run(.turnStop(session: session.id)) }, perform: perform)
@@ -168,7 +176,12 @@ struct SessionView: View {
                     Button("Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
                 }
             }
-            if session.summary.attachHint != nil {
+            if session.continuableAtMac {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Continue at Mac", systemImage: "desktopcomputer") { continueAtMac() }
+                        .disabled(host.state != .online)
+                }
+            } else if session.commandAtMac(online: host.state == .online) != nil {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
                 }
@@ -199,9 +212,18 @@ struct SessionView: View {
             }
         }
         .sheet(isPresented: $openOnMac) {
-            if let hint = session.summary.attachHint {
+            if let hint = session.commandAtMac(online: host.state == .online) {
                 OpenOnMacSheet(agent: session.summary.agent, hint: hint)
             }
+        }
+        .sheet(item: $continuing) { request in
+            ContinueAtMacSheet(host: host, session: session, interrupt: request.interrupt)
+        }
+        .confirmationDialog("Continue at the Mac?", isPresented: $askingRelease, titleVisibility: .visible) {
+            Button("After This Turn") { continuing = ContinueAtMac(interrupt: false) }
+            Button("Stop the Turn and Continue", role: .destructive) { continuing = ContinueAtMac(interrupt: true) }
+        } message: {
+            Text("A turn is running. denrei lets go of the conversation when it ends, or now if you stop it.")
         }
         .sheet(isPresented: $showingSettings) {
             LaunchSettingsSheet(host: host, session: session)
@@ -231,6 +253,8 @@ struct SessionView: View {
                 showingRunning = false
                 resuming = false
                 openOnMac = false
+                continuing = nil
+                askingRelease = false
                 confirmingEnd = false
                 quiet()
             }
@@ -263,7 +287,7 @@ struct SessionView: View {
             }
             reader.read(reply.markdown)
         }
-        .modifier(CommandDialogs(agent: session.summary.agent, compacting: $compacting, renewing: $renewing,
+        .modifier(CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime, compacting: $compacting, renewing: $renewing,
                                  planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
                                  compact: { args in
                                      session.draft = ""
@@ -287,6 +311,8 @@ struct SessionView: View {
     /// the body type-checks in time.
     private struct CommandDialogs: ViewModifier {
         let agent: Agent
+        /// Claude Code takes settings and compacts in place (the Mac's denrei runs it).
+        let inPlace: Bool
         @Binding var compacting: String?
         @Binding var renewing: SlashCommand?
         @Binding var planning: Bool
@@ -307,6 +333,8 @@ struct SessionView: View {
                 } message: { _ in
                     if agent == .codex {
                         Text("Codex goes on with a summary of the conversation so far in place of it.")
+                    } else if inPlace {
+                        Text("Claude Code goes on with a summary of the conversation so far in place of it.")
                     } else {
                         Text("Claude Code restarts with a summary of the conversation so far in place of it.")
                     }
@@ -323,6 +351,8 @@ struct SessionView: View {
                 } message: {
                     if agent == .codex {
                         Text("Codex is in Plan mode from its next turn, with the same model and effort. It proposes a plan before it changes anything.")
+                    } else if inPlace {
+                        Text("Claude Code switches to Plan mode at once, with the same model and effort. It plans, and asks before it changes anything.")
                     } else {
                         Text("Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything.")
                     }
@@ -461,6 +491,16 @@ struct SessionView: View {
             } catch {
                 self.error = LaunchRefusal.text(error, for: .start)
             }
+        }
+    }
+
+    /// Continue at Mac: at once when nothing runs; during a turn, after it or stopping it, as
+    /// the user picks.
+    private func continueAtMac() {
+        if session.releaseWaitsForTurn {
+            askingRelease = true
+        } else {
+            continuing = ContinueAtMac(interrupt: false)
         }
     }
 

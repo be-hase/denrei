@@ -371,6 +371,7 @@ struct Composer: View {
         if host.state != .online { return "Not Connected" }
         if session.summary.status == .closed { return "Closed" }
         if !session.summary.rc { return "Remote Control Off" }
+        if session.openAtMac { return "Open at the Mac" }
         if !online { return "Not Connected" }
         return queues ? "Instruction to queue" : "Type an instruction"
     }

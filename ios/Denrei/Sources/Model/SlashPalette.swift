@@ -123,8 +123,9 @@ enum SlashPalette {
     }
 
     /// What its row says under the name: why it can't run, what the app does with it, or
-    /// the command's own description.
-    static func about(_ command: SlashCommand, agent: Agent = .claude) -> String {
+    /// the command's own description. `inPlace`: Claude Code takes a new mode without a
+    /// restart (the Mac's denrei runs it).
+    static func about(_ command: SlashCommand, agent: Agent = .claude, inPlace: Bool = false) -> String {
         switch command.run {
         case .none:
             switch command.why {
@@ -134,6 +135,8 @@ enum SlashPalette {
             }
         case .settings where command.name == "plan" && agent == .codex:
             String(localized: "Switch to Plan mode from the next turn")
+        case .settings where command.name == "plan" && inPlace:
+            String(localized: "Switch to Plan mode")
         case .settings where command.name == "plan":
             String(localized: "Switch to Plan mode; Claude Code restarts")
         case .settings: String(localized: "Opens the session's settings")

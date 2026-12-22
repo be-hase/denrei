@@ -29,6 +29,8 @@ enum Demo: String {
     case commands
     /// A closed session whose conversation can be resumed, besides the others.
     case resume
+    /// The shop session open at the Mac, so instructions wait for it to be closed there.
+    case atMac = "at-mac"
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -57,7 +59,7 @@ enum Demo: String {
         default: break
         }
         let studio = host("Studio Mac", keys)
-        studio.demo(studioMessages(), path: .local)
+        studio.demo(studioMessages(shopHeld: demo == .atMac ? "mac" : "daemon"), path: .local)
         studio.demoAnswer = answer
         let mini = host("Mac mini", keys)
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
@@ -114,10 +116,11 @@ enum Demo: String {
             var closed = summary(s, "claude", "billing", rc: false)
             closed["status"] = "closed"
             closed["title"] = say("Invoice tax", "請求書の税計算")
-            // Launched from the app: Claude Code keeps it as a background session.
+            // Launched from the app: it goes on in the Mac's denrei, with the settings picked.
             let l = "claude:9d1b07aa-checkout"
             var launched = summary(l, "claude", "checkout", surface: "launched", rc: false,
-                                   settings: ["model": "claude-opus-5-5", "effort": "high", "mode": "acceptEdits"])
+                                   settings: ["model": "claude-opus-5-5", "effort": "high", "mode": "acceptEdits"],
+                                   held: "released")
             launched["status"] = "closed"
             studio.demo([
                 json(launched.merging([
@@ -132,7 +135,7 @@ enum Demo: String {
                       "markdown": say("Done: `total()` now adds the tax rate of the invoice's region.",
                                       "対応しました。`total()` が請求書の地域の税率を加えるようにしました。")]),
             ])
-        case .pairing, .voice, .connections, .empty:
+        case .pairing, .voice, .connections, .empty, .atMac:
             break
         }
     }
@@ -199,7 +202,7 @@ enum Demo: String {
     private static func summary(
         _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "terminal",
         label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
-        restart: String? = nil
+        restart: String? = nil, held: String = "daemon"
     ) -> [String: Any] {
         var s: [String: Any] = [
             "id": id, "agent": agent, "cwd": "/Users/me/src/\(dir)", "surface": surface, "rc": rc, "status": "active",
@@ -207,7 +210,9 @@ enum Demo: String {
         ]
         if let label { s["label"] = label }
         if surface == "launched" {
-            var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": "claude attach 6f1e"]
+            var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": hint(agent)]
+            // Where a Claude Code conversation is: the Mac's denrei runs it, as a rule.
+            if agent == "claude" { launch["held"] = held }
             if let settings { launch["settings"] = settings }
             if let restart { launch["restarting"] = true; launch["restart_reason"] = restart }
             s["launch"] = launch
@@ -216,13 +221,19 @@ enum Demo: String {
         return s
     }
 
+    /// The command that continues a launched session at the Mac.
+    private static func hint(_ agent: String) -> String {
+        agent == "codex"
+            ? "codex resume 019b2c4d-0000-7000-8000-000000000002" : "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+    }
+
     private static func welcome(_ name: String, _ sessions: [[String: Any]], _ more: [String: Any] = [:]) -> Data {
         var host: [String: Any] = ["name": name, "version": "0.1.0"]
         host.merge(more) { a, _ in a }
         return json(["t": "welcome", "clock": now, "host": host, "sessions": sessions])
     }
 
-    private static func studioMessages() -> [Data] {
+    private static func studioMessages(shopHeld: String) -> [Data] {
         let sessions = [
             summary("claude:login", "claude", "my-app", turn: "awaiting_approval", label: say("Login screen", "ログイン画面")),
             summary("codex:site", "codex", "website", turn: "awaiting_approval"),
@@ -231,7 +242,7 @@ enum Demo: String {
                 "subagents": [["id": "s1", "agent_type": "Explore"]],
             ]),
             summary("claude:shop", "claude", "shop", surface: "launched",
-                    settings: ["model": "claude-opus-5-5", "effort": "high"]),
+                    settings: ["model": "claude-opus-5-5", "effort": "high"], held: shopHeld),
             summary("claude:docs", "claude", "docs", surface: "launched"),
             summary("codex:notes", "codex", "notes", surface: "desktop"),
             summary("claude:old", "claude", "playground", rc: false),
@@ -545,12 +556,27 @@ enum Demo: String {
                 if c.3 { e["session"] = "claude:c\(i)" }
                 return e
             }, "cursor": "more"]
+            // One the user went on with in a terminal at the Mac.
+            if var list = data?["conversations"] as? [[String: Any]] {
+                list.insert(["id": "c-mac", "title": say("Speed up the image upload", "画像のアップロードを速くする"),
+                             "updated_at": now - 600_000, "running": true, "at_mac": true, "session": "claude:c-mac"], at: 1)
+                data?["conversations"] = list
+            }
         }
         if case .commandsList(let session) = op {
             data = ["commands": commands(session), "fresh_at": now]
         }
         if case .sessionCommand = op {
             data = [:]
+        }
+        if case .sessionRelease = op {
+            // Let go of at once: nothing runs in the demo.
+            let command = hint("claude")
+            return try? JSONDecoder().decode(CommandResult.self, from: json([
+                "t": "result", "ok": true, "data": ["attach_hint": command],
+                "message": "denrei let go of the conversation; continue it at the Mac with \(command)",
+                "detail": ["code": "released", "hint": command],
+            ]))
         }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))

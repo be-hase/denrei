@@ -284,6 +284,8 @@ struct PermissionModesTests {
         let plan = SlashCommand(name: "plan", kind: "builtin", run: .settings)
         #expect(SlashPalette.about(plan, agent: .codex) == String(localized: "Switch to Plan mode from the next turn"))
         #expect(SlashPalette.about(plan) == String(localized: "Switch to Plan mode; Claude Code restarts"))
+        // Claude Code in the Mac's denrei switches without a restart.
+        #expect(SlashPalette.about(plan, inPlace: true) == String(localized: "Switch to Plan mode"))
     }
 
     @Test func namesByAgent() {
