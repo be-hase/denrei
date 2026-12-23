@@ -41,6 +41,8 @@ pub enum OwnedAction {
     /// End what the Codex thread of run `run` runs of the session, which is being ended
     /// (`Engine::codex_end`): reported back with `codex_ended` or `codex_end_failed`.
     End { sid: String, run: u64 },
+    /// Codex: let run `run` go for the ChatGPT app, whose user wants its thread there.
+    Wanted { run: u64 },
     /// Interrupt the turn of run `run`, if it is still turn `turn_gen` (a stop is for the
     /// turn it was asked in, never the next one).
     Interrupt {
@@ -491,12 +493,19 @@ pub(crate) async fn catch_up(
 }
 
 /// Shows what another Codex wrote in the thread of session `sid` since the last look, from its
-/// rollout `path`. `over`: it has let go of the thread, and nothing more comes. Whether the
-/// rollout was read.
-pub(crate) async fn follow(engine: &SharedEngine, sid: &str, path: &str, over: bool) -> bool {
-    let Some((run, want)) = lock(engine).follow_wanted(sid, Some(path), over) else {
+/// rollout `path`, which is at `moved_to` if it was archived. `over`: it has let go of the thread,
+/// and nothing more comes. Whether the rollout was read.
+pub(crate) async fn follow(
+    engine: &SharedEngine,
+    sid: &str,
+    path: &str,
+    moved_to: Option<String>,
+    over: bool,
+) -> bool {
+    let Some((run, mut want)) = lock(engine).follow_wanted(sid, Some(path), over) else {
         return false;
     };
+    want.moved_to = moved_to;
     let read = want.clone();
     let Ok(read) = tokio::task::spawn_blocking(move || read.read()).await else {
         return false;
@@ -535,6 +544,8 @@ enum ToDriver {
     },
     /// Codex: end what the thread runs, and say so.
     End,
+    /// Codex: let go of the thread once it is idle, for the ChatGPT app.
+    Wanted,
     Interrupt {
         turn_gen: i64,
     },
@@ -660,6 +671,11 @@ pub async fn run(
                         } else if let Some(n) = next.get_mut(&sid).filter(|n| n.run == run) {
                             // Still to start: it only ends what runs.
                             n.ending = true;
+                        }
+                    }
+                    OwnedAction::Wanted { run } => {
+                        if let Some(r) = running.values().find(|r| r.run == run) {
+                            let _ = r.tx.send(ToDriver::Wanted);
                         }
                     }
                     OwnedAction::Interrupt { sid, run, turn_gen } => {
@@ -1276,7 +1292,7 @@ async fn drive(
                 }
                 Some(ToDriver::Interrupt { turn_gen }) => d.interrupt(turn_gen).await,
                 // Codex's: a Claude Code process is let go of.
-                Some(ToDriver::End) => {}
+                Some(ToDriver::End | ToDriver::Wanted) => {}
                 Some(ToDriver::Side(q)) => d.side(q).await,
                 Some(ToDriver::Settings { settings, prev, seq }) => {
                     d.settings(&settings, &prev, seq).await

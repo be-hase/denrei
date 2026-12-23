@@ -1515,14 +1515,6 @@ fn app(
                 message: None,
             }
         }
-        // The user turned to the ChatGPT app: its Codex can open a thread once denrei let go of it.
-        "codex_wanted" => {
-            lock(engine).codex_wanted_at_mac();
-            LocalReply::Result {
-                output: None,
-                message: None,
-            }
-        }
         other => failed(format!("unknown command: {other}")),
     }
 }

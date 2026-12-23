@@ -767,6 +767,8 @@ pub struct CatchUpWant {
     /// turn still open is read as far as it is written, but for a last text that may be its
     /// reply; else reading stops before such a turn.
     pub follow: bool,
+    /// Where the file is, when it was moved from `path` (Codex's archive) and may come back.
+    pub moved_to: Option<String>,
     /// With `follow`: nothing has the thread any more, so nothing more comes of a turn left open.
     pub over: bool,
 }
@@ -815,7 +817,7 @@ impl CatchUpWant {
 }
 
 fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
-    let mut f = open(&want.path)?;
+    let mut f = open(want.moved_to.as_deref().unwrap_or(&want.path))?;
     let meta = f.metadata().ok()?;
     if !belongs(&mut f, &want.conversation) {
         return None;
@@ -1448,6 +1450,7 @@ mod tests {
             seen: (Some(path.to_owned()), 0),
             continues: false,
             follow: false,
+            moved_to: None,
             over: false,
         }
     }

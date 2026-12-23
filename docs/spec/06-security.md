@@ -319,7 +319,7 @@ The daemon's control socket ([01-architecture](01-architecture.md#local-control-
 
 | Open to any process of the user | Only the Mac app, in a signed build |
 | --- | --- |
-| The `hook` request, which does nothing; the CLI commands `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke`, `devices.rename`, `resume.list` and `resume.release`. They read state, take access away (`resume.release` takes a device's conversation away from it, which any terminal of the user can do by opening the conversation), or rename a device; none adds a device or grants access | `pair` and its `pair_confirm`, every `app` request (the menu's status, and that the user turned to the ChatGPT app), any other CLI command, and the development client's `client` |
+| The `hook` request, which does nothing; the CLI commands `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke`, `devices.rename`, `resume.list` and `resume.release`. They read state, take access away (`resume.release` takes a device's conversation away from it, which any terminal of the user can do by opening the conversation), or rename a device; none adds a device or grants access | `pair` and its `pair_confirm`, every `app` request (the menu's status), any other CLI command, and the development client's `client` |
 
 The `hook` request stays open because the agents run the older `denrei hook` that sends it, which can't be tied to a signature. The daemon reads nothing of it ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)).
 

@@ -205,11 +205,11 @@ A copy that Codex refuses fails the launch with why, and leaves the original's s
 
 #### Given back to the app
 
-A thread the daemon has open can't be opened in the ChatGPT app, which says that it is open in another app. So the daemon lets go of it as soon as its user is at that app ([ADR-0029](../adr/0029-giving-codex-back-to-the-app.md)):
+A thread the daemon has open can't be opened in the ChatGPT app, which says that it is open in another app and offers to try again. So the daemon lets go of a thread that its user tries to open there ([ADR-0029](../adr/0029-giving-codex-back-to-the-app.md)):
 
-- denrei for Mac tells the daemon (`codex_wanted` on the control socket) when the ChatGPT app comes to the front, and at most every 5 seconds while there is input with it in front.
-- A thread that is idle is let go of as when its time is up (Idle, above: not with anything running in it), and one with a turn once that is over, unless a device sends another instruction first.
-- Codex keeps a thread that nobody has open for a minute more. To have it free at once, the daemon opens it again with `thread_unload_delay_secs` 1 and lets go again. That starts its MCP servers anew, so it is done only here.
+- The app writes each such try to its log (`~/Library/Logs/com.openai.codex/<year>/<month>/<day>/*.log`: "Failed to resume conversation", with the `conversationId`, and "already has an active writer"). While the daemon has a Codex thread open, it reads the lines added there every 700 ms, and nothing else of them.
+- The thread named is let go of if it is idle, as when its time is up (Idle, above: not with anything running in it), and else once its turn is over, unless a device sends another instruction first. The app's next try then opens it. No other thread is touched.
+- Codex keeps a thread that nobody has open for a minute more. To have it free at once, the daemon opens it again with `thread_unload_delay_secs` 1, lets go again, and waits until it is unloaded before it opens it for anything else. That starts its MCP servers anew, so it is done only here, and when a session is ended.
 - A terminal that has the thread open too keeps it.
 
 Devices are told nothing until the app opens the thread, and then what they are told of any other ([Held by another Codex](#held-by-another-codex)).

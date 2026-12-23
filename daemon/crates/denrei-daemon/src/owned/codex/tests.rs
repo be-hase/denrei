@@ -1780,7 +1780,9 @@ async fn a_thread_goes_at_once_for_the_app_at_the_mac() {
     let (mut c, _) = rig.running("first", "t1").await;
     let id = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
     // During a turn it waits for the end.
-    lock(&rig.engine).codex_wanted_at_mac();
+    assert!(lock(&rig.engine).codex_has_open());
+    lock(&rig.engine).codex_wanted_in_app("01a2a4df-1eef-7f12-a469-d800b1f6df62");
+    lock(&rig.engine).codex_wanted_in_app(THREAD);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!c.asked("thread/unsubscribe"));
     c.completed("t1");
@@ -1792,10 +1794,15 @@ async fn a_thread_goes_at_once_for_the_app_at_the_mac() {
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
     let (uid, _) = c.call("thread/unsubscribe").await;
     c.reply(&uid, json!({"status": "unsubscribed"}));
-    rig.until("released", |e| e.launch_held(&id) == Some("released"))
-        .await;
-    // The next instruction opens it as ever, and it stays open: nobody is at the app since.
+    // An instruction meanwhile waits until Codex has unloaded that one, then opens it as ever, and
+    // it stays open: nobody is at the app since.
     assert!(rig.send("again").ok);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), rig.conns.recv())
+            .await
+            .is_err(),
+        "the thread was opened again while it had the short delay"
+    );
     let mut c = rig.conn().await;
     c.hello("0.179.0").await;
     let (rid, p) = c.call("thread/resume").await;

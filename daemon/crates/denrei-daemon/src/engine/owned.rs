@@ -563,6 +563,7 @@ impl Engine {
             seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
             continues,
             follow,
+            moved_to: None,
             over,
         })
     }

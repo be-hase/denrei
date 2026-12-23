@@ -226,16 +226,22 @@ pub async fn watch(engine: crate::control::SharedEngine) {
                 let locations = locations.clone();
                 let found = tokio::task::spawn_blocking(move || {
                     known
-                        .and_then(|p| Some((version(Path::new(&p))?, p)))
+                        .as_ref()
+                        .and_then(|p| Some((version(Path::new(p))?, p.clone(), None)))
                         .or_else(|| {
                             let p = super::history::codex_rollout(&locations, &thread)?;
-                            Some((version(&p)?, p.to_str()?.to_owned()))
+                            Some((version(&p)?, p.to_str()?.to_owned(), None))
+                        })
+                        .or_else(|| {
+                            // Archived since the last look: the last of it is there.
+                            let to = super::history::codex_archived_rollout(&locations, &thread)?;
+                            Some((version(&to)?, known?, Some(to.to_str()?.to_owned())))
                         })
                 })
                 .await;
-                if let Ok(Some((now, path))) = found
+                if let Ok(Some((now, path, moved))) = found
                     && (over || followed.get(&sid).is_none_or(|(_, read)| *read != now))
-                    && crate::owned::follow(&engine, &sid, &path, over).await
+                    && crate::owned::follow(&engine, &sid, &path, moved, over).await
                 {
                     followed.insert(sid.clone(), (path, now));
                 }

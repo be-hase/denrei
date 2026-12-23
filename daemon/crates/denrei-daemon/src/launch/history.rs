@@ -558,13 +558,20 @@ pub fn codex_rollout(loc: &Locations, id: &str) -> Option<PathBuf> {
 
 /// Whether Codex thread `id` is archived: its rollout is among those Codex put away.
 pub fn codex_archived(loc: &Locations, id: &str) -> bool {
+    codex_archived_rollout(loc, id).is_some()
+}
+
+/// The rollout of Codex thread `id` among those Codex put away.
+pub fn codex_archived_rollout(loc: &Locations, id: &str) -> Option<PathBuf> {
+    if !is_uuid(id) {
+        return None;
+    }
     let suffix = format!("-{id}.jsonl");
-    is_uuid(id)
-        && std::fs::read_dir(loc.codex.join("archived_sessions"))
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .any(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix)))
+    std::fs::read_dir(loc.codex.join("archived_sessions"))
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix)))
+        .map(|e| e.path())
 }
 
 /// The title of a copy of the conversation titled `title`: "Copy: " before it, or "Copy 2: " and so

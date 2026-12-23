@@ -132,6 +132,8 @@ const CALL_WAIT: Duration = Duration::from_secs(60);
 const CALL_WAIT: Duration = Duration::from_millis(1500);
 /// How long a thread has been idle when it is let go of for the ChatGPT app.
 const WANTED_AFTER: Duration = Duration::from_millis(300);
+/// How long Codex has to unload a thread it was told to free at once (after a second).
+const UNLOAD_WAIT: Duration = Duration::from_millis(1500);
 /// How long `thread/unsubscribe` has when the daemon lets a thread go.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// The waits between tries to connect again after the connection was lost.
@@ -531,10 +533,12 @@ struct Thread {
     open: bool,
     closing: bool,
     close_by: Option<Instant>,
-    /// The user is at the ChatGPT app, and no device has sent anything since.
+    /// The user tried to open it in the ChatGPT app, and no device has sent anything since.
     wanted: bool,
-    /// It is let go of for that: Codex is to free it at once.
+    /// It is let go of for that, or for good: Codex is to free it at once.
     free_soon: bool,
+    /// It was opened once more for that, and unloads a second after the run lets go.
+    rejoined: bool,
     /// Why the run ended, when it did for a fault: reported as its end.
     failure: Option<Text>,
 }
@@ -646,6 +650,7 @@ pub(super) async fn drive(
         close_by: None,
         wanted: false,
         free_soon: false,
+        rejoined: false,
         failure: None,
     };
     if spec.worktree {
@@ -676,7 +681,6 @@ pub(super) async fn drive(
         t.failure = Some(Text::dir_changed(&t.cwd));
         return t.end();
     }
-    let mut wanted = lock(&t.engine).codex_wanted();
     let mut tries = 0usize;
     let mut reconnect_at: Option<Instant> = None;
     let mut conn_rx: Option<mpsc::UnboundedReceiver<String>> = None;
@@ -735,10 +739,10 @@ pub(super) async fn drive(
             },
             Some(e) = ev_rx.recv() => t.event(e).await,
             Some(ask) = asks.recv() => t.task_ask(ask),
-            Ok(()) = wanted.changed() => t.wanted = true,
             m = rx.recv() => match m {
                 Some(ToDriver::Close { interrupt }) => t.close(interrupt),
                 Some(ToDriver::End) => t.end_asked(),
+                Some(ToDriver::Wanted) => t.wanted = true,
                 // Claude Code's: a side chat of a Codex thread has a fork of its own.
                 Some(ToDriver::Side(_)) => {}
                 Some(ToDriver::Interrupt { turn_gen }) => t.interrupt(turn_gen),
@@ -766,8 +770,10 @@ pub(super) async fn drive(
             }
             () = sleep_until(idle_at), if idle_at.is_some() => {
                 // Let go of once Codex says that nothing runs in it (`Event::Work`).
-                // With something running it stays, until the user is seen there again.
-                t.free_soon = std::mem::take(&mut t.wanted);
+                // With something running it stays, until the user tries again there.
+                // Asked something already, it is asked again once that is answered.
+                t.free_soon = t.wanted;
+                t.wanted &= t.asking_work;
                 t.idle_since = None;
                 t.ask_work(true);
             }
@@ -937,7 +943,7 @@ impl Thread {
                         self.end_work(connector);
                     }
                     Some(ToDriver::Interrupt { turn_gen }) => self.interrupt(turn_gen),
-                    Some(ToDriver::Settings { .. } | ToDriver::Side(_)) => {}
+                    Some(ToDriver::Settings { .. } | ToDriver::Side(_) | ToDriver::Wanted) => {}
                 },
             }
         }
@@ -2070,7 +2076,9 @@ impl Thread {
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::plain(why));
                 }
             }
-            (Call::Unsubscribe, Ok(_)) if std::mem::take(&mut self.free_soon) => {
+            (Call::Unsubscribe, Ok(_))
+                if std::mem::take(&mut self.free_soon) && self.dir_moved().is_none() =>
+            {
                 // Codex keeps a thread nobody has open for a minute. The shorter time is taken only
                 // as the thread is opened, so it is once more, and let go of again. It loads the
                 // thread anew, MCP servers included, so only for someone who waits for it.
@@ -2079,15 +2087,14 @@ impl Thread {
                     "excludeTurns": true,
                     "config": {"thread_unload_delay_secs": 1},
                 });
+                self.rejoined = true;
                 self.call("thread/resume", p, Call::Rejoin);
             }
             (Call::Rejoin, Ok(_)) => {
                 let p = json!({"threadId": self.thread});
                 self.call("thread/unsubscribe", p, Call::Unsubscribe);
             }
-            (Call::Unsubscribe | Call::Rejoin, _) => {
-                self.close_by = Some(Instant::now());
-            }
+            (Call::Unsubscribe | Call::Rejoin, _) => self.let_go(),
         }
     }
 
@@ -2159,7 +2166,7 @@ impl Thread {
                 }
                 // Unanswered: the turn stays as it is.
                 Call::Name | Call::Other | Call::Opening { .. } => {}
-                Call::Unsubscribe | Call::Rejoin => self.close_by = Some(Instant::now()),
+                Call::Unsubscribe | Call::Rejoin => self.let_go(),
             }
         }
     }
@@ -3909,6 +3916,8 @@ impl Thread {
         match r {
             // The engine lets the thread go.
             Ok(left) if left.unsure.is_empty() => {
+                // Ended here, it may go on in the ChatGPT app next.
+                self.free_soon = true;
                 return self.e().codex_ended(&self.sid, self.run, left.mac);
             }
             Ok(left) => {
@@ -4224,6 +4233,9 @@ impl Thread {
                     self.tasks_settled();
                     if idle && empty && quiet && !again {
                         self.e().owned_idle(&self.sid, self.run);
+                    } else if idle && quiet && again {
+                        // Read again first: it is still wanted.
+                        self.wanted |= self.free_soon;
                     }
                 }
             }
@@ -4241,6 +4253,18 @@ impl Thread {
         if again {
             self.ask_work(false);
         }
+    }
+
+    /// The run ends. One that opened the thread to free it sooner waits until it is unloaded: the
+    /// next run would open the same one, and keep it with that second for good, so that a
+    /// connection lost for a moment would end what runs in it.
+    fn let_go(&mut self) {
+        let wait = if self.rejoined {
+            UNLOAD_WAIT
+        } else {
+            Duration::ZERO
+        };
+        self.close_by = Some(Instant::now() + wait);
     }
 
     fn unsubscribe(&mut self) {

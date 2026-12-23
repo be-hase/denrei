@@ -346,15 +346,27 @@ impl Engine {
             .is_some_and(|l| l.elsewhere().is_some())
     }
 
-    /// The user is at the ChatGPT app at the Mac, which can't open a thread the daemon has: idle ones
-    /// are let go at once, and others once their turn is over.
-    pub fn codex_wanted_at_mac(&self) {
-        self.codex_wanted.send_modify(|n| *n += 1);
+    /// Whether the daemon has any Codex thread open, which the ChatGPT app then can't open.
+    pub fn codex_has_open(&self) -> bool {
+        self.launches
+            .values()
+            .any(|l| l.rec.owned && l.rec.agent == Agent::Codex && l.held == Held::Daemon)
     }
 
-    /// Tells a driver of it from now on.
-    pub fn codex_wanted(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.codex_wanted.subscribe()
+    /// The user tried to open thread `thread` in the ChatGPT app, which can't while the daemon has
+    /// it: it is let go at once if it is idle, and else once its turn is over.
+    pub fn codex_wanted_in_app(&mut self, thread: &str) {
+        let sid = format!("codex:{thread}");
+        let Some(run) = self
+            .owned_launch(&sid)
+            .filter(|l| l.held == Held::Daemon)
+            .map(|l| l.run)
+        else {
+            return;
+        };
+        tracing::info!(sid, "the ChatGPT app wants the Codex thread");
+        self.owned_actions.push(OwnedAction::Wanted { run });
+        self.commit();
     }
 
     /// Whether session `sid` shows a turn of another Codex that it hasn't seen the end of.

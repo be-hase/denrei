@@ -31,6 +31,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 pub mod agents;
+pub mod app_log;
 pub mod codex;
 pub mod git;
 pub mod history;
