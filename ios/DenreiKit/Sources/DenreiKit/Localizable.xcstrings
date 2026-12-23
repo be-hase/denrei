@@ -571,6 +571,26 @@
         }
       }
     },
+    "Earlier turns at the Mac aren't shown here (%lld left out)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでのこれより前のターンはここには表示していません（%lld件）。"
+          }
+        }
+      }
+    },
+    "Earlier turns at the Mac aren't shown here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでのこれより前のターンはここには表示していません。"
+          }
+        }
+      }
+    },
     "Mode: %@" : {
       "localizations" : {
         "ja" : {

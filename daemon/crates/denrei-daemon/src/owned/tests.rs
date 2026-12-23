@@ -587,13 +587,24 @@ async fn a_conversation_opened_at_the_mac_is_let_go() {
     })
     .await;
     assert_eq!(rig.send("hi").code.as_deref(), Some("at_mac"));
+    // What is said there is caught up once the daemon has the conversation again.
+    rig.append_transcript(&[
+        json!({"type": "user", "message": {"content": "at the Mac"}}),
+        said("assistant", "Here."),
+    ]);
     std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
     rig.until("it is back", |e| {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
     })
     .await;
+    let mut events = lock(&rig.engine).subscribe();
     assert!(rig.send("hi").ok);
-    rig.proc().await;
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("hi"));
+    assert_eq!(
+        timeline(&mut events, "hi").await,
+        ["pc: at the Mac", "final: Here.", "device: hi"]
+    );
     watcher.abort();
     rig.driver.abort();
 }
@@ -1121,5 +1132,129 @@ async fn an_instruction_or_a_decision_is_delivered_once_it_is_written() {
     }
     // Shown as decided first, then corrected: it never reached the tool.
     assert_eq!(resolved, Some(denrei_proto::ApprovalResolution::Expired));
+    rig.driver.abort();
+}
+
+impl Rig {
+    /// Appends `lines` to the session's transcript.
+    fn append_transcript(&self, lines: &[Value]) {
+        use std::io::Write;
+        let path = lock(&self.engine).session_transcript(SID).unwrap();
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    }
+}
+
+fn said(role: &str, text: &str) -> Value {
+    json!({"type": role, "message": {"content": [{"type": "text", "text": text}]}})
+}
+
+/// What devices are told of messages until device instruction `until` shows, in order: the
+/// PC's prompts as `pc: ...`, the device's as `device: ...`, replies as `final: ...` or
+/// `text: ...`, and notices by their text.
+async fn timeline(
+    events: &mut tokio::sync::broadcast::Receiver<denrei_proto::Event>,
+    until: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let end = Instant::now() + WAIT;
+    loop {
+        match tokio::time::timeout_at(end.into(), events.recv()).await {
+            Ok(Ok(ev)) => {
+                let line = match ev.body {
+                    EventBody::MessageUser { origin, text, .. } => {
+                        let who = if origin == denrei_proto::Origin::Pc {
+                            "pc"
+                        } else {
+                            "device"
+                        };
+                        format!("{who}: {text}")
+                    }
+                    EventBody::MessageAssistant { is_final, markdown } => {
+                        format!("{}: {markdown}", if is_final { "final" } else { "text" })
+                    }
+                    EventBody::Notice { code, text, .. } if code == "session.caught_up" => text,
+                    _ => continue,
+                };
+                let done = line == format!("device: {until}");
+                out.push(line);
+                if done {
+                    return out;
+                }
+            }
+            _ => panic!("never: {until}: {out:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_was_said_at_the_mac_is_caught_up_once_before_the_next_instruction() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    // The daemon's own turn, mirrored as it ran.
+    rig.append_transcript(&[
+        json!({"type": "user", "message": {"content": "go"}}),
+        said("assistant", "done"),
+    ]);
+    p.write(result("done")).await;
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is released", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    // Then at the Mac, with no hooks: a turn with a tool call, an interruption, and what
+    // Claude Code adds to a prompt.
+    rig.append_transcript(&[
+        json!({"type": "user", "message": {"content": "fix the tests"}}),
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Looking."}, {"type": "tool_use", "id": "t1", "name": "Bash"}]}}),
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+        said("assistant", "Fixed them."),
+        json!({"type": "user", "isMeta": true, "message": {"content": "Caveat: …"}}),
+        json!({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}),
+        json!({"type": "user", "message": {"content": [{"type": "text", "text": "and the docs?"}]}}),
+        said("assistant", "They are fine."),
+        said("user", "[Request interrupted by user]"),
+    ]);
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(rig.send("again").ok);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("again"));
+    assert_eq!(
+        timeline(&mut events, "again").await,
+        [
+            "pc: fix the tests",
+            "text: Looking.",
+            "final: Fixed them.",
+            "pc: and the docs?",
+            "final: They are fine.",
+            "device: again",
+        ]
+    );
+    // Read once: the next start has nothing to catch up.
+    p.write(result("ok")).await;
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is released again", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+    })
+    .await;
+    assert!(rig.send("once more").ok);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("once more"));
+    let shown = timeline(&mut events, "once more").await;
+    assert!(shown.iter().all(|l| !l.starts_with("pc: ")), "{shown:?}");
     rig.driver.abort();
 }

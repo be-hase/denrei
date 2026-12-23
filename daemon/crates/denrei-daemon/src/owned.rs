@@ -413,6 +413,34 @@ fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
     e.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How long the catch-up's read may take, as the hooks' reads of a transcript.
+const CATCH_UP_WAIT: Duration = Duration::from_secs(2);
+
+/// Catches session `sid` up as run `run` opens its conversation again, with what its
+/// transcript (`path`, or the session's) has that the session didn't mirror
+/// (`Engine::catch_up_wanted`), read off the lock. `open_turn`: the agent runs a turn,
+/// which is followed as it goes.
+pub(crate) async fn catch_up(
+    engine: &SharedEngine,
+    sid: &str,
+    run: u64,
+    path: Option<&str>,
+    open_turn: bool,
+) {
+    let Some(want) = lock(engine).catch_up_wanted(sid, run, path) else {
+        return;
+    };
+    let read = want.clone();
+    let read = tokio::time::timeout(
+        CATCH_UP_WAIT,
+        tokio::task::spawn_blocking(move || read.read()),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+    lock(engine).caught_up(sid, run, want, read, open_turn);
+}
+
 /// What a driver hears from the engine.
 enum ToDriver {
     Close {
@@ -832,6 +860,11 @@ async fn drive(
                 return;
             }
         }
+    }
+    // What was written while the daemon didn't run the conversation (at the Mac) comes
+    // first, before anything of this process.
+    if spec.resume {
+        catch_up(&engine, &spec.sid, spec.run, None, false).await;
     }
     let spawned = Instant::now();
     let proc = match spawner.spawn(&spec) {

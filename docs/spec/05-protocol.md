@@ -796,6 +796,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `turn_interrupted` | The turn was interrupted: the denrei daemon restarted. |
 | `codex_settings_changed` | The new settings apply from Codex's next turn. |
 | `compacted_plain` | Compacted the conversation. |
+| `earlier_turns_left_out` | Earlier turns at the Mac aren't shown here. |
 
 **With values.**
 
@@ -844,6 +845,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_not_resumed` | `reason`, `hint` | denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}. |
 | `claude_resume_stopped` | `reason`, `hint` | Claude Code couldn't be resumed ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `compacted` | `before`, `after` (token counts) | Compacted the conversation: {before} → {after} tokens. (each as Claude Code writes it: `840`, `27.7k`) |
+| `turns_left_out` | `count` | Earlier turns at the Mac aren't shown here ({count} left out). |
 | `command_failed` | `name` (without the slash), `reason` | /{name} failed ({reason}). |
 | `diff_too_large` | `path`, `added`, `removed` | {path}: +{added} -{removed} (diff too large to show) |
 | `diff_unread` | `path` | {path}: changes a file (diff too large to show) |

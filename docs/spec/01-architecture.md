@@ -218,6 +218,7 @@ CREATE TABLE sessions (
   last_seq            INTEGER NOT NULL DEFAULT 0,  -- the session's latest event
   transcript_path     TEXT,                -- read for assistant text between tool calls
   transcript_offset   INTEGER NOT NULL DEFAULT 0,
+  transcript_file     TEXT,                -- the file transcript_offset is in, by identity (dev:ino)
   check_turn          INTEGER NOT NULL DEFAULT 0   -- unused (0)
 );
 

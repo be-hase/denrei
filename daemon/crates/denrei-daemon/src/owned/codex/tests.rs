@@ -4557,3 +4557,213 @@ async fn the_daemons_compaction_isnt_settled_by_its_item_and_isnt_stopped() {
         .await;
     rig.driver.abort();
 }
+
+impl Rig {
+    /// Appends `lines` to the thread's rollout.
+    fn append_rollout(&self, lines: &[Value]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.rollout)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    }
+}
+
+/// A rollout's message of `role`.
+fn message(role: &str, text: &str) -> Value {
+    let kind = if role == "assistant" {
+        "output_text"
+    } else {
+        "input_text"
+    };
+    json!({"type": "response_item", "payload": {"type": "message", "role": role,
+        "content": [{"type": kind, "text": text}]}})
+}
+
+/// A turn at the Mac as Codex writes it to the rollout: the context it adds, the prompt,
+/// a tool call between two texts, and the turn's end.
+fn mac_turn(prompt: &str, texts: [&str; 2]) -> Vec<Value> {
+    vec![
+        message(
+            "user",
+            "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>",
+        ),
+        message("user", prompt),
+        json!({"type": "event_msg", "payload": {"type": "task_started"}}),
+        message("assistant", texts[0]),
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell"}}),
+        json!({"type": "response_item", "payload": {"type": "function_call_output"}}),
+        message("assistant", texts[1]),
+        json!({"type": "event_msg", "payload": {"type": "task_complete"}}),
+    ]
+}
+
+/// What devices are told of messages until device instruction `until` shows, in order.
+async fn timeline(
+    events: &mut tokio::sync::broadcast::Receiver<denrei_proto::Event>,
+    until: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let end = Instant::now() + WAIT;
+    loop {
+        match tokio::time::timeout_at(end.into(), events.recv()).await {
+            Ok(Ok(ev)) => {
+                let line = match ev.body {
+                    EventBody::MessageUser { origin, text, .. } => {
+                        let who = if origin == denrei_proto::Origin::Pc {
+                            "pc"
+                        } else {
+                            "device"
+                        };
+                        format!("{who}: {text}")
+                    }
+                    EventBody::MessageAssistant { is_final, markdown } => {
+                        format!("{}: {markdown}", if is_final { "final" } else { "text" })
+                    }
+                    EventBody::Notice { code, text, .. } if code == "session.caught_up" => text,
+                    _ => continue,
+                };
+                let done = line == format!("device: {until}");
+                out.push(line);
+                if done {
+                    return out;
+                }
+            }
+            _ => panic!("never: {until}: {out:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn turns_at_the_mac_while_the_thread_was_let_go_are_caught_up_once() {
+    let mut rig = Rig::new(Duration::from_millis(200));
+    let (mut c, _) = rig.running("first", "t1").await;
+    let id = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
+    c.completed("t1");
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    rig.until("released", |e| e.launch_held(&id) == Some("released"))
+        .await;
+    rig.append_rollout(&mac_turn("from the Mac", ["Looking.", "Done there."]));
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(rig.send("again").ok);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    let p = c.turn("t2").await;
+    assert_eq!(p["input"][0]["text"], "again");
+    assert_eq!(
+        timeline(&mut events, "again").await,
+        [
+            "pc: from the Mac",
+            "text: Looking.",
+            "final: Done there.",
+            "device: again"
+        ]
+    );
+    // Read once: the next open has nothing to catch up.
+    c.completed("t2");
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    rig.until("released again", |e| e.launch_held(&id) == Some("released"))
+        .await;
+    assert!(rig.send("once more").ok);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    c.turn("t3").await;
+    let shown = timeline(&mut events, "once more").await;
+    assert!(shown.iter().all(|l| !l.starts_with("pc: ")), "{shown:?}");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_resumed_thread_the_session_didnt_mirror_is_caught_up_from_its_start() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut lines = vec![message(
+        "user",
+        "# AGENTS.md instructions for /w\n\n<INSTRUCTIONS>be brief</INSTRUCTIONS>",
+    )];
+    lines.extend(mac_turn("one", ["a", "b"]));
+    lines.extend(mac_turn("two", ["c", "d"]));
+    rig.append_rollout(&lines);
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch_with("go on", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": THREAD, "status": {"type": "notLoaded"}}}),
+    );
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    c.turn("t1").await;
+    assert_eq!(
+        timeline(&mut events, "go on").await,
+        [
+            "pc: one",
+            "text: a",
+            "final: b",
+            "pc: two",
+            "text: c",
+            "final: d",
+            "device: go on"
+        ]
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_thread_resumed_again_is_caught_up_from_where_its_session_stopped() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    // The daemon's own turn, mirrored as it ends.
+    rig.append_rollout(&[message("user", "first"), message("assistant", "ok")]);
+    c.reply_text("t1", "ok");
+    c.completed("t1");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    let mut c = c;
+    let r = rig.command(CommandOp::SessionEnd {
+        s: Some(SID.into()),
+        launch: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    rig.until("the session is off", |e| !e.session(SID).unwrap().rc)
+        .await;
+    rig.until("its launch is over", |e| {
+        e.session(SID)
+            .unwrap()
+            .launch
+            .is_none_or(|l| l.held.as_deref() != Some("releasing"))
+    })
+    .await;
+    rig.append_rollout(&mac_turn("at the Mac", ["x", "y"]));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch_with("go on", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": THREAD, "status": {"type": "notLoaded"}}}),
+    );
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    c.turn("t2").await;
+    assert_eq!(
+        timeline(&mut events, "go on").await,
+        ["pc: at the Mac", "text: x", "final: y", "device: go on"]
+    );
+    rig.driver.abort();
+}

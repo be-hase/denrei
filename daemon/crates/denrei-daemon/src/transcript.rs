@@ -195,6 +195,11 @@ impl Known {
             len: meta.len(),
         }
     }
+
+    /// The file's identity, as [`stat`] gives it.
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.dev, self.ino)
+    }
 }
 
 /// A read of the transcript of a turn that runs, made every so often between its hooks
@@ -281,6 +286,164 @@ fn split_tail(offset: u64, records: Vec<Record>, file: Option<Known>) -> TailFou
         end,
         file,
     }
+}
+
+/// The identity of a file, kept beside an offset in it: its device and inode, `dev:ino`.
+fn file_id(meta: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+/// The length and identity of the regular file at `path`.
+pub fn stat(path: &str) -> Option<(u64, String)> {
+    let meta = crate::util::open_regular(path)?.metadata().ok()?;
+    Some((meta.len(), file_id(&meta)))
+}
+
+/// Most exchanges a catch-up shows: the ones before are left out, and a notice says so.
+pub const CATCH_UP_EXCHANGES: usize = 20;
+
+/// Most of a transcript a catch-up reads, back from its end.
+const CATCH_UP_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// A read of what a conversation's transcript has that wasn't mirrored, made as the daemon
+/// opens the conversation again (docs/spec/02-agent-adapters.md#mirroring).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUpWant {
+    pub path: String,
+    /// Where mirroring stopped, in the file of that identity (`None`: not known); `None` to
+    /// read from the start.
+    pub from: Option<(u64, Option<String>)>,
+    /// The session's transcript and offset as the want was made: a read that comes back to
+    /// others is dropped.
+    pub seen: (Option<String>, u64),
+}
+
+/// A prompt and the assistant text that answered it, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchange {
+    pub prompt: String,
+    pub texts: Vec<String>,
+}
+
+/// What a [`CatchUpWant`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaughtUp {
+    /// Not there, or not a regular file.
+    Gone,
+    /// The exchanges written since, the last [`CATCH_UP_EXCHANGES`] of them. `left_out`:
+    /// how many before those were left out; `cut`: more before the window read was left out
+    /// too, uncounted. `end`: just after the last complete line, in file `file`.
+    Read {
+        exchanges: Vec<Exchange>,
+        left_out: usize,
+        cut: bool,
+        end: u64,
+        file: String,
+    },
+}
+
+impl CatchUpWant {
+    /// Blocking file I/O: call it off the engine lock.
+    pub fn read(&self) -> CaughtUp {
+        catch_up(&self.path, self.from.as_ref()).unwrap_or(CaughtUp::Gone)
+    }
+}
+
+fn catch_up(path: &str, from: Option<&(u64, Option<String>)>) -> Option<CaughtUp> {
+    let mut f = crate::util::open_regular(path)?;
+    let meta = f.metadata().ok()?;
+    let (len, id) = (meta.len(), file_id(&meta));
+    // From where mirroring stopped, if that is still a place in this file: the same file by
+    // its identity, or, when that isn't known, the end of a line.
+    let start = match from {
+        Some((offset, file)) if *offset <= len => {
+            let here = match file {
+                Some(file) => *file == id,
+                None => *offset == 0 || ends_a_line(&mut f, *offset),
+            };
+            if here { *offset } else { 0 }
+        }
+        _ => 0,
+    };
+    let cut = len - start > CATCH_UP_WINDOW;
+    let begin = if cut { len - CATCH_UP_WINDOW } else { start };
+    f.seek(SeekFrom::Start(begin)).ok()?;
+    let mut buf = Vec::new();
+    f.take(len - begin).read_to_end(&mut buf).ok()?;
+    // A window that starts within a line starts after it.
+    let mut at = if cut {
+        buf.iter()
+            .position(|b| *b == b'\n')
+            .map_or(buf.len(), |i| i + 1)
+    } else {
+        0
+    };
+    let mut end = begin + at as u64;
+    let mut exchanges: Vec<Exchange> = Vec::new();
+    // What comes before the first prompt ends a turn shown already; a launch's check turn
+    // (its prompt marked) isn't shown either.
+    let mut skipping = true;
+    while let Some(nl) = buf[at..].iter().position(|b| *b == b'\n') {
+        let line = &buf[at..at + nl];
+        at += nl + 1;
+        end = begin + at as u64;
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if !shown_record(&v) {
+            continue;
+        }
+        if let Some(prompt) = prompt_of(&v) {
+            skipping = crate::launch::is_marked(&prompt);
+            if !skipping {
+                exchanges.push(Exchange {
+                    prompt,
+                    texts: Vec::new(),
+                });
+            }
+        } else if !skipping && let Some(x) = exchanges.last_mut() {
+            x.texts.extend(assistant_texts(&v));
+        }
+    }
+    let left_out = exchanges.len().saturating_sub(CATCH_UP_EXCHANGES);
+    exchanges.drain(..left_out);
+    Some(CaughtUp::Read {
+        exchanges,
+        left_out,
+        cut,
+        end,
+        file: id,
+    })
+}
+
+/// Whether the byte before `offset` is a newline.
+fn ends_a_line(f: &mut std::fs::File, offset: u64) -> bool {
+    let mut b = [0u8];
+    f.seek(SeekFrom::Start(offset - 1)).is_ok() && f.read_exact(&mut b).is_ok() && b[0] == b'\n'
+}
+
+/// Claude Code's records that aren't the conversation as its user saw it: what it adds to
+/// the prompt (`isMeta`), a subagent's (`isSidechain`), a compaction's summary.
+fn shown_record(v: &Value) -> bool {
+    ["isMeta", "isSidechain", "isCompactSummary"]
+        .iter()
+        .all(|k| v.get(*k).and_then(Value::as_bool) != Some(true))
+}
+
+/// The prompt the user typed, if the record is one: not a tool's result, an interruption,
+/// or what the agent adds (Codex's `AGENTS.md` instructions; the context `user_text` skips).
+fn prompt_of(v: &Value) -> Option<String> {
+    if let Some(Value::Array(blocks)) = content_of(v)
+        && blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+    {
+        return None;
+    }
+    let t = user_text(v)?;
+    (!t.starts_with("[Request interrupted") && !t.starts_with("# AGENTS.md instructions"))
+        .then_some(t)
 }
 
 /// The last user prompt and the last assistant reply, for the "connected" event.
@@ -433,5 +596,132 @@ mod tests {
         let (p_, r) = last_exchange(path);
         assert_eq!(p_.as_deref(), Some("fix it"));
         assert_eq!(r.as_deref(), Some("Looking."));
+    }
+
+    fn exchanges(read: &CaughtUp) -> Vec<(String, Vec<String>)> {
+        match read {
+            CaughtUp::Read { exchanges, .. } => exchanges
+                .iter()
+                .map(|x| (x.prompt.clone(), x.texts.clone()))
+                .collect(),
+            CaughtUp::Gone => panic!("gone"),
+        }
+    }
+
+    fn want(path: &str, from: Option<(u64, Option<String>)>) -> CatchUpWant {
+        CatchUpWant {
+            path: path.to_owned(),
+            from,
+            seen: (Some(path.to_owned()), 0),
+        }
+    }
+
+    #[test]
+    fn a_catch_up_reads_on_from_where_mirroring_stopped_in_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        let mut f = std::fs::File::create(&p).unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"before"}}}}"#).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"old"}}]}}}}"#
+        )
+        .unwrap();
+        let (at, id) = stat(path).unwrap();
+        // The end of the turn shown already, then two exchanges, a launch's check turn
+        // between them, and a line still being written.
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"tail"}}]}}}}"#
+        )
+        .unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"one"}}}}"#).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"a"}}]}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"user","message":{{"content":"[denrei abcdefghijklmnopqrstuv] check"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"checked"}}]}}}}"#
+        )
+        .unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"two"}}}}"#).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"b"}}]}}}}"#
+        )
+        .unwrap();
+        let end = len(path);
+        write!(f, r#"{{"type":"assistant","#).unwrap();
+        let read = want(path, Some((at, Some(id.clone())))).read();
+        assert_eq!(
+            exchanges(&read),
+            [
+                ("one".to_owned(), vec!["a".to_owned()]),
+                ("two".to_owned(), vec!["b".to_owned()])
+            ]
+        );
+        assert!(
+            matches!(&read, CaughtUp::Read { end: e, file, left_out: 0, cut: false, .. } if *e == end && *file == id)
+        );
+        // Not known to be that file, an offset that isn't the end of a line is no place in
+        // it, and another file's isn't either: read from the start.
+        for from in [
+            Some((at - 1, None)),
+            Some((at, Some("1:1".to_owned()))),
+            Some((end + 9, None)),
+            None,
+        ] {
+            let read = want(path, from.clone()).read();
+            assert_eq!(exchanges(&read)[0].0, "before", "{from:?}");
+        }
+        assert_eq!(exchanges(&want(path, Some((at, None))).read())[0].0, "one");
+        assert_eq!(want("/nonexistent/t.jsonl", None).read(), CaughtUp::Gone);
+    }
+
+    #[test]
+    fn a_catch_up_reads_at_most_its_window_from_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&p).unwrap());
+        let pad = "x".repeat(1000);
+        let (mut i, mut written) = (0, 0);
+        while written < CATCH_UP_WINDOW as usize + 100_000 {
+            let line = format!(r#"{{"type":"user","message":{{"content":"q{i} {pad}"}}}}"#);
+            writeln!(f, "{line}").unwrap();
+            written += line.len() + 1;
+            i += 1;
+        }
+        drop(f);
+        let read = want(path, None).read();
+        let CaughtUp::Read {
+            exchanges,
+            left_out,
+            cut,
+            end,
+            ..
+        } = read
+        else {
+            panic!("gone");
+        };
+        assert!(cut);
+        assert_eq!(exchanges.len(), CATCH_UP_EXCHANGES);
+        assert!(left_out > 0);
+        assert!(
+            exchanges
+                .last()
+                .unwrap()
+                .prompt
+                .starts_with(&format!("q{} ", i - 1))
+        );
+        assert_eq!(end, len(path));
     }
 }

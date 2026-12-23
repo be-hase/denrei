@@ -636,3 +636,155 @@ fn a_codex_exec_from_before_is_pruned_only_once_it_is_gone() {
     let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     assert!(!e.launches.contains_key(&id));
 }
+
+#[test]
+fn a_conversation_the_session_didnt_mirror_is_caught_up_from_its_start_once() {
+    let lab = Lab::new();
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let mut text = format!(
+        "{}\n",
+        json!({"type": "user", "cwd": lab.repo, "sessionId": UUID,
+            "message": {"role": "user", "content": "q1"}})
+    );
+    text.push_str(&format!(
+        "{}\n",
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "a1"}]}})
+    ));
+    for i in 2..=22 {
+        for v in [
+            json!({"type": "user", "message": {"content": format!("q{i}")}}),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": format!("a{i}")}, {"type": "tool_use", "id": "t"}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("b{i}")}]}}),
+        ] {
+            text.push_str(&format!("{v}\n"));
+        }
+    }
+    std::fs::write(&path, &text).unwrap();
+    let mut e = lab.engine(Config::default());
+    let r = resume(&lab, &mut e, b"[]", "c1");
+    assert!(r.ok, "{r:?}");
+    let run = opened(&mut e).run;
+    let after = e.events_page(LSID, 0).last().map_or(0, |ev| ev.seq);
+    let want = e.catch_up_wanted(LSID, run, None).expect("a catch-up");
+    assert_eq!(want.from, None);
+    let read = want.read();
+    e.caught_up(LSID, run, want, Some(read), false);
+    let shown: Vec<String> = e
+        .events_page(LSID, after)
+        .into_iter()
+        .filter_map(|ev| match ev.body {
+            EventBody::MessageUser { origin, text, .. } => {
+                assert_eq!(origin, Origin::Pc);
+                Some(format!("pc: {text}"))
+            }
+            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+                "{}: {markdown}",
+                if is_final { "final" } else { "text" }
+            )),
+            EventBody::Notice { code, text, .. } => Some(format!("{code}: {text}")),
+            _ => None,
+        })
+        .collect();
+    let mut expected = vec![
+        "session.caught_up: Earlier turns at the Mac aren't shown here (2 left out).".to_owned(),
+    ];
+    for i in 3..=22 {
+        expected.extend([
+            format!("pc: q{i}"),
+            format!("text: a{i}"),
+            format!("final: b{i}"),
+        ]);
+    }
+    assert_eq!(shown, expected);
+    // Mirrored from the end on, in this file: nothing is caught up again.
+    let s = &e.sessions[LSID];
+    assert_eq!(s.rec.transcript_offset, text.len() as u64);
+    assert!(s.rec.transcript_file.is_some());
+    let want = e.catch_up_wanted(LSID, run, None).unwrap();
+    assert_eq!(
+        want.from,
+        Some((text.len() as u64, s.rec.transcript_file.clone()))
+    );
+    assert!(matches!(
+        want.read(),
+        crate::transcript::CaughtUp::Read { exchanges, left_out: 0, cut: false, .. } if exchanges.is_empty()
+    ));
+}
+
+/// The messages of session `sid` after event `after`, as `pc: …`, `text: …`, `final: …`.
+fn messages_after(e: &Engine, sid: &str, after: i64) -> Vec<String> {
+    e.events_page(sid, after)
+        .into_iter()
+        .filter_map(|ev| match ev.body {
+            EventBody::MessageUser { text, .. } => Some(format!("pc: {text}")),
+            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+                "{}: {markdown}",
+                if is_final { "final" } else { "text" }
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_seq(e: &Engine, sid: &str) -> i64 {
+    e.events_page(sid, 0).last().map_or(0, |ev| ev.seq)
+}
+
+/// Catches run `run` of `sid` up, as the driver does (`open_turn` as it says).
+fn catch_up(e: &mut Engine, sid: &str, run: u64, open_turn: bool) {
+    let want = e.catch_up_wanted(sid, run, None).expect("a catch-up");
+    let read = want.read();
+    e.caught_up(sid, run, want, Some(read), open_turn);
+}
+
+#[test]
+fn a_conversation_resumed_again_is_caught_up_from_where_its_session_stopped() {
+    let lab = Lab::new();
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let append = |lines: &[Value]| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    };
+    let said = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+    append(&[
+        json!({"type": "user", "cwd": lab.repo, "sessionId": UUID, "message": {"content": "one"}}),
+        said("a"),
+    ]);
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
+    let run = opened(&mut e).run;
+    let after = last_seq(&e, LSID);
+    catch_up(&mut e, LSID, run, false);
+    assert_eq!(messages_after(&e, LSID, after), ["pc: one", "final: a"]);
+    e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: None,
+            launch: Some(id),
+        }),
+    );
+    e.owned_exited(LSID, run, None);
+    // At the Mac meanwhile: a turn, and one that still runs.
+    append(&[
+        json!({"type": "user", "message": {"content": "two"}}),
+        said("b"),
+        json!({"type": "user", "message": {"content": "three"}}),
+        said("c"),
+    ]);
+    let r = resume(&lab, &mut e, b"[]", "c2");
+    assert!(r.ok, "{r:?}");
+    let run = opened(&mut e).run;
+    let after = last_seq(&e, LSID);
+    catch_up(&mut e, LSID, run, true);
+    // The turn that runs is followed as it goes, not caught up.
+    assert_eq!(messages_after(&e, LSID, after), ["pc: two", "final: b"]);
+}

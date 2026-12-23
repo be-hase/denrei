@@ -154,6 +154,11 @@ impl Engine {
             "cwd": rec.cwd,
             "transcript_path": transcript,
         });
+        // Where the session's mirroring of the conversation stopped, if it has one.
+        let mirrored = self.sessions.get(&sid).and_then(|s| {
+            let path = s.rec.transcript_path.clone()?;
+            Some((path, s.rec.transcript_offset, s.rec.transcript_file.clone()))
+        });
         self.hook_transcript = None;
         self.connect_turn(
             Agent::Claude,
@@ -164,17 +169,32 @@ impl Engine {
             Surface::Launched,
             false,
         );
-        // Mirrored from where the conversation is now: a resumed one's past isn't new.
-        let offset = match (&rec.resume, &transcript) {
-            (Some(_), Some(p)) => transcript::len(p),
-            _ => 0,
+        // A resumed conversation is mirrored on from where the session's mirroring of it
+        // stopped: what was written since is caught up as the process starts
+        // (`catch_up_wanted`). One the session didn't mirror is caught up from its start, and
+        // until then mirrored from its end.
+        let (offset, file, from_start) = match (&rec.resume, &transcript) {
+            (Some(_), Some(p)) => match mirrored {
+                Some((was, offset, file)) if was == *p => (offset, file, false),
+                _ => {
+                    let now = transcript::stat(p);
+                    (
+                        now.as_ref().map_or(0, |(len, _)| *len),
+                        now.map(|(_, id)| id),
+                        true,
+                    )
+                }
+            },
+            _ => (0, None, false),
         };
         let l = self.launches.get_mut(lid).expect("stored");
+        l.catch_up_start = from_start;
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.clone());
         let r = launches::launch_ref(&l.rec, l.held);
         let s = self.sessions.get_mut(&sid).expect("connected");
         s.rec.transcript_offset = offset;
+        s.rec.transcript_file = file;
         s.rec.surface = Surface::Launched;
         if rec.resume.is_none() || s.rec.title.is_none() {
             s.rec.title = Some(title);
@@ -381,6 +401,150 @@ impl Engine {
         let reply = self.owned_wait(sid);
         self.commit();
         reply
+    }
+
+    /// The read that catches owned session `sid` up as run `run` opens its conversation
+    /// again: what its transcript (`path`, or the session's) has that the session didn't
+    /// mirror, from where mirroring stopped. None while the run isn't current, or the
+    /// session shows a turn: what follows the offset is that turn's, which is followed.
+    pub fn catch_up_wanted(
+        &self,
+        sid: &str,
+        run: u64,
+        path: Option<&str>,
+    ) -> Option<transcript::CatchUpWant> {
+        let l = self
+            .owned_launch(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)?;
+        let s = self.sessions.get(sid)?;
+        if s.turn_active() || s.rec.turn == TurnState::Stopping || !s.rec.rc {
+            return None;
+        }
+        let path = path
+            .map(str::to_owned)
+            .or_else(|| s.rec.transcript_path.clone())?;
+        let from = (!l.catch_up_start && s.rec.transcript_path.as_deref() == Some(path.as_str()))
+            .then(|| (s.rec.transcript_offset, s.rec.transcript_file.clone()));
+        Some(transcript::CatchUpWant {
+            path,
+            from,
+            seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
+        })
+    }
+
+    /// Applies the catch-up `want` of run `run` read off the lock (`None`: it didn't
+    /// finish in time), if it still fits: the run is current, the session shows no turn, and
+    /// nothing moved its offset meanwhile. Each exchange is mirrored as a turn of the PC, its
+    /// prompt then its text, the last text as the reply. `open_turn`: the last exchange is
+    /// that of a turn the agent runs, which is followed as it goes, not caught up.
+    pub fn caught_up(
+        &mut self,
+        sid: &str,
+        run: u64,
+        want: transcript::CatchUpWant,
+        read: Option<transcript::CaughtUp>,
+        open_turn: bool,
+    ) {
+        let fits = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon)
+            && self.sessions.get(sid).is_some_and(|s| {
+                !s.turn_active()
+                    && s.rec.turn != TurnState::Stopping
+                    && (s.rec.transcript_path.clone(), s.rec.transcript_offset) == want.seen
+            });
+        if !fits {
+            return;
+        }
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.catch_up_start = false;
+        }
+        let (exchanges, left_out, cut, end, file) = match read {
+            Some(transcript::CaughtUp::Read {
+                exchanges,
+                left_out,
+                cut,
+                end,
+                file,
+            }) => (exchanges, left_out, cut, end, Some(file)),
+            Some(transcript::CaughtUp::Gone) => return,
+            None => {
+                // Nothing of it is shown: mirroring goes on from the end.
+                tracing::warn!(
+                    sid,
+                    "reading what the transcript has that wasn't mirrored timed out"
+                );
+                let now = transcript::stat(&want.path);
+                let len = now.as_ref().map_or(0, |(len, _)| *len);
+                (Vec::new(), 0, false, len, now.map(|(_, id)| id))
+            }
+        };
+        let mut exchanges = exchanges;
+        if open_turn {
+            exchanges.pop();
+        }
+        if !exchanges.is_empty() || left_out > 0 || cut {
+            tracing::info!(
+                sid,
+                shown = exchanges.len(),
+                left_out,
+                cut,
+                "caught up with the transcript"
+            );
+        }
+        if cut {
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "session.caught_up",
+                    Text::earlier_turns_left_out(),
+                    None,
+                ),
+            );
+        } else if left_out > 0 {
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "session.caught_up",
+                    Text::turns_left_out(left_out),
+                    None,
+                ),
+            );
+        }
+        for x in exchanges {
+            let text = self.clip(&x.prompt, MAX_EVENT_TEXT);
+            self.emit(
+                sid,
+                EventBody::MessageUser {
+                    origin: Origin::Pc,
+                    device: None,
+                    command_id: None,
+                    text,
+                    attachments: Vec::new(),
+                    command: None,
+                },
+            );
+            let n = x.texts.len();
+            for (i, t) in x.texts.into_iter().enumerate() {
+                let is_final = i + 1 == n;
+                let markdown = self.clip(&t, MAX_EVENT_TEXT);
+                self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
+                if is_final && let Some(s) = self.sessions.get_mut(sid) {
+                    s.last_final = Some(t);
+                }
+            }
+        }
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.rec.transcript_path = Some(want.path);
+            s.rec.transcript_offset = end;
+            s.rec.transcript_file = file;
+            s.tail_hold = None;
+            s.tail_gone = false;
+            self.dirty.insert(sid.to_owned());
+        }
+        self.commit();
     }
 
     /// The driver started run `run` of session `sid`'s process as `pid`, started at `start`
@@ -1011,19 +1175,8 @@ impl Engine {
                 }
             }
             (Held::Mac, false) => {
-                // What was written at the Mac isn't the next turn's to mirror.
-                let len = self
-                    .sessions
-                    .get(sid)
-                    .and_then(|s| s.rec.transcript_path.clone())
-                    .map(|p| transcript::len(&p));
-                if let Some(s) = self.sessions.get_mut(sid)
-                    && let Some(len) = len
-                {
-                    s.rec.transcript_offset = len;
-                    s.tail_hold = None;
-                    self.dirty.insert(sid.to_owned());
-                }
+                // What was written at the Mac is caught up when the daemon opens the
+                // conversation again (`catch_up_wanted`).
                 if let Some(l) = self.owned_place_mut(sid) {
                     l.held = Held::Released;
                     l.mac_open = false;

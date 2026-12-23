@@ -1747,6 +1747,10 @@ impl Engine {
         let Some((mut texts, offset)) = read else {
             return;
         };
+        // Cut back (rewritten): which file the offset is in isn't known.
+        if offset < s.rec.transcript_offset {
+            s.rec.transcript_file = None;
+        }
         s.rec.transcript_offset = offset;
         // Text held back between hooks was read again here.
         s.tail_hold = None;
@@ -1854,6 +1858,7 @@ impl Engine {
             }
             transcript::TailFound::Rewritten(len) => {
                 s.tail_hold = None;
+                s.rec.transcript_file = None;
                 (Vec::new(), len)
             }
             transcript::TailFound::Unchanged => match s.tail_hold.take() {
@@ -1870,6 +1875,12 @@ impl Engine {
                 end,
                 file,
             } => {
+                if let Some(id) = file.map(|k| k.id())
+                    && s.rec.transcript_file.as_ref() != Some(&id)
+                {
+                    s.rec.transcript_file = Some(id);
+                    self.dirty.insert(sid.to_owned());
+                }
                 let since = s
                     .tail_hold
                     .take()
@@ -3092,6 +3103,7 @@ impl Engine {
                 last_seq: 0,
                 transcript_path: None,
                 transcript_offset: 0,
+                transcript_file: None,
                 check_turn: false,
                 title: None,
             };
@@ -3137,6 +3149,7 @@ impl Engine {
         };
         let s = self.sessions.get_mut(sid).expect("checked");
         s.rec.transcript_offset = offset;
+        s.rec.transcript_file = None;
         s.rollout = transcript_path.clone();
         s.sandbox = reading;
         s.rec.transcript_path = transcript_path;

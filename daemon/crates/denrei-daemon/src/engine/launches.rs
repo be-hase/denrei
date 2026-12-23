@@ -68,6 +68,11 @@ pub(super) struct Launch {
     pub unacked: std::collections::HashMap<String, u64>,
     /// `session.release` asked during a turn: the process goes when it ends.
     pub release_after_turn: bool,
+    /// Owned, resuming a conversation the session hadn't mirrored (one `launch.start`
+    /// resumes that the daemon didn't know, or knew by another transcript): the catch-up as
+    /// it opens reads the transcript from its start (in memory: after a restart, from where
+    /// mirroring stopped, which is the file's end).
+    pub catch_up_start: bool,
     /// Opened at the Mac during a turn: the process goes when it ends.
     pub mac_open: bool,
 }
@@ -164,6 +169,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         setting_answered: [0; 3],
         unacked: Default::default(),
         release_after_turn: false,
+        catch_up_start: false,
         mac_open: false,
     }
 }

@@ -2920,6 +2920,12 @@
     },
     {
       "detail": {
+        "code": "earlier_turns_left_out"
+      },
+      "english": "Earlier turns at the Mac aren't shown here."
+    },
+    {
+      "detail": {
         "code": "queued_behind",
         "position": 2
       },
@@ -3270,6 +3276,13 @@
         "code": "compacted"
       },
       "english": "Compacted the conversation: 27.7k → 6.8k tokens."
+    },
+    {
+      "detail": {
+        "code": "turns_left_out",
+        "count": 12
+      },
+      "english": "Earlier turns at the Mac aren't shown here (12 left out)."
     },
     {
       "detail": {

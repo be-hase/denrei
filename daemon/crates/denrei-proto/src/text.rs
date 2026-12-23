@@ -332,6 +332,7 @@ fixed! {
     turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
+    earlier_turns_left_out = "Earlier turns at the Mac aren't shown here.";
 }
 
 /// Why a session isn't safe to control from a device: what follows "the session" (the
@@ -867,6 +868,16 @@ impl Text {
         .with("after", after)
     }
 
+    /// Notice `session.caught_up`: of the turns at the Mac that the session didn't show,
+    /// the `count` before the ones it now shows aren't shown.
+    pub fn turns_left_out(count: usize) -> Self {
+        Self::coded(
+            "turns_left_out",
+            format!("Earlier turns at the Mac aren't shown here ({count} left out)."),
+        )
+        .with("count", count)
+    }
+
     /// Notice `command.failed`: built-in command `name` (without the slash) failed.
     pub fn command_failed(name: &str, reason: &Text) -> Self {
         Self::coded("command_failed", format!("/{name} failed ({reason})."))
@@ -989,6 +1000,7 @@ impl Text {
             Text::claude_not_resumed(&Text::claude_turn_running(), "claude attach b3372839"),
             Text::claude_resume_stopped(&Text::restart_timeout(), "claude attach b3372839"),
             Text::compacted(27_712, 6_840),
+            Text::turns_left_out(12),
             Text::command_failed("compact", &Text::plain("Not enough messages to compact.")),
             Text::command_failed("context", &Text::command_slow()),
             Text::diff_too_large("/Users/u/app/data.json", 120, 3),

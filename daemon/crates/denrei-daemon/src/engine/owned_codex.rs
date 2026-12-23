@@ -46,6 +46,12 @@ impl Engine {
         if let Some(thread) = &rec.resume {
             let sid = format!("codex:{thread}");
             let input = json!({"session_id": thread, "cwd": rec.cwd});
+            // Where the session's mirroring of the thread stopped, if it has one: the
+            // catch-up as the thread opens reads on from there (`catch_up_wanted`).
+            let mirrored = self.sessions.get(&sid).and_then(|s| {
+                let path = s.rec.transcript_path.clone()?;
+                Some((path, s.rec.transcript_offset, s.rec.transcript_file.clone()))
+            });
             self.hook_transcript = None;
             self.connect_turn(
                 Agent::Codex,
@@ -56,6 +62,13 @@ impl Engine {
                 Surface::Launched,
                 false,
             );
+            if let Some((path, offset, file)) = mirrored
+                && let Some(s) = self.sessions.get_mut(&sid)
+            {
+                s.rec.transcript_path = Some(path);
+                s.rec.transcript_offset = offset;
+                s.rec.transcript_file = file;
+            }
             self.codex_bind(lid, &sid, None, title);
             self.owned_open(&sid);
             if self
@@ -230,11 +243,13 @@ impl Engine {
             .get(sid)
             .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
         if let Some(s) = self.sessions.get_mut(sid) {
-            // What was written while the daemon didn't follow the thread isn't the next turn's
-            // to mirror.
+            // What was written while the daemon didn't follow the thread, and the catch-up
+            // didn't show (`catch_up_wanted`), isn't the next turn's to mirror.
             if let Some(p) = path {
                 if s.rec.transcript_path.as_deref() != Some(p) || !turn {
-                    s.rec.transcript_offset = transcript::len(p);
+                    let now = transcript::stat(p);
+                    s.rec.transcript_offset = now.as_ref().map_or(0, |(len, _)| *len);
+                    s.rec.transcript_file = now.map(|(_, id)| id);
                     s.tail_hold = None;
                 }
                 s.rec.transcript_path = Some(p.to_owned());

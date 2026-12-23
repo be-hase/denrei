@@ -450,6 +450,9 @@ public struct MacText: Hashable, Sendable {
             guard let before = count("before"), let after = count("after") else { return nil }
             return LocalizedStringResource(
                 "Compacted the conversation: \(tokens(before)) → \(tokens(after)) tokens.", bundle: kit)
+        case "turns_left_out":
+            guard let n = count("count") else { return nil }
+            return LocalizedStringResource("Earlier turns at the Mac aren't shown here (\(n) left out).", bundle: kit)
         case "command_failed":
             guard let name = string("name"), let why = reason() else { return nil }
             return LocalizedStringResource("/\(name) failed (\(why)).", bundle: kit)
@@ -850,6 +853,7 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("The turn was interrupted: the denrei daemon restarted.", bundle: kit)
         case "codex_settings_changed": LocalizedStringResource("The new settings apply from Codex's next turn.", bundle: kit)
         case "compacted_plain": LocalizedStringResource("Compacted the conversation.", bundle: kit)
+        case "earlier_turns_left_out": LocalizedStringResource("Earlier turns at the Mac aren't shown here.", bundle: kit)
         default: nil
         }
     }

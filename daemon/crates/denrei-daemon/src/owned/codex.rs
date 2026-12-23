@@ -313,6 +313,9 @@ struct Thread {
     settings: LaunchSettings,
     allow_unsafe: bool,
     check_idle: bool,
+    /// A thread opened again: what its rollout has that the session didn't mirror is caught
+    /// up as it first opens (`super::catch_up`).
+    catch_up: bool,
     /// The thread's rollout.
     path: Option<String>,
     /// What the thread runs with, as Codex last said.
@@ -429,6 +432,7 @@ pub(super) async fn drive(
         settings: spec.settings.clone(),
         allow_unsafe: spec.allow_unsafe,
         check_idle: spec.check_idle,
+        catch_up: spec.resume,
         path: None,
         model: String::new(),
         effort: None,
@@ -1613,6 +1617,11 @@ impl Thread {
         }
         self.idle_since = Some(Instant::now());
         let path = self.path.clone();
+        // What was written while the daemon wasn't connected comes first. A turn the thread
+        // runs is followed as it goes, from what Codex reports of it.
+        if std::mem::take(&mut self.catch_up) && path.is_some() {
+            super::catch_up(&self.engine, &self.sid, self.run, path.as_deref(), active).await;
+        }
         let first = self
             .e()
             .codex_started(&self.sid, self.run, path.as_deref(), active);
