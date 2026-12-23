@@ -559,16 +559,25 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
             send({"id": mid, "result": answer_of(thread, "idle")})
         elif method == "thread/fork":
-            # A side chat: an ephemeral fork, with turns of its own.
+            # A side chat: an ephemeral fork, with turns of its own and nothing but commands.
             record(fork=p)
-            assert p["ephemeral"] and p["excludeTurns"], p
-            if not p.get("experimentalPredictionMode"):
-                record(unknown=True, rpc="thread/fork without the cache")
+            assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
+            assert p["config"]["mcp_servers"] == {"toy": {"enabled": False}}, p
             thread, side = "fork-" + str(uuid.uuid4()), True
-            send({"id": mid, "result": {"thread": {"id": thread, "ephemeral": True}}})
+            send({"id": mid, "result": {
+                "thread": {"id": thread, "ephemeral": True}, "approvalPolicy": "never",
+                "sandbox": {"type": "readOnly", "networkAccess": False},
+                "activePermissionProfile": {"id": p["config"]["default_permissions"]}}})
+        elif method == "config/read":
+            send({"id": mid, "result": {"config": {"mcp_servers": {"toy": {"command": "toy"}}}}})
+        elif side and method in ("experimentalFeature/list", "hooks/list", "mcpServerStatus/list"):
+            data = {"experimentalFeature/list": [{"name": f, "enabled": False} for f in p.get("names", [])],
+                    "hooks/list": [{"cwd": "/", "hooks": []}],
+                    "mcpServerStatus/list": [{"name": "toy", "runtimeStatus": "disabled"}]}[method]
+            send({"id": mid, "result": {"data": data, "nextCursor": None}})
         elif method == "turn/start" and side:
             record(side=p, sid=thread)
-            assert p["approvalPolicy"] == "never" and p["sandboxPolicy"]["type"] == "readOnly", p
+            assert p["approvalPolicy"] == "never" and p["permissions"] == "denrei-side", p
             t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
             send({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
             note("turn/started", threadId=thread, turn={"id": t, "status": "inProgress"})

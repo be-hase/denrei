@@ -137,7 +137,7 @@ Times are ms since the Unix epoch unless a field says otherwise. Binary values a
 | `app` | `version` (string) and `build` (integer, optional) of the app |
 | `clock` | The device's clock when it sent `hello` |
 | `resume` | Cursors: the last `seq` the device has, for the host-wide stream (`host`, optional) and per session (`sessions`). Absent means none |
-| `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none |
+| `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none. `side.updated` events don't count: those among the ones sent come on top, so side chats don't take the conversation's place |
 | `rev`, `min_rev` | The revisions the app speaks: its own, and the oldest it still speaks ([Revisions](#revisions)). Absent means 1 |
 
 Daemon → device:
@@ -430,7 +430,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
 | `side.ask` | `s`, `side`, `text` | Asks in a side chat of the session ([Side chats](#side-chats)) |
-| `side.cancel` | `s`, `side` | Gives up the question on its way in the side chat |
+| `side.cancel` | `s`, `side`, `asked` | Gives up a question of the side chat that is on its way |
 | `side.clear` | `s`, `side` | Forgets the side chat |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
@@ -653,6 +653,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `command_needs_args` | say what to ask after the command |
 | `side_busy` | an earlier side question is still being answered |
 | `side_length` | a side question has 1 to 8,000 characters |
+| `side_not_limited` | this Codex can't be kept to reading files in a side chat, so it wasn't asked |
 | `device_uploads_full` | too many images are waiting to be sent from this device |
 | `host_images_full` | the Mac keeps too many images; send more once older ones are gone |
 | `session_images_full` | this session keeps too many images; start a new one to send more |
@@ -1090,10 +1091,10 @@ A side chat is asked beside the session's conversation, which never sees it ([02
  "command_id": "0193…", "state": "answered", "answer": "`parses_dates` in `date.rs`."}
 ```
 
-- **`side.ask`.** `side` names the side chat: an id the device makes (a UUID; at most 64 letters, digits and `-`, else `bad_request`), new for a new side chat. `text` has 1 to 8,000 characters (`bad_request`, `side_length`). It needs a session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), and is taken while a turn runs or the conversation is open at the Mac. While a question of the side chat, or two of the session's, are on their way it is `busy` (`side_busy`). The answer is ok "asking beside the conversation" (`side_asking`).
+- **`side.ask`.** `side` names the side chat within its session: an id the device makes (a UUID; at most 64 letters, digits and `-`, else `bad_request`), new for a new side chat. `text` has 1 to 8,000 characters (`bad_request`, `side_length`). It needs a session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), and is taken while a turn runs or the conversation is open at the Mac. While a question of the side chat, or two of the session's, are on their way it is `busy` (`side_busy`). The answer is ok "asking beside the conversation" (`side_asking`).
 - **`side.updated`** says how a question stands, by the `command_id` of its `side.ask`: `asking` with `question`; then `answered` with `answer` (Markdown, at most 32,768 characters), `failed` with `reason` and `detail` ([Text codes](#text-codes)), or `cancelled`. Every device gets it, so all show the same side chats, and any may ask in one.
-- **`side.partial`** has all of the answer so far, Markdown, for Codex: each replaces the one before. It isn't an event: it isn't logged or replayed, and the `answered` event has the whole answer. Its last word may be missing, since a secret is known for one only once it is complete ([06-security](06-security.md#masking)). One for a question that isn't `asking` is ignored.
-- **`side.cancel`** ends the question on its way, if there is one (else ok "nothing is running"). **`side.clear`** ends it too, and the daemon forgets the side chat: `cleared`, with the `command_id` of the `side.clear`. Both are taken for an ended session too.
+- **`side.partial`** has all of the answer so far, Markdown, for Codex: each replaces the one before. It isn't an event: it isn't logged or replayed, and the `answered` event has the whole answer. Its last word may be missing, and more of it where a key block isn't complete, since a secret is known for one only once it is whole ([06-security](06-security.md#masking)). With `redact_extra_patterns` configured none is sent: what the user's own patterns match can't be told of a part. One for a question that isn't `asking` is ignored.
+- **`side.cancel`** ends question `asked` (the `command_id` of its `side.ask`), if it is still on its way. Otherwise it does nothing, whatever else is asked in the side chat by then, and the answer is ok "nothing is running". **`side.clear`** ends it too, and the daemon forgets the side chat: `cleared`, with the `command_id` of the `side.clear`. Both are taken for an ended session too.
 
 ### Attachments
 

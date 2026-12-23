@@ -7,7 +7,7 @@ use denrei_proto::{Agent, MAX_SIDE_QUESTION, SidePartial, SideState, Text};
 
 use super::*;
 use crate::launch::slash;
-use crate::side::{Action, Ask, Exchange, settled, trim};
+use crate::side::{Action, Ask, Chat, Exchange, trim};
 
 /// How many side questions of a session are answered at once.
 const MAX_ASKING: usize = 2;
@@ -29,6 +29,8 @@ pub struct SideChats {
     answered: HashMap<(String, String), Vec<Exchange>>,
     /// The questions on their way, by `command_id`.
     asking: HashMap<String, Asking>,
+    /// The side chats something may be kept for at the runner, each with its session.
+    open: HashMap<Chat, String>,
     /// The last event of each session's conversation, side chats left out (`Ask::moved`).
     moved: HashMap<String, i64>,
     /// What the runner is to do once the state behind it is stored.
@@ -42,6 +44,7 @@ impl Default for SideChats {
         Self {
             answered: HashMap::new(),
             asking: HashMap::new(),
+            open: HashMap::new(),
             moved: HashMap::new(),
             actions: Vec::new(),
             tx: None,
@@ -71,6 +74,11 @@ impl SideChats {
         self.asking.values().any(|a| a.run == Some(run))
     }
 
+    /// Whether session `sid` has a side chat something is asked in, or may be kept for.
+    pub(super) fn is_open(&self, sid: &str) -> bool {
+        self.open.values().any(|s| s == sid)
+    }
+
     /// Nothing more is done (`commit`).
     pub(super) fn drop_actions(&mut self) {
         self.actions.clear();
@@ -88,6 +96,17 @@ impl SideChats {
         let list = self.answered.entry(key).or_default();
         list.push(Exchange { question, answer });
         trim(list);
+    }
+}
+
+/// Which side chat question `command_id` of session `sid` is of.
+fn chat_of(sid: &str, side: Option<&str>, command_id: &str) -> Chat {
+    match side {
+        Some(side) => Chat::Side {
+            sid: sid.to_owned(),
+            side: side.to_owned(),
+        },
+        None => Chat::Once(command_id.to_owned()),
     }
 }
 
@@ -168,7 +187,7 @@ impl Engine {
         let err = |code: &str, why: Text| CommandResult::err(id, code, why);
         let (sid, side) = match &cmd.op {
             CommandOp::SideAsk { s, side, .. }
-            | CommandOp::SideCancel { s, side }
+            | CommandOp::SideCancel { s, side, .. }
             | CommandOp::SideClear { s, side } => (s.as_str(), side.as_str()),
             _ => return err("bad_request", Text::plain("not a side chat's command")),
         };
@@ -213,12 +232,13 @@ impl Engine {
                 self.side_ask(id, sid, Some(side), text);
                 CommandResult::ok(id, Some(Text::side_asking()))
             }
-            CommandOp::SideCancel { .. } => match asking {
+            // The one it names, and no later one.
+            CommandOp::SideCancel { asked, .. } => match asking.filter(|id| id == asked) {
                 Some(of) => {
                     self.side.asking.remove(&of);
                     self.side.actions.push(Action::Cancel {
                         command_id: of.clone(),
-                        chat: side.to_owned(),
+                        chat: chat_of(sid, Some(side), &of),
                     });
                     self.emit(sid, updated(side, &of, SideState::Cancelled));
                     CommandResult::ok(id, Some(Text::cancelled()))
@@ -229,16 +249,16 @@ impl Engine {
                 if let Some(of) = asking {
                     self.side.asking.remove(&of);
                     self.side.actions.push(Action::Cancel {
+                        chat: chat_of(sid, Some(side), &of),
                         command_id: of,
-                        chat: side.to_owned(),
                     });
                 }
                 self.side
                     .answered
                     .remove(&(sid.to_owned(), side.to_owned()));
-                self.side.actions.push(Action::Over {
-                    chat: side.to_owned(),
-                });
+                let chat = chat_of(sid, Some(side), id);
+                self.side.open.remove(&chat);
+                self.side.actions.push(Action::Over { chat });
                 self.emit(sid, updated(side, id, SideState::Cleared));
                 CommandResult::ok(id, None)
             }
@@ -275,11 +295,12 @@ impl Engine {
                 run,
             },
         );
+        let chat = chat_of(sid, side, command_id);
+        self.side.open.insert(chat.clone(), sid.to_owned());
         self.side.actions.push(Action::Ask(Ask {
             command_id: command_id.to_owned(),
             sid: sid.to_owned(),
-            chat: side.unwrap_or(command_id).to_owned(),
-            once: side.is_none(),
+            chat,
             agent,
             conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
             cwd,
@@ -302,6 +323,7 @@ impl Engine {
         };
         let Some(side) = a.side else {
             let r = r.map(slash::Output::markdown);
+            self.side.open.remove(&Chat::Once(command_id.to_owned()));
             self.emit_command_output(&a.sid, command_id, "btw", &a.question, r);
             return;
         };
@@ -331,7 +353,10 @@ impl Engine {
         else {
             return;
         };
-        let text = self.clip(settled(text), slash::MAX_OUTPUT_TEXT);
+        let Some(text) = self.redactor.partial(text) else {
+            return;
+        };
+        let text = crate::util::truncate_chars(&text, slash::MAX_OUTPUT_TEXT);
         if text.trim().is_empty() {
             return;
         }
@@ -354,20 +379,31 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in asking {
-            let chat = self.side.asking[&id].side.clone();
-            let chat = chat.unwrap_or_else(|| id.clone());
+            let chat = chat_of(sid, self.side.asking[&id].side.as_deref(), &id);
             self.side.actions.push(Action::Cancel {
                 command_id: id.clone(),
-                chat: chat.clone(),
+                chat,
             });
-            self.side.actions.push(Action::Over { chat });
             self.side_over(&id, Err(why.clone()));
         }
-        let chats = self.side.answered.keys().filter(|(s, _)| s == sid);
-        let over: Vec<Action> = chats
-            .map(|(_, side)| Action::Over { chat: side.clone() })
-            .collect();
-        self.side.actions.extend(over);
+        let over = self.side.open.extract_if(|_, s| s == sid);
+        let over = over.map(|(chat, _)| Action::Over { chat });
+        self.side.actions.extend(over.collect::<Vec<_>>());
+    }
+
+    /// Question `command_id` has been on its way for longer than any answer takes: whatever
+    /// became of who was to answer it, it is over.
+    pub fn side_expired(&mut self, command_id: &str) {
+        let Some(a) = self.side.asking.get(command_id) else {
+            return;
+        };
+        tracing::warn!(sid = a.sid, command_id, "a side question went unanswered");
+        let chat = chat_of(&a.sid, a.side.as_deref(), command_id);
+        self.side.actions.push(Action::Cancel {
+            command_id: command_id.to_owned(),
+            chat,
+        });
+        self.side_done(command_id, Err(Text::command_slow()));
     }
 
     /// Reads session `sid`'s side chats back from the log. A question that was on its way as

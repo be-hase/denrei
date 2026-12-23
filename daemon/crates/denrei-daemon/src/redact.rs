@@ -8,6 +8,8 @@ pub const REDACTED: &str = "[REDACTED]";
 #[derive(Clone)]
 pub struct Redactor {
     patterns: Vec<Regex>,
+    /// Some are the user's own (`redact_extra_patterns`).
+    extra: bool,
 }
 
 const BUILTIN: &[&str] = &[
@@ -31,7 +33,26 @@ impl Redactor {
         {
             patterns.push(Regex::new(&p)?);
         }
-        Ok(Self { patterns })
+        Ok(Self {
+            patterns,
+            extra: !extra.is_empty(),
+        })
+    }
+
+    /// What may be shown of `text`, which is still being written, masked. A secret isn't known
+    /// for one until it is complete. So the last word is left out while it may be part of one
+    /// (words of ASCII; text without spaces such as Japanese shows as it comes), and so is all
+    /// from the start of a key block on that isn't masked by then. `None` with patterns of the
+    /// user's own: one may match only the whole of what it is for, however long that is.
+    pub fn partial(&self, text: &str) -> Option<String> {
+        if self.extra {
+            return None;
+        }
+        let mut out = self.text(text.trim_end_matches(|c: char| c.is_ascii_graphic()));
+        if let Some(i) = out.find("-----BEGIN") {
+            out.truncate(i);
+        }
+        Some(out)
     }
 
     pub fn text(&self, s: &str) -> String {
@@ -131,6 +152,34 @@ mod tests {
             "a\n[REDACTED]\nb"
         );
         assert_eq!(r.text("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn what_may_be_part_of_a_secret_isnt_shown_yet() {
+        let r = Redactor::new(&[]).unwrap();
+        let part = |t: &str| r.partial(t).unwrap();
+        assert_eq!(part("the key is sk-abcdef"), "the key is ");
+        assert_eq!(part("the key is sk-abcdef "), "the key is sk-abcdef ");
+        assert_eq!(part("Authorization: Bearer ab"), "Authorization: Bearer ");
+        // Text without spaces shows as it comes.
+        assert_eq!(part("設定は config.rs にあ"), "設定は config.rs にあ");
+        assert_eq!(part("設定は config.r"), "設定は ");
+        // A private key: nothing of it, wherever what came so far ends, until it is whole.
+        let key = "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIsecret\nmore\n-----END RSA PRIVATE KEY-----\n\nb c";
+        for end in 0..key.len() {
+            let shown = part(&key[..end]);
+            assert!(
+                !shown.contains("MIIsecret") && !shown.contains("BEGIN"),
+                "{shown}"
+            );
+        }
+        assert_eq!(part(key), "a\n[REDACTED]\n\nb ");
+        // One whose last line is another's isn't masked, and so isn't shown.
+        let odd = "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIsecret\n-----END CERTIFICATE-----\nb ";
+        assert_eq!(part(odd), "a\n");
+        // What the user's own patterns match can't be told of a part.
+        let own = Redactor::new(&["card [0-9 ]{19}".into()]).unwrap();
+        assert_eq!(own.partial("the card 1234 5678 "), None);
     }
 
     #[test]

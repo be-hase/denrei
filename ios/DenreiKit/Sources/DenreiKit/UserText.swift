@@ -649,6 +649,9 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("an earlier side question is still being answered", bundle: kit)
         case "side_length":
             LocalizedStringResource("a side question has 1 to 8,000 characters", bundle: kit)
+        case "side_not_limited":
+            LocalizedStringResource(
+                "this Codex can't be kept to reading files in a side chat, so it wasn't asked", bundle: kit)
         case "bad_command_args":
             LocalizedStringResource(
                 "a command's arguments are at most 2,000 characters, without control characters", bundle: kit)

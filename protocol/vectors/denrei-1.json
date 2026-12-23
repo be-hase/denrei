@@ -1018,6 +1018,7 @@
       "t": "event"
     },
     "side_cancel": {
+      "asked": "0193b2c4-0000-7000-8000-000000000005",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "id": "7",
       "op": "side.cancel",
@@ -2369,6 +2370,12 @@
         "code": "side_length"
       },
       "english": "a side question has 1 to 8,000 characters"
+    },
+    {
+      "detail": {
+        "code": "side_not_limited"
+      },
+      "english": "this Codex can't be kept to reading files in a side chat, so it wasn't asked"
     },
     {
       "detail": {

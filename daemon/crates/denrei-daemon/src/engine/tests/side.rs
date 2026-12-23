@@ -127,3 +127,68 @@ fn a_restart_keeps_the_side_chats_and_ends_what_was_asked() {
     e.side_ask("other", SID, Some("cleared"), "and?");
     assert!(asked(&mut e).history.is_empty());
 }
+
+/// However a session ends, its side chats do with it, once.
+#[test]
+fn a_session_that_ends_in_any_way_ends_its_side_chats() {
+    for how in ["rc off", "session end", "device"] {
+        let mut e = engine();
+        let _w = on_and_wait(&mut e);
+        assert!(ask(&mut e, SID, SIDE, "why?").ok);
+        let first = asked(&mut e).command_id;
+        e.side_done(&first, Ok("so".into()));
+        assert!(ask(&mut e, SID, SIDE, "and?").ok);
+        e.take_side_actions();
+        match how {
+            "rc off" => {
+                e.command("phone", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+            }
+            "session end" => {
+                let _ = hook(&mut e, "SessionEnd", json!({}));
+            }
+            _ => {
+                e.cli_end(Some(SID));
+            }
+        }
+        assert_eq!(
+            states(&e, SID).last().unwrap().0,
+            SideState::Failed,
+            "{how}"
+        );
+        let actions = e.take_side_actions();
+        assert!(
+            matches!(&actions[..], [Action::Cancel { .. }, Action::Over { .. }]),
+            "{how}: {actions:?}"
+        );
+        // Nothing is left to end.
+        e.maintenance();
+        assert!(e.take_side_actions().is_empty(), "{how}");
+    }
+}
+
+/// What a device without cursors gets of a session is so many events of its conversation: what
+/// was said beside it comes on top.
+#[test]
+fn side_chats_dont_take_the_place_of_the_conversation_in_a_replay() {
+    let mut e = engine();
+    let _w = on_and_wait(&mut e);
+    for i in 0..40 {
+        e.owned_text(SID, &format!("text {i}"));
+        assert!(ask(&mut e, SID, SIDE, "why?").ok);
+        let id = asked(&mut e).command_id;
+        e.side_done(&id, Ok("so".into()));
+    }
+    let hello: denrei_proto::Hello = serde_json::from_value(
+        json!({"app": {"version": "t"}, "clock": 0, "want": {"history": 10}}),
+    )
+    .unwrap();
+    let (_, replay, _) = e.welcome(&hello);
+    let after = replay.iter().find(|(s, _)| s == SID).unwrap().1;
+    let page = e.events_page(SID, after);
+    let main = page
+        .iter()
+        .filter(|ev| !matches!(ev.body, EventBody::SideUpdated { .. }))
+        .count();
+    assert_eq!(main, 10);
+    assert!(page.len() > 10);
+}

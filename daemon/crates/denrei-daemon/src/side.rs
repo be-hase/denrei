@@ -8,7 +8,7 @@
 
 pub mod codex;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use denrei_proto::{Agent, Text};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 use crate::control::SharedEngine;
 use crate::launch::{Bins, slash};
@@ -26,6 +27,13 @@ use crate::owned::codex::Connector;
 const LIMIT: Duration = slash::ASK_TIMEOUT;
 #[cfg(test)]
 const LIMIT: Duration = Duration::from_secs(2);
+
+/// How long an accepted question may be on its way at most: more than any way of answering it
+/// takes, those tried one after the other included.
+#[cfg(not(test))]
+const EXPIRY: Duration = Duration::from_secs(8 * 60);
+#[cfg(test)]
+const EXPIRY: Duration = Duration::from_secs(4);
 
 /// How long the side chats have to end as the daemon stops.
 const STOP_WAIT: Duration = Duration::from_secs(2);
@@ -56,15 +64,24 @@ pub fn trim(history: &mut Vec<Exchange>) {
     history.drain(..history.len() - kept);
 }
 
+/// Which side chat a question is of. A device makes a side chat's id, so it names one only
+/// within its session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Chat {
+    Side {
+        sid: String,
+        side: String,
+    },
+    /// `/btw`, by its `command_id`: nothing follows it.
+    Once(String),
+}
+
 /// A side question to answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
     pub command_id: String,
     pub sid: String,
-    /// The side chat it is of; for `/btw`, its `command_id`.
-    pub chat: String,
-    /// `/btw`: nothing follows it.
-    pub once: bool,
+    pub chat: Chat,
     pub agent: Agent,
     /// The agent's id of the conversation, and the directory it runs in.
     pub conversation: String,
@@ -86,16 +103,23 @@ pub enum Action {
     /// Gives question `command_id` of side chat `chat` up: nothing is reported of it.
     Cancel {
         command_id: String,
-        chat: String,
+        chat: Chat,
     },
     /// Nothing more is asked in side chat `chat` for now: what is kept for it goes.
     Over {
-        chat: String,
+        chat: Chat,
     },
 }
 
 fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
     e.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Answers side questions until the engine is gone. `processes`: to the driver of the Claude
@@ -108,26 +132,48 @@ pub async fn run(
     connector: Arc<dyn Connector>,
 ) {
     let mut claude: HashMap<String, AbortHandle> = HashMap::new();
-    let mut threads: HashMap<String, mpsc::UnboundedSender<codex::Say>> = HashMap::new();
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut threads: HashMap<Chat, mpsc::UnboundedSender<codex::Say>> = HashMap::new();
+    // Each task's end says what it was given and didn't take (`codex::chat`).
+    let mut tasks = tokio::task::JoinSet::<Vec<Ask>>::new();
+    let mut again: VecDeque<Action> = VecDeque::new();
+    // Until when each question may be on its way, whatever becomes of who answers it.
+    let mut expiries: VecDeque<(Instant, String)> = VecDeque::new();
     loop {
-        let a = tokio::select! {
-            a = rx.recv() => a,
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => continue,
+        let a = match again.pop_front() {
+            Some(a) => Some(a),
+            None => tokio::select! {
+                a = rx.recv() => a,
+                Some(left) = tasks.join_next(), if !tasks.is_empty() => {
+                    again.extend(left.unwrap_or_default().into_iter().map(Action::Ask));
+                    continue;
+                }
+                () = sleep_until(expiries.front().map(|(at, _)| *at)), if !expiries.is_empty() => {
+                    if let Some((_, id)) = expiries.pop_front() {
+                        lock(&engine).side_expired(&id);
+                    }
+                    continue;
+                }
+            },
         };
         claude.retain(|_, t| !t.is_finished());
         threads.retain(|_, t| !t.is_closed());
         match a {
-            Some(Action::Ask(ask)) if ask.agent == Agent::Claude => {
-                let id = ask.command_id.clone();
-                let (engine, bins, processes) = (engine.clone(), bins.clone(), processes.clone());
-                let task = tasks.spawn(async move {
-                    let r = ask_claude(&engine, &bins, &processes, &ask).await;
-                    lock(&engine).side_done(&ask.command_id, r);
-                });
-                claude.insert(id, task);
-            }
             Some(Action::Ask(ask)) => {
+                if !expiries.iter().any(|(_, id)| *id == ask.command_id) {
+                    expiries.push_back((Instant::now() + EXPIRY, ask.command_id.clone()));
+                }
+                if ask.agent == Agent::Claude {
+                    let id = ask.command_id.clone();
+                    let (engine, bins, processes) =
+                        (engine.clone(), bins.clone(), processes.clone());
+                    let task = tasks.spawn(async move {
+                        let r = ask_claude(&engine, &bins, &processes, &ask).await;
+                        lock(&engine).side_done(&ask.command_id, r);
+                        Vec::new()
+                    });
+                    claude.insert(id, task);
+                    continue;
+                }
                 let chat = ask.chat.clone();
                 let mut say = codex::Say::Ask(Box::new(ask));
                 if let Some(tx) = threads.get(&chat) {
@@ -147,6 +193,7 @@ pub async fn run(
                 if let Some(t) = claude.remove(&command_id) {
                     t.abort();
                 }
+                again.retain(|a| !matches!(a, Action::Ask(a) if a.command_id == command_id));
                 if let Some(tx) = threads.get(&chat) {
                     let _ = tx.send(codex::Say::Cancel { command_id });
                 }
@@ -344,20 +391,6 @@ fn answer_of(r: &Value) -> Option<Result<String, Text>> {
     } else {
         Ok(text.to_owned())
     })
-}
-
-/// The part of an answer still being written that may be shown: a secret at its end isn't
-/// known for one until it is complete, so the last word is left out while it may be part of
-/// one (words of ASCII; text without spaces such as Japanese shows as it comes), and so is a
-/// private key whose end hasn't come.
-pub fn settled(text: &str) -> &str {
-    let mut out = text.trim_end_matches(|c: char| c.is_ascii_graphic());
-    if let Some(i) = out.rfind("-----BEGIN")
-        && !out[i..].contains("-----END")
-    {
-        out = &out[..i];
-    }
-    out
 }
 
 #[cfg(test)]

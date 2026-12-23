@@ -40,19 +40,6 @@ fn the_newest_questions_are_kept_within_the_limits() {
     );
 }
 
-#[test]
-fn what_may_be_part_of_a_secret_isnt_shown_yet() {
-    assert_eq!(settled("the key is sk-abcdef"), "the key is ");
-    assert_eq!(settled("the key is sk-abcdef "), "the key is sk-abcdef ");
-    // Text without spaces shows as it comes.
-    assert_eq!(settled("設定は config.rs にあ"), "設定は config.rs にあ");
-    assert_eq!(settled("設定は config.r"), "設定は ");
-    let key = "a\n-----BEGIN RSA PRIVATE KEY-----\nabc\n";
-    assert_eq!(settled(key), "a\n");
-    let whole = format!("{key}-----END RSA PRIVATE KEY-----\n");
-    assert_eq!(settled(&whole), whole);
-}
-
 #[tokio::test]
 async fn a_process_is_asked_with_the_earlier_questions_and_its_answer_is_passed_on() {
     let mut q = Questions::default();

@@ -1418,6 +1418,7 @@ fn message_vectors() -> Value {
         "side_cancel": cmd(CommandOp::SideCancel {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
             side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+            asked: "0193b2c4-0000-7000-8000-000000000005".into(),
         }),
         "side_clear": cmd(CommandOp::SideClear {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),

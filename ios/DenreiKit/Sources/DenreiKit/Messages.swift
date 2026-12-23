@@ -511,8 +511,8 @@ public struct Command: Encodable, Sendable {
         /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
         /// so (`Welcome.Host.sideChat`).
         case sideAsk(session: String, side: String, text: String)
-        /// Gives up the question on its way in the side chat.
-        case sideCancel(session: String, side: String)
+        /// Gives up question `asked` (its command) of the side chat, if it is still on its way.
+        case sideCancel(session: String, side: String, asked: String)
         /// Has the Mac forget the side chat.
         case sideClear(session: String, side: String)
 
@@ -676,10 +676,11 @@ public struct Command: Encodable, Sendable {
             try c.put(s, "s")
             try c.put(side, "side")
             try c.put(text, "text")
-        case .sideCancel(let s, let side):
+        case .sideCancel(let s, let side, let asked):
             try c.put("side.cancel", "op")
             try c.put(s, "s")
             try c.put(side, "side")
+            try c.put(asked, "asked")
         case .sideClear(let s, let side):
             try c.put("side.clear", "op")
             try c.put(s, "s")

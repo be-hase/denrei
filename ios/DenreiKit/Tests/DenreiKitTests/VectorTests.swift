@@ -480,7 +480,7 @@ import Testing
         let codex = "codex:019b2c4d-0000-7000-8000-000000000002", side = "5f0c1a3e-0000-4000-8000-000000000001"
         let sideCommand = "0193b2c4-0000-7000-8000-000000000005"
         try expectCommand(.sideAsk(session: codex, side: side, text: "which test covers this?"), "side_ask")
-        try expectCommand(.sideCancel(session: codex, side: side), "side_cancel")
+        try expectCommand(.sideCancel(session: codex, side: side, asked: sideCommand), "side_cancel")
         try expectCommand(.sideClear(session: codex, side: side), "side_clear")
         func sideUpdate(_ name: String) throws -> SideUpdate? {
             guard case .event(let e) = try ServerMessage(json: message(name)), case .sideUpdated(let u) = e.body,

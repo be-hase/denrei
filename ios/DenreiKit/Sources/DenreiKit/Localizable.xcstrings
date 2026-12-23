@@ -3400,6 +3400,16 @@
         }
       }
     },
+    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
+          }
+        }
+      }
+    },
     "this Mac can't be found on the local network until it is paired again" : {
       "localizations" : {
         "ja" : {

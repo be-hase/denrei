@@ -1171,6 +1171,20 @@ impl Store {
         self.approval_event(session_id, "approval.requested", n)
     }
 
+    /// The sequence number after which the session has its latest `n` events, those of kind
+    /// `but` not counted.
+    pub fn events_before_last(&self, session_id: &str, n: i64, but: &str) -> rusqlite::Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT seq FROM events WHERE session_id = ?1 AND kind != ?3
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+                params![session_id, n, but],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(|seq| seq.unwrap_or(0))
+    }
+
     /// The session's events of kind `kind` that the log still has, oldest first.
     pub fn events_of_kind(&self, session_id: &str, kind: &str) -> rusqlite::Result<Vec<Event>> {
         let mut stmt = self.conn.prepare_cached(

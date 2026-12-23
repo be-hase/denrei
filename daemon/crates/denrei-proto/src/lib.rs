@@ -1141,9 +1141,14 @@ pub enum CommandOp {
         side: String,
         text: String,
     },
-    /// Gives up the question under way in side chat `side`.
+    /// Gives up question `asked` of side chat `side`, if it is still under way.
     #[serde(rename = "side.cancel")]
-    SideCancel { s: String, side: String },
+    SideCancel {
+        s: String,
+        side: String,
+        /// The `command_id` of its `side.ask`.
+        asked: String,
+    },
     /// Forgets side chat `side`.
     #[serde(rename = "side.clear")]
     SideClear { s: String, side: String },

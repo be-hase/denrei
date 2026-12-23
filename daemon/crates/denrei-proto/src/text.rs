@@ -214,6 +214,7 @@ fixed! {
     command_needs_args = "say what to ask after the command";
     side_busy = "an earlier side question is still being answered";
     side_length = "a side question has 1 to 8,000 characters";
+    side_not_limited = "this Codex can't be kept to reading files in a side chat, so it wasn't asked";
     busy_compacting = "the session is being compacted; try again when it has finished";
     device_uploads_full = "too many images are waiting to be sent from this device";
     host_images_full = "the Mac keeps too many images; send more once older ones are gone";

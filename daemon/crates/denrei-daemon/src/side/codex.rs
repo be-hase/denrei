@@ -1,12 +1,14 @@
 //! A side chat of a Codex session (docs/spec/02-agent-adapters.md#side-chats): an ephemeral
 //! fork of its thread on the user's app-server, over a connection of its own. Codex keeps no
-//! file of it and lists it nowhere. Its turns may read files and change nothing, and ask for
-//! no approval.
+//! file of it and lists it nowhere. It may read files with commands in a read-only sandbox
+//! without network, and that is all: a fork has the thread's tools otherwise, so its MCP
+//! servers, connectors, web search, subagents and hooks are turned off (`limits`), and nothing
+//! is asked of a fork that can't be seen to have none (`Fork::limited`).
 //!
 //! A fork doesn't see what the thread does after it. So once the conversation has gone on,
 //! the next question gets a new fork, with the earlier questions before it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::{Ask, earlier, lock};
+use super::{Ask, Chat, HISTORY, earlier, lock};
 use crate::control::SharedEngine;
 use crate::owned::codex::{Conn, Connector};
 
@@ -38,10 +40,84 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// The time between two parts of an answer shown.
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
+/// How many questions one fork answers, and how many tokens more than the first question's its
+/// prompt may have: what was asked before goes with the next fork's first question, within the
+/// limits of `trim`, and what was read for it doesn't.
+const FORK_QUESTIONS: usize = HISTORY;
+const FORK_TOKENS: u64 = 50_000;
+
+/// The permission profile of a fork.
+const PROFILE: &str = "denrei-side";
+/// What the profile denies reading; there is nothing. Codex runs a command that one of the
+/// user's rules allows (`.rules`) outside the sandbox, whatever the sandbox is, but for a
+/// profile that denies reading something: that one it always keeps.
+const DENIED: &str = "/private/var/empty/denrei-side";
+/// The features that give a turn more than its commands, or run something beside it.
+const FEATURES: &[&str] = &[
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "goals",
+    "hooks",
+    "image_generation",
+    "in_app_browser",
+    "memories",
+    "multi_agent",
+    "multi_agent_v2",
+    "plugins",
+    "remote_plugin",
+    "standalone_web_search",
+    "tool_suggest",
+];
+/// The items a turn of a side chat may have. Another is of a tool that was to be off.
+const ITEMS: &[&str] = &[
+    "agentMessage",
+    "commandExecution",
+    "contextCompaction",
+    "enteredReviewMode",
+    "exitedReviewMode",
+    "fileChange",
+    "functionCallOutput",
+    "imageView",
+    "plan",
+    "reasoning",
+    "sleep",
+    "userMessage",
+];
+
+/// The configuration that leaves a fork nothing but commands in its sandbox, with `servers`
+/// (its MCP servers) off. What a plugin or a connector adds goes with its feature.
+fn limits(servers: &BTreeSet<String>) -> Value {
+    let mut c = json!({
+        "agents": {"enabled": false},
+        "default_permissions": PROFILE,
+        "mcp_servers": servers
+            .iter()
+            .map(|s| (s.clone(), json!({"enabled": false})))
+            .collect::<serde_json::Map<_, _>>(),
+        // The program the user has run after each turn.
+        "notify": [],
+        "permissions": {
+            PROFILE: {
+                "filesystem": {":root": "read", DENIED: "deny"},
+                "network": {"enabled": false},
+            }
+        },
+        // Codex lets go of the fork as soon as nobody has it open, not after a minute.
+        "thread_unload_delay_secs": 1,
+        "web_search": "disabled",
+    });
+    for f in FEATURES {
+        c[format!("features.{f}")] = json!(false);
+    }
+    c
+}
+
 /// What Codex is told before the first question.
 const PREAMBLE: &str = "This is a side chat beside the main conversation, which doesn't see it. \
-     Answer briefly from the conversation. You may read files; change nothing, start no \
-     subagent, and leave no command running. A turn shown as interrupted may still be running in \
+     Answer briefly from the conversation. You may read files with commands; you have no other \
+     tools here, whatever was said above. Leave no command running. A turn shown as interrupted may still be running in \
      the main conversation.\n\n";
 
 /// What a side chat's task hears.
@@ -54,12 +130,13 @@ pub enum Say {
 }
 
 /// Answers the questions of one side chat, one at a time, until nothing more comes for a
-/// while, or nothing can. What it runs at Codex ends with it.
+/// while, or nothing can. What it runs at Codex ends with it. Returns the questions that came
+/// as it ended, which another is to answer.
 pub async fn chat(
     engine: SharedEngine,
     connector: Arc<dyn Connector>,
     mut rx: mpsc::UnboundedReceiver<Say>,
-) {
+) -> Vec<Ask> {
     let mut fork: Option<Fork> = None;
     let mut cwd = String::new();
     loop {
@@ -92,7 +169,7 @@ pub async fn chat(
             Err(Stop::Failed(why)) => lock(&engine).side_done(&ask.command_id, Err(why)),
             Err(Stop::GivenUp) => {}
         }
-        if ask.once {
+        if matches!(ask.chat, Chat::Once(_)) {
             break;
         }
         // Nothing of a question goes on once it is answered or given up. A fork that can't be
@@ -104,9 +181,19 @@ pub async fn chat(
             }
         }
     }
+    // Nothing more is taken from here on: what came until now is given back.
+    rx.close();
+    let mut left: Vec<Ask> = Vec::new();
+    while let Ok(say) = rx.try_recv() {
+        match say {
+            Say::Ask(ask) => left.push(*ask),
+            Say::Cancel { command_id } => left.retain(|a| a.command_id != command_id),
+        }
+    }
     if let Some(f) = fork {
         f.close(&*connector, &cwd).await;
     }
+    left
 }
 
 /// Why a question has no answer.
@@ -144,10 +231,10 @@ async fn answer(
     if crate::launch::resolve_dir(&ask.cwd).as_deref() != Ok(ask.cwd.as_str()) {
         return Err(Text::session_moved().into());
     }
-    // One whose connection was lost, or that is behind the conversation.
+    // One whose connection was lost, that is behind the conversation, or that has grown.
     if fork
         .as_ref()
-        .is_some_and(|f| f.moved != ask.moved || f.tx.is_closed())
+        .is_some_and(|f| f.moved != ask.moved || f.tx.is_closed() || f.grown())
         && let Some(f) = fork.take()
     {
         f.close(connector, &ask.cwd).await;
@@ -166,6 +253,7 @@ async fn answer(
         ask.question.clone()
     };
     f.quiet = false;
+    f.questions += 1;
     let started = f
         .call(
             "turn/start",
@@ -173,8 +261,9 @@ async fn answer(
                 "threadId": f.thread,
                 "input": [{"type": "text", "text": text, "text_elements": []}],
                 "cwd": ask.cwd,
+                "effort": f.effort,
                 "approvalPolicy": "never",
-                "sandboxPolicy": {"type": "readOnly", "networkAccess": false},
+                "permissions": PROFILE,
             }),
         )
         .await;
@@ -205,6 +294,11 @@ struct Fork {
     kids: HashSet<String>,
     /// The turn that runs in it and in each subagent, by thread.
     running: HashMap<String, String>,
+    /// The effort the thread's turns run with: a fork has its model, but not that.
+    effort: Value,
+    /// How many questions it was asked, and the tokens of the first and the latest prompt.
+    questions: usize,
+    prompt: Option<(u64, u64)>,
     /// Nothing has begun in it since it was seen to run nothing (`end_work`).
     quiet: bool,
 }
@@ -243,6 +337,9 @@ impl Fork {
             turns: HashSet::new(),
             kids: HashSet::new(),
             running: HashMap::new(),
+            effort: Value::Null,
+            questions: 0,
+            prompt: None,
             quiet: true,
         };
         f.call(
@@ -257,50 +354,160 @@ impl Fork {
         Ok(f)
     }
 
+    /// Whether the next question gets a new fork, since this one has had enough of them.
+    fn grown(&self) -> bool {
+        self.questions >= FORK_QUESTIONS
+            || self
+                .prompt
+                .is_some_and(|(first, last)| last > first + FORK_TOKENS)
+    }
+
     async fn open(connector: &dyn Connector, ask: &Ask) -> Result<Fork, Text> {
         let began = Instant::now();
         let mut f = Self::connect(connector, &ask.cwd).await?;
         f.moved = ask.moved;
-        let plain = json!({"threadId": ask.conversation, "ephemeral": true, "excludeTurns": true});
-        // Keeps the start of the prompt as the thread has it, so nearly all of it comes from
-        // the cache. Only a thread that Codex has loaded takes it.
-        let mut cached = plain.clone();
-        cached["experimentalPredictionMode"] = json!(true);
-        // The one setting that may differ then: Codex lets go of the fork as soon as nobody
-        // has it open, not after a minute.
-        let mut brief = cached.clone();
-        brief["config"] = json!({"thread_unload_delay_secs": 1});
-        let mut r = f.call("thread/fork", brief).await;
-        for next in [cached, plain] {
-            // Refused, not unanswered: another way may do.
-            if r.as_ref().is_err_and(|why| why.code().is_none()) {
-                r = f.call("thread/fork", next).await;
+        // The model and effort the thread runs with: a fork made with settings of its own has
+        // the configuration's otherwise.
+        let of = json!({"threadId": ask.conversation, "includeTurns": false});
+        let read = f.call("thread/read", of).await;
+        let thread = read.as_ref().ok().and_then(|r| r.get("thread"));
+        let model = thread.and_then(|t| t.get("model")).cloned();
+        f.effort = thread
+            .and_then(|t| t.get("reasoningEffort"))
+            .cloned()
+            .unwrap_or_default();
+        // The MCP servers configured where it runs, turned off by name.
+        let of = json!({"cwd": ask.cwd, "excludeOrigins": true});
+        let config = f.call("config/read", of).await?;
+        let mut servers: BTreeSet<String> = config
+            .pointer("/config/mcp_servers")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|m| m.keys().cloned())
+            .collect();
+        for last in [false, true] {
+            f.fork(ask, model.as_ref(), &servers).await?;
+            let on = f.limited().await?;
+            if on.is_empty() {
+                let ms = began.elapsed().as_millis() as u64;
+                tracing::info!(sid = %ask.sid, ms, "forked the thread for a side chat");
+                return Ok(f);
             }
-        }
-        if r.as_ref()
-            .is_err_and(|e| e.english().contains("no rollout found"))
-        {
-            // Nothing was said in the conversation yet.
-            r = f
-                .call(
-                    "thread/start",
-                    json!({"cwd": ask.cwd, "ephemeral": true, "approvalPolicy": "never",
-                        "sandbox": "read-only"}),
-                )
+            // Nothing has run in it.
+            let thread = f.thread.clone();
+            let _ = f
+                .call("thread/unsubscribe", json!({"threadId": thread}))
                 .await;
+            if last {
+                tracing::warn!(sid = %ask.sid, ?on, "MCP servers stay on in a side chat");
+                break;
+            }
+            // One the configuration read doesn't name: turned off by the name it is listed by.
+            servers.extend(on);
         }
-        let r = r?;
-        let Some(id) = r.pointer("/thread/id").and_then(Value::as_str) else {
+        Err(Text::side_not_limited())
+    }
+
+    /// Makes the fork, with `servers` and all else but commands off.
+    async fn fork(
+        &mut self,
+        ask: &Ask,
+        model: Option<&Value>,
+        servers: &BTreeSet<String>,
+    ) -> Result<(), Text> {
+        let mut p = json!({"cwd": ask.cwd, "ephemeral": true, "approvalPolicy": "never",
+            "config": limits(servers)});
+        if let Some(m) = model.filter(|m| m.is_string()) {
+            p["model"] = m.clone();
+        }
+        let mut forked = p.clone();
+        forked["threadId"] = json!(ask.conversation);
+        forked["excludeTurns"] = json!(true);
+        let r = match self.call("thread/fork", forked).await {
+            // Nothing was said in the conversation yet.
+            Err(why) if why.english().contains("no rollout found") => {
+                self.call("thread/start", p).await
+            }
+            r => r,
+        };
+        let r = r.map_err(|why| {
+            // A configuration it doesn't take (one an administrator requires, say): it can't
+            // be limited.
+            if why.english().contains("configuration") {
+                tracing::warn!(sid = %ask.sid, %why, "Codex doesn't take a side chat's limits");
+                Text::side_not_limited()
+            } else {
+                why
+            }
+        })?;
+        let id = r.pointer("/thread/id").and_then(Value::as_str);
+        // Never the session's own thread, nor one that is kept, nor one that may do more.
+        let Some(id) = id.filter(|id| {
+            *id != ask.conversation && r.pointer("/thread/ephemeral") == Some(&json!(true))
+        }) else {
             return Err(Text::it_failed());
         };
-        // Never the session's own thread, nor one that is kept.
-        if id == ask.conversation || r.pointer("/thread/ephemeral") != Some(&json!(true)) {
-            return Err(Text::it_failed());
+        self.thread = id.to_owned();
+        let limited = r.get("approvalPolicy") == Some(&json!("never"))
+            && r.get("sandbox") == Some(&json!({"type": "readOnly", "networkAccess": false}))
+            && r.pointer("/activePermissionProfile/id") == Some(&json!(PROFILE));
+        if limited {
+            Ok(())
+        } else {
+            Err(Text::side_not_limited())
         }
-        f.thread = id.to_owned();
-        let ms = began.elapsed().as_millis() as u64;
-        tracing::info!(sid = %ask.sid, ms, "forked the thread for a side chat");
-        Ok(f)
+    }
+
+    /// Asks Codex what the fork, in which nothing has run, has on: its MCP servers that aren't
+    /// off. Anything else that is, or that can't be told, is an error.
+    async fn limited(&mut self) -> Result<BTreeSet<String>, Text> {
+        let thread = self.thread.clone();
+        let no = |why: Text| match why.code() {
+            // Lost or unanswered, not refused.
+            Some(_) => why,
+            None => Text::side_not_limited(),
+        };
+        let of = json!({"threadId": thread, "names": FEATURES, "limit": 1000});
+        let features = self
+            .list("experimentalFeature/list", of)
+            .await
+            .map_err(no)?;
+        let on = features
+            .iter()
+            .find(|f| f.get("enabled") != Some(&json!(false)));
+        let hooks = self
+            .list("hooks/list", json!({"threadId": thread}))
+            .await
+            .map_err(no)?;
+        let hooked = hooks.iter().any(|h| {
+            h.get("hooks")
+                .and_then(Value::as_array)
+                .is_none_or(|l| l.iter().any(|h| h.get("enabled") != Some(&json!(false))))
+        });
+        if on.is_some() || hooked {
+            tracing::warn!(thread, ?on, hooked, "a side chat's fork isn't limited");
+            return Err(Text::side_not_limited());
+        }
+        // Without their resources, which would start them to ask.
+        let of = json!({"threadId": thread, "detail": "toolsAndAuthOnly", "limit": 1000});
+        let servers = self.list("mcpServerStatus/list", of).await.map_err(no)?;
+        Ok(servers
+            .iter()
+            .filter(|s| s.get("runtimeStatus") != Some(&json!("disabled")))
+            .map(|s| s.get("name").and_then(Value::as_str).unwrap_or_default())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// All of a list, which must come whole.
+    async fn list(&mut self, method: &str, params: Value) -> Result<Vec<Value>, Text> {
+        let r = self.call(method, params).await?;
+        match r.get("data") {
+            Some(Value::Array(l)) if r.get("nextCursor").is_none_or(Value::is_null) => {
+                Ok(l.clone())
+            }
+            _ => Err(Text::side_not_limited()),
+        }
     }
 
     fn send(&self, m: Value) {
@@ -470,15 +677,26 @@ impl Fork {
                     writing.push_str(s("/delta").unwrap_or_default());
                     show_at.get_or_insert(shown_at + PARTIAL_EVERY);
                 }
+                "item/started" | "item/completed"
+                    if !s("/item/type").is_some_and(|t| ITEMS.contains(&t)) =>
+                {
+                    tracing::warn!(sid = %ask.sid, item = ?s("/item/type"), "a side chat used what is to be off");
+                    return Err(Text::side_not_limited().into());
+                }
                 "item/completed" if s("/item/type") == Some("agentMessage") => {
                     said = s("/item/text").map(str::to_owned);
                 }
                 "thread/tokenUsage/updated" => {
                     let kinds = ["inputTokens", "cachedInputTokens", "outputTokens"];
+                    let last = |k: &str| {
+                        let u = p.pointer("/tokenUsage/last").and_then(|u| u.get(k));
+                        u.and_then(Value::as_u64).unwrap_or(0)
+                    };
                     for (n, k) in used.iter_mut().zip(kinds) {
-                        let last = p.pointer("/tokenUsage/last").and_then(|u| u.get(k));
-                        *n += last.and_then(Value::as_u64).unwrap_or(0);
+                        *n += last(k);
                     }
+                    let prompt = last("inputTokens");
+                    self.prompt.get_or_insert((prompt, prompt)).1 = prompt;
                 }
                 "turn/completed" => {
                     let [input, cached, output] = used;

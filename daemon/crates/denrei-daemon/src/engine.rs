@@ -1386,6 +1386,19 @@ impl Engine {
             self.side.drop_actions();
             return;
         }
+        // However a session ended: its side chats end with it.
+        let over: Vec<String> = self
+            .dirty
+            .iter()
+            .filter(|sid| {
+                let open = |s: &Session| s.rec.rc && s.rec.status == SessionStatus::Active;
+                self.side.is_open(sid) && !self.sessions.get(*sid).is_some_and(open)
+            })
+            .cloned()
+            .collect();
+        for sid in over {
+            self.side_session_over(&sid, Text::session_rc_off());
+        }
         let dirty: Vec<String> = self.dirty.drain().collect();
         for sid in &dirty {
             let Some(s) = self.sessions.get(sid) else {
@@ -1776,7 +1789,6 @@ impl Engine {
         // A conversation the daemon runs: its process goes, and so does its launch. Its
         // approvals have no terminal to go to: they close, denied.
         let owned = self.is_owned(sid);
-        self.side_session_over(sid, Text::session_rc_off());
         self.owned_rc_off(sid, &reason);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
@@ -5669,7 +5681,12 @@ impl Engine {
                 if hello.resume.sessions.contains_key(&s.id) {
                     continue;
                 }
-                let after = from(&s.id, (s.last_seq - history).max(0), s.last_seq);
+                // What was said beside it doesn't take the place of the conversation's own.
+                let start = self
+                    .store
+                    .events_before_last(&s.id, history, "side.updated");
+                let start = start.unwrap_or(s.last_seq - history).max(0);
+                let after = from(&s.id, start, s.last_seq);
                 cursors.insert(s.id.clone(), after);
             }
         }

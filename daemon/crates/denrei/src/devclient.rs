@@ -107,6 +107,8 @@ struct State {
     launches: BTreeMap<String, denrei_proto::LaunchInfo>,
     /// The side chat of each session `/side` was used in.
     sides: HashMap<String, String>,
+    /// The question asked last in each side chat.
+    side_asked: HashMap<String, String>,
     /// Uploads that go with the next instruction or launch.
     staged: Vec<String>,
     raw: bool,
@@ -387,12 +389,17 @@ impl State {
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
             EventBody::SideUpdated {
+                side,
+                command_id,
                 state,
                 question,
                 answer,
                 reason,
                 ..
             } => {
+                if *state == denrei_proto::SideState::Asking {
+                    self.side_asked.insert(side.clone(), command_id.clone());
+                }
                 let text = question.as_ref().or(answer.as_ref()).or(reason.as_ref());
                 let text = text.map(|t| format!(": {t}")).unwrap_or_default();
                 p(format!("side {state:?}{text}"));
@@ -601,6 +608,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             .map(|l| (l.launch.clone(), l.clone()))
             .collect(),
         sides: HashMap::new(),
+        side_asked: HashMap::new(),
         staged: Vec::new(),
         raw: opts.raw,
         device,
@@ -1256,7 +1264,8 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             Some(Op::Cmd(if word == "/side-clear" {
                 CommandOp::SideClear { s, side }
             } else {
-                CommandOp::SideCancel { s, side }
+                let asked = st.side_asked.get(&side).cloned().unwrap_or_default();
+                CommandOp::SideCancel { s, side, asked }
             }))
         }),
         "/run" | "/cmd" if !rest.is_empty() => {

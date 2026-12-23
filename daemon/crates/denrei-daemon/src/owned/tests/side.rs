@@ -169,11 +169,23 @@ async fn a_question_given_up_is_taken_back() {
     p.read().await.unwrap();
     assert!(rig.ask(SIDE, "long?").ok);
     let m = p.read().await.unwrap();
-    let r = rig.command(CommandOp::SideCancel {
-        s: SID.into(),
-        side: SIDE.into(),
+    let evs = lock(&rig.engine).events_page(SID, 0);
+    let asked = evs.into_iter().rev().find_map(|ev| match ev.body {
+        EventBody::SideUpdated { command_id, .. } => Some(command_id),
+        _ => None,
     });
-    assert!(r.ok);
+    let cancel = |asked: &str| {
+        rig.command(CommandOp::SideCancel {
+            s: SID.into(),
+            side: SIDE.into(),
+            asked: asked.into(),
+        })
+    };
+    // One of a question before it does nothing.
+    let r = cancel("an-earlier-one");
+    assert_eq!(r.text().unwrap().code(), Some("nothing_running"));
+    assert_eq!(rig.said().len(), 1);
+    assert!(cancel(&asked.unwrap()).ok);
     let cancel = p.read().await.unwrap();
     assert_eq!(
         cancel,
