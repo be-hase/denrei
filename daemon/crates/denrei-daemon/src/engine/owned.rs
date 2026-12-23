@@ -901,6 +901,14 @@ impl Engine {
             return;
         }
         tracing::info!(sid, "the conversation was idle; letting it go");
+        // Devices are told once it is free, as when one asks: the conversation can go on at
+        // the Mac from then. A Codex thread is open to the terminal whether or not the
+        // daemon holds it, so nothing changes there for the user.
+        if let Some(l) = self.owned_launch_mut(sid)
+            && l.rec.agent == Agent::Claude
+        {
+            l.release_asked = true;
+        }
         self.owned_close(sid, Held::Released, false);
         self.commit();
     }

@@ -1395,12 +1395,16 @@ fn an_instruction_taken_back_before_the_release_isnt_told_as_one() {
     let HookReply::StopWait(_w) = turn_ends(&mut e) else {
         panic!("expected a wait")
     };
-    // Let go of later when idle: no device asked for that.
+    // Let go of later when idle: devices are told that too, once it is free.
     let mut events = e.subscribe();
     e.owned_idle(LSID, next);
+    assert!(notices(&drain(&mut events), "session.released").is_empty());
     e.owned_exited(LSID, next, None);
     assert_eq!(held(&e).as_deref(), Some("released"));
-    assert!(notices(&drain(&mut events), "session.released").is_empty());
+    assert_eq!(
+        notices(&drain(&mut events), "session.released"),
+        ["denrei let go of the conversation; you can continue it at the Mac"]
+    );
 }
 
 #[test]
