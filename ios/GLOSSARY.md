@@ -27,7 +27,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
 | Working at the Mac (a conversation) | Macで作業中 | A turn of it runs there |
 | Continue Here (a conversation open at the Mac) | ここで続ける | Closes it in the terminal there. While it works: Stop and Continue Here 停止してここで続ける, When It's Done 終わったら続ける |
-| Continue in a Copy (a Codex conversation another app has open) | コピーで続ける | Goes on in a copy; the original (元の会話) stays there. Open in the ChatGPT App: ChatGPTアプリで使用中, Working in it: ChatGPTアプリで作業中, Open in Another Codex: 別のCodexで使用中 |
+| Continue in a Copy (a Codex conversation another app has open) | チャットを分岐 | The ChatGPT app's own word for it. Goes on in a copy (分岐先); the original (元の会話) stays there. Open in the ChatGPT App: ChatGPTアプリで開いています, Working in it: ChatGPTアプリで作業中, Open in Another Codex: 別のCodexで開いています |
 | The Claude app (at the Mac) | Claudeアプリ | The Claude desktop app. What works in it: 応答しています, 作業 |
 | Launch | 起動 | Starting a session's agent. A session the app started, where it matters: アプリから起動 (not デバイスから起動) |
 | Start (a session) | 開始 | In the timeline: デバイスからセッションを開始しました |

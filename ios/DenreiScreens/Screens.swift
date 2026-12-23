@@ -740,7 +740,7 @@ final class Screens: XCTestCase {
     /// made with what was written, and what becomes of the original; New Session's past
     /// conversations and form; a copy that can't be made.
     @MainActor func test39Copy() throws {
-        let copy = japanese ? "コピーで続ける" : "Continue in a Copy"
+        let copy = japanese ? "チャットを分岐" : "Continue in a Copy"
         func write(_ app: XCUIApplication) {
             let field = app.descendants(matching: .any).matching(
                 NSPredicate(format: "placeholderValue == %@", japanese ? "コピーへの指示" : "Instruction for the copy")).firstMatch
