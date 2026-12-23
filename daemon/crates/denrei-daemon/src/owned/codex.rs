@@ -9,6 +9,7 @@
 //! `thread/compact/start`. A thread the daemon no longer needs is unsubscribed from, and
 //! stays Codex's; what the session left running in it is ended first (`work`).
 
+mod tasks;
 mod work;
 
 pub use work::Unsure;
@@ -181,8 +182,10 @@ enum Event {
     },
     /// A helper asks whose the thread's work is now.
     Whose(oneshot::Sender<work::Whose>),
-    /// What a stopped turn left running has ended, or not.
+    /// The command a stopped turn waited for has ended, or not.
     Stopped(Result<(), Text>),
+    /// The background tasks a device stopped were ended (`Some`: who asked), or weren't.
+    TasksStopped(tasks::Stop, Option<oneshot::Sender<()>>),
     /// What the thread ran of the session has ended (with what was left), or not.
     Ended(Result<work::Left, Text>),
     /// The `Stop` waiter's signal.
@@ -467,11 +470,14 @@ struct Thread {
     /// A read of it is under way; it is read once more after it.
     asking_work: bool,
     work_again: bool,
-    /// The turn a stop's interrupt was sent for: what it leaves running is ended once it is
-    /// over.
+    /// The turn a stop's interrupt was sent for: the command it waits for is ended once it is
+    /// over. What it has in the background goes on.
     stopped: Option<String>,
-    /// How many stopped turns' commands and subagents are being ended.
+    /// How many stopped turns' commands are being ended.
     stopping_work: u32,
+    tasks: tasks::Tasks,
+    /// Where devices' questions about the background tasks come.
+    door: crate::tasks::Door,
     /// The session is being ended (`ToDriver::End`), with `end_by` the time an instruction
     /// still being started has.
     ending: bool,
@@ -504,6 +510,7 @@ pub(super) async fn drive(
         return end_only(engine, connector, spec, rx).await;
     }
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let (door, mut asks) = mpsc::unbounded_channel();
     let mut t = Thread {
         engine: engine.clone(),
         sid: spec.sid.clone(),
@@ -571,6 +578,8 @@ pub(super) async fn drive(
         work_again: false,
         stopped: None,
         stopping_work: 0,
+        tasks: tasks::Tasks::default(),
+        door,
         ending: false,
         end_by: None,
         end_runs: false,
@@ -660,6 +669,7 @@ pub(super) async fn drive(
                 None => lost = true,
             },
             Some(e) = ev_rx.recv() => t.event(e).await,
+            Some(ask) = asks.recv() => t.task_ask(ask),
             m = rx.recv() => match m {
                 Some(ToDriver::Close { interrupt }) => t.close(interrupt),
                 Some(ToDriver::End) => t.end_asked(),
@@ -1712,6 +1722,7 @@ impl Thread {
             (Call::Interrupt { turn_gen }, r) => {
                 if let Err(why) = r {
                     self.stopped = None;
+                    self.not_ended();
                     self.e()
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::plain(why));
                 }
@@ -1779,6 +1790,7 @@ impl Thread {
                     );
                 }
                 Call::Interrupt { turn_gen } => {
+                    self.not_ended();
                     self.e()
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::codex_no_answer());
                 }
@@ -1802,10 +1814,12 @@ impl Thread {
             }
         }
         // A stop lost with the connection, of a turn that runs on, was told to have failed.
-        // One whose turn is over reached it: what it left is ended.
-        if let Some(turn) = self.stopped.take().filter(|_| !active) {
-            self.after_stop(turn);
+        // One whose turn is over reached it: the command it waited for is ended.
+        if self.stopped.take().is_some_and(|_| !active) {
+            self.after_stop();
         }
+        let door = self.door.clone();
+        self.e().tasks_door(&self.sid, self.run, door);
         self.ask_work(false);
         self.idle_since = Some(Instant::now());
         let path = self.path.clone();
@@ -2409,10 +2423,13 @@ impl Thread {
             } => self.work_read(first, idle, turns, r),
             Event::Stopped(r) => {
                 self.stopping_work = self.stopping_work.saturating_sub(1);
+                if r.is_err() {
+                    self.not_ended();
+                }
                 if let Err(why) = r
                     && !self.leaving()
                 {
-                    tracing::warn!(sid = %self.sid, %why, "what a stopped turn started may still run");
+                    tracing::warn!(sid = %self.sid, %why, "the command a stopped turn waited for may still run");
                     self.e().owned_notice(
                         &self.sid,
                         "turn.stop_failed",
@@ -2421,6 +2438,7 @@ impl Thread {
                 }
                 self.ask_work(false);
             }
+            Event::TasksStopped(ids, answer) => self.tasks_stopped(ids, answer),
             Event::Ended(r) => self.ended(r).await,
             Event::Decided {
                 request,
@@ -2632,26 +2650,29 @@ impl Thread {
     fn subagent_said(&mut self, method: &str, p: &Value, agent: &str) {
         let item = p.get("item").cloned().unwrap_or(Value::Null);
         let s = |k: &str| item.get(k).and_then(Value::as_str);
+        // One it started itself is of the turn that started it.
+        let turn = self
+            .work
+            .iter()
+            .find(|w| w.id == agent)
+            .map(|w| w.turn.clone());
+        if let Some(turn) = turn {
+            for (kid, _) in subagents_of(method, &item)
+                .into_iter()
+                .filter(|(_, started)| *started)
+            {
+                self.began(&kid, &turn, true);
+            }
+        }
         match (method, s("type")) {
             ("item/started", Some("fileChange")) => {
                 if let (Some(id), Some(patch)) = (s("id"), patch_of(&item)) {
                     self.patches.insert(id.to_owned(), patch);
                 }
             }
-            ("item/started", Some("subAgentActivity")) if s("kind") == Some("started") => {
-                // One it started itself is of the turn that started it.
-                let turn = self
-                    .work
-                    .iter()
-                    .find(|w| w.id == agent)
-                    .map(|w| w.turn.clone());
-                if let (Some(kid), Some(turn)) = (s("agentThreadId"), turn) {
-                    let kid = kid.to_owned();
-                    self.began(&kid, &turn, true);
-                }
-            }
             ("turn/completed", _) => {
                 let turn = p.pointer("/turn/id").and_then(Value::as_str);
+                self.subagent_turn_over(agent, p.get("turn").unwrap_or(&Value::Null));
                 self.subagent_over(agent, turn);
             }
             ("thread/closed", _) => self.subagent_over(agent, None),
@@ -2659,6 +2680,10 @@ impl Thread {
                 let id = s("id").unwrap_or_default();
                 self.patches.remove(id);
                 self.settle_answers(id, s("status"));
+                // Idle, it was still listed for this command.
+                if s("type") == Some("commandExecution") {
+                    self.ask_work(false);
+                }
             }
             ("serverRequest/resolved", _) => self.resolved(p),
             ("thread/status/changed", _) => self.ask_work(false),
@@ -2856,6 +2881,7 @@ impl Thread {
             return;
         }
         self.track(method, p);
+        self.note_output(method, p);
         let turn = p
             .get("turnId")
             .or_else(|| p.pointer("/turn/id"))
@@ -3352,13 +3378,19 @@ impl Thread {
             self.ensure_shown(None).await;
             return Box::pin(self.turn_over(turn)).await;
         }
-        if let Some(turn) = self.stopped.take().filter(|s| t.id.as_ref() == Some(s)) {
-            self.after_stop(turn);
+        if self
+            .stopped
+            .take()
+            .is_some_and(|s| t.id.as_ref() == Some(&s))
+        {
+            self.after_stop();
         }
         let mut input = self.input("Stop");
         if let Some(text) = &t.last_text {
             input["last_assistant_message"] = json!(text);
         }
+        // As last read; read again below.
+        input["background_tasks"] = self.tasks.shown.clone();
         self.decline_subagents();
         self.after_turn();
         let reply = self.hook("Stop", input).await;
@@ -3430,6 +3462,7 @@ impl Thread {
             json!({"threadId": self.thread, "turnId": turn}),
             Call::Interrupt { turn_gen },
         );
+        self.note_interrupt(&turn);
         self.stopped = Some(turn);
         // Sent: what a stop denies is denied with it (`decline`), and only then.
         self.e().codex_interrupt_sent(&self.sid, turn_gen);
@@ -3564,14 +3597,18 @@ impl Thread {
         }
     }
 
-    /// What stopped turn `turn` left running is ended, beside the driver: the next turn
+    /// The commands a stopped turn waited for are ended, beside the driver: the next turn
     /// doesn't wait for it.
-    fn after_stop(&mut self, turn: String) {
+    fn after_stop(&mut self) {
+        let items = std::mem::take(&mut self.tasks.stopped);
+        if items.is_empty() {
+            return;
+        }
         self.stopping_work += 1;
-        let tx = self.ev_tx.clone();
-        let mut known = work::Known::new(Some(tx.clone()), self.whose());
+        self.ending(&items);
+        let (tx, thread) = (self.ev_tx.clone(), self.thread.clone());
         tokio::spawn(async move {
-            let r = work::after_stop(work::Rpc::Driver(tx.clone()), &mut known, turn).await;
+            let r = work::after_stop(work::Rpc::Driver(tx.clone()), &thread, &items).await;
             let _ = tx.send(Event::Stopped(r));
         });
     }
@@ -3658,7 +3695,6 @@ impl Thread {
             turn: turn.to_owned(),
             owner: self.work_owner(turn),
             agent,
-            given: None,
             told: false,
         });
     }
@@ -3692,6 +3728,19 @@ impl Thread {
         else {
             return;
         };
+        for (agent, started) in subagents_of(method, item) {
+            if started {
+                self.began(&agent, turn, true);
+            } else if agent != self.thread {
+                // Work given to one another's turn started is of both.
+                let owner = self.work_owner(turn);
+                if let Some(w) = self.work.iter_mut().find(|w| w.id == agent)
+                    && w.owner != owner
+                {
+                    w.owner = WorkOwner::Unsure;
+                }
+            }
+        }
         let s = |k: &str| item.get(k).and_then(Value::as_str);
         match (method, s("type")) {
             ("item/started", Some("commandExecution")) => {
@@ -3703,32 +3752,19 @@ impl Thread {
             ("item/completed", Some("commandExecution")) => {
                 let id = s("id").unwrap_or_default();
                 self.work.retain(|w| w.id != id);
+                let by_itself = self.command_over(item);
                 if let Some(command) = self.running.remove(id).flatten() {
-                    // One a stop or End ended isn't news.
-                    if self.stopping_work == 0 && !self.leaving() {
+                    // One a stop or End ended isn't news, nor one of the turn that runs, which
+                    // shows it.
+                    let in_turn = self
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| t.id.as_deref() == Some(turn));
+                    if by_itself && !in_turn && !self.leaving() {
                         let exit = item.get("exitCode").and_then(Value::as_i64);
                         self.e().owned_command_ended(&self.sid, &command, exit);
                     }
                     self.ask_work(false);
-                }
-            }
-            ("item/started", Some("subAgentActivity")) => {
-                let agent = s("agentThreadId").unwrap_or_default();
-                match s("kind") {
-                    Some("started") => self.began(agent, turn, true),
-                    // Work given to one another's turn started is of both.
-                    Some("interacted") if agent != self.thread => {
-                        let owner = self.work_owner(turn);
-                        if let Some(w) = self.work.iter_mut().find(|w| w.id == agent) {
-                            if w.turn != turn {
-                                w.given = Some(turn.to_owned());
-                            }
-                            if w.owner != owner {
-                                w.owner = WorkOwner::Unsure;
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
             _ => {}
@@ -3795,9 +3831,10 @@ impl Thread {
                     w.told &= tops.contains(&w.id.as_str());
                 }
                 self.sync_work();
-                // During a turn its own commands are listed too: devices see those as its
-                // tool calls, and the rest once it is over.
-                if self.turn.is_none() && !self.leaving() {
+                if !self.leaving() {
+                    let list = self.beside_the_turn(&list);
+                    self.subagents_over(&list);
+                    self.note_agents(&list);
                     self.running = list
                         .iter()
                         .filter_map(|t| {
@@ -3809,11 +3846,13 @@ impl Thread {
                         })
                         .collect();
                     let empty = list.is_empty();
+                    self.tasks.shown = json!(list);
                     self.e().owned_background(
                         &self.sid,
                         self.run,
                         &json!({"background_tasks": list}),
                     );
+                    self.tasks_settled();
                     if idle && empty && quiet && !again {
                         self.e().owned_idle(&self.sid, self.run);
                     }
@@ -3856,6 +3895,7 @@ impl Thread {
         // known is told to have failed below with the others.
         self.reconciling = false;
         self.held.clear();
+        self.not_ended();
         // A stop that may not have reached Codex is told to have failed, so the device can
         // ask again; the turn goes on as far as denrei knows.
         let stops: Vec<i64> = self
@@ -3910,6 +3950,35 @@ impl Thread {
             self.e().codex_launch_failed(&self.launch, self.run, why);
         }
         tracing::info!(sid = %self.sid, run = self.run, "a Codex thread let go of");
+    }
+}
+
+/// The subagents an item tells of, by their threads: one started (`true`), or given more work.
+/// Codex tells it in one of two ways, by which collaboration tools the model has.
+fn subagents_of(method: &str, item: &Value) -> Vec<(String, bool)> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str);
+    let one = |started| {
+        let id = s("agentThreadId").unwrap_or_default().to_owned();
+        vec![(id, started)]
+    };
+    let each = |started| {
+        let ids = item.get("receiverThreadIds").and_then(Value::as_array);
+        ids.into_iter()
+            .flatten()
+            .filter_map(|id| Some((id.as_str()?.to_owned(), started)))
+            .collect()
+    };
+    match (method, s("type"), s("kind").or(s("tool"))) {
+        ("item/started", Some("subAgentActivity"), Some("started")) => one(true),
+        ("item/started", Some("subAgentActivity"), Some("interacted")) => one(false),
+        // The threads are named once the call is done.
+        ("item/completed", Some("collabAgentToolCall"), Some("spawnAgent")) => each(true),
+        (
+            "item/completed",
+            Some("collabAgentToolCall"),
+            Some("sendInput" | "sendMessage" | "followupTask"),
+        ) => each(false),
+        _ => Vec::new(),
     }
 }
 

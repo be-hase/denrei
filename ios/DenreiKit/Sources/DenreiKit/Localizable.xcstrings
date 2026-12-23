@@ -119,6 +119,66 @@
         }
       }
     },
+    "a background task is running; try again when it has finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクの実行中です。終わってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "a background task it started is still running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開始したバックグラウンドタスクがまだ実行中です"
+          }
+        }
+      }
+    },
+    "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが再起動する前に実行していたClaude Codeのプロセス（pid %@）がまだこの会話を実行しているかもしれず、denreiはそれを終了できませんでした。Macで終了してから、もう一度送信してください"
+          }
+        }
+      }
+    },
+    "a command's arguments are at most 2,000 characters, without control characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドの引数は2,000文字以内で、制御文字は使えません"
+          }
+        }
+      }
+    },
+    "a device name has 1 to 64 characters and no control characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイス名は1〜64文字で、制御文字は使えません"
+          }
+        }
+      }
+    },
+    "a device named \"%@\" is already paired" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」という名前のデバイスはすでにペアリングされています"
+          }
+        }
+      }
+    },
     "A file of the app's couldn't be read." : {
       "localizations" : {
         "ja" : {
@@ -129,12 +189,112 @@
         }
       }
     },
+    "a newer approval request exists" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より新しい承認リクエストがあります"
+          }
+        }
+      }
+    },
+    "a newer turn started at the PC after the message you answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答したメッセージの後に、Macで新しいターンが始まりました"
+          }
+        }
+      }
+    },
+    "a resumed conversation goes on where it ran; leave the worktree off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再開した会話は元の場所で続きます。ワークツリーはオフにしてください"
+          }
+        }
+      }
+    },
+    "a side question has 1 to 8,000 characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの質問は1〜8,000文字です"
+          }
+        }
+      }
+    },
+    "a turn is running in it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンが実行中です"
+          }
+        }
+      }
+    },
+    "a turn is running; change the settings when it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中です。待機中になってから設定を変更してください"
+          }
+        }
+      }
+    },
+    "a turn is running; try again when it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中です。待機中になってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "a worktree needs a Git directory" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークツリーにはGitのディレクトリが必要です"
+          }
+        }
+      }
+    },
     "Access to %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@へのアクセス"
+          }
+        }
+      }
+    },
+    "allow" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "許可"
           }
         }
       }
@@ -159,12 +319,153 @@
         }
       }
     },
+    "already closed" : {
+      "comment" : "A session taken off the list (session.close)",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終了済みです"
+          }
+        }
+      }
+    },
+    "already ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終了しています"
+          }
+        }
+      }
+    },
+    "already stopping" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに停止処理中です"
+          }
+        }
+      }
+    },
+    "an approval is waiting at the PC; the turn stops after it is answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで承認リクエストが待機しています。応答されるとターンが停止します"
+          }
+        }
+      }
+    },
+    "an earlier side question is still being answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの前の質問にまだ回答中です"
+          }
+        }
+      }
+    },
     "An event was withheld because masking changed its structure." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "マスキングで構造が変わったため、イベントを1件表示しませんでした。"
+          }
+        }
+      }
+    },
+    "an image is at most 10 MiB" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像は10MiBまでです"
+          }
+        }
+      }
+    },
+    "an image is named twice" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ画像が2回指定されています"
+          }
+        }
+      }
+    },
+    "an image isn't an upload of this device that it can send here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスがここに送信できるアップロードではない画像があります"
+          }
+        }
+      }
+    },
+    "an image of it is no longer kept" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その画像はもう保存されていません"
+          }
+        }
+      }
+    },
+    "an instruction is being delivered; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示を届けているところです。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "another device is pairing" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのデバイスがペアリング中です"
+          }
+        }
+      }
+    },
+    "another pairing started meanwhile" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その間に別のペアリングが始まりました"
+          }
+        }
+      }
+    },
+    "another session at the Mac has this conversation open now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話は、Macの別のセッションで開かれています"
+          }
+        }
+      }
+    },
+    "applies from the next turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のターンから適用"
           }
         }
       }
@@ -185,6 +486,16 @@
         }
       }
     },
+    "ask" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "毎回確認"
+          }
+        }
+      }
+    },
     "Ask: %@" : {
       "localizations" : {
         "ja" : {
@@ -195,12 +506,142 @@
         }
       }
     },
+    "asking beside the conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで質問しています"
+          }
+        }
+      }
+    },
+    "at most 6 images go with an instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に添付できる画像は6枚までです"
+          }
+        }
+      }
+    },
+    "bound to a session it didn't start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動していないセッションに結び付けられました"
+          }
+        }
+      }
+    },
+    "can no longer be verified to run in a sandbox" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サンドボックスで実行されていることを確認できなくなった"
+          }
+        }
+      }
+    },
+    "can write anywhere on the disk" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ディスク上のどこにでも書き込める"
+          }
+        }
+      }
+    },
+    "cancelled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセルしました"
+          }
+        }
+      }
+    },
+    "cancelled on the device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでキャンセルされました"
+          }
+        }
+      }
+    },
     "Cancelled on the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macでキャンセルされました。"
+          }
+        }
+      }
+    },
+    "cancelling it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセルしています"
+          }
+        }
+      }
+    },
+    "checking session state, try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの状態を確認しています。しばらくしてからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "claude --bg didn't name the session it resumed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが、再開したセッションを示しませんでした"
+          }
+        }
+      }
+    },
+    "claude --bg didn't name the session it started" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが起動したセッションを示しませんでした"
+          }
+        }
+      }
+    },
+    "claude --bg failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが失敗しました"
+          }
+        }
+      }
+    },
+    "claude --bg started a copy of the session instead of resuming it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが、セッションを再開せずにコピーを起動しました"
           }
         }
       }
@@ -269,6 +710,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeが応答しませんでした"
+          }
+        }
+      }
+    },
+    "Claude Code didn't cancel what it scheduled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは予定をキャンセルしませんでした"
           }
         }
       }
@@ -349,6 +800,37 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeのセッションの記録を読めなかったため、会話がMacで開かれているかどうかわかりません"
+          }
+        }
+      }
+    },
+    "claude stop: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude stop: %@"
+          }
+        }
+      }
+    },
+    "closed" : {
+      "comment" : "A session taken off the list (session.close)",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リストから削除しました"
+          }
+        }
+      }
+    },
+    "closing the session at the Mac to continue here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるため、Macのセッションを閉じています"
           }
         }
       }
@@ -479,12 +961,42 @@
         }
       }
     },
+    "codex exec ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execが終了しました"
+          }
+        }
+      }
+    },
+    "codex exec ended before the launch was confirmed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動を確認する前にcodex execが終了しました"
+          }
+        }
+      }
+    },
     "Codex is resuming this session; try again in a moment" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexがこのセッションを再開しています。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "codex queue failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex queueが失敗しました"
           }
         }
       }
@@ -509,12 +1021,12 @@
         }
       }
     },
-    "Codex stopped the turn, but denrei couldn't end what it left running (%@). End stops that too." : {
+    "Codex stopped the turn, but denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexはターンを停止しましたが、実行中のまま残ったものをdenreiが終了できませんでした（%@）。「終了」でそれも停止します。"
+            "value" : "Codexはターンを停止しましたが、待っていたコマンドをdenreiが終了できませんでした（%@）。実行中のものは「バックグラウンドタスク」で確認できます。"
           }
         }
       }
@@ -555,1066 +1067,6 @@
         }
       }
     },
-    "Denied a request devices can't show (%@): %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Denied a request devices can't show (%1$@): %2$@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "デバイスに表示できないリクエストを拒否しました（%1$@）：%2$@"
-          }
-        }
-      }
-    },
-    "denrei is ending this session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiがこのセッションを終了しています"
-          }
-        }
-      }
-    },
-    "Deny %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@を拒否"
-          }
-        }
-      }
-    },
-    "Deny: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "拒否：%@"
-          }
-        }
-      }
-    },
-    "Earlier turns at the Mac aren't shown here (%lld left out)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでのこれより前のターンはここには表示していません（%lld件）。"
-          }
-        }
-      }
-    },
-    "Earlier turns at the Mac aren't shown here." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでのこれより前のターンはここには表示していません。"
-          }
-        }
-      }
-    },
-    "Mode: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "モード：%@"
-          }
-        }
-      }
-    },
-    "Network error: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワークエラー：%@"
-          }
-        }
-      }
-    },
-    "Not connected to the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに接続していません。"
-          }
-        }
-      }
-    },
-    "Not paired: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリングできませんでした：%@"
-          }
-        }
-      }
-    },
-    "Removes every %@ rule" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%@」のルールをすべて削除"
-          }
-        }
-      }
-    },
-    "Removes the %@ rule %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Removes the %1$@ rule %2$@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%1$@」のルールを削除：%2$@"
-          }
-        }
-      }
-    },
-    "Removes the added directory %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "追加したディレクトリを削除：%@"
-          }
-        }
-      }
-    },
-    "Replaces every %@ rule with: %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replaces every %1$@ rule with: %2$@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%1$@」のルールをすべて置き換え：%2$@"
-          }
-        }
-      }
-    },
-    "Reply" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "返信"
-          }
-        }
-      }
-    },
-    "Shared instruction" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "共有した指示"
-          }
-        }
-      }
-    },
-    "Something went wrong: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "問題が発生しました：%@"
-          }
-        }
-      }
-    },
-    "Stop" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止"
-          }
-        }
-      }
-    },
-    "Stopped." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止しました。"
-          }
-        }
-      }
-    },
-    "the Codex turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexのターン"
-          }
-        }
-      }
-    },
-    "The Mac closed the connection." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macが接続を閉じました。"
-          }
-        }
-      }
-    },
-    "The Mac didn't answer in time." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "時間内にMacから応答がありませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't answer over the internet." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インターネット経由でMacから応答がありませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't reply in time." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから時間内に応答がありませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't take the connection up again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続を再開できませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't take the connection up again: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続を再開できませんでした：%@"
-          }
-        }
-      }
-    },
-    "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インターネット経由でMacに接続できません。denrei for Macが起動していて、Macがスリープしていないことを確認してください。"
-          }
-        }
-      }
-    },
-    "The Mac refused the image: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで画像を受け付けられませんでした：%@"
-          }
-        }
-      }
-    },
-    "The Mac refused: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに拒否されました：%@"
-          }
-        }
-      }
-    },
-    "The Mac wasn't found on the local network." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ローカルネットワークでMacが見つかりませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac's answer couldn't be read." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macからの応答を読み取れませんでした。"
-          }
-        }
-      }
-    },
-    "The connection was closed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続が閉じられました。"
-          }
-        }
-      }
-    },
-    "The connection was refused." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続が拒否されました。"
-          }
-        }
-      }
-    },
-    "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話がMacで開かれました。このターンが終わるとMacで続きます。Macで閉じられるまで、デバイスからの指示は待機します。"
-          }
-        }
-      }
-    },
-    "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話がMacで開かれました。このターンが終わるとdenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
-          }
-        }
-      }
-    },
-    "The gateway asks to wait %@ before trying again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイの制限により、再試行まで%@待つ必要があります。"
-          }
-        }
-      }
-    },
-    "The gateway can't be reached." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイに接続できません。"
-          }
-        }
-      }
-    },
-    "The gateway refused (%lld)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイに拒否されました（%lld）。"
-          }
-        }
-      }
-    },
-    "The gateway refused a repeated request." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイに重複したリクエストとして拒否されました。"
-          }
-        }
-      }
-    },
-    "The gateway's URL isn't valid." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイのURLが正しくありません。"
-          }
-        }
-      }
-    },
-    "The gateway's answer couldn't be read." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイからの応答を読み取れませんでした。"
-          }
-        }
-      }
-    },
-    "The image didn't arrive intact." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画像が正しく届きませんでした。"
-          }
-        }
-      }
-    },
-    "The instruction couldn't be stored on this device." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスに指示を保存できませんでした。"
-          }
-        }
-      }
-    },
-    "The new settings apply from Codex's next turn." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しい設定は、Codexの次のターンから適用されます。"
-          }
-        }
-      }
-    },
-    "The secure connection to the Mac failed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの安全な接続を確立できませんでした。"
-          }
-        }
-      }
-    },
-    "The session %@, so rc was turned off." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
-          }
-        }
-      }
-    },
-    "The turn was interrupted: the denrei daemon restarted." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiのデーモンが再起動したため、ターンが中断されました。"
-          }
-        }
-      }
-    },
-    "This Mac is no longer reached through another Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このMacにはほかのMac経由で接続しなくなりました。"
-          }
-        }
-      }
-    },
-    "This Mac removed this device." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このMacがこのデバイスを登録解除しました。"
-          }
-        }
-      }
-    },
-    "This image can't be read." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この画像を読み込めません。"
-          }
-        }
-      }
-    },
-    "This is not a denrei pairing link." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiのペアリング用リンクではありません。"
-          }
-        }
-      }
-    },
-    "This network can't connect directly to the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このネットワークからMacに直接接続できません。"
-          }
-        }
-      }
-    },
-    "This pairing link is damaged. Copy it again, or scan the QR code." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリング用リンクが壊れています。コピーし直すか、QRコードを読み取ってください。"
-          }
-        }
-      }
-    },
-    "This pairing link is for a newer version of denrei. Update the app." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このペアリング用リンクは新しいバージョンのdenrei用です。アプリをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "Too large to send over the internet." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "大きすぎてインターネット経由では送信できません。"
-          }
-        }
-      }
-    },
-    "Too large to send, even made smaller (at most 10 MB)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "縮小しても大きすぎて送信できません（最大10 MB）。"
-          }
-        }
-      }
-    },
-    "Too large to send." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "大きすぎて送信できません。"
-          }
-        }
-      }
-    },
-    "Too many shared instructions wait to be sent." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "送信待ちの共有した指示が多すぎます。"
-          }
-        }
-      }
-    },
-    "Update denrei for Mac on %@." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@のdenrei for Macをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "Update denrei for Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denrei for Macをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "Update denrei on this iPhone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このiPhoneのdenreiをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiが再起動する前に実行していたClaude Codeのプロセス（pid %@）がまだこの会話を実行しているかもしれず、denreiはそれを終了できませんでした。Macで終了してから、もう一度送信してください"
-          }
-        }
-      }
-    },
-    "a background task is running; try again when it has finished" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスクの実行中です。終わってからもう一度お試しください"
-          }
-        }
-      }
-    },
-    "a background task it started is still running" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開始したバックグラウンドタスクがまだ実行中です"
-          }
-        }
-      }
-    },
-    "a command's arguments are at most 2,000 characters, without control characters" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コマンドの引数は2,000文字以内で、制御文字は使えません"
-          }
-        }
-      }
-    },
-    "a device name has 1 to 64 characters and no control characters" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "デバイス名は1〜64文字で、制御文字は使えません"
-          }
-        }
-      }
-    },
-    "a device named \"%@\" is already paired" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%@」という名前のデバイスはすでにペアリングされています"
-          }
-        }
-      }
-    },
-    "a newer approval request exists" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "より新しい承認リクエストがあります"
-          }
-        }
-      }
-    },
-    "a newer turn started at the PC after the message you answered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "応答したメッセージの後に、Macで新しいターンが始まりました"
-          }
-        }
-      }
-    },
-    "a resumed conversation goes on where it ran; leave the worktree off" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "再開した会話は元の場所で続きます。ワークツリーはオフにしてください"
-          }
-        }
-      }
-    },
-    "a turn is running in it" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンが実行中です"
-          }
-        }
-      }
-    },
-    "a turn is running; change the settings when it is idle" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンの実行中です。待機中になってから設定を変更してください"
-          }
-        }
-      }
-    },
-    "a turn is running; try again when it is idle" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンの実行中です。待機中になってからもう一度お試しください"
-          }
-        }
-      }
-    },
-    "a worktree needs a Git directory" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークツリーにはGitのディレクトリが必要です"
-          }
-        }
-      }
-    },
-    "allow" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "許可"
-          }
-        }
-      }
-    },
-    "already closed" : {
-      "comment" : "A session taken off the list (session.close)",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すでに終了済みです"
-          }
-        }
-      }
-    },
-    "already ended" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すでに終了しています"
-          }
-        }
-      }
-    },
-    "already stopping" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すでに停止処理中です"
-          }
-        }
-      }
-    },
-    "an approval is waiting at the PC; the turn stops after it is answered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで承認リクエストが待機しています。応答されるとターンが停止します"
-          }
-        }
-      }
-    },
-    "an image is at most 10 MiB" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画像は10MiBまでです"
-          }
-        }
-      }
-    },
-    "an image is named twice" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同じ画像が2回指定されています"
-          }
-        }
-      }
-    },
-    "an image isn't an upload of this device that it can send here" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスがここに送信できるアップロードではない画像があります"
-          }
-        }
-      }
-    },
-    "an image of it is no longer kept" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "その画像はもう保存されていません"
-          }
-        }
-      }
-    },
-    "an instruction is being delivered; try again in a moment" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指示を届けているところです。少し待ってからもう一度お試しください"
-          }
-        }
-      }
-    },
-    "another device is pairing" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ほかのデバイスがペアリング中です"
-          }
-        }
-      }
-    },
-    "another pairing started meanwhile" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "その間に別のペアリングが始まりました"
-          }
-        }
-      }
-    },
-    "applies from the next turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次のターンから適用"
-          }
-        }
-      }
-    },
-    "ask" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "毎回確認"
-          }
-        }
-      }
-    },
-    "at most 6 images go with an instruction" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1つの指示に添付できる画像は6枚までです"
-          }
-        }
-      }
-    },
-    "bound to a session it didn't start" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "起動していないセッションに結び付けられました"
-          }
-        }
-      }
-    },
-    "can no longer be verified to run in a sandbox" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サンドボックスで実行されていることを確認できなくなった"
-          }
-        }
-      }
-    },
-    "can write anywhere on the disk" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ディスク上のどこにでも書き込める"
-          }
-        }
-      }
-    },
-    "cancelled" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "キャンセルしました"
-          }
-        }
-      }
-    },
-    "cancelled on the device" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "デバイスでキャンセルされました"
-          }
-        }
-      }
-    },
-    "checking session state, try again in a moment" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションの状態を確認しています。しばらくしてからもう一度お試しください"
-          }
-        }
-      }
-    },
-    "claude --bg didn't name the session it resumed" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "claude --bgが、再開したセッションを示しませんでした"
-          }
-        }
-      }
-    },
-    "claude --bg didn't name the session it started" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "claude --bgが起動したセッションを示しませんでした"
-          }
-        }
-      }
-    },
-    "claude --bg failed" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "claude --bgが失敗しました"
-          }
-        }
-      }
-    },
-    "claude --bg started a copy of the session instead of resuming it" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "claude --bgが、セッションを再開せずにコピーを起動しました"
-          }
-        }
-      }
-    },
-    "claude stop: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "claude stop: %@"
-          }
-        }
-      }
-    },
-    "closed" : {
-      "comment" : "A session taken off the list (session.close)",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リストから削除しました"
-          }
-        }
-      }
-    },
-    "codex exec ended" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "codex execが終了しました"
-          }
-        }
-      }
-    },
-    "codex exec ended before the launch was confirmed" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "起動を確認する前にcodex execが終了しました"
-          }
-        }
-      }
-    },
-    "codex queue failed" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "codex queueが失敗しました"
-          }
-        }
-      }
-    },
     "compacting" : {
       "comment" : "A launched session's conversation",
       "localizations" : {
@@ -1642,6 +1094,32 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "配信中"
+          }
+        }
+      }
+    },
+    "Denied a request devices can't show (%@): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denied a request devices can't show (%1$@): %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスに表示できないリクエストを拒否しました（%1$@）：%2$@"
+          }
+        }
+      }
+    },
+    "denrei can't close this session at the Mac; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはMacのこのセッションを閉じられません。Macで閉じてください"
           }
         }
       }
@@ -1734,6 +1212,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このMacのdenrei for Macはこのデバイスのdenreiには古すぎます。denrei for Macをアップデートしてください"
+          }
+        }
+      }
+    },
+    "denrei is ending this session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiがこのセッションを終了しています"
           }
         }
       }
@@ -1848,12 +1336,52 @@
         }
       }
     },
+    "Deny %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を拒否"
+          }
+        }
+      }
+    },
+    "Deny: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒否：%@"
+          }
+        }
+      }
+    },
     "discarded" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "破棄しました"
+          }
+        }
+      }
+    },
+    "Earlier turns at the Mac aren't shown here (%lld left out)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでのこれより前のターンはここには表示していません（%lld件）。"
+          }
+        }
+      }
+    },
+    "Earlier turns at the Mac aren't shown here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでのこれより前のターンはここには表示していません。"
           }
         }
       }
@@ -1908,6 +1436,16 @@
         }
       }
     },
+    "it continues here once the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macの作業が終わると、ここで続きます"
+          }
+        }
+      }
+    },
     "it didn't finish in time" : {
       "localizations" : {
         "ja" : {
@@ -1938,12 +1476,62 @@
         }
       }
     },
+    "it had already ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終わっていました"
+          }
+        }
+      }
+    },
+    "it hasn't stopped yet; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ停止していません。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "it is being closed at the Mac already, to continue here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるため、すでにMacで閉じ始めています"
+          }
+        }
+      }
+    },
+    "it is cancelled when this turn ends" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンが終わるとキャンセルされます"
+          }
+        }
+      }
+    },
     "it is open in a terminal at the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのターミナルで開かれています"
+          }
+        }
+      }
+    },
+    "it isn't scheduled any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この予定はもうありません"
           }
         }
       }
@@ -1998,6 +1586,26 @@
         }
       }
     },
+    "It was opened at the Mac again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacでもう一度開かれました。"
+          }
+        }
+      }
+    },
+    "it was started at the Mac, or may have been" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始されたか、その可能性があります"
+          }
+        }
+      }
+    },
     "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" : {
       "localizations" : {
         "ja" : {
@@ -2048,6 +1656,16 @@
         }
       }
     },
+    "its output can't be read now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "いまは出力を読み込めません"
+          }
+        }
+      }
+    },
     "its process id isn't valid" : {
       "localizations" : {
         "ja" : {
@@ -2088,6 +1706,26 @@
         }
       }
     },
+    "Mode: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モード：%@"
+          }
+        }
+      }
+    },
+    "Network error: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワークエラー：%@"
+          }
+        }
+      }
+    },
     "no pairing is waiting" : {
       "localizations" : {
         "ja" : {
@@ -2104,16 +1742,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このリクエストにはセッション全体のルールを使えないため、今回のみ許可しました"
-          }
-        }
-      }
-    },
-    "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "宣言された種類のJPEGまたはPNG画像ではありません（1辺8192ピクセル、展開後256MiBまで）"
           }
         }
       }
@@ -2144,6 +1772,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このエージェントが使われたディレクトリではありません"
+          }
+        }
+      }
+    },
+    "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宣言された種類のJPEGまたはPNG画像ではありません（1辺8192ピクセル、展開後256MiBまで）"
           }
         }
       }
@@ -2198,12 +1836,42 @@
         }
       }
     },
+    "Not connected to the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに接続していません。"
+          }
+        }
+      }
+    },
+    "Not paired: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングできませんでした：%@"
+          }
+        }
+      }
+    },
     "not the session the launch started" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動が開始したセッションではありません"
+          }
+        }
+      }
+    },
+    "nothing at the Mac has this conversation open any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はもうMacで開かれていません"
           }
         }
       }
@@ -2294,6 +1962,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キューに追加しましたが、エージェントはリモートからの指示を待っていません。次のターンが終わると届きます"
+          }
+        }
+      }
+    },
+    "queued; it will be delivered once the Claude app at the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。MacのClaudeアプリの作業が終わると届けられます"
           }
         }
       }
@@ -2408,6 +2086,68 @@
         }
       }
     },
+    "Removes every %@ rule" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」のルールをすべて削除"
+          }
+        }
+      }
+    },
+    "Removes the %@ rule %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Removes the %1$@ rule %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」のルールを削除：%2$@"
+          }
+        }
+      }
+    },
+    "Removes the added directory %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加したディレクトリを削除：%@"
+          }
+        }
+      }
+    },
+    "Replaces every %@ rule with: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replaces every %1$@ rule with: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」のルールをすべて置き換え：%2$@"
+          }
+        }
+      }
+    },
+    "Reply" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返信"
+          }
+        }
+      }
+    },
     "restarting" : {
       "comment" : "A launched session's new settings",
       "localizations" : {
@@ -2479,12 +2219,62 @@
         }
       }
     },
+    "Shared instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共有した指示"
+          }
+        }
+      }
+    },
+    "Something went wrong: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "問題が発生しました：%@"
+          }
+        }
+      }
+    },
     "starting" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動中"
+          }
+        }
+      }
+    },
+    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "Stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止"
+          }
+        }
+      }
+    },
+    "Stopped." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止しました。"
           }
         }
       }
@@ -2529,76 +2319,6 @@
         }
       }
     },
-    "the Claude session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Claudeのセッション"
-          }
-        }
-      }
-    },
-    "the Codex thread had no turn yet, and Codex can't open it again; launch a new session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexのスレッドにまだターンがないため、Codexが再び開けません。新しいセッションを起動してください"
-          }
-        }
-      }
-    },
-    "the Mac is busy with other connections" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macがほかの接続を処理中です"
-          }
-        }
-      }
-    },
-    "the Mac is busy with other images; try again" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macはほかの画像を処理中です。もう一度お試しください"
-          }
-        }
-      }
-    },
-    "the Mac it's reached through removed this device" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "経由するMacがこのデバイスを登録解除しました"
-          }
-        }
-      }
-    },
-    "the Mac keeps too many images; send more once older ones are gone" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに保存されている画像が多すぎます。古い画像がなくなってから送信してください"
-          }
-        }
-      }
-    },
-    "the Mac said no" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに拒否されました"
-          }
-        }
-      }
-    },
     "the agent can't run this command from a device" : {
       "localizations" : {
         "ja" : {
@@ -2639,6 +2359,46 @@
         }
       }
     },
+    "The Claude app at the Mac works in this conversation too. What you send waits until it is done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのClaudeアプリもこの会話で作業しています。それが終わるまで、送った指示は待機します。"
+          }
+        }
+      }
+    },
+    "the Claude session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeのセッション"
+          }
+        }
+      }
+    },
+    "the Codex thread had no turn yet, and Codex can't open it again; launch a new session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのスレッドにまだターンがないため、Codexが再び開けません。新しいセッションを起動してください"
+          }
+        }
+      }
+    },
+    "the Codex turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのターン"
+          }
+        }
+      }
+    },
     "the connection ended in the middle of a message" : {
       "localizations" : {
         "ja" : {
@@ -2665,6 +2425,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexのapp-serverとの接続が切れました"
+          }
+        }
+      }
+    },
+    "The connection was closed." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が閉じられました。"
+          }
+        }
+      }
+    },
+    "The connection was refused." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が拒否されました。"
           }
         }
       }
@@ -2705,6 +2485,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会話がクリアされ、新しいセッションとして続きます"
+          }
+        }
+      }
+    },
+    "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacで開かれました。このターンが終わるとdenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
+          }
+        }
+      }
+    },
+    "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacで開かれました。このターンが終わるとMacで続きます。Macで閉じられるまで、デバイスからの指示は待機します。"
           }
         }
       }
@@ -2879,12 +2679,92 @@
         }
       }
     },
+    "The gateway asks to wait %@ before trying again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイの制限により、再試行まで%@待つ必要があります。"
+          }
+        }
+      }
+    },
+    "The gateway can't be reached." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに接続できません。"
+          }
+        }
+      }
+    },
+    "The gateway refused (%lld)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに拒否されました（%lld）。"
+          }
+        }
+      }
+    },
+    "The gateway refused a repeated request." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイに重複したリクエストとして拒否されました。"
+          }
+        }
+      }
+    },
+    "The gateway's answer couldn't be read." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイからの応答を読み取れませんでした。"
+          }
+        }
+      }
+    },
+    "The gateway's URL isn't valid." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイのURLが正しくありません。"
+          }
+        }
+      }
+    },
+    "The image didn't arrive intact." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像が正しく届きませんでした。"
+          }
+        }
+      }
+    },
     "the image was sent already" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "この画像はすでに送信されています"
+          }
+        }
+      }
+    },
+    "The instruction couldn't be stored on this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスに指示を保存できませんでした。"
           }
         }
       }
@@ -2939,12 +2819,192 @@
         }
       }
     },
+    "The Mac closed the connection." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macが接続を閉じました。"
+          }
+        }
+      }
+    },
+    "The Mac didn't answer in time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "時間内にMacから応答がありませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac didn't answer over the internet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由でMacから応答がありませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac didn't reply in time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから時間内に応答がありませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac didn't take the connection up again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの接続を再開できませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac didn't take the connection up again: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの接続を再開できませんでした：%@"
+          }
+        }
+      }
+    },
+    "the Mac doesn't know this task any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このタスクはもうMacにありません"
+          }
+        }
+      }
+    },
+    "the Mac is busy with other connections" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macがほかの接続を処理中です"
+          }
+        }
+      }
+    },
+    "the Mac is busy with other images; try again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macはほかの画像を処理中です。もう一度お試しください"
+          }
+        }
+      }
+    },
+    "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由でMacに接続できません。denrei for Macが起動していて、Macがスリープしていないことを確認してください。"
+          }
+        }
+      }
+    },
+    "the Mac it's reached through removed this device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "経由するMacがこのデバイスを登録解除しました"
+          }
+        }
+      }
+    },
+    "the Mac keeps too many images; send more once older ones are gone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに保存されている画像が多すぎます。古い画像がなくなってから送信してください"
+          }
+        }
+      }
+    },
+    "The Mac refused the image: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで画像を受け付けられませんでした：%@"
+          }
+        }
+      }
+    },
+    "The Mac refused: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに拒否されました：%@"
+          }
+        }
+      }
+    },
+    "the Mac said no" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに拒否されました"
+          }
+        }
+      }
+    },
+    "The Mac wasn't found on the local network." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワークでMacが見つかりませんでした。"
+          }
+        }
+      }
+    },
+    "The Mac's answer couldn't be read." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macからの応答を読み取れませんでした。"
+          }
+        }
+      }
+    },
     "the network changed" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ネットワークが変わりました"
+          }
+        }
+      }
+    },
+    "The new settings apply from Codex's next turn." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、Codexの次のターンから適用されます。"
           }
         }
       }
@@ -3009,6 +3069,16 @@
         }
       }
     },
+    "The secure connection to the Mac failed." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの安全な接続を確立できませんでした。"
+          }
+        }
+      }
+    },
     "the session %@" : {
       "comment" : "Why a launch failed",
       "localizations" : {
@@ -3016,6 +3086,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションが%@"
+          }
+        }
+      }
+    },
+    "The session %@, so rc was turned off." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
+          }
+        }
+      }
+    },
+    "the session at the Mac didn't close; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションが閉じませんでした。Macで閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは一時停止しています（Ctrl-Z）。fgで戻してから閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac is working" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは作業中です"
           }
         }
       }
@@ -3260,6 +3370,16 @@
         }
       }
     },
+    "The turn was interrupted: the denrei daemon restarted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンが再起動したため、ターンが中断されました。"
+          }
+        }
+      }
+    },
     "the turn was stopped" : {
       "localizations" : {
         "ja" : {
@@ -3340,12 +3460,12 @@
         }
       }
     },
-    "this Mac can't be found on the local network until it is paired again" : {
+    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "もう一度ペアリングするまで、ローカルネットワークでこのMacを見つけられません"
+            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
           }
         }
       }
@@ -3356,6 +3476,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このコマンドは送信されてから時間が経ちすぎています"
+          }
+        }
+      }
+    },
+    "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話では、ここでの応答とMacでの応答が同時に行われました。Claudeはあとから届いたほうの応答から続け、もう一方は覚えていません。"
           }
         }
       }
@@ -3400,12 +3530,12 @@
         }
       }
     },
-    "this iPhone's denrei is too old" : {
+    "This image can't be read." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このiPhoneのdenreiが古すぎます"
+            "value" : "この画像を読み込めません。"
           }
         }
       }
@@ -3420,12 +3550,92 @@
         }
       }
     },
+    "this iPhone's denrei is too old" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhoneのdenreiが古すぎます"
+          }
+        }
+      }
+    },
+    "This is not a denrei pairing link." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのペアリング用リンクではありません。"
+          }
+        }
+      }
+    },
+    "this Mac can't be found on the local network until it is paired again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度ペアリングするまで、ローカルネットワークでこのMacを見つけられません"
+          }
+        }
+      }
+    },
+    "This Mac is no longer reached through another Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacにはほかのMac経由で接続しなくなりました。"
+          }
+        }
+      }
+    },
+    "This Mac removed this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacがこのデバイスを登録解除しました。"
+          }
+        }
+      }
+    },
+    "This network can't connect directly to the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークからMacに直接接続できません。"
+          }
+        }
+      }
+    },
     "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このペアリング用コードはすでにMacに送信されています。Macでもう一度ペアリングを始め、新しいコードを読み取ってください"
+          }
+        }
+      }
+    },
+    "This pairing link is damaged. Copy it again, or scan the QR code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング用リンクが壊れています。コピーし直すか、QRコードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "This pairing link is for a newer version of denrei. Update the app." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このペアリング用リンクは新しいバージョンのdenrei用です。アプリをアップデートしてください。"
           }
         }
       }
@@ -3500,6 +3710,36 @@
         }
       }
     },
+    "Too large to send over the internet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大きすぎてインターネット経由では送信できません。"
+          }
+        }
+      }
+    },
+    "Too large to send, even made smaller (at most 10 MB)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "縮小しても大きすぎて送信できません（最大10 MB）。"
+          }
+        }
+      }
+    },
+    "Too large to send." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大きすぎて送信できません。"
+          }
+        }
+      }
+    },
     "too large to show on a device" : {
       "localizations" : {
         "ja" : {
@@ -3536,6 +3776,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスで待機中のリクエストが多すぎます"
+          }
+        }
+      }
+    },
+    "Too many shared instructions wait to be sent." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信待ちの共有した指示が多すぎます。"
           }
         }
       }
@@ -3621,6 +3871,36 @@
         }
       }
     },
+    "Update denrei for Mac on %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@のdenrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei for Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "Update denrei on this iPhone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhoneのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
     "what its codex exec started still runs without it" : {
       "localizations" : {
         "ja" : {
@@ -3637,196 +3917,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この会話でMacから開始したものは、Macで続きます。"
-          }
-        }
-      }
-    },
-    "queued; it will be delivered once the Claude app at the Mac is done" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "キューで待機中です。MacのClaudeアプリの作業が終わると届けられます"
-          }
-        }
-      }
-    },
-    "The Claude app at the Mac works in this conversation too. What you send waits until it is done." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MacのClaudeアプリもこの会話で作業しています。それが終わるまで、送った指示は待機します。"
-          }
-        }
-      }
-    },
-    "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話では、ここでの応答とMacでの応答が同時に行われました。Claudeはあとから届いたほうの応答から続け、もう一方は覚えていません。"
-          }
-        }
-      }
-    },
-    "closing the session at the Mac to continue here" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで続けるため、Macのセッションを閉じています"
-          }
-        }
-      }
-    },
-    "it continues here once the Mac is done" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macの作業が終わると、ここで続きます"
-          }
-        }
-      }
-    },
-    "nothing at the Mac has this conversation open any more" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話はもうMacで開かれていません"
-          }
-        }
-      }
-    },
-    "the session at the Mac is working" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macのセッションは作業中です"
-          }
-        }
-      }
-    },
-    "another session at the Mac has this conversation open now" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話は、Macの別のセッションで開かれています"
-          }
-        }
-      }
-    },
-    "denrei can't close this session at the Mac; close it there" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiはMacのこのセッションを閉じられません。Macで閉じてください"
-          }
-        }
-      }
-    },
-    "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macのセッションは一時停止しています（Ctrl-Z）。fgで戻してから閉じてください"
-          }
-        }
-      }
-    },
-    "the session at the Mac didn't close; close it there" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macのセッションが閉じませんでした。Macで閉じてください"
-          }
-        }
-      }
-    },
-    "It was opened at the Mac again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話がMacでもう一度開かれました。"
-          }
-        }
-      }
-    },
-    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
-          }
-        }
-      }
-    },
-    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
-          }
-        }
-      }
-    },
-    "a side question has 1 to 8,000 characters" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットの質問は1〜8,000文字です"
-          }
-        }
-      }
-    },
-    "an earlier side question is still being answered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットの前の質問にまだ回答中です"
-          }
-        }
-      }
-    },
-    "asking beside the conversation" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットで質問しています"
-          }
-        }
-      }
-    },
-    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
-          }
-        }
-      }
-    },
-    "it is being closed at the Mac already, to continue here" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで続けるため、すでにMacで閉じ始めています"
           }
         }
       }

@@ -8,6 +8,7 @@ use crate::store::Store;
 use denrei_proto::{
     Command, CommandOp, CommandResult, Decision, EventBody, LaunchState, PromptState, TurnState,
 };
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[path = "tests/side.rs"]
@@ -243,6 +244,10 @@ struct Work {
     mute: bool,
     /// Interrupts are answered, and end nothing.
     stuck: bool,
+    /// The latest turn of each subagent that was interrupted.
+    over: HashMap<String, String>,
+    /// The turn a subagent goes on with, and a command in it, once its turn is interrupted.
+    next: Option<String>,
     /// What was asked to end: the turn, item or subagent, in order.
     ended: Vec<String>,
     /// Where each connection hears of what happens, while the test keeps it.
@@ -339,6 +344,8 @@ impl Work {
                 );
                 if let Some(t) = r.pointer_mut("/data/0") {
                     t["rootTurnId"] = json!(self.kids[kid.unwrap()].root);
+                } else if let Some(over) = self.over.get(&thread) {
+                    r["data"] = json!([{"id": over, "status": "interrupted", "items": []}]);
                 }
                 r
             }
@@ -352,9 +359,19 @@ impl Work {
                     return Some(Ok(Err("no active turn to interrupt")));
                 }
                 self.ended.push(turn.clone());
+                if ours {
+                    self.tell(
+                        "thread/tokenUsage/updated",
+                        json!({"threadId": thread, "turnId": turn}),
+                    );
+                }
                 if !self.stuck {
                     match kid {
-                        Some(k) => self.kids[k].turn = None,
+                        Some(k) => {
+                            self.over.insert(thread.clone(), turn.clone());
+                            self.kids[k].turn = self.next.take();
+                            self.kids[k].commands += usize::from(self.kids[k].turn.is_some());
+                        }
                         None => self.turn = None,
                     }
                     self.tell(
@@ -396,7 +413,7 @@ impl Work {
                 if let Some(at) = at {
                     let (item, turn, command) = self.terminals.remove(at);
                     self.ended.push(item.clone());
-                    self.finish(&item, &turn, &command, 143);
+                    self.finish(&item, &turn, &command, -1);
                 }
                 json!({"terminated": at.is_some()})
             }
@@ -5446,64 +5463,6 @@ async fn end_leaves_commands_of_the_macs_earlier_turns() {
     rig.driver.abort();
 }
 
-/// Stop ends the turn, and then the command and subagent it left, and nothing else: what a turn
-/// of the Mac's left before runs on, and so do a server an earlier turn of the device's left,
-/// and what starts as the stopped turn's is being ended.
-#[tokio::test]
-async fn stop_ends_what_the_turn_left_running() {
-    let mut rig = Rig::new(Duration::from_secs(600));
-    let (mut c, _) = rig.running("first", "t1").await;
-    rig.command_runs("t1", "server");
-    c.completed("t1");
-    rig.mac_turn_runs("t2");
-    rig.command_runs("t2", "macs");
-    rig.work().turn = None;
-    c.completed("t2");
-    rig.until_background(2).await;
-    rig.work().answers = false;
-    rig.send("second");
-    let p = c.turn("t3").await;
-    rig.runs("t3", p["clientUserMessageId"].clone());
-    c.note(
-        "item/completed",
-        json!({"threadId": THREAD, "turnId": "t3", "item": {"type": "userMessage", "id": "u3",
-            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
-    );
-    rig.command_runs("t3", "ours");
-    rig.subagent_runs("t3", "kid");
-    rig.until("the turn runs", |e| {
-        e.session(SID).unwrap().turn == TurnState::Running
-    })
-    .await;
-    let mut events = lock(&rig.engine).subscribe();
-    let r = rig.command(CommandOp::TurnStop {
-        s: SID.into(),
-        generation: None,
-    });
-    assert!(r.ok, "{r:?}");
-    // Listed before Codex says which turn started it: one typed at the Mac meanwhile, say.
-    rig.work()
-        .terminals
-        .push(("next".into(), "t4".into(), "run next".into()));
-    let end_at = Instant::now() + WAIT;
-    while rig.work().ended.len() < 4 {
-        assert!(Instant::now() < end_at, "{:?}", rig.work().ended);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(rig.work().ended, ["t3", "kid-turn", "kid", "ours"]);
-    // The rest is left, and shown; the session goes on.
-    rig.until_background(3).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(rig.work().ended.len(), 4);
-    let s = lock(&rig.engine).session(SID).unwrap();
-    let shown: Vec<&str> = s.background.iter().map(|t| t.id.as_str()).collect();
-    assert!(s.rc && s.turn == TurnState::Idle && shown == ["server", "macs", "next"]);
-    let evs = drain(&mut events);
-    assert!(notices(&evs, "turn.stop_failed").is_empty(), "{evs:?}");
-    assert!(notices(&evs, "background.done").is_empty(), "{evs:?}");
-    rig.driver.abort();
-}
-
 /// A command left running is shown, and keeps the thread open past `release_after`: Codex
 /// would unload the thread and end the command. Devices are told as it ends, and only then
 /// is the thread let go of.
@@ -5951,61 +5910,6 @@ async fn end_again_ends_only_what_was_named() {
     rig.driver.abort();
 }
 
-/// A subagent of the stopped turn that another turn gave work since isn't ended by the stop:
-/// neither one that runs that turn's work by now, nor one given a message while it did this
-/// one's. One another turn started, doing the stopped turn's work, is interrupted.
-#[tokio::test]
-async fn stop_goes_by_whose_work_a_subagent_does() {
-    let mut rig = Rig::new(Duration::from_secs(600));
-    let (mut c, _) = rig.running("first", "t1").await;
-    rig.subagent_runs("t1", "reused");
-    c.completed("t1");
-    rig.until_background(1).await;
-    rig.send("second");
-    let p = c.turn("t2").await;
-    rig.runs("t2", p["clientUserMessageId"].clone());
-    for kid in ["own", "taken", "steered"] {
-        rig.subagent_runs("t2", kid);
-    }
-    let given = |by: &str, kid: &str| {
-        c.note(
-            "item/started",
-            json!({"threadId": THREAD, "turnId": by, "item": {"type": "subAgentActivity",
-                "id": format!("i-{kid}"), "kind": "interacted", "agentThreadId": kid}}),
-        );
-    };
-    given("t2", "reused");
-    given("t3", "steered");
-    {
-        // The Mac's turn gave it other work already, which the driver hasn't heard of.
-        let mut w = rig.work();
-        w.kids[0].root = "t2".into();
-        w.kids[2].root = "t3".into();
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let r = rig.command(CommandOp::TurnStop {
-        s: SID.into(),
-        generation: None,
-    });
-    assert!(r.ok, "{r:?}");
-    rig.until("the turn ends", |e| {
-        e.session(SID).unwrap().turn == TurnState::Idle
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let w = rig.work();
-    assert_eq!(w.ended, ["t2", "reused-turn", "own-turn", "own"]);
-    let runs: Vec<&str> = w
-        .kids
-        .iter()
-        .filter(|k| k.turn.is_some())
-        .map(|k| k.id.as_str())
-        .collect();
-    assert_eq!(runs, ["taken", "steered"]);
-    drop(w);
-    rig.driver.abort();
-}
-
 /// A command of the device's turn that the first look at an opened thread finds before Codex
 /// says that it started isn't taken for the Mac's for good.
 #[tokio::test]
@@ -6091,3 +5995,5 @@ async fn end_again_ends_what_runs_under_a_named_subagent() {
     assert_eq!(rig.work().ended, ["under-turn"]);
     rig.driver.abort();
 }
+
+mod tasks;

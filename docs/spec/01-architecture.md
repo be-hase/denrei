@@ -341,6 +341,27 @@ CREATE TABLE attachments (
   shown         INTEGER NOT NULL DEFAULT 0 -- a session's events name it, so paired devices may get it
 );
 
+-- The commands and subagents that ran beside a session's turns
+-- (02-agent-adapters#background-tasks-on-a-device)
+CREATE TABLE tasks (
+  session_id       TEXT NOT NULL,
+  id               TEXT NOT NULL,          -- the agent's: a task, an item or a thread
+  kind             TEXT NOT NULL,          -- shell | subagent
+  state            TEXT NOT NULL,          -- running | done | failed | stopped | ended
+  title            TEXT NOT NULL,
+  command          TEXT,
+  agent_type       TEXT,
+  by               TEXT,                   -- mac | unsure; NULL: the session's own
+  started_at       INTEGER,
+  ended_at         INTEGER,
+  exit             INTEGER,
+  output           TEXT,                   -- the end of what it wrote, masked
+  output_truncated INTEGER NOT NULL DEFAULT 0,
+  output_binary    INTEGER NOT NULL DEFAULT 0,
+  updated_at       INTEGER NOT NULL,
+  PRIMARY KEY (session_id, id)
+);
+
 -- Devices and the host (06-security)
 
 CREATE TABLE devices (
@@ -387,7 +408,7 @@ The daemon runs its maintenance hourly:
 | What | Kept |
 | --- | --- |
 | Events | Per session, the newest `events.retain_per_session` (default 5,000, at least 100) or those of the last 30 days, whichever keeps more |
-| Sessions | Closed for `attach.closed_session_retention` (default 7 days): deleted with their events and attachments ([03-session-lifecycle](03-session-lifecycle.md#transitions)). |
+| Sessions | Closed for `attach.closed_session_retention` (default 7 days): deleted with their events, background tasks and attachments ([03-session-lifecycle](03-session-lifecycle.md#transitions)). |
 | `commands_seen`, `sealed_results`, prompts no longer queued | 7 days |
 | Launches | Ended (failed, cancelled or ended) for `attach.closed_session_retention`, with nothing left to stop, no process of theirs that may still run (a `codex exec` of an earlier version is looked up first, by its pid and start time), and no session |
 | Attachments | [02-agent-adapters](02-agent-adapters.md#attachments) |

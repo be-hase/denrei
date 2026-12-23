@@ -413,6 +413,38 @@ import Testing
             agent: .codex) == ["auto"])
     }
 
+    @Test func backgroundTasks() throws {
+        let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+        let codex = "codex:019b2c4d-0000-7000-8000-000000000002"
+        try expectCommand(.tasksList(session: s), "tasks_list")
+        try expectCommand(.taskOutput(session: s, task: "b6u4pbyg1"), "task_output")
+        try expectCommand(.taskStop(session: codex, task: "exec-1", mac: true), "task_stop")
+        try expectCommand(.taskStop(session: codex), "task_stop_all")
+        try expectCommand(.scheduleCancel(session: s, task: "402d7b4d"), "schedule_cancel")
+        guard case .result(let list) = try ServerMessage(json: message("tasks_list_result")),
+              case .result(let output) = try ServerMessage(json: message("task_output_result"))
+        else { Issue.record("not results"); return }
+        func at(_ s: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_765_700_000 + s) }
+        #expect(SessionTask.list(data: list.data) == [
+            SessionTask(id: "b6u4pbyg1", kind: .command, state: .running, title: "Start the dev server",
+                        command: "npm run dev", startedAt: at(0), canStop: true),
+            SessionTask(id: "exec-1", kind: .command, state: .running, title: "make watch", by: .mac, canStop: true),
+            SessionTask(id: "402d7b4d", kind: .schedule, state: .scheduled, title: "Check the build", nextAt: at(3600),
+                        recurring: true, cancel: .ask),
+            SessionTask(id: "ac5e462e0472933f1", kind: .subagent, state: .stopped, title: "Look around", agentType: "Explore",
+                        startedAt: at(-1000), endedAt: at(-940)),
+            SessionTask(id: "bhxvyhm81", kind: .command, state: .failed, title: "Run all tests", exit: 101),
+        ])
+        #expect(SessionTaskOutput(data: output.data) == SessionTaskOutput(text: "listening on 3000", truncated: true))
+        #expect(SessionTaskOutput(data: list.data) == nil)
+        // What a newer Mac adds reads plainly, and what can't be read is left out.
+        let newer = JSONValue.object(["tasks": .array([
+            .object(["id": .string("a"), "kind": .string("monitor"), "state": .string("paused"), "by": .string("someone")]),
+            .object(["kind": .string("shell")]),
+        ])])
+        #expect(SessionTask.list(data: newer) == [SessionTask(id: "a", kind: .other, state: .ended, by: .unsure)])
+    }
+
     @Test func slashCommands() throws {
         let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
         try expectCommand(.commandsList(session: s), "commands_list")
@@ -638,6 +670,7 @@ import Testing
             #expect(event.seq == 12 && event.at == 1_765_700_000_456)
             #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
             #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
+            #expect(summary.turnGen == 41 && !summary.aside)
             #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
             #expect(summary.launchID == "k3v7q2xa")
             #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
@@ -654,7 +687,8 @@ import Testing
         guard case .event(let event) = try ServerMessage(json: message("session_running")),
               case .sessionUpdated(let running) = event.body
         else { Issue.record("session_running isn't a session.updated event"); return }
-        #expect(running.surface == .terminal && running.turn == .idle && running.launchID == nil)
+        #expect(running.surface == .terminal && running.turn == .awaitingApproval && running.launchID == nil)
+        #expect(running.turnGen == 42 && running.aside)
         #expect(running.title == nil)
         #expect(running.background == [
             BackgroundTask(

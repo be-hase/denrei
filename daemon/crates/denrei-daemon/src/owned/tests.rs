@@ -2017,3 +2017,5 @@ async fn another_programs_turn_is_told_from_the_processs_own() {
     assert_eq!(user_text(&p.read().await.unwrap()), Some("four"));
     rig.driver.abort();
 }
+
+mod tasks;

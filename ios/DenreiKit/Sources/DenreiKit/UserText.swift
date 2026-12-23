@@ -423,7 +423,7 @@ public struct MacText: Hashable, Sendable {
         case "codex_work_left":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
-                "Codex stopped the turn, but denrei couldn't end what it left running (\(why)). End stops that too.",
+                "Codex stopped the turn, but denrei couldn't end the command it was waiting for (\(why)). Background Tasks shows what still runs.",
                 bundle: kit)
         case "codex_unshown_request":
             guard let method = string("method") else { return nil }
@@ -576,6 +576,16 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource(
                 "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.",
                 bundle: kit)
+        // Background tasks.
+        case "task_unknown": LocalizedStringResource("the Mac doesn't know this task any more", bundle: kit)
+        case "task_over": LocalizedStringResource("it had already ended", bundle: kit)
+        case "task_runs_on": LocalizedStringResource("it hasn't stopped yet; try again in a moment", bundle: kit)
+        case "task_of_mac": LocalizedStringResource("it was started at the Mac, or may have been", bundle: kit)
+        case "task_unread": LocalizedStringResource("its output can't be read now", bundle: kit)
+        case "schedule_gone": LocalizedStringResource("it isn't scheduled any more", bundle: kit)
+        case "schedule_cancelling": LocalizedStringResource("cancelling it", bundle: kit)
+        case "schedule_not_cancelled": LocalizedStringResource("Claude Code didn't cancel what it scheduled", bundle: kit)
+        case "schedule_after_turn": LocalizedStringResource("it is cancelled when this turn ends", bundle: kit)
         case "codex_left_at_mac":
             LocalizedStringResource("What was started at the Mac in this conversation goes on there.", bundle: kit)
         case "queued_not_waiting":

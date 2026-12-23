@@ -188,7 +188,7 @@ The values of `gaps`:
 
 **Clock offset.** The daemon computes the offset between the device's clock and its own from `clock` and the time it receives the `hello` (its clock minus the device's). A `clock` of 0 or less gives no correction. The offset corrects the `sent_at` of later commands on that channel, for two checks:
 
-- the staleness check, against the time each command was received. "Received" means when the daemon takes the command up: commands on a channel run one at a time, in order, and events wait while one runs;
+- the staleness check, against the time each command was received. "Received" means when the daemon takes the command up: commands on a channel run one at a time, in order, and events wait while one runs. `task.output` and `task.stop`, which wait for the agent, are the exception: they run beside the others, up to 8 at a time, so that a stop never waits behind one, and their results may come after those of later commands;
 - the epoch checks ([03-session-lifecycle](03-session-lifecycle.md)).
 
 **Host updates.** While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 1765700000000}` carries host details that changed; absent fields are unchanged. The daemon sends it when the discovery key is replaced, at a revocation. The device keeps the key with the highest epoch.
@@ -320,7 +320,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (something at the Mac has it; instructions wait) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is); `mac?`, while `held` is `mac`: what has it there ([below](#who-has-it-at-the-mac)))), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `turn_gen` (the turn's generation, as in `turn.updated`), `aside?` (true while `turn` only shows that a background subagent asks for something, [03](03-session-lifecycle.md#a-background-subagents-work): no turn runs, and an app offers no stop), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (something at the Mac has it; instructions wait) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is); `mac?`, while `held` is `mac`: what has it there ([below](#who-has-it-at-the-mac)))), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -431,13 +431,13 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `launch.models`, `commands.list`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `commands.list`, `tasks.list`, `task.output`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
 | `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?`, `command?` | An instruction for the session. Accepted or rejected as [03](03-session-lifecycle.md#ordering-and-freshness) describes; progress follows as `prompt.state`. See [prompt.send](#promptsend) |
 | `approval.decide` | `s`, `n`, `decision` (allow, allow_session, deny), `reason?`, `digest?` | Answers the session's latest open approval. See [approval.decide](#approvaldecide) |
-| `turn.stop` | `s`, `gen?` | Two-phase stop of the current turn. With `gen`: `old_turn` when that isn't the current turn; when it is but nothing is running, the result is ok ("nothing is running") and queued input is left alone. `gen` is required in sealed messages |
+| `turn.stop` | `s`, `gen?` | Two-phase stop of the current turn. With `gen`: `old_turn` when that isn't the current turn; when it is but nothing is running, the result is ok ("nothing is running") and queued input is left alone. So it is while the turn is `aside`, with or without `gen`. An app sends the generation it shows as Stop is tapped, so a turn that began meanwhile isn't stopped. `gen` is required in sealed messages |
 | `session.rc_off` | `s` | Ends the session, as `session.end` does for one the daemon runs. Older apps send it (their Disconnect), and an app sends it for a session of a terminal, which a daemon up to 0.1.4 has |
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
@@ -449,6 +449,10 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `side.ask` | `s`, `side`, `text` | Asks in a side chat of the session ([Side chats](#side-chats)) |
 | `side.cancel` | `s`, `side`, `asked` | Gives up a question of the side chat that is on its way |
 | `side.clear` | `s`, `side` | Forgets the side chat |
+| `tasks.list` | `s` | What runs in the background of the session, what is scheduled, and what has ended. Returns `data.tasks` ([Background tasks](#background-tasks)) |
+| `task.output` | `s`, `task` | The end of what a task wrote ([Background tasks](#background-tasks)) |
+| `task.stop` | `s`, `task?`, `mac?` | Ends a task, or all of the session's ([Background tasks](#background-tasks)) |
+| `schedule.cancel` | `s`, `task` | Cancels a schedule ([Background tasks](#background-tasks)) |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
@@ -817,6 +821,15 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `session_ending` | denrei is ending this session |
 | `codex_unsure_turn` | A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too. |
 | `codex_left_at_mac` | What was started at the Mac in this conversation goes on there. |
+| `task_unknown` | the Mac doesn't know this task any more |
+| `task_over` | it had already ended |
+| `task_runs_on` | it hasn't stopped yet; try again in a moment |
+| `task_of_mac` | it was started at the Mac, or may have been |
+| `task_unread` | its output can't be read now |
+| `schedule_gone` | it isn't scheduled any more |
+| `schedule_cancelling` | cancelling it |
+| `schedule_not_cancelled` | Claude Code didn't cancel what it scheduled |
+| `schedule_after_turn` | it is cancelled when this turn ends |
 | `no_answer` | Claude Code didn't answer |
 
 **Versions.** When one side is too old for the other ([Versions and compatibility](#versions-and-compatibility)).
@@ -900,7 +913,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `interrupt_failed` | `reason` | Claude Code didn't stop the turn ({reason}); it goes on |
 | `codex_interrupt_failed` | `reason` | Codex didn't stop the turn ({reason}); it goes on |
 | `codex_unsure_work` | `what` (up to three command lines or subagents' names) | Still running, and maybe started at the Mac, so denrei left it: {what}. End again to end it too. |
-| `codex_work_left` | `reason` | Codex stopped the turn, but denrei couldn't end what it left running ({reason}). End stops that too. |
+| `codex_work_left` | `reason` | Codex stopped the turn, but denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs. |
 | `codex_turn_refused` | `reason` | Codex didn't start the turn ({reason}) |
 | `claude_not_started` | `reason` | Claude Code didn't start ({reason}); send the instruction again to try once more |
 | `codex_not_started` | `reason` | denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more |
@@ -1147,6 +1160,35 @@ A side chat is asked beside the session's conversation, which never sees it ([02
 - **`side.updated`** says how a question stands, by the `command_id` of its `side.ask`: `asking` with `question`; then `answered` with `answer` (Markdown, at most 32,768 characters), `failed` with `reason` and `detail` ([Text codes](#text-codes)), or `cancelled`. Every device gets it, so all show the same side chats, and any may ask in one.
 - **`side.partial`** has all of the answer so far, Markdown, for Codex: each replaces the one before. It isn't an event: it isn't logged or replayed, and the `answered` event has the whole answer. Its last word may be missing, and more of it where a key block isn't complete, since a secret is known for one only once it is whole ([06-security](06-security.md#masking)). With `redact_extra_patterns` configured none is sent: what the user's own patterns match can't be told of a part. One for a question that isn't `asking` is ignored.
 - **`side.cancel`** ends question `asked` (the `command_id` of its `side.ask`), if it is still on its way. Otherwise it does nothing, whatever else is asked in the side chat by then, and the answer is ok "nothing is running". **`side.clear`** ends it too, and the daemon forgets the side chat: `cleared`, with the `command_id` of the `side.clear`. Both are taken for an ended session too.
+
+### Background tasks
+
+What an agent runs beside its turn ([02-agent-adapters](02-agent-adapters.md#background-tasks-on-a-device)). A summary's `background` and `subagents` name what runs; these commands say more of it, and end it. All go over a channel only. A field is named `task` because `id` is the command's own.
+
+**The list.** `tasks.list` answers for any session the daemon knows (`no_session` otherwise), an ended one included, with `data.tasks`: what runs, oldest first, then what is scheduled, then what has ended, the latest first.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | As in the summary |
+| `kind` | `shell`, `subagent` or `schedule` |
+| `state` | `running`, `scheduled`, `done`, `failed`, `stopped`, or `ended` when how it ended isn't known |
+| `title?` | What the agent said it does, or its command line; a schedule's prompt |
+| `command?` | A command's line, when it is more than `title` (4,000 characters at most) |
+| `agent_type?` | A subagent's type |
+| `started_at?`, `ended_at?` | ms since the Unix epoch, as far as the daemon knows |
+| `exit?` | A command's exit code |
+| `by?` | `mac` for one started at the Mac, `unsure` for one that may have been; absent for the session's own |
+| `can_stop?` | `task.stop` ends it. Absent for a subagent the running turn waits for, which `turn.stop` ends |
+| `next_at?`, `recurring?` | A schedule: when it comes next, and whether it comes again and again |
+| `cancel?` | A schedule: what `schedule.cancel` does. `together` cancels every one that says so; `ask` has the agent cancel it, in a turn |
+
+**The output.** `task.output` answers with `data`: `text` (8 KiB at most, plain and masked), `truncated?` (there was more before it), `binary?` (it isn't text, and `text` is empty) and the task's `state`. Refused: `not_found` for a task the Mac doesn't know, `no_output` when nothing was kept of one that ended, `unavailable` when it can't be read at the moment. The list leaves out the command lines of older tasks when it would be too long. A device asks again while it shows the output of a task that runs, and not otherwise.
+
+**Stopping.** `task.stop` ends `task`, or without it all that run and are the session's. It is answered once they are over: ok, also when they were already (`task_over`), or after 3 seconds `still_runs`. A repeat of a stop of all ends nothing more, and says how the first went by then. One started at the Mac, or that may have been, is refused (`of_mac`) unless `mac` is true, with which the device says that the user knows.
+
+**Schedules.** `schedule.cancel` is a command as any other, with its result stored. `together`: ok with `schedule_cancelling`, or with `schedule_after_turn` during a turn, whose end it waits for; a `schedule.cancel_failed` notice when Claude Code refuses it. `ask`: it queues an instruction, and is answered as its `prompt.send` would be; `prompt.state` and `message.user` name its `command_id`. `not_found` when it isn't scheduled any more. The summary's `background` shows what is left.
+
+A daemon that doesn't know these commands answers `unsupported`: the app then shows what the summary names, and stops nothing by itself. An older app stops a turn, and ends a session with all it runs.
 
 ### Attachments
 
@@ -1418,7 +1460,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `tasks.list` and `task.output` with their results, `task.stop` of one and of all, `schedule.cancel`; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |

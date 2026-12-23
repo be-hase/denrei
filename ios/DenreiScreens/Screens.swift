@@ -143,7 +143,7 @@ final class Screens: XCTestCase {
         try check(app, "18e-turn-add-to-queue")
     }
 
-    /// What else runs, behind the status line's "more".
+    /// What else runs, behind the status line's "more", during a turn.
     @MainActor func test26Running() throws {
         let app = launch("sessions")
         open(app, "api-server")
@@ -152,7 +152,102 @@ final class Screens: XCTestCase {
         XCTAssert(more.waitForExistence(timeout: 5))
         more.tap()
         sleep(1)
-        try check(app, "26-running-sheet")
+        try check(app, "26-tasks-during-a-turn")
+    }
+
+    /// Background tasks after a Stop: the menu's item, the list, each kind of page, and the
+    /// confirmations.
+    @MainActor func test38Tasks() throws {
+        let app = launch("tasks")
+        open(app, "api-server")
+        sleep(1)
+        try check(app, "38a-after-a-stop")
+        openMenu(app)
+        try check(app, "38b-menu")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "バックグラウンドタスク" : "Background Tasks")).firstMatch.tap()
+        XCTAssert(app.navigationBars[tasksTitle].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "38c-tasks-medium")
+        let bar = app.navigationBars[tasksTitle].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2))
+        bar.press(forDuration: 0.1, thenDragTo: bar.withOffset(CGVector(dx: 0, dy: -400)))
+        sleep(1)
+        try check(app, "38d-tasks")
+        page(app, japanese ? "開発サーバー" : "dev server")
+        try check(app, "38e-command")
+        back(app)
+        page(app, japanese ? "すべてのテスト" : "Run all tests")
+        try check(app, "38f-failed")
+        back(app)
+        page(app, japanese ? "割引を適用" : "Find every place")
+        try check(app, "38g-subagent")
+        back(app)
+        page(app, japanese ? "デプロイ" : "deploy")
+        try check(app, "38h-wakeup")
+        app.buttons[japanese ? "予定をキャンセル" : "Cancel Schedule"].firstMatch.tap()
+        sleep(1)
+        try check(app, "38i-wakeups-confirm")
+        app.buttons[japanese ? "すべてキャンセル" : "Cancel All"].firstMatch.tap()
+        sleep(1)
+        page(app, japanese ? "Issue" : "issues")
+        try check(app, "38j-cron")
+        back(app)
+        app.buttons[japanese ? "すべて停止" : "Stop All"].firstMatch.tap()
+        sleep(1)
+        try check(app, "38k-stop-all-confirm")
+        app.buttons.matching(NSPredicate(format: "label == %@", japanese ? "すべて停止" : "Stop All"))
+            .allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        sleep(2)
+        try check(app, "38l-stopped")
+    }
+
+    /// What the Mac started, and a session with nothing in its background.
+    @MainActor func test39TasksOfTheMac() throws {
+        let app = launch("tasks")
+        open(app, japanese ? "メモの日付順" : "Notes by date")
+        sleep(1)
+        openTasks(app)
+        page(app, "http.server")
+        try check(app, "39a-started-at-the-mac")
+        app.buttons[japanese ? "停止" : "Stop"].firstMatch.tap()
+        sleep(1)
+        try check(app, "39b-started-at-the-mac-confirm")
+        app.terminate()
+        let other = launch("tasks")
+        open(other, japanese ? "割引があるとき" : "Cart total")
+        sleep(1)
+        openTasks(other)
+        try check(other, "39c-empty")
+    }
+
+    private var tasksTitle: String { japanese ? "バックグラウンドタスク" : "Background Tasks" }
+
+    @MainActor private func openMenu(_ app: XCUIApplication) {
+        // By its place: the system names it, in the simulator's language.
+        app.navigationBars.buttons.allElementsBoundByIndex.last?.tap()
+        sleep(1)
+    }
+
+    @MainActor private func openTasks(_ app: XCUIApplication) {
+        openMenu(app)
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tasksTitle)).firstMatch.tap()
+        XCTAssert(app.navigationBars[tasksTitle].waitForExistence(timeout: 5))
+        sleep(1)
+    }
+
+    /// Opens the page of the task whose row says `text`.
+    @MainActor private func page(_ app: XCUIApplication, _ text: String) {
+        // The list of the sheet, not the timeline behind it.
+        let row = app.collectionViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        XCTAssert(row.waitForExistence(timeout: 5), text)
+        for _ in 0..<4 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        row.tap()
+        sleep(1)
+    }
+
+    @MainActor private func back(_ app: XCUIApplication) {
+        // The sheet's bar comes after the session's behind it.
+        app.navigationBars.allElementsBoundByIndex.last?.buttons.firstMatch.tap()
+        sleep(1)
     }
 
     /// Notices: one said three times, one to act on, and an instruction the Mac refused.

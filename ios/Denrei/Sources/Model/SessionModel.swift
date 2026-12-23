@@ -209,6 +209,14 @@ final class SessionModel: Identifiable {
         else { return false }
         return tool.ok == nil && tool.id == running.last?.id
     }
+    /// A turn runs that Stop ends.
+    var stoppable: Bool {
+        (summary.turn == .running || summary.turn == .awaitingApproval) && !summary.aside
+    }
+    /// Stop, for the turn shown now: one that begins before it gets there isn't stopped.
+    var stop: Command.Op { .turnStop(session: id, gen: summary.turnGen ?? turnGen) }
+    /// The latest turn was stopped, and none has begun since.
+    private(set) var turnStopped = false
     /// When the running turn started: from its `turn.updated` (the Mac's clock), or else when
     /// this device first saw it run.
     private(set) var turnSince: Date?
@@ -503,6 +511,7 @@ final class SessionModel: Identifiable {
             side.reset()
             turnGen = nil
             turnSince = nil
+            turnStopped = false
             running = []
             // The welcome said whether a turn runs; the replay may not show its start.
             noteTurnSeen()
@@ -645,7 +654,13 @@ final class SessionModel: Identifiable {
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, generation, _):
-            if live { summary.turn = state }
+            if live {
+                summary.turn = state
+                summary.turnGen = generation
+                // The summary that follows says whether it is one.
+                summary.aside = false
+            }
+            if state == .running { turnStopped = false }
             if state == .idle {
                 turnGen = nil
                 turnSince = nil
@@ -703,6 +718,7 @@ final class SessionModel: Identifiable {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
         case let .notice(level, code, text, _):
+            if code == "turn.stopped" { turnStopped = true }
             // A command that failed says so itself.
             if code == "command.failed" { items.removeAll { $0.id.hasPrefix("running-") } }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).

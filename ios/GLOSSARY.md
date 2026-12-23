@@ -45,7 +45,9 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Reply | 返信 | What an agent writes: 返答 |
 | Subagent | サブエージェント | |
 | Scheduled (a prompt, for later) | 予定 | What `/loop` and the agent's scheduling tools leave: 予定1件 |
-| Background task | バックグラウンドタスク | Something a turn left running, such as a command: バックグラウンドのコマンド |
+| Background task | バックグラウンドタスク | What an agent runs beside its turn, a command or a subagent, and the screen of them: Background Tasks. Finished: 終了したタスク; Stopped: 停止済み; Stop All: すべて停止 |
+| Started at the Mac (a background task) | Macで開始 | One that may have been: Macで開始された可能性あり |
+| Cancel (a schedule) | キャンセル | 予定をキャンセル |
 | Dictation | 音声入力 | |
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |

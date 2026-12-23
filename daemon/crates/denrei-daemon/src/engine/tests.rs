@@ -2015,6 +2015,7 @@ mod side;
 mod slash;
 mod tail;
 mod take_over;
+mod tasks;
 
 #[test]
 fn the_transcript_is_read_outside_the_engine() {

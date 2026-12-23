@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use denrei_proto::{Agent, Event, Origin, SessionStatus, Surface, TurnState};
+use denrei_proto::{Agent, Event, Origin, SessionStatus, Surface, TaskInfo, TaskOutput, TurnState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -47,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0035_transcript_open_reply.sql"),
     include_str!("../migrations/0036_codex_open.sql"),
     include_str!("../migrations/0037_codex_work.sql"),
+    include_str!("../migrations/0040_tasks.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -302,12 +303,22 @@ pub struct CodexWork {
     pub owner: WorkOwner,
     #[serde(default)]
     pub agent: bool,
-    /// A subagent: the turn that gave it work last, if another than the one that started it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub given: Option<String>,
     /// Devices were told that it may be the Mac's, so End left it: the next End ends it.
     #[serde(default)]
     pub told: bool,
+}
+
+/// How many ended tasks are kept per session.
+pub const TASKS_KEPT: i64 = 50;
+
+/// A command or subagent that runs, or ran, beside a session's turns: what a device is shown of
+/// it (masked), and the end of what it wrote, once that was read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TaskRec {
+    pub session_id: String,
+    /// `schedule` never, and no `cancel`: a schedule isn't kept.
+    pub info: TaskInfo,
+    pub output: Option<TaskOutput>,
 }
 
 /// An image the daemon stores (docs/spec/05-protocol.md#attachments).
@@ -373,6 +384,8 @@ pub enum StoreOp {
         seq: i64,
         open: bool,
     },
+    /// A background task as it is now; the oldest ended ones past `TASKS_KEPT` go.
+    Task(Box<TaskRec>),
 }
 
 pub struct Store {
@@ -656,6 +669,7 @@ impl Store {
                         )?;
                     }
                 }
+                StoreOp::Task(t) => put_task(&tx, t)?,
                 StoreOp::Approval(a) => {
                     tx.execute(
                         "INSERT INTO approvals (session_id, seq, turn_gen, tool_use_id, tool_name, input_json, suggestions,
@@ -1277,8 +1291,40 @@ impl Store {
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM prompts WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM approvals WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM tasks WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         tx.commit()
+    }
+
+    /// The background tasks of session `sid`: those that run, as last stored, and those that
+    /// ended, the latest first. Without what they wrote (`task`).
+    pub fn tasks(&self, sid: &str) -> rusqlite::Result<Vec<TaskRec>> {
+        let order = "ORDER BY COALESCE(ended_at, updated_at) DESC, rowid DESC";
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{TASK_COLUMNS} WHERE session_id = ?1 {order}"))?;
+        stmt.query_map([sid], task_from_row)?.collect()
+    }
+
+    /// The background tasks of every session stored as running.
+    pub fn running_tasks(&self) -> rusqlite::Result<Vec<TaskRec>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{TASK_COLUMNS} WHERE state = 'running'"))?;
+        stmt.query_map([], task_from_row)?.collect()
+    }
+
+    /// Background task `id` of session `sid`, with the end of what it wrote.
+    pub fn task(&self, sid: &str, id: &str) -> rusqlite::Result<Option<TaskRec>> {
+        self.conn
+            .query_row(
+                "SELECT session_id, id, kind, state, title, command, agent_type, by, started_at, ended_at,
+                        exit, output, output_truncated, output_binary
+                 FROM tasks WHERE session_id = ?1 AND id = ?2",
+                [sid, id],
+                task_from_row,
+            )
+            .optional()
     }
 
     /// Keeps the newest `keep` events per session, and anything younger than `min_age_ms`.
@@ -1310,6 +1356,77 @@ impl Store {
         tx.commit()?;
         Ok(n)
     }
+}
+
+/// A task without what it wrote, for `task_from_row`.
+const TASK_COLUMNS: &str =
+    "SELECT session_id, id, kind, state, title, command, agent_type, by, started_at,
+         ended_at, exit, NULL, 0, 0 FROM tasks";
+
+fn task_from_row(r: &Row<'_>) -> rusqlite::Result<TaskRec> {
+    let state: String = r.get(3)?;
+    let text: Option<String> = r.get(11)?;
+    let (truncated, binary) = (r.get(12)?, r.get(13)?);
+    Ok(TaskRec {
+        session_id: r.get(0)?,
+        output: text.map(|text| TaskOutput {
+            text,
+            truncated,
+            binary,
+            state: state.clone(),
+        }),
+        info: TaskInfo {
+            id: r.get(1)?,
+            kind: r.get(2)?,
+            state,
+            title: r.get(4)?,
+            command: r.get(5)?,
+            agent_type: r.get(6)?,
+            by: r.get(7)?,
+            started_at: r.get(8)?,
+            ended_at: r.get(9)?,
+            exit: r.get(10)?,
+            ..TaskInfo::default()
+        },
+    })
+}
+
+fn put_task(tx: &rusqlite::Transaction<'_>, t: &TaskRec) -> rusqlite::Result<()> {
+    let (i, o) = (&t.info, t.output.as_ref());
+    tx.execute(
+        "INSERT INTO tasks (session_id, id, kind, state, title, command, agent_type, by, started_at,
+           ended_at, exit, output, output_truncated, output_binary, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT (session_id, id) DO UPDATE SET kind = ?3, state = ?4, title = ?5, command = ?6,
+           agent_type = ?7, by = ?8, started_at = ?9, ended_at = ?10, exit = ?11, output = ?12,
+           output_truncated = ?13, output_binary = ?14, updated_at = ?15",
+        params![
+            t.session_id,
+            i.id,
+            i.kind,
+            i.state,
+            i.title,
+            i.command,
+            i.agent_type,
+            i.by,
+            i.started_at,
+            i.ended_at,
+            i.exit,
+            o.map(|o| &o.text),
+            o.is_some_and(|o| o.truncated),
+            o.is_some_and(|o| o.binary),
+            crate::util::now_ms()
+        ],
+    )?;
+    if i.state != "running" {
+        tx.execute(
+            "DELETE FROM tasks WHERE session_id = ?1 AND state != 'running' AND id NOT IN (
+               SELECT id FROM tasks WHERE session_id = ?1 AND state != 'running'
+               ORDER BY COALESCE(ended_at, updated_at) DESC, rowid DESC LIMIT ?2)",
+            params![t.session_id, TASKS_KEPT],
+        )?;
+    }
+    Ok(())
 }
 
 fn upsert_device(tx: &rusqlite::Transaction<'_>, d: &DeviceRec) -> rusqlite::Result<()> {
@@ -1818,7 +1935,6 @@ mod shown_tests {
                 turn: "t1".into(),
                 owner: WorkOwner::Mac,
                 agent: false,
-                given: None,
                 told: true,
             }];
             store

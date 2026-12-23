@@ -92,7 +92,10 @@ def owned(a):
         with open(path, "a") as f:
             for line in lines:
                 f.write(json.dumps(dict(line, entrypoint="sdk-cli")) + "\n")
-    hooks = []
+    hooks, tasks = [], []
+    def list_tasks():
+        say({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks,
+             "session_id": sid})
     def control(m):
         nonlocal mode
         req = m["request"]
@@ -105,7 +108,7 @@ def owned(a):
                         for i in h["hookCallbackIds"]]
             answer = {"claude_code_version": "2.1.354", "current_permission_mode": mode,
                       "pid": os.getpid(), "commands": [], "models": [],
-                      "work_in_flight": {"background_tasks": 0, "session_crons": 0,
+                      "work_in_flight": {"background_tasks": len(tasks), "session_crons": 0,
                                          "session_cron_list": [], "busy": False}}
         if req.get("subtype") == "side_question":
             # Beside the conversation: nothing of it is written, and a turn goes on.
@@ -123,13 +126,19 @@ def owned(a):
         if req.get("subtype") == "set_permission_mode":
             mode = req["mode"]
             say({"type": "system", "subtype": "status", "permissionMode": mode, "session_id": sid})
+        if req.get("subtype") == "get_task_output":
+            answer = {"output": "\x1b[32mlistening\x1b[0m\n", "truncated": False}
+        if req.get("subtype") == "stop_task" and any(t["task_id"] == req["task_id"] for t in tasks):
+            tasks.clear()
+            say({"type": "system", "subtype": "task_notification", "task_id": req["task_id"],
+                 "status": "stopped", "summary": "Serve", "session_id": sid})
+            list_tasks()
         say({"type": "control_response", "response": {"subtype": "success",
                                                        "request_id": m["request_id"],
                                                        "response": answer}})
         if req.get("subtype") == "initialize":
             # As Claude Code does, though nothing changed.
-            say({"type": "system", "subtype": "background_tasks_changed", "tasks": [],
-                 "session_id": sid})
+            list_tasks()
     def ask(request_id, request):
         """Sends a control request and waits for its answer (None: the input closed)."""
         say({"type": "control_request", "request_id": request_id, "request": request})
@@ -253,6 +262,18 @@ def owned(a):
                         return
                     record(fed=name)
                 reply("fed")
+            elif text.startswith("serve: "):
+                # A command left running in the background: listed, then said to have started.
+                say({"type": "assistant", "parent_tool_use_id": None, "session_id": sid,
+                     "message": {"role": "assistant", "content": [
+                         {"type": "tool_use", "id": "toolu_serve", "name": "Bash",
+                          "input": {"command": text.split(": ", 1)[1], "run_in_background": True}}]}})
+                tasks.append({"task_id": "b1", "task_type": "local_bash", "description": "Serve",
+                              "start_time": int(time.time() * 1000)})
+                list_tasks()
+                say({"type": "system", "subtype": "task_started", "task_id": "b1", "session_id": sid,
+                     "tool_use_id": "toolu_serve", "task_type": "local_bash", "is_backgrounded": True})
+                reply("serving")
             elif text.startswith("slow: "):
                 finish = os.path.join(STATE, "finish")
                 while True:
@@ -566,10 +587,22 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             with open(state(thread) + ".turn", "w") as f:
                 f.write(t["id"])
             with open(state(thread) + ".term", "w") as f:
-                json.dump({"itemId": "c-" + t["id"], "processId": "p1", "command": "sleep"}, f)
+                json.dump({"itemId": "c-" + t["id"], "processId": "p1", "command": "sleep",
+                           "turn": t["id"]}, f)
             note("item/started", threadId=thread, turnId=t["id"], item={
                 "type": "commandExecution", "id": "c-" + t["id"], "command": "sleep",
                 "source": "unifiedExecStartup", "status": "inProgress"})
+        elif text.startswith("serve: "):
+            # A command that runs on in the background once the turn is over.
+            command, item = text.split(": ", 1)[1], "c-" + t["id"]
+            with open(state(thread) + ".term", "w") as f:
+                json.dump({"itemId": item, "processId": "p1", "command": command, "turn": t["id"]}, f)
+            note("item/started", threadId=thread, turnId=t["id"], item={
+                "type": "commandExecution", "id": item, "command": command,
+                "source": "unifiedExecStartup", "status": "inProgress"})
+            note("item/commandExecution/outputDelta", threadId=thread, turnId=t["id"], itemId=item,
+                 delta="\x1b[32mlistening\x1b[0m\r\n")
+            end_turn(said="serving")
         else:
             end_turn(said="done: " + text)
     while True:
@@ -691,8 +724,12 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             term = state(p["threadId"]) + ".term"
             there = os.path.exists(term)
             if there:
-                record(terminated=json.load(open(term))["itemId"], sid=p["threadId"])
+                ended = json.load(open(term))
+                record(terminated=ended["itemId"], sid=p["threadId"])
                 os.remove(term)
+                note("item/completed", threadId=p["threadId"], turnId=ended["turn"], item={
+                    "type": "commandExecution", "id": ended["itemId"], "command": ended["command"],
+                    "status": "failed", "exitCode": -1})
             send({"id": mid, "result": {"terminated": there}})
         elif method == "thread/settings/update":
             record(settings_update=p)

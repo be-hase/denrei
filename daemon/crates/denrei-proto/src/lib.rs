@@ -12,9 +12,11 @@ pub mod revision;
 pub mod rtc;
 pub mod sealed;
 pub mod signed;
+pub mod tasks;
 pub mod text;
 
 pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
+pub use tasks::{TaskInfo, TaskOutput, TasksList};
 pub use text::Text;
 
 use std::collections::BTreeMap;
@@ -371,6 +373,13 @@ pub struct SessionSummary {
     pub rc: bool,
     pub status: SessionStatus,
     pub turn: TurnState,
+    /// The turn's generation, as `turn.updated` names it: a stop of the turn shown names it.
+    #[serde(default)]
+    pub turn_gen: i64,
+    /// `turn` only shows that a background subagent asks for something: no turn runs, and
+    /// there is none to stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     pub synced: bool,
     /// Instructions waiting for delivery.
     pub queue: usize,
@@ -1217,6 +1226,25 @@ pub enum CommandOp {
     /// Forgets side chat `side`.
     #[serde(rename = "side.clear")]
     SideClear { s: String, side: String },
+    /// What runs in the background of session `s`, what is scheduled in it, and what ended last.
+    #[serde(rename = "tasks.list")]
+    TasksList { s: String },
+    /// The end of what task `task` wrote, running or ended.
+    #[serde(rename = "task.output")]
+    TaskOutput { s: String, task: String },
+    /// Ends task `task`; without one, all that run and are the session's.
+    #[serde(rename = "task.stop")]
+    TaskStop {
+        s: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        /// Also if it was started at the Mac, or may have been.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mac: bool,
+    },
+    /// Cancels schedule `task`, as its `cancel` says.
+    #[serde(rename = "schedule.cancel")]
+    ScheduleCancel { s: String, task: String },
     /// Words for speech recognition, for a session or a launch candidate.
     #[serde(rename = "vocab.get")]
     VocabGet {
@@ -1255,6 +1283,10 @@ impl CommandOp {
         "side.ask",
         "side.cancel",
         "side.clear",
+        "tasks.list",
+        "task.output",
+        "task.stop",
+        "schedule.cancel",
         "vocab.get",
     ];
 

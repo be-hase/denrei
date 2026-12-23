@@ -503,6 +503,18 @@ public struct Command: Encodable, Sendable {
         /// answer with a `command.output` event; `compact` compacts a launched session's
         /// conversation (Claude Code's as an instruction, Codex's on its app-server).
         case sessionCommand(session: String, name: String, args: String? = nil)
+        /// What runs in the background of a session, what is scheduled in it and what ended
+        /// last: `data` reads with `SessionTask.list(data:)`. A Mac too old for it answers
+        /// `unsupported`.
+        case tasksList(session: String)
+        /// The end of what `task` wrote, running or ended: `data` reads as
+        /// `SessionTaskOutput`.
+        case taskOutput(session: String, task: String)
+        /// Ends `task`, or without one all that run and are the session's. One started at the
+        /// Mac, or that may have been, ends only by itself, with `mac`.
+        case taskStop(session: String, task: String? = nil, mac: Bool = false)
+        /// Cancels a schedule, as its `cancel` says.
+        case scheduleCancel(session: String, task: String)
         /// Has the Mac let go of a Claude Code conversation it runs for a launched session,
         /// so it can go on at the Mac: at once when idle, else when its turn ends, or at once
         /// with an interrupt (`interrupt`). The result's `data.attach_hint` continues it. A
@@ -540,7 +552,8 @@ public struct Command: Encodable, Sendable {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
-                 .sideAsk, .sideCancel, .sideClear:
+                 .sideAsk, .sideCancel, .sideClear,
+                 .tasksList, .taskOutput, .taskStop, .scheduleCancel:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
@@ -554,6 +567,7 @@ public struct Command: Encodable, Sendable {
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
         "session.release", "session.take_over", "side.ask", "side.cancel", "side.clear",
+        "tasks.list", "task.output", "task.stop", "schedule.cancel",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -696,6 +710,22 @@ public struct Command: Encodable, Sendable {
             try c.put("side.clear", "op")
             try c.put(s, "s")
             try c.put(side, "side")
+        case .tasksList(let s):
+            try c.put("tasks.list", "op")
+            try c.put(s, "s")
+        case .taskOutput(let s, let task):
+            try c.put("task.output", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
+        case .taskStop(let s, let task, let mac):
+            try c.put("task.stop", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
+            if mac { try c.put(true, "mac") }
+        case .scheduleCancel(let s, let task):
+            try c.put("schedule.cancel", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
         case .sessionEnd(let target):
             try c.put("session.end", "op")
             switch target {
@@ -995,6 +1025,11 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var rc: Bool
     public var status: SessionStatus
     public var turn: TurnState
+    /// The turn's generation, which a stop of it names. Nil from a Mac that doesn't say.
+    public var turnGen: Int64?
+    /// `turn` only shows that a background subagent asks for something: no turn runs, and there
+    /// is none to stop.
+    public var aside = false
     public var synced: Bool
     /// Instructions waiting for delivery.
     public var queue: Int
@@ -1039,6 +1074,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         rc = c.get("rc", false)
         status = c.get("status", "")
         turn = c.get("turn", "")
+        turnGen = c.opt("turn_gen")
+        aside = c.get("aside", false)
         synced = c.get("synced", false)
         queue = c.get("queue", 0)
         lastSeq = c.get("last_seq", 0)
