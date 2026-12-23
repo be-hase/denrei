@@ -384,6 +384,11 @@ final class SessionModel: Identifiable {
     private var gone = false
     /// The latest assistant line, for the session list.
     private(set) var lastLine: String?
+    /// The latest instruction's first line, whoever sent it: names a session that has no title.
+    private(set) var lastPrompt: String?
+    /// Its conversation's title, as the Mac last listed it among the past ones
+    /// (`HostConnection.history`).
+    var conversationTitle: String?
 
     init(summary: SessionSummary) {
         id = summary.id
@@ -447,12 +452,33 @@ final class SessionModel: Identifiable {
         return approval.n == request.n && approval.digest == request.digest
     }
 
-    /// Its name as shown: the user's (`label`), else the agent's own title, else the
-    /// directory's name.
+    /// Its name as shown: the user's (`label`), else the agent's own title, else its
+    /// conversation's title or its latest instruction, as far as the app has them, else the
+    /// directory's name. A title that is only the directory's name (denrei for Mac 0.1.4 and
+    /// older launched with it) counts as none.
     var title: String {
         if let label = summary.label, !label.isEmpty { return label }
-        if let title = summary.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-        return URL(fileURLWithPath: summary.cwd).lastPathComponent
+        if let title = summary.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+           !namesDirectory(title) { return title }
+        return conversationTitle ?? lastPrompt ?? directory
+    }
+
+    /// The name of the directory it runs in.
+    var directory: String { URL(fileURLWithPath: summary.cwd).lastPathComponent }
+
+    /// `title` is only the name of its directory, or of the repository its worktree is of.
+    private func namesDirectory(_ title: String) -> Bool {
+        if title == directory { return true }
+        guard let worktree = summary.cwd.range(of: "/.claude/worktrees/") else { return false }
+        return title == URL(fileURLWithPath: String(summary.cwd[..<worktree.lowerBound])).lastPathComponent
+    }
+
+    /// The first line of an instruction, as a name: at most 80 characters of it.
+    private static func name(of prompt: String, command: PromptCommand?, agent: Agent) -> String? {
+        let text = command.map { (agent == .codex ? "$" : "/") + $0.name + ($0.args.isEmpty ? "" : " " + $0.args) } ?? prompt
+        let line = text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        return line.map { $0.count > 80 ? $0.prefix(80) + "…" : $0 }
     }
 
     func noteGap(_ reason: String) {
@@ -463,6 +489,7 @@ final class SessionModel: Identifiable {
             resolutions.removeAll()
             lastSeq = 0
             lastLine = nil
+            lastPrompt = nil
             pending.removeAll()
             turnGen = nil
             turnSince = nil
@@ -524,25 +551,21 @@ final class SessionModel: Identifiable {
         let id = String(event.seq)
         switch event.body {
         case .sessionUpdated(let s):
-            // Changed after the welcome, or opened again (rc on in the same session).
+            // Changed after the welcome, or resumed.
             if live {
                 summary = s
                 gone = false
                 noteTurnSeen()
             }
         case let .sessionConnected(by, _, _, _):
-            let text = by == .device
-                ? String(localized: "Connected from a device") : String(localized: "Connected at the Mac")
-            append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
+            append(TimelineItem(id: id, at: at, kind: .notice(text: Self.started(by, again: !items.isEmpty), level: .info)))
         case let .sessionDisconnected(by, reason):
-            let why = reason.userText
-            let text = by == .device
-                ? String(localized: "Disconnected from a device (\(why))") : String(localized: "Disconnected at the Mac (\(why))")
-            append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
+            append(TimelineItem(id: id, at: at, kind: .notice(text: Self.ended(by, reason), level: .info)))
             approval = nil
         case let .messageUser(origin, _, commandID, text, attachments):
             append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments),
                                 commandID: commandID, command: event.command))
+            if let name = Self.name(of: text, command: event.command, agent: summary.agent) { lastPrompt = name }
             // Its `prompt.state` came just before it, and says how far it got.
             if let commandID { pending.removeAll { $0.commandID == commandID } }
         case let .messageAssistant(final, markdown):
@@ -652,7 +675,7 @@ final class SessionModel: Identifiable {
                         if delivery == .notDelivered, reason?.code != "attachment_gone", !refusedIDs.contains(commandID) {
                             // Refused or discarded: its row stays where it was sent, with why.
                             noteFailure(commandID, FailedPrompt(
-                                reason: reason?.userText, count: prompt.failures + 1, images: prompt.images))
+                                reason: reason.map(Self.why), count: prompt.failures + 1, images: prompt.images))
                             append(TimelineItem(id: "failed-\(commandID)", at: at,
                                                 kind: .user(text: prompt.text, origin: .device), commandID: commandID,
                                                 command: prompt.command))
@@ -715,6 +738,47 @@ final class SessionModel: Identifiable {
         if items.count > 2000 { items.removeFirst(items.count - 2000) }
     }
 
+    /// The session can be used from devices (`session.connected`): started, or with a
+    /// timeline already, resumed.
+    static func started(_ by: Origin, again: Bool) -> String {
+        switch (by == .device, again) {
+        case (true, false): String(localized: "Session started from a device")
+        case (true, true): String(localized: "Session resumed from a device")
+        case (false, false): String(localized: "Session started at the Mac")
+        case (false, true): String(localized: "Session resumed at the Mac")
+        }
+    }
+
+    /// The session can't be used from devices any more (`session.disconnected`): ended, with
+    /// why when that says more.
+    static func ended(_ by: Origin, _ reason: MacText) -> String {
+        if reason.code == "ended_from", case .object(let d)? = reason.detail, case .string(let device)? = d["device"] {
+            return String(localized: "Session ended from \(device)")
+        }
+        guard plainEnds.contains(reason.code ?? "") || reason.english.isEmpty else {
+            return String(localized: "Session ended: \(reason.userText)")
+        }
+        return by == .device
+            ? String(localized: "Session ended from a device") : String(localized: "Session ended at the Mac")
+    }
+
+    /// Reasons that say no more than that it ended, and where. Those that say remote control
+    /// was turned off come from denrei for Mac 0.1.4 and older.
+    private static let plainEnds: Set<String> = [
+        "ended_at_mac", "session_ended", "turned_off_at_pc", "turned_off_from_device", "turned_off_daemon_off",
+    ]
+
+    /// Why an instruction wasn't delivered. One discarded as remote control went off
+    /// (`rc_turned_off`) was as the session ended, and says so.
+    static func why(_ reason: MacText) -> String {
+        guard reason.code == "rc_turned_off", case .object(let d)? = reason.detail else { return reason.userText }
+        if let inner = d["reason"], case let inner = MacText("", detail: inner), let code = inner.code,
+           !plainEnds.contains(code), let text = inner.localized {
+            return text
+        }
+        return MacText("the session ended", detail: .object(["code": .string("session_ended")])).userText
+    }
+
     static func describe(_ decision: Decision) -> String {
         switch decision {
         case .allow: String(localized: "Allowed")
@@ -736,11 +800,11 @@ final class SessionModel: Identifiable {
         case .delivered:
             nil  // the message itself appears
         case .discarded:
-            reason.map { String(localized: "Discarded: \($0.userText)") } ?? String(localized: "Discarded")
+            reason.map { String(localized: "Discarded: \(why($0))") } ?? String(localized: "Discarded")
         case .rejected where reason?.code == "attachment_gone":
             String(localized: "Not sent: an image was no longer kept on the Mac, so nothing reached the agent.")
         case .rejected:
-            reason.map { String(localized: "Not sent: \($0.userText)") } ?? String(localized: "Not sent")
+            reason.map { String(localized: "Not sent: \(why($0))") } ?? String(localized: "Not sent")
         default:
             String(localized: "May not have arrived")
         }
@@ -750,25 +814,24 @@ final class SessionModel: Identifiable {
 extension SessionSummary {
     /// The section of the session list.
     var section: SessionSection {
-        if status == .closed { return .closed }
-        if !rc { return .disconnected }
+        // Closed, or not used from devices any more (`rc` off).
+        if status == .closed || !rc { return .ended }
         if turn == .awaitingApproval { return .needsYou }
         if turn == .running || turn == .stopping { return .running }
-        return .waiting
+        return .idle
     }
 }
 
 enum SessionSection: Int, CaseIterable, Identifiable {
-    case needsYou, running, waiting, disconnected, closed
+    case needsYou, running, idle, ended
     var id: Int { rawValue }
 
     var title: String {
         switch self {
-        case .needsYou: String(localized: "Needs you")
+        case .needsYou: String(localized: "Needs You")
         case .running: String(localized: "Running")
-        case .waiting: String(localized: "Waiting for you")
-        case .disconnected: String(localized: "Disconnected")
-        case .closed: String(localized: "Closed")
+        case .idle: String(localized: "Idle")
+        case .ended: String(localized: "Ended")
         }
     }
 }

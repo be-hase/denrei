@@ -27,7 +27,7 @@ extension SessionModel {
 
     /// Open in a terminal at the Mac: the Mac queues instructions (`queued_at_mac`) until it
     /// is closed there.
-    var openAtMac: Bool { held == .mac && summary.status != .closed }
+    var openAtMac: Bool { held == .mac && summary.section != .ended }
 
     /// The command that opens its conversation in a terminal at the Mac.
     ///

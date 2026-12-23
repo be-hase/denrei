@@ -21,15 +21,15 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Why (a refusal's reason) | 理由 | |
 | Thinking (an agent) | 考え中 | While its turn runs with no tool running |
 | Stop, interrupt (a turn) | 停止 | |
-| End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
+| End (a session) | 終了 | Its agent stops, and the conversation stays (会話は残り、いつでも再開できます). The state Ended: 終了済み. Ending several: End Sessions, セッションを終了 |
 | Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's choice of Conversation: 会話; its first row New Conversation: 新しい会話 |
 | Open on Mac (a session) | Macで開く | Shows the command that opens its conversation in a terminal at the Mac. What older Macs say of letting go of a conversation: 手放す |
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
-| Remove from List (a session) | リストから削除 | Moves a disconnected session to Closed; unlike End (終了), it stops nothing on the Mac |
-| Launch | 起動 | A session the app started: アプリから起動 (not デバイスから起動) |
-| Connect, disconnect (a session) | 接続、接続解除 | The state Disconnected: 接続解除済み |
+| Launch | 起動 | Starting a session's agent. A session the app started, where it matters: アプリから起動 (not デバイスから起動) |
+| Start (a session) | 開始 | In the timeline: デバイスからセッションを開始しました |
+| Disconnect (a session) | 接続解除 | Only for a session attached at a Mac with denrei 0.1.4 or older, whose agent keeps running there. Any other is ended (終了) |
 | Connect, close the connection (to a Mac) | 接続、切断 | Not 接続解除, which is for a session |
-| Remote control | リモートコントロール | |
+| Remote control | リモートコントロール | Not in the app's own texts: a session is started, resumed or ended. Only in what older Macs say |
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
 | Command (a slash command) | コマンド | Its name stays as typed: `/compact`. Its arguments: 引数 |
@@ -51,10 +51,9 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Default (a setting) | デフォルト | |
 | This device | このデバイス | The iPhone or iPad the app runs on |
 | Daemon | デーモン | |
-| rc on | rc on | As typed; its sentence form is リモートコントロール |
 | Worktree | ワークツリー | |
-| Needs you | 対応待ち | |
-| Waiting for you, idle | 待機中 | |
+| Needs You | 対応待ち | Waiting for an approval or an answer |
+| Idle | 待機中 | |
 | Running | 実行中 | What runs besides a turn: バックグラウンドで2件実行中, · ほかに2件 |
 | Tools (a turn's, folded) | ツール | ツール5件 · 編集1ファイル · 1件失敗 · 1件拒否 |
 | Add (the composer's +) | 追加 | |
@@ -73,6 +72,6 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.
-- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/denrei:on`) stay as they are.
+- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/compact`) stay as they are.
 - Text from an agent, paths, commands and code are shown as they came. Two exceptions: a tool row's summary shows a file's path relative to the session's directory, and the session's header shows the home directory as `~` ([07-ios-app](../docs/spec/07-ios-app.md#session)). What goes to the log, error codes and the protocol stay English.
 - An error has two texts: `description` for the log, in English, and `userText` for the screen.

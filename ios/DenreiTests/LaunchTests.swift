@@ -91,8 +91,7 @@ struct LaunchTests {
         #expect(host.launches["k5"]?.state == .ended && host.launches["k5"]?.session == "claude:s")
         let s = try #require(host.sessions["claude:s"])
         #expect(s.stopFailed(in: host) && s.endable(in: host))
-        // End applies, so it isn't taken off the list instead.
-        #expect(!s.removable(in: host))
+        #expect(s.summary.section == .ended && s.actions(in: host) == [.end, .rename])
         #expect(host.hostNotices.first?.level == .warn && host.hostNotices.first?.launch == "k2")
         #expect(host.stopFailures == ["k5", "k2"])
         // The End's stop failed again: still flagged.
@@ -104,12 +103,10 @@ struct LaunchTests {
         // Until the Mac says a stop worked: then the launch's notice goes too.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "works")
         #expect(!s.stopFailed(in: host) && !s.endable(in: host) && host.stopFailures.isEmpty)
-        // Disconnected, and its launch ended: End no longer applies, Remove from List does.
-        #expect(s.removable(in: host))
+        #expect(s.actions(in: host) == [.rename])
         #expect(host.hostNotices.isEmpty)
-        // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
+        // An older Mac's, rc off: not in welcome.launches, yet maybe still running, so End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
-        #expect(host.sessions["claude:r"]?.removable(in: host) == false)
     }
 
     @Test func onlyTheLatestEndedLaunchesAreKept() async throws {
@@ -258,11 +255,6 @@ struct LaunchTests {
                 #expect(!text.contains(code) && !text.isEmpty, "\(code)")
             }
         }
-        // Remove from List on an older Mac: update it, not "images".
-        let older = LaunchRefusal.text(HostConnection.CommandFailed(code: "unsupported", message: nil), for: .remove)
-        #expect(older == String(localized: "Update denrei for Mac to remove sessions from the list on this device."))
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "no_session", message: nil), for: .remove)
-            == HostConnection.CommandFailed(code: "no_session", message: nil).userText)
         // A cursor the Mac no longer has isn't about Worktree.
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
             != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
@@ -628,30 +620,5 @@ struct LaunchTests {
         #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
         #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know that session or launch any more.")
         #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
-    }
-}
-
-/// When a session can be taken off the list (Remove from List) rather than ended.
-@MainActor
-struct RemoveFromListTests {
-    private func session(_ fields: String) throws -> SessionModel {
-        let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"agent":"codex","cwd":"/w","turn":"idle","last_seq":1,"#
-            + fields + "}]}"
-        guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
-            throw DenreiError.malformed("welcome")
-        }
-        return SessionModel(summary: s)
-    }
-
-    @Test func onlyADisconnectedSessionEndDoesNotApplyTo() throws {
-        let host = FakeHosts().connection
-        // Started at the Mac and disconnected: off the list.
-        #expect(try session(#""id":"codex:t","surface":"terminal","rc":false,"status":"active""#).removable(in: host))
-        // Connected, or closed already: not.
-        #expect(try !session(#""id":"codex:t","surface":"terminal","rc":true,"status":"active""#).removable(in: host))
-        #expect(try !session(#""id":"codex:t","surface":"terminal","rc":false,"status":"closed""#).removable(in: host))
-        // Launched, its launch not known as ended: End, not Remove.
-        let launched = try session(#""id":"codex:l","surface":"launched","rc":false,"status":"active""#)
-        #expect(launched.endable(in: host) && !launched.removable(in: host))
     }
 }

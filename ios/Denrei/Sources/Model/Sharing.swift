@@ -125,7 +125,7 @@ extension HostConnection {
     /// Sends the instructions with images shared to this Mac's sessions: the images are
     /// uploaded, then the instruction goes with the shared entry's id as its command id, so
     /// sending it again runs it once. Its `sent_at` is when it was shared: the Mac refuses it
-    /// if the session's remote control was turned on again since, or if it is more than 10
+    /// if the session was resumed since, or if it is more than 10
     /// minutes old (one that old isn't even uploaded). The uploads it goes with are stored
     /// with it before it is handed to the channel, so it is only ever sent again as it was.
     /// One that doesn't go stays as a failure until the user discards it.

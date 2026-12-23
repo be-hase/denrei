@@ -182,7 +182,7 @@ struct SessionModelTests {
         try model.apply(event(2, at: 2, #""kind":"notice","level":"info","code":"agent.notification","text":"Claude needs your permission""#), live: true)
         #expect(last() == "Claude needs your permission")
         try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c","state":"discarded","reason":"rc was turned off (turned off at the PC)","detail":{"code":"rc_turned_off","reason":{"code":"turned_off_at_pc"}}"#), live: true)
-        #expect(last() == "Discarded: rc was turned off (turned off at the Mac)")
+        #expect(last() == "Discarded: the session ended")
         try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"c2","state":"discarded","reason":"a reason this app doesn't know""#), live: true)
         #expect(last() == "Discarded: a reason this app doesn't know")
     }

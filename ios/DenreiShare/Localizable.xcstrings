@@ -219,12 +219,12 @@
         }
       }
     },
-    "No session of this Mac is under remote control." : {
+    "This Mac has no session that hasn't ended." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacには、リモートコントロール中のセッションがありません。"
+            "value" : "このMacには、終了していないセッションがありません。"
           }
         }
       }
@@ -309,12 +309,12 @@
         }
       }
     },
-    "That session isn't under remote control any more, or its Mac is gone. Choose again." : {
+    "That session has ended, or its Mac is gone. Choose again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "そのセッションはもうリモートコントロール中でないか、Macの登録が解除されています。選び直してください。"
+            "value" : "そのセッションはすでに終了しているか、Macの登録が解除されています。選び直してください。"
           }
         }
       }

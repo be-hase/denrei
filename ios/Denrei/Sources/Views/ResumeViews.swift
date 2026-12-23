@@ -1,7 +1,7 @@
 import DenreiKit
 import SwiftUI
 
-/// Resume: a closed or disconnected session's conversation, started again from this device
+/// Resume: an ended session's conversation, started again from this device
 /// as a launch in its directory (docs/spec/07-ios-app.md#resuming). The launch's screen
 /// shows how it starts.
 struct ResumeSheet: View {
@@ -14,6 +14,8 @@ struct ResumeSheet: View {
     @State private var attempts = ResumeAttempts()
     /// Its conversation is open at the Mac, as the directory's past conversations say.
     @State private var atMac = false
+    /// Whether it is was asked, and the Mac said.
+    @State private var atMacKnown = false
     @Environment(\.dismiss) private var dismiss
 
     init(host: HostConnection, session: SessionModel) {
@@ -44,7 +46,7 @@ struct ResumeSheet: View {
                         LabeledContent("Name", value: session.title)
                     }
                 } footer: {
-                    Text("The conversation goes on from where it ended, in a new session started from the app.")
+                    Text("The conversation goes on from where it ended.")
                 }
                 if keepsItsSettings {
                     Section {
@@ -63,6 +65,11 @@ struct ResumeSheet: View {
                     Section {
                         Label("This conversation is open at the Mac. Close it there to resume it here.",
                               systemImage: "desktopcomputer")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if session.maybeOpenAtMac, !atMacKnown {
+                    Section {
+                        Label("If this session is still open at the Mac, close it there first.", systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -120,7 +127,9 @@ struct ResumeSheet: View {
         guard s.agent == .claude, host.state == .online, host.resumeAgents.contains(s.agent),
               let id = session.conversationID,
               let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: nil) else { return }
-        atMac = page.conversations.first { $0.id == id }?.atMac ?? false
+        guard let conversation = page.conversations.first(where: { $0.id == id }) else { return }
+        atMac = conversation.atMac
+        atMacKnown = true
     }
 
     private func start() {

@@ -22,7 +22,7 @@ enum Demo: String {
     case connections
     /// No Mac paired.
     case empty
-    /// A Codex session launched from the app, in its auto-review mode, besides the others.
+    /// A Codex session in its auto-review mode, besides the others.
     case modes
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
@@ -32,6 +32,9 @@ enum Demo: String {
     case resume
     /// The shop session open at the Mac, so instructions wait for it to be closed there.
     case atMac = "at-mac"
+    /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
+    /// one of them disconnected, and one started from the app.
+    case oldMac = "old-mac"
 
     #if targetEnvironment(simulator)
     static let current = ProcessInfo.processInfo.environment["DENREI_DEMO_SCREENS"].flatMap(Demo.init)
@@ -68,6 +71,11 @@ enum Demo: String {
         office.demo(failed: ConnectionError.noAnswer)
         model.demo([studio, mini, office])
         switch demo {
+        case .oldMac:
+            let old = host("Old Mac", keys)
+            old.demo(oldMessages(), path: .local)
+            old.demoAnswer = oldAnswer
+            model.demo([studio, mini, office, old])
         case .composer:
             guard let session = studio.sessions[shop] else { return }
             session.draft = say("The button is cut off on small screens, as in this image. Can you fix it?",
@@ -103,7 +111,7 @@ enum Demo: String {
         case .modes:
             let s = "codex:blog"
             studio.demo([
-                json(summary(s, "codex", "blog", surface: "launched",
+                json(summary(s, "codex", "blog",
                              settings: ["model": "gpt-5.2-codex", "effort": "medium", "mode": "auto"])
                     .merging(["t": "event", "s": s, "seq": 1, "at": now - 600_000, "kind": "session.updated"]) { a, _ in a }),
                 json(["t": "event", "s": s, "seq": 2, "at": now - 540_000, "kind": "message.user", "origin": "device",
@@ -118,12 +126,12 @@ enum Demo: String {
                 worktree: false, prompt: say("Now the tests.", "次はテストをお願い。"),
                 resume: "first-5", resumeTitle: say("Upgrade the router to v7", "ルーターをv7に上げる")))
             let s = "claude:7c2e41d0-billing"
-            var closed = summary(s, "claude", "billing", rc: false)
+            var closed = summary(s, "claude", "billing", title: say("Invoice tax", "請求書の税計算"), rc: false,
+                                 held: "released")
             closed["status"] = "closed"
-            closed["title"] = say("Invoice tax", "請求書の税計算")
-            // Launched from the app: it goes on in the Mac's denrei, with the settings picked.
+            // One with settings of its own.
             let l = "claude:9d1b07aa-checkout"
-            var launched = summary(l, "claude", "checkout", surface: "launched", rc: false,
+            var launched = summary(l, "claude", "checkout", rc: false,
                                    settings: ["model": "claude-opus-5-5", "effort": "high", "mode": "acceptEdits"],
                                    held: "released")
             launched["status"] = "closed"
@@ -172,7 +180,7 @@ enum Demo: String {
     private static func connections(_ model: AppModel, _ keys: DeviceKeys) {
         let few = [
             summary("claude:a", "claude", "my-app", label: say("Login screen", "ログイン画面")),
-            summary("codex:b", "codex", "notes", surface: "desktop"),
+            summary("codex:b", "codex", "notes"),
         ]
         let studio = host("Studio Mac", keys)
         studio.demo([welcome("Studio Mac", few, ["hub": true, "addrs": ["192.168.1.10:7300"]])], path: .local)
@@ -222,23 +230,24 @@ enum Demo: String {
 
     private static let now = Date.now.unixMilliseconds
 
-    /// The shop session, launched from the app: Claude Code's session id follows the agent.
+    /// The shop session: Claude Code's session id follows the agent.
     private static let shop = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
 
     private static func summary(
-        _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "terminal",
-        label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
-        restart: String? = nil, held: String = "daemon"
+        _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "launched",
+        label: String? = nil, title: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
+        restart: String? = nil, held: String? = "daemon"
     ) -> [String: Any] {
         var s: [String: Any] = [
             "id": id, "agent": agent, "cwd": "/Users/me/src/\(dir)", "surface": surface, "rc": rc, "status": "active",
             "turn": turn, "synced": true, "last_seq": 1000,
         ]
         if let label { s["label"] = label }
+        if let title { s["title"] = title }
         if surface == "launched" {
             var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": hint(agent)]
             // Where a Claude Code conversation is: the Mac's denrei runs it, as a rule.
-            if agent == "claude" { launch["held"] = held }
+            if agent == "claude", let held { launch["held"] = held }
             if let settings { launch["settings"] = settings }
             if let restart { launch["restarting"] = true; launch["restart_reason"] = restart }
             s["launch"] = launch
@@ -262,16 +271,17 @@ enum Demo: String {
     private static func studioMessages(shopHeld: String) -> [Data] {
         let sessions = [
             summary("claude:login", "claude", "my-app", turn: "awaiting_approval", label: say("Login screen", "ログイン画面")),
-            summary("codex:site", "codex", "website", turn: "awaiting_approval"),
-            summary("claude:api", "claude", "api-server", turn: "running", more: [
+            summary("codex:site", "codex", "website", turn: "awaiting_approval", title: say("Shorter page title", "ページタイトルの短縮")),
+            summary("claude:api", "claude", "api-server", turn: "running", title: say("Discount endpoint", "割引のエンドポイント"), more: [
                 "background": [["id": "b1", "kind": "shell", "description": "npm run dev"]],
                 "subagents": [["id": "s1", "agent_type": "Explore"]],
             ]),
-            summary(shop, "claude", "shop", surface: "launched",
+            summary(shop, "claude", "shop", title: say("Cart total with a discount", "割引があるときの合計"),
                     settings: ["model": "claude-opus-5-5", "effort": "high"], held: shopHeld),
-            summary("claude:docs", "claude", "docs", surface: "launched"),
-            summary("codex:notes", "codex", "notes", surface: "desktop"),
-            summary("claude:old", "claude", "playground", rc: false),
+            // Named after its directory, as an older denrei for Mac did: its instruction shows.
+            summary("claude:docs", "claude", "docs", title: "docs"),
+            summary("codex:notes", "codex", "notes", title: say("Notes by date", "メモの日付順")),
+            summary("claude:old", "claude", "playground", title: say("Try the new API", "新しいAPIを試す"), rc: false, held: "released"),
         ]
         var seq = 0
         func event(_ s: String, _ kind: String, minutes: Double, _ fields: [String: Any]) -> Data {
@@ -460,9 +470,54 @@ enum Demo: String {
             event("claude:old", "message.assistant", minutes: 1500, [
                 "final": true, "markdown": say("Done.", "完了しました。"),
             ]),
+            event("claude:old", "session.disconnected", minutes: 1490, [
+                "by": "device", "reason": "ended from iPhone", "detail": ["code": "ended_from", "device": "iPhone"],
+            ]),
             json(["t": "caught_up"]),
         ]
         return out
+    }
+
+    /// A Mac with denrei 0.1.4: a Claude Code session attached in a terminal, a Codex one in the
+    /// desktop app, one disconnected and maybe still open there, and one started from the app.
+    private static func oldMessages() -> [Data] {
+        let sessions = [
+            summary("claude:term", "claude", "my-app", surface: "terminal", label: say("Login screen", "ログイン画面")),
+            summary("codex:desk", "codex", "notes", surface: "desktop"),
+            summary("claude:app", "claude", "website", title: say("Shorter page title", "ページタイトルの短縮"), held: nil),
+            summary("claude:left", "claude", "playground", surface: "terminal", rc: false),
+        ]
+        var seq = 0
+        func event(_ s: String, _ kind: String, minutes: Double, _ fields: [String: Any]) -> Data {
+            seq += 1
+            return json(fields.merging([
+                "t": "event", "s": s, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
+            ]) { a, _ in a })
+        }
+        return [
+            welcome("Old Mac", sessions, ["version": "0.1.4"]),
+            event("claude:term", "session.connected", minutes: 12, ["by": "pc"]),
+            event("claude:term", "message.user", minutes: 11, [
+                "origin": "device", "text": say("Run the login tests.", "ログインのテストを実行して。"),
+            ]),
+            event("claude:term", "message.assistant", minutes: 10, [
+                "final": true, "markdown": say("All 12 tests pass.", "テストは12件すべて成功しました。"),
+            ]),
+            event("codex:desk", "message.user", minutes: 60, [
+                "origin": "pc", "text": say("Sort the notes by date.", "メモを日付順に並べて。"),
+            ]),
+            event("claude:left", "session.connected", minutes: 200, ["by": "pc"]),
+            event("claude:left", "message.user", minutes: 190, [
+                "origin": "pc", "text": say("Try the new API.", "新しいAPIを試して。"),
+            ]),
+            event("claude:left", "message.assistant", minutes: 189, [
+                "final": true, "markdown": say("It answers in 40 ms.", "40ミリ秒で応答します。"),
+            ]),
+            event("claude:left", "session.disconnected", minutes: 180, [
+                "by": "device", "reason": "turned off from a device", "detail": ["code": "turned_off_from_device"],
+            ]),
+            json(["t": "caught_up"]),
+        ]
     }
 
     /// After the shop's turns: `/review-pr 42` sent from here and answered, `/context`, and
@@ -534,7 +589,7 @@ enum Demo: String {
                     +});
                     """,
             ]),
-            json(summary(shop, "claude", "shop", surface: "launched",
+            json(summary(shop, "claude", "shop", title: say("Cart total with a discount", "割引があるときの合計"),
                          settings: ["model": "claude-opus-5-5", "effort": "high"],
                          restart: "compact").merging([
                 "t": "event", "s": shop, "seq": 610, "at": now - 20_000, "kind": "session.updated",
@@ -606,10 +661,21 @@ enum Demo: String {
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
     }
 
-    /// What `commands.list` lists: all of them in a session launched from the app; in a
+    /// What a Mac with denrei 0.1.4 answers: the same, but that it doesn't resume conversations.
+    @MainActor
+    private static func oldAnswer(_ op: Command.Op) -> CommandResult? {
+        switch op {
+        case .launchModels:
+            try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": ["models": [Any]()]]))
+        case .launchHistory: nil
+        default: answer(op)
+        }
+    }
+
+    /// What `commands.list` lists: all of them in a session started from the app; in a
     /// terminal one, the commands only a launched session runs are greyed out.
     private static func commands(_ session: String) -> [[String: Any]] {
-        let launched = [shop, "claude:docs", "codex:blog"].contains(session)
+        let launched = !["claude:term", "codex:desk"].contains(session)
         func command(_ name: String, _ description: String, kind: String = "custom", source: String? = nil,
                      hint: String? = nil, run: String = "agent", why: String? = nil) -> [String: Any] {
             var c: [String: Any] = ["name": name, "description": description, "kind": kind, "run": run]

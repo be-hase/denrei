@@ -232,7 +232,15 @@ extension HostConnection {
     /// One page of `agent`'s past conversations in `path`, newest first.
     func history(agent: Agent, path: String, cursor: String?) async throws -> PastConversations {
         let result = try await send(.launchHistory(agent: agent, path: path, cursor: cursor))
-        return PastConversations(data: result.data)
+        let page = PastConversations(data: result.data)
+        // For the sessions of these conversations that have no title of their own.
+        for c in page.conversations {
+            guard let title = c.title else { continue }
+            let id = agent.rawValue + ":" + c.id
+            conversationTitles[id] = title
+            sessions[id]?.conversationTitle = title
+        }
+        return page
     }
 }
 
@@ -246,10 +254,11 @@ extension SessionModel {
         return id.isEmpty ? nil : id
     }
 
-    /// Whether a device may resume it here: one closed or disconnected, of an agent the Mac
-    /// resumes, that End doesn't apply to (a launch of it still running is ended instead).
+    /// Whether a device may resume it here: one in Ended, of an agent the Mac resumes, that End
+    /// doesn't apply to (a launch of it still running is ended instead). One that may still be
+    /// open at the Mac too: the Resume sheet says to close it there first.
     func resumable(in host: HostConnection) -> Bool {
-        guard summary.section == .closed || summary.section == .disconnected else { return false }
+        guard summary.section == .ended else { return false }
         guard conversationID != nil, host.resumeAgents.contains(summary.agent) else { return false }
         return !endable(in: host)
     }

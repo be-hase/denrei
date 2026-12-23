@@ -373,8 +373,7 @@ struct Composer: View {
 
     private var placeholder: LocalizedStringKey {
         if host.state != .online { return "Not Connected" }
-        if session.summary.status == .closed { return "Closed" }
-        if !session.summary.rc { return "Remote Control Off" }
+        if session.summary.section == .ended { return "Ended" }
         if !online { return "Not Connected" }
         return queues ? "Instruction to queue" : "Type an instruction"
     }

@@ -169,13 +169,15 @@ final class Screens: XCTestCase {
         }
     }
 
-    /// Sessions that can't take an instruction: remote control off, the Mac not connected,
+    /// Sessions that can't take an instruction: one that has ended, the Mac not connected,
     /// and an empty one.
     @MainActor func test28SessionStates() throws {
         var app = launch("sessions")
-        open(app, "playground")
+        openMac(app, "Studio Mac")
+        openEnded(app)
+        tapSession(app, "playground")
         sleep(1)
-        try check(app, "28-session-rc-off")
+        try check(app, "28-session-ended")
         app = launch("connections")
         openMac(app, "Office Mac")
         tapSession(app, japanese ? "ログイン画面" : "Login screen")
@@ -188,8 +190,8 @@ final class Screens: XCTestCase {
         try check(app, "28c-session-empty")
     }
 
-    /// The `/` palette: every command of a launched session, then filtered as the name is
-    /// typed; in a terminal session, the commands it can't run, greyed out with why.
+    /// The `/` palette: every command of a session, then filtered as the name is
+    /// typed; in one attached at an older Mac, the commands it can't run, greyed out with why.
     @MainActor func test29SlashPalette() throws {
         var app = launch("sessions")
         open(app, "shop")
@@ -213,8 +215,9 @@ final class Screens: XCTestCase {
         scrollPalette(app, times: 6)
         sleep(1)
         try check(app, "29g-slash-built-in")
-        app = launch("sessions")
-        open(app, "api-server")
+        app = launch("old-mac")
+        openMac(app, "Old Mac")
+        tapSession(app, "my-app")
         field = composerField(app)
         XCTAssert(field.waitForExistence(timeout: 10))
         field.tap()
@@ -274,55 +277,112 @@ final class Screens: XCTestCase {
         try check(app, "30c-mode-sheet-codex")
     }
 
-    /// A disconnected session's swipe and menu: Remove from List.
-    @MainActor func test31RemoveFromList() throws {
-        let app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
-        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
-        let row = app.staticTexts["playground"].firstMatch
-        _ = row.waitForExistence(timeout: 3)
-        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+    /// The session list's sections, with Ended open; what a row's swipe and menu offer (End,
+    /// or Resume in Ended), End's confirmation while a turn runs and while none does, the
+    /// screen that ends several, and a Mac with no session.
+    @MainActor func test31Sections() throws {
+        var app = launch("resume")
+        openMac(app, "Studio Mac")
+        sleep(1)
+        try check(app, "31-sessions-sections")
+        openEnded(app)
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        try check(app, "31b-sessions-ended-open")
+
+        app = launch("sessions")
+        openMac(app, "Studio Mac")
+        var row = sessionRow(app, "api-server")
+        row.swipeLeft()
+        sleep(1)
+        try check(app, "31c-sessions-swipe-end")
+        app.buttons[japanese ? "終了" : "End"].firstMatch.tap()
+        sleep(1)
+        try check(app, "31d-end-running")
+
+        app = launch("sessions")
+        openMac(app, "Studio Mac")
+        row = sessionRow(app, "shop")
         row.press(forDuration: 1.2)
         sleep(1)
-        try check(app, "31b-sessions-remove-menu")
+        try check(app, "31e-sessions-menu-end")
+        app.buttons[japanese ? "終了" : "End"].firstMatch.tap()
+        sleep(1)
+        try check(app, "31f-end-idle")
+
+        app = launch("sessions")
+        openMac(app, "Studio Mac")
+        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
+        sleep(1)
+        app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "セッションを終了" : "End Sessions"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "31g-end-several")
+
+        app = launch("sessions")
+        openMac(app, "Mac mini")
+        sleep(1)
+        try check(app, "31h-sessions-empty")
+    }
+
+    /// A Mac with denrei 0.1.4: a session attached there has Disconnect, one started from the
+    /// app has End, and one disconnected is in Ended.
+    @MainActor func test36OldMac() throws {
+        var app = launch("old-mac")
+        openMac(app, "Old Mac")
+        sleep(1)
+        var row = sessionRow(app, "my-app")
+        row.press(forDuration: 1.2)
+        sleep(1)
+        try check(app, "36b-old-mac-menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
         sleep(1)
         row.swipeLeft()
         sleep(1)
-        try check(app, "31-sessions-remove-swipe")
+        try check(app, "36-old-mac-swipe")
+        app.buttons[japanese ? "接続解除" : "Disconnect"].firstMatch.tap()
+        sleep(1)
+        try check(app, "36c-old-mac-disconnect")
+
+        app = launch("old-mac")
+        openMac(app, "Old Mac")
+        openEnded(app)
+        row = sessionRow(app, "playground")
+        row.tap()
+        sleep(1)
+        try check(app, "36d-old-mac-ended")
     }
 
-    /// Resuming: a closed session's swipe, menu, screen and Resume sheet; then New session's
+    /// Resuming: an ended session's swipe, menu, screen and Resume sheet; then New session's
     /// past conversations of the directory picked.
     @MainActor func test32Resume() throws {
         var app = launch("resume")
         let billing = japanese ? "請求書の税計算" : "Invoice tax"
-        var row = closedRow(app, billing)
+        var row = endedRow(app, billing)
         row.press(forDuration: 1.2)
         sleep(1)
         try check(app, "32-sessions-resume-menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
         sleep(1)
+        // The tap may have scrolled the list to its top.
+        row = sessionRow(app, billing)
         row.tap()
         sleep(2)
-        try check(app, "32c-session-closed-resume")
+        try check(app, "32c-session-ended-resume")
         app.buttons[japanese ? "再開" : "Resume"].firstMatch.tap()
         XCTAssert(app.navigationBars[japanese ? "再開" : "Resume"].waitForExistence(timeout: 5))
         sleep(1)
         try check(app, "32d-resume-sheet")
 
         app = launch("resume")
-        row = closedRow(app, billing)
-        // A swipe from the leading edge.
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 2.0, dy: 0.5)))
+        row = endedRow(app, billing)
+        row.swipeLeft()
         sleep(1)
         try check(app, "32b-sessions-resume-swipe")
 
-        // One launched from the app: it goes on with its own settings.
+        // One with settings of its own: it goes on with them.
         app = launch("resume")
-        row = closedRow(app, "checkout")
+        row = endedRow(app, "checkout")
         row.press(forDuration: 1.2)
         sleep(1)
         app.buttons[japanese ? "再開" : "Resume"].firstMatch.tap()
@@ -435,18 +495,21 @@ final class Screens: XCTestCase {
         try check(app, "33e-open-on-mac-codex")
     }
 
-    /// The row of a session in Closed, the section opened.
-    @MainActor private func closedRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
-        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
-        let closed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "終了済み" : "Closed")).firstMatch
-        for _ in 0..<12 where !(closed.exists && closed.isHittable) { app.swipeUp(velocity: .slow) }
-        closed.tap()
+    /// The row of a session in Ended, the section opened.
+    @MainActor private func endedRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        openMac(app, "Studio Mac")
+        openEnded(app)
+        return sessionRow(app, name)
+    }
+
+    /// Opens the Ended section of the session list shown.
+    @MainActor private func openEnded(_ app: XCUIApplication) {
+        let ended = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "終了済み" : "Ended")).firstMatch
+        for _ in 0..<12 where !reachable(ended, app) { app.swipeUp(velocity: .slow) }
+        // Once the list has stopped scrolling: a tap before only stops it.
         sleep(1)
-        let row = app.staticTexts[name].firstMatch
-        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
-        return row
+        ended.tap()
+        sleep(1)
     }
 
     /// The composer's field, by its placeholder: idle, or with a turn running.
@@ -623,12 +686,23 @@ final class Screens: XCTestCase {
         tapSession(app, session)
     }
 
-    /// Scrolls to the session's row: at the largest text size, few rows show at a time.
+    /// Scrolls to the session's row, named by its title or its directory: at the largest text
+    /// size, few rows show at a time.
     @MainActor private func tapSession(_ app: XCUIApplication, _ session: String) {
-        let row = app.staticTexts[session].firstMatch
+        sessionRow(app, session).tap()
+    }
+
+    @MainActor private func sessionRow(_ app: XCUIApplication, _ session: String) -> XCUIElement {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", session)).firstMatch
         _ = row.waitForExistence(timeout: 3)
-        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
-        row.tap()
+        for _ in 0..<12 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        return row
+    }
+
+    /// Whether it can be touched: one below the screen, or under the home indicator, may count
+    /// as hittable.
+    @MainActor private func reachable(_ element: XCUIElement, _ app: XCUIApplication) -> Bool {
+        element.exists && element.isHittable && element.frame.maxY < app.frame.maxY - 40
     }
 
     /// A screenshot, then the audit, whose findings are printed, to look at.

@@ -767,21 +767,13 @@ struct LaunchView: View {
         let launch = host.launches[launchID]
         Group {
             if launch == nil, let session = host.sessions.values.first(where: { $0.summary.launchID == launchID }) {
-                // Known only from its session (bound and disconnected while the app wasn't
+                // Known only from its session (bound and ended while the app wasn't
                 // running): the session.
                 SessionView(host: host, session: session)
             } else if let launch, launch.state != .failed, launch.state != .cancelled,
                let sid = launch.session, let session = host.sessions[sid] {
+                // Also once it has ended, which its screen says.
                 SessionView(host: host, session: session)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if launch.state == .ended {
-                            Text("This launched session was ended.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(6)
-                                .background(.bar)
-                        }
-                    }
             } else if let launch {
                 status(launch)
             } else {
@@ -802,7 +794,7 @@ struct LaunchView: View {
         .confirmationDialog(LaunchView.endTitle, isPresented: $confirming, titleVisibility: .visible) {
             Button("End", role: .destructive) { Task { await end() } }
         } message: {
-            Text(LaunchView.endMessage)
+            Text(LaunchView.endMessage(host.launches[launchID]?.agent, in: host))
         }
         .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") {}
@@ -858,7 +850,10 @@ struct LaunchView: View {
     }
 
     static let endTitle = String(localized: "End this launch?")
-    static let endMessage = String(localized: "It stops on the Mac. If it has started meanwhile, its session ends.")
+    static func endMessage(_ agent: Agent?, in host: HostConnection) -> String {
+        String(localized: "It stops on the Mac. If its session has started meanwhile, that ends too.") + "\n"
+            + SessionModel.conversationStays(resumable: agent.map { !host.cannotResume($0) } ?? true)
+    }
 
     private func end() async {
         ending = true
@@ -884,8 +879,8 @@ private final class Flag {
     var value = false
 }
 
-/// The launched sessions still running, and launches still starting: to end several at once.
-struct LaunchedListView: View {
+/// The sessions whose agents still run, and launches still starting: to end several at once.
+struct EndSessionsView: View {
     let host: HostConnection
     @Environment(\.dismiss) private var dismiss
     @Environment(AppLock.self) private var lock
@@ -927,8 +922,8 @@ struct LaunchedListView: View {
             let place = URL(fileURLWithPath: launch.path).lastPathComponent
             if let sid = launch.session {
                 covered.insert(sid)
-                // A bound launch whose session closed has nothing left to end.
-                if let s = host.sessions[sid], s.summary.status == .closed { continue }
+                // A bound launch whose session has ended has nothing left to end.
+                if let s = host.sessions[sid], s.summary.section == .ended, !s.endable(in: host) { continue }
             }
             let title = launch.session.flatMap { host.sessions[$0]?.title } ?? place
             let detail = launch.state == .starting
@@ -959,7 +954,7 @@ struct LaunchedListView: View {
                     .tag(Self.key(item.target))
                 }
                 if items.isEmpty {
-                    Text("No launched session is running.").foregroundStyle(.secondary)
+                    Text("There is no session to end.").foregroundStyle(.secondary)
                 }
                 if !errors.isEmpty {
                     Section("Couldn't end") {
@@ -973,7 +968,7 @@ struct LaunchedListView: View {
                 selection.formIntersection(targets.map(Self.key))
                 if selection.isEmpty { confirming = false }
             }
-            .navigationTitle("Launched")
+            .navigationTitle("End Sessions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -999,7 +994,7 @@ struct LaunchedListView: View {
                     if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
                 }
             } message: {
-                Text("Each stops its current turn and its agent on the Mac.")
+                Text(Self.endMessage(host))
             }
             // Sent while the list is shown: closed, the rest aren't.
             .task(id: batch?.id) {
@@ -1015,6 +1010,14 @@ struct LaunchedListView: View {
                 }
             }
         }
+    }
+
+    private static func endMessage(_ host: HostConnection) -> String {
+        let resumable = !host.cannotResume(.claude) && !host.cannotResume(.codex)
+        return String(localized: "Their agents stop on the Mac, and work under way is interrupted.") + "\n"
+            + (resumable
+                ? String(localized: "The conversations stay, and you can resume them at any time.")
+                : String(localized: "The conversations stay, and you can continue them at the Mac."))
     }
 
     static func key(_ target: Item.Target) -> String {

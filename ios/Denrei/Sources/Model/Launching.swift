@@ -203,6 +203,16 @@ extension HostConnection {
         }
     }
 
+    /// The Mac said what it takes for `agent`, and doesn't resume its conversations (denrei for
+    /// Mac 0.1.4 and older).
+    func cannotResume(_ agent: Agent) -> Bool {
+        models[agent] != nil && !resumeAgents.contains(agent)
+    }
+
+    /// Whether to ask the Mac what it takes for `agent`, once connected: it hasn't said, or it
+    /// didn't resume its conversations, which it does once denrei for Mac is updated.
+    func asksAgain(_ agent: Agent) -> Bool { !resumeAgents.contains(agent) || models[agent] == nil }
+
     /// Whether the Mac on this connection resumes `agent`'s conversations, as its
     /// `launch.models` says now; `resumeAgents` follows.
     func takesResume(_ agent: Agent) async throws -> Bool {
@@ -307,25 +317,86 @@ extension SessionModel {
         guard summary.surface == .launched, summary.status != .closed else { return false }
         // Its stop failed: End tries again.
         if stopFailed(in: host) { return true }
+        // A Mac that runs device sessions itself (one that says where the conversation is, or
+        // resumes the agent's) ends the launch with the session, whether or not this device
+        // was told. An older one may leave its agent running.
+        if !summary.rc, held != nil || host.resumeAgents.contains(summary.agent) { return false }
         // Once its launch has ended, it is on its way out.
         if let launch = summary.launchID.flatMap({ host.launches[$0] }) ?? host.launch(of: id) { return launch.active }
         return true
     }
 
-    /// Whether a device may take it off the list (`session.close`), which moves it to Closed:
-    /// one in Disconnected it can't End (whose launch, if any, has ended).
-    func removable(in host: HostConnection) -> Bool {
-        summary.section == .disconnected && !endable(in: host)
+    /// What a device may do with it, but for what its own screen has: at most one of Resume,
+    /// End and Disconnect, then Rename.
+    enum Action: Equatable { case resume, end, disconnect, rename }
+
+    func actions(in host: HostConnection) -> [Action] {
+        if endable(in: host) { return [.end, .rename] }
+        if disconnectable { return [.disconnect, .rename] }
+        if resumable(in: host) { return [.resume, .rename] }
+        return [.rename]
+    }
+
+    /// Attached at the Mac, and used from devices: only denrei for Mac 0.1.4 and older has
+    /// such sessions. A device can't end its agent, and disconnects it instead, which leaves
+    /// the agent running at the Mac.
+    var disconnectable: Bool { summary.surface != .launched && summary.section != .ended }
+
+    /// What End says before it ends the session: that work under way is interrupted, and that
+    /// the conversation stays.
+    func endMessage(in host: HostConnection) -> String {
+        let working = summary.turn != .idle || !summary.subagents.isEmpty
+            || summary.background.contains { $0.kind != "schedule" }
+        return Self.endMessage(working: working, resumable: !host.cannotResume(summary.agent))
+    }
+
+    static func endMessage(working: Bool, resumable: Bool) -> String {
+        let stops = working
+            ? String(localized: "Its agent stops on the Mac, and the work under way is interrupted.")
+            : String(localized: "Its agent stops on the Mac.")
+        return stops + "\n" + conversationStays(resumable: resumable)
+    }
+
+    static func conversationStays(resumable: Bool) -> String {
+        resumable
+            ? String(localized: "The conversation stays, and you can resume it at any time.")
+            : String(localized: "The conversation stays, and you can continue it at the Mac.")
+    }
+
+    /// What Disconnect says before it does, for a session attached at the Mac.
+    func disconnectMessage(in host: HostConnection) -> String {
+        host.cannotResume(summary.agent)
+            ? String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update denrei for Mac, and resume it here.")
+            : String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac and resume it here.")
+    }
+
+    /// In place of what it does, for a session in Ended: that it has ended, and what may still
+    /// run at the Mac.
+    func endedText(in host: HostConnection) -> String {
+        if endable(in: host) {
+            return String(localized: "Its agent may still be running on the Mac. End the session to stop it.")
+        }
+        if maybeOpenAtMac { return String(localized: "This session has ended here. It may still be open at the Mac.") }
+        if host.cannotResume(summary.agent) {
+            return String(localized: "This session has ended. Update denrei for Mac to resume it here.")
+        }
+        return String(localized: "This session has ended.")
+    }
+
+    /// Attached at the Mac, then disconnected: its agent may still have the conversation open
+    /// there, until the Mac says the session closed.
+    var maybeOpenAtMac: Bool {
+        summary.surface != .launched && summary.section == .ended && summary.status != .closed
     }
 
     /// A launched session still open: it has settings a device may change.
-    var hasSettings: Bool { summary.surface == .launched && summary.status != .closed }
+    var hasSettings: Bool { summary.surface == .launched && summary.section != .ended }
 
     /// Why its settings can't be changed now, if they can't: only while it is idle, but for
     /// Claude Code in the Mac's denrei.
     func settingsBlocked(in host: HostConnection) -> String? {
         if host.state != .online { return String(localized: "Settings can be changed only while connected to the Mac.") }
-        if !summary.rc { return String(localized: "This session isn't under remote control, so its settings can't be changed here.") }
+        if !summary.rc { return String(localized: "This session has ended.") }
         if summary.launchRestarting { return String(localized: "The session is restarting with the new settings.") }
         // Claude Code that the Mac's denrei runs takes them at any time, a turn under way
         // included; a Mac that doesn't say where the conversation is restarts it for them.
@@ -365,7 +436,6 @@ enum LaunchRefusal {
         case start
         case end
         case settings
-        case remove
         /// A launch that resumes a conversation; its refusals read as a start's otherwise.
         case resume
 
@@ -375,7 +445,6 @@ enum LaunchRefusal {
             case .launchStart: self = .start
             case .launchSettings: self = .settings
             case .sessionEnd: self = .end
-            case .sessionClose: self = .remove
             default: return nil
             }
         }
@@ -383,12 +452,6 @@ enum LaunchRefusal {
 
     static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
-        // Taking a session off the list reads as any other command, but on an older Mac.
-        if kind == .remove {
-            return failed.code == "unsupported"
-                ? String(localized: "Update denrei for Mac to remove sessions from the list on this device.")
-                : failed.userText
-        }
         if kind == .resume {
             if failed.code == "unsupported" {
                 return String(localized: "Update denrei for Mac to resume conversations from this device.")
@@ -419,7 +482,7 @@ enum LaunchRefusal {
         case ("bad_request", .end): String(localized: "The Mac couldn't read which session to end.")
         case ("unsupported", _): String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
         case ("stale", _): String(localized: "The request took too long to reach the Mac. Try again.")
-        case ("limit", _): String(localized: "Too many launched sessions are running on the Mac. End one first.")
+        case ("limit", _): String(localized: "Too many sessions are running on the Mac. End one first.")
         case ("not_launched", _): String(localized: "Only sessions started from the app can be ended here. End this one at the Mac.")
         case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
         case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")

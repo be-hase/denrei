@@ -15,7 +15,7 @@ struct ResumeTests {
         return SessionModel(summary: s)
     }
 
-    @Test func offeredForClosedAndDisconnectedSessionsTheMacResumes() throws {
+    @Test func offeredForEndedSessionsTheMacResumes() throws {
         let host = FakeHosts().connection
         let closed = try session(#""id":"claude:6f1e","agent":"claude","surface":"terminal","rc":false,"status":"closed""#)
         #expect(closed.conversationID == "6f1e")
@@ -23,17 +23,22 @@ struct ResumeTests {
         #expect(!closed.resumable(in: host))
         host.resumeAgents = [.claude]
         #expect(closed.resumable(in: host))
+        // Not used from here any more, and maybe still open at the Mac: the sheet says so.
         let disconnected = try session(#""id":"claude:6f1e","agent":"claude","surface":"terminal","rc":false,"status":"active""#)
-        #expect(disconnected.resumable(in: host))
-        // Connected: not.
+        #expect(disconnected.resumable(in: host) && disconnected.maybeOpenAtMac && !closed.maybeOpenAtMac)
+        // Not ended: not.
         #expect(try !session(#""id":"claude:6f1e","agent":"claude","surface":"terminal","rc":true,"status":"active""#)
             .resumable(in: host))
         // Another agent's, or one the Mac doesn't resume: not.
         #expect(try !session(#""id":"codex:019b","agent":"codex","surface":"terminal","rc":false,"status":"closed""#)
             .resumable(in: host))
         #expect(try session(#""id":"x:1","agent":"x","surface":"terminal","rc":false,"status":"closed""#).conversationID == nil)
-        // Launched, its launch maybe still running: End, not Resume.
+        // Started from the app and ended: a Mac that resumes ended its launch too, even if this
+        // device wasn't told.
         let launched = try session(#""id":"claude:7a","agent":"claude","surface":"launched","rc":false,"status":"active""#)
+        #expect(!launched.endable(in: host) && launched.resumable(in: host))
+        // On an older Mac its agent may still run: End, not Resume.
+        host.resumeAgents = []
         #expect(launched.endable(in: host) && !launched.resumable(in: host))
     }
 
@@ -133,6 +138,44 @@ struct ResumeTests {
         let renamed = try session(#""id":"claude:6f1e","agent":"claude","surface":"terminal","rc":true,"status":"active","title":"Fix the login","label":"Login""#)
         #expect(renamed.title == "Login")
         #expect(try session(#""id":"claude:6f1e","agent":"claude","surface":"terminal","rc":true,"status":"active""#).title == "app")
+    }
+
+    @Test func aSessionNamedAfterItsDirectoryIsNamedByWhatWasSaid() async throws {
+        func named(_ title: String, cwd: String = "/w/app") throws -> SessionModel {
+            let s = try session(#""id":"claude:6f1e","agent":"claude","surface":"launched","rc":true,"status":"active","title":"\#(title)""#)
+            s.summary.cwd = cwd
+            return s
+        }
+        func said(_ seq: Int, _ text: String, _ more: String = "") throws -> Event {
+            let json = #"{"t":"event","s":"claude:6f1e","seq":\#(seq),"at":1,"kind":"message.user","origin":"device","text":"\#(text)"\#(more)}"#
+            guard case .event(let e) = try ServerMessage(json: Data(json.utf8)) else { throw DenreiError.malformed("event") }
+            return e
+        }
+        let s = try named("app")
+        #expect(s.title == "app")
+        // The latest instruction, its first line.
+        try s.apply(said(1, "Fix the login"), live: false)
+        try s.apply(said(2, "\\n  Now the tests\\nall of them"), live: true)
+        #expect(s.title == "Now the tests")
+        // One with only images doesn't name it; a command does, as typed.
+        try s.apply(said(3, ""), live: true)
+        #expect(s.title == "Now the tests")
+        try s.apply(said(4, "Review it", #","command":{"name":"review-pr","args":"42"}"#), live: true)
+        #expect(s.title == "/review-pr 42")
+        try s.apply(said(5, String(repeating: "a", count: 100)), live: true)
+        #expect(s.title == String(repeating: "a", count: 80) + "…")
+        // Its conversation's title comes first, and the agent's own or the user's before all.
+        s.conversationTitle = "Login redirect loop"
+        #expect(s.title == "Login redirect loop")
+        s.summary.title = "Fix the redirect"
+        #expect(s.title == "Fix the redirect")
+        s.summary.label = "app"
+        #expect(s.title == "app")
+        // A worktree's session named after the repository.
+        let worktree = try named("app", cwd: "/w/app/.claude/worktrees/k3v9")
+        #expect(worktree.title == "k3v9")
+        try worktree.apply(said(1, "Fix the login"), live: true)
+        #expect(worktree.title == "Fix the login")
     }
 
     @Test func pastConversationsAreRead() {

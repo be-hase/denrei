@@ -2343,7 +2343,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リモートコントロールはオフです"
+            "value" : "セッションは終了しています"
           }
         }
       }
@@ -2353,7 +2353,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リモートコントロールがオフになりました（%@）"
+            "value" : "セッションが終了しました（%@）"
           }
         }
       }
@@ -3445,7 +3445,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このセッションは接続されていません（リモートコントロールがオフです）"
+            "value" : "このセッションは終了しています"
           }
         }
       }

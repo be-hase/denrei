@@ -80,7 +80,7 @@ struct ShareView: View {
                             }
                         }
                         if choices.isEmpty {
-                            Text("No session of this Mac is under remote control.").font(.caption).foregroundStyle(.secondary)
+                            Text("This Mac has no session that hasn't ended.").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -225,11 +225,11 @@ struct ShareView: View {
         }
         let images = images
         let result = await Task.detached { () -> String? in
-            // Still a session of that Mac under remote control, as the app last saw them.
+            // Still a session of that Mac that hasn't ended, as the app last saw them.
             let current = SharedFile<SharedSessions>(url: SharedPaths.destinations).read()
             guard current?.hosts.first(where: { $0.id == target.host })?.sessions
                 .contains(where: { $0.id == target.session && $0.rc }) == true
-            else { return String(localized: "That session isn't under remote control any more, or its Mac is gone. Choose again.") }
+            else { return String(localized: "That session has ended, or its Mac is gone. Choose again.") }
             do {
                 try SharedPaths.shares.add(host: target.host, session: target.session, text: text, staged: images)
                 return nil

@@ -29,6 +29,9 @@ final class HostConnection: Identifiable {
     /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
     /// `launch.models` said; none until it was asked, and none on an older Mac.
     var resumeAgents: Set<Agent> = []
+    /// The titles of past conversations as the Mac last listed them (`history`), by the id of
+    /// the session each would be.
+    var conversationTitles: [String: String] = [:]
     /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
     private(set) var welcomes = 0
     private(set) var host: PairedHost
@@ -290,6 +293,12 @@ final class HostConnection: Identifiable {
         sessions.values
             .filter { $0.summary.section == section }
             .sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
+    }
+
+    private func newSession(_ summary: SessionSummary) -> SessionModel {
+        let model = SessionModel(summary: summary)
+        model.conversationTitle = conversationTitles[summary.id]
+        return model
     }
 
     var needsAttention: Int {
@@ -895,7 +904,7 @@ final class HostConnection: Identifiable {
             }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
-                let model = sessions[s.id] ?? SessionModel(summary: s)
+                let model = sessions[s.id] ?? newSession(s)
                 sessions[s.id] = model
                 model.welcomed(s)
             }
@@ -956,7 +965,7 @@ final class HostConnection: Identifiable {
             // Before: a session new here that needs you changes the widget too.
             let needed = sessions[e.s].map { $0.summary.section == .needsYou }
             if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {
-                let model = SessionModel(summary: s)
+                let model = newSession(s)
                 // Replayed, so not in the welcome's list: it has closed.
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
@@ -1417,10 +1426,10 @@ final class HostConnection: Identifiable {
         private var known: String? {
             switch code {
             case "no_session": String(localized: "The Mac doesn't know this session any more.")
-            case "rc_off": String(localized: "This session isn't under remote control any more.")
+            case "rc_off": String(localized: "This session has ended.")
             case "unsynced": String(localized: "The Mac is still checking this session. Try again in a moment.")
             case "stale": String(localized: "It took too long to reach the Mac. Try again.")
-            case "old_epoch": String(localized: "This session was connected again since. Try again.")
+            case "old_epoch": String(localized: "This session was resumed since. Try again.")
             case "newer_turn": String(localized: "A newer turn started at the Mac after the message you answered.")
             case "old_turn": String(localized: "That turn has already ended.")
             case "stopped": String(localized: "The turn was stopped from this device after this was sent.")

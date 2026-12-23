@@ -104,7 +104,7 @@ struct SessionView: View {
                 if session.openAtMac, session.summary.rc {
                     AtMacBanner()
                 }
-                if session.summary.status == .closed, session.resumable(in: host) {
+                if session.resumable(in: host) {
                     // Ended: in place of the composer, what goes on with its conversation.
                     ProminentButton("Resume") { resuming = true }
                         .disabled(host.state != .online)
@@ -192,15 +192,6 @@ struct SessionView: View {
                         .disabled(host.state != .online)
                 }
             }
-            if !session.endable(in: host), session.removable(in: host) {
-                ToolbarItem(placement: .secondaryAction) {
-                    // Off the list: it moves to Closed, and this screen shows it as such.
-                    Button("Remove from List", systemImage: "trash", role: .destructive) {
-                        run(.sessionClose(session: session.id))
-                    }
-                    .disabled(host.state != .online)
-                }
-            }
         }
         .sheet(isPresented: $openOnMac) {
             OpenOnMacSheet(host: host, session: session)
@@ -217,12 +208,11 @@ struct SessionView: View {
         .sheet(isPresented: $resuming) {
             ResumeSheet(host: host, session: session)
         }
-        .task(id: ResumeAsked(online: host.state == .online, resumable: session.summary.section == .closed
-                                  || session.summary.section == .disconnected)) {
+        .task(id: ResumeAsked(online: host.state == .online, resumable: session.summary.section == .ended)) {
             // Whether the Mac resumes this agent's conversations, once it could be resumed.
             let agent = session.summary.agent
-            guard host.state == .online, session.conversationID != nil, host.models[agent] == nil,
-                  session.summary.section == .closed || session.summary.section == .disconnected else { return }
+            guard host.state == .online, session.conversationID != nil, host.asksAgain(agent),
+                  session.summary.section == .ended else { return }
             await host.loadModels(agent)
         }
         .onChange(of: lock.locked) { _, locked in
@@ -251,7 +241,7 @@ struct SessionView: View {
             if let vocabulary = try? await host.vocabulary(.session(session.id)) { voice.vocabulary = vocabulary.terms }
         }
         .onChange(of: live) { _, live in
-            // Closed, or no longer controlled from here: nothing more is read or heard.
+            // Ended: nothing more is read or heard.
             if !live { quiet() }
         }
         .onChange(of: session.latestReply) { _, reply in
@@ -265,7 +255,9 @@ struct SessionView: View {
             }
             reader.read(reply.markdown)
         }
-        .modifier(CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime, compacting: $compacting, renewing: $renewing,
+        .modifier(CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime,
+                                 stays: SessionModel.conversationStays(resumable: !host.cannotResume(session.summary.agent)),
+                                 compacting: $compacting, renewing: $renewing,
                                  planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
                                  compact: { args in
                                      session.draft = ""
@@ -275,7 +267,7 @@ struct SessionView: View {
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
         } message: {
-            Text("This stops its current turn and its agent on the Mac.")
+            Text(session.endMessage(in: host))
         }
         .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") {}
@@ -291,6 +283,8 @@ struct SessionView: View {
         let agent: Agent
         /// Claude Code takes settings and compacts in place (the Mac's denrei runs it).
         let inPlace: Bool
+        /// What becomes of the conversation of a session ended.
+        let stays: String
         @Binding var compacting: String?
         @Binding var renewing: SlashCommand?
         @Binding var planning: Bool
@@ -322,7 +316,8 @@ struct SessionView: View {
                                     titleVisibility: .visible, presenting: renewing) { _ in
                     Button("End and Start New", role: .destructive, action: renew)
                 } message: { _ in
-                    Text("This session's agent stops on the Mac, and a new one starts in the same directory with the same settings.")
+                    Text(String(localized: "This session's agent stops on the Mac, and a new one starts in the same directory with the same settings.")
+                        + "\n" + stays)
                 }
                 .confirmationDialog("Switch to Plan mode?", isPresented: $planning, titleVisibility: .visible) {
                     Button("Switch to Plan Mode", action: plan)
@@ -477,8 +472,8 @@ struct SessionView: View {
         var resumable: Bool
     }
 
-    /// Open and controlled from devices: replies are read and instructions heard.
-    private var live: Bool { session.summary.status == .active && session.summary.rc }
+    /// Not ended: replies are read and instructions heard.
+    private var live: Bool { session.summary.section != .ended }
 
     /// Nothing is read or heard once the session isn't shown.
     private func quiet() {
@@ -778,10 +773,10 @@ struct NoticeCard: View {
             next = String(localized: "The next instruction tries again. It can also be continued at the Mac.")
         case "claude_resume_stopped":
             title = String(localized: "Claude Code couldn't be resumed")
-            next = String(localized: "The session was stopped and remote control is off. It can be continued at the Mac.")
+            next = String(localized: "The session was stopped. It can be continued at the Mac.")
         case "claude_settings_stopped":
             title = String(localized: "Claude Code couldn't restart with the new settings")
-            next = String(localized: "The session was stopped and remote control is off. It can be continued at the Mac.")
+            next = String(localized: "The session was stopped. It can be continued at the Mac.")
         default:
             return nil
         }
@@ -953,7 +948,7 @@ extension Delivery {
 
 /// Above the composer: what the session does now, in one line. The running turn and for
 /// how long, with what else runs behind a tap; or why nothing can be sent (not connected,
-/// remote control off, restarting). Absent when there is nothing to say.
+/// ended, restarting). Absent when there is nothing to say.
 private struct StatusLine: View {
     let host: HostConnection
     let session: SessionModel
@@ -978,10 +973,8 @@ private struct StatusLine: View {
             } else if host.state != .online {
                 // The header says it isn't connected: here, why, or how far connecting has got.
                 line(Text(ConnectionText.detail(host, closed: closed) ?? ConnectionText.title(host)), dot: dotColor)
-            } else if summary.status == .closed {
-                line(Text("This session has ended."))
-            } else if !summary.rc {
-                line(Text("Remote control is off for this session. Turn it on at the Mac."), dot: .secondary)
+            } else if summary.section == .ended {
+                line(Text(session.endedText(in: host)))
             } else if summary.launchRestarting {
                 if summary.launchRestartReason == "compact" {
                     line(Text("Compacting the conversation…"), icon: ProgressView().controlSize(.mini))
@@ -1115,7 +1108,7 @@ private struct RunningSheet: View {
     }
 
     static func entries(_ summary: SessionSummary) -> [Entry] {
-        guard summary.rc, summary.status != .closed else { return [] }
+        guard summary.section != .ended else { return [] }
         let tasks = summary.background.map { task in
             let (icon, text) = switch task.kind {
             case "schedule": ("clock", String(localized: "Scheduled: \(task.description)"))
@@ -1209,7 +1202,7 @@ struct SessionHeader: View {
     var body: some View {
         let s = session.summary
         let online = host.state == .online
-        let lead = s.surface == .launched ? s.agent.displayName : "\(s.agent.displayName) · \(s.place)"
+        let lead = [s.agent.displayName, s.place].compactMap { $0 }.joined(separator: " · ")
         VStack(spacing: 0) {
             Text(session.title).font(.headline).lineLimit(1)
             Group {
