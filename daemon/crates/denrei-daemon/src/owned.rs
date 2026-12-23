@@ -797,8 +797,17 @@ const PRE_TOOL_HOOK: &str = "denrei_pre_tool_use";
 const STOP_HOOK: &str = "denrei_stop";
 /// How long the process has to say what is under way in it (`Driver::ask_work`).
 const ASK_WAIT: Duration = Duration::from_secs(10);
-/// How many times in a row it may leave that unsaid before it is let go of all the same.
+/// How many times in a row it may leave that unsaid before it is let go of all the same,
+/// with nothing it listed before still to come (`still_due`).
 const MAX_UNSAID: u32 = 3;
+/// How long an idle process that said nothing is under way is still listened to before it is
+/// let go of: what it began meanwhile keeps it.
+const LEAVE_WAIT: Duration = Duration::from_millis(100);
+/// How long after its time a schedule still counts as to come, when the process doesn't say:
+/// Claude Code starts one up to half a minute late, and later still when the Mac slept.
+const SCHEDULE_GRACE_MS: i64 = 5 * 60 * 1000;
+/// How long a schedule that comes again and again counts, at least, once it was last listed.
+const RECURRING_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Something Claude Code left running in the background, which goes with its process.
 #[derive(Debug, Clone, PartialEq)]
@@ -816,6 +825,10 @@ struct Task {
 struct Schedule {
     id: String,
     prompt: String,
+    /// It comes once; otherwise again and again.
+    once: bool,
+    /// When it comes next (ms since the epoch), if Claude Code says.
+    next_at: Option<i64>,
 }
 
 impl Schedule {
@@ -827,10 +840,28 @@ impl Schedule {
                 Some(Self {
                     id: s(v, "id")?,
                     prompt: s(v, "prompt").unwrap_or_default(),
+                    once: v.get("recurring").and_then(Value::as_bool) == Some(false),
+                    // With a fraction.
+                    next_at: v
+                        .get("next_fire_at")
+                        .and_then(Value::as_f64)
+                        .map(|t| t as i64),
                 })
             })
             .collect()
     }
+}
+
+/// Whether one of `schedules`, last listed at `listed_at`, may still be to come at `now` (ms
+/// since the epoch), as far as that list tells: until a while after its next time, and one
+/// that comes again and again (or whose time isn't known) for a day after the list too. A
+/// newer list, which every turn that ends as it should brings, moves both; without one, each
+/// is given up some day.
+fn still_due(schedules: &[Schedule], listed_at: i64, now: i64) -> bool {
+    schedules.iter().any(|s| {
+        s.next_at.is_some_and(|at| now < at + SCHEDULE_GRACE_MS)
+            || (!(s.once && s.next_at.is_some()) && now < listed_at + RECURRING_MS)
+    })
 }
 
 struct Driver {
@@ -878,11 +909,15 @@ struct Driver {
     /// devices are shown. Whether one is still to come is asked right before the process
     /// would go (`ask_work`).
     schedules: Vec<Schedule>,
+    /// When it listed them (ms since the epoch).
+    listed_at: i64,
     /// The request that asks what is under way in the idle process, and until when its
     /// answer is waited for.
     asked: Option<(String, Instant)>,
     /// How many of these in a row weren't answered.
     unsaid: u32,
+    /// When the process is let go of, having nothing under way, unless it is busy by then.
+    leave_at: Option<Instant>,
     /// Subagents' tool uses (by the tool use that started each).
     subagents: HashMap<String, String>,
     /// Control requests of the daemon's that change a setting, by id: which, to what, and
@@ -1013,8 +1048,10 @@ async fn drive(
         waiting: Vec::new(),
         elsewhere: 0,
         schedules: Vec::new(),
+        listed_at: 0,
         asked: None,
         unsaid: 0,
+        leave_at: None,
         subagents: HashMap::new(),
         pending: HashMap::new(),
         interrupts: HashMap::new(),
@@ -1033,11 +1070,22 @@ async fn drive(
     let mut kill_at: Option<Instant> = None;
     let mut termed = false;
     let why = loop {
+        if d.busy() || d.idle_since.is_some() {
+            // Something began since it was to go, also when that is over already.
+            d.leave_at = None;
+        }
         let idle_at = d
             .idle_since
-            .filter(|_| !d.busy() && !d.closing && d.init_request.is_none() && d.asked.is_none())
+            .filter(|_| {
+                !d.busy()
+                    && !d.closing
+                    && d.init_request.is_none()
+                    && d.asked.is_none()
+                    && d.leave_at.is_none()
+            })
             .map(|t| t + release_after);
         let asked_at = d.asked.as_ref().map(|(_, at)| *at);
+        let leave_at = d.leave_at;
         let settings_at = d.pending.values().map(|(_, _, at, _)| *at).min();
         let init_at = d.init_by.filter(|_| d.init_request.is_some());
         tokio::select! {
@@ -1052,8 +1100,7 @@ async fn drive(
                     if interrupt && d.turn {
                         d.control(json!({"subtype": "interrupt"}), None).await;
                     }
-                    d.closing = true;
-                    d.input = None;
+                    d.close();
                     kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
                 }
                 Some(ToDriver::Interrupt { turn_gen }) => d.interrupt(turn_gen).await,
@@ -1080,6 +1127,22 @@ async fn drive(
             () = sleep_until(asked_at), if asked_at.is_some() => {
                 d.asked = None;
                 d.said(None);
+            }
+            () = sleep_until(leave_at), if leave_at.is_some() => {
+                d.leave_at = None;
+                // What it wrote by now counts: a turn of its own, or a task, it has begun.
+                while !d.busy()
+                    && out_open
+                    && let Ok(line) = tokio::time::timeout(Duration::ZERO, lines.next_line()).await
+                {
+                    match line {
+                        Some(line) => d.line(&line).await,
+                        None => out_open = false,
+                    }
+                }
+                if d.leave() {
+                    kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
+                }
             }
             () = sleep_until(settings_at), if settings_at.is_some() => d.settings_timed_out(),
             () = sleep_until(init_at), if init_at.is_some() => {
@@ -1243,8 +1306,9 @@ impl Driver {
     }
 
     /// What the process said is under way in it (`None`: nothing it was asked for): it is let
-    /// go of if nothing is, and asked again after another idle `release_after` otherwise. One
-    /// that says nothing `MAX_UNSAID` times in a row goes all the same.
+    /// go of if nothing is (`leave`), and asked again after another idle `release_after`
+    /// otherwise. One that says nothing `MAX_UNSAID` times in a row goes all the same, once
+    /// nothing it listed before is to come.
     fn said(&mut self, answer: Option<&Value>) {
         let work = answer.and_then(|a| a.get("work_in_flight"));
         let count = |k: &str| work.and_then(|w| w.get(k)).and_then(Value::as_u64);
@@ -1258,6 +1322,7 @@ impl Driver {
                 self.unsaid += 1;
                 tracing::info!(sid = %self.sid, times = self.unsaid, "Claude Code didn't say what is under way in it");
                 self.unsaid >= MAX_UNSAID
+                    && !still_due(&self.schedules, self.listed_at, crate::util::now_ms())
             }
         };
         self.note_schedules(answer);
@@ -1266,10 +1331,34 @@ impl Driver {
             return;
         }
         if free {
-            lock(&self.engine).owned_idle(&self.sid, self.run);
+            self.leave_at = Some(Instant::now() + LEAVE_WAIT);
+        } else {
+            self.idle_since = Some(Instant::now());
         }
-        // Asked again later, if it isn't let go of.
-        self.idle_since = Some(Instant::now());
+    }
+
+    /// Lets the idle process go, if nothing has begun since it said that nothing was under
+    /// way: here, or at the engine (an instruction, say). The engine's part and the end of
+    /// the process's input are one step, so that nothing comes in between: until then the
+    /// daemon holds the conversation as before, its waiter included. Whether it goes.
+    fn leave(&mut self) -> bool {
+        // `idle_since`: something began and is over again.
+        if self.closing || self.busy() || self.idle_since.is_some() {
+            return false;
+        }
+        let goes = lock(&self.engine).owned_idle(&self.sid, self.run);
+        if goes {
+            self.close();
+        } else {
+            self.idle_since = Some(Instant::now());
+        }
+        goes
+    }
+
+    /// Closes the process's input, which ends it.
+    fn close(&mut self) {
+        self.closing = true;
+        self.input = None;
     }
 
     /// What `answer` to `initialize` says is scheduled, for devices.
@@ -1278,9 +1367,14 @@ impl Driver {
             .and_then(|a| a.pointer("/work_in_flight/session_cron_list"))
             .and_then(Value::as_array)
         {
-            self.schedules = Schedule::all(list);
+            self.list_schedules(list);
             self.show_background();
         }
+    }
+
+    fn list_schedules(&mut self, list: &[Value]) {
+        self.schedules = Schedule::all(list);
+        self.listed_at = crate::util::now_ms();
     }
 
     /// What runs besides the turn, as a `Stop` hook's `background_tasks`: what is scheduled
@@ -2071,7 +2165,7 @@ impl Driver {
         if req.get("callback_id").and_then(Value::as_str) == Some(STOP_HOOK) {
             // The turn ends: its `result` follows.
             if let Some(list) = input.get("session_crons").and_then(Value::as_array) {
-                self.schedules = Schedule::all(list);
+                self.list_schedules(list);
             }
             self.respond(id, json!({})).await;
             return;

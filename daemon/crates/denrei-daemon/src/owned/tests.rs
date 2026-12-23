@@ -691,7 +691,17 @@ async fn a_resumed_conversations_schedules_are_known_before_its_first_turn_ends(
 #[tokio::test]
 async fn a_process_that_never_says_what_is_under_way_isnt_kept_for_good() {
     let (rig, mut p) = begun().await;
-    p.stop(json!([cron("c1", true, "Check the build")])).await;
+    let mut later = cron("w1", false, "Go on");
+    later["next_fire_at"] = json!(crate::util::now_ms() as f64 + 3_600_000.5);
+    p.stop(json!([later])).await;
+    // What it listed last is still to come: kept, however often it says nothing.
+    for _ in 0..MAX_UNSAID + 1 {
+        let m = p.asked().await;
+        p.write(initialized(&m, "2.1.354", "default")).await;
+    }
+    // Then one long overdue, as of the turn's end.
+    let m = p.asked().await;
+    p.says(&m, 0, json!([cron("w2", false, "Go on")])).await;
     // An answer without it, an error, and again none of it.
     let m = p.asked().await;
     p.write(initialized(&m, "2.1.354", "default")).await;
@@ -704,6 +714,61 @@ async fn a_process_that_never_says_what_is_under_way_isnt_kept_for_good() {
     let m = p.asked().await;
     p.write(initialized(&m, "2.1.354", "default")).await;
     assert!(p.read().await.is_none());
+    rig.driver.abort();
+}
+
+#[test]
+fn what_was_listed_counts_until_after_its_time_or_for_a_day() {
+    let due = |v: &Value, now: i64| still_due(&Schedule::all(std::slice::from_ref(v)), 1000, now);
+    let at = 1798017848983;
+    let once = cron("a", false, "x");
+    assert!(due(&once, at + SCHEDULE_GRACE_MS - 1));
+    assert!(!due(&once, at + SCHEDULE_GRACE_MS));
+    // Again and again: until its next time as well, if that is later than a day on.
+    let weekly = cron("b", true, "x");
+    assert!(due(&weekly, at) && !due(&weekly, at + SCHEDULE_GRACE_MS));
+    let mut often = weekly.clone();
+    often["next_fire_at"] = json!(2000);
+    assert!(due(&often, 1000 + RECURRING_MS - 1) && !due(&often, 1000 + RECURRING_MS));
+    // Without a time.
+    let mut unknown = once.clone();
+    unknown["next_fire_at"] = Value::Null;
+    assert!(due(&unknown, 1000 + RECURRING_MS - 1) && !due(&unknown, 1000 + RECURRING_MS));
+    assert!(!still_due(&[], 1000, 1000));
+}
+
+#[tokio::test]
+async fn what_begins_as_an_idle_process_is_let_go_of_keeps_it() {
+    let (rig, mut p) = begun().await;
+    p.stop(json!([])).await;
+    // It says that nothing is under way, and then starts a turn of its own.
+    let m = p.asked().await;
+    p.says(&m, 0, json!([])).await;
+    p.write(init(&rig.repo)).await;
+    assert!(p.kept().await);
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    p.stop(json!([])).await;
+    // A task moved to the background.
+    let m = p.asked().await;
+    p.says(&m, 0, json!([])).await;
+    let task = json!({"task_id": "b1", "task_type": "local_bash", "description": "sleep"});
+    p.tasks(json!([task]), Value::Null).await;
+    assert!(p.kept().await);
+    p.tasks(json!([]), Value::Null).await;
+    // An instruction: this process gets it, and its turn's end waits for the next as usual.
+    let m = p.asked().await;
+    p.says(&m, 0, json!([])).await;
+    assert!(rig.send("more").ok);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("more"));
+    p.write(init(&rig.repo)).await;
+    p.stop(json!([])).await;
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    assert!(rig.send("and more").ok);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("and more"));
+    p.write(result("done")).await;
+    p.let_go().await;
+    // Gone: the next one starts a process.
+    assert_eq!(rig.held().as_deref(), Some("releasing"));
     rig.driver.abort();
 }
 

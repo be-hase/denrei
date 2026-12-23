@@ -1165,16 +1165,17 @@ impl Engine {
 
     /// The driver's timer: owned session `sid` has been idle for `release_after`, with
     /// nothing under way in its process, background tasks and schedules included (the driver
-    /// alone tells those). It goes if nothing waits for it here.
-    pub fn owned_idle(&mut self, sid: &str, run: u64) {
+    /// alone tells those). It goes if nothing waits for it here: whether it does. The driver
+    /// then closes its input at once.
+    pub fn owned_idle(&mut self, sid: &str, run: u64) -> bool {
         let Some(l) = self.owned_launch(sid) else {
-            return;
+            return false;
         };
         if l.run != run || l.held != Held::Daemon {
-            return;
+            return false;
         }
         let Some(s) = self.sessions.get(sid) else {
-            return;
+            return false;
         };
         let busy = s.turn_active()
             || s.rec.turn == TurnState::Stopping
@@ -1183,13 +1184,14 @@ impl Engine {
             || !s.queue.is_empty()
             || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some());
         if busy {
-            return;
+            return false;
         }
         // Devices aren't told: the next instruction starts a process again, and the
         // conversation can be opened at the Mac meanwhile, as when the daemon holds it.
         tracing::info!(sid, "the conversation was idle; letting it go");
         self.owned_close(sid, Held::Released, false);
         self.commit();
+        true
     }
 
     /// The processes the daemon runs for its owned launches, as far as it knows them.
