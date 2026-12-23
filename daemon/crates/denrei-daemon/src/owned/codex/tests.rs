@@ -113,9 +113,20 @@ impl Server {
     }
 
     /// The read of turn `turn`'s messages the driver makes to find the one that opened it:
-    /// answered with its messages, by `clients` in order.
+    /// answered with its messages, by `clients` in order. It may have come already, among
+    /// what was skipped.
     async fn opening(&mut self, turn: &str, clients: &[Value]) {
-        let (id, p) = self.call("thread/turns/list").await;
+        let skipped = self
+            .skipped
+            .iter()
+            .position(|m| m.get("id").is_some() && m["method"] == "thread/turns/list");
+        let (id, p) = match skipped {
+            Some(i) => {
+                let m = self.skipped.remove(i);
+                (m["id"].clone(), m["params"].clone())
+            }
+            None => self.call("thread/turns/list").await,
+        };
         assert_eq!(p["threadId"], THREAD);
         let items: Vec<Value> = clients
             .iter()
@@ -2391,12 +2402,36 @@ async fn a_turn_an_unanswered_start_began_is_told_and_its_requests_go_on() {
             notes.iter().any(|n| n.contains(said)),
             "{client:?}: {notes:?}"
         );
-        // And the turn can be stopped.
         let r = rig.command(CommandOp::TurnStop {
             s: SID.into(),
             generation: None,
         });
         assert!(r.ok, "{r:?}");
+        if client.is_none() {
+            // Whose it is isn't settled: its stop isn't sent, and the device is told.
+            rig.until("the stop failed", |e| {
+                e.session(SID).unwrap().turn == TurnState::Running
+            })
+            .await;
+            assert!(!notices(&drain(&mut events), "turn.stop_failed").is_empty());
+            assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+            // Its first message comes, after its start on this connection: the Mac opened
+            // it. It shows again as the Mac's, under a generation of its own, which can be
+            // stopped.
+            let old = lock(&rig.engine).session_turn_gen(SID);
+            c.note(
+                "item/started",
+                json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage",
+                    "id": "u2", "clientId": "tui-7", "content": [{"type": "text", "text": "hi"}]}}),
+            );
+            rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > old)
+                .await;
+            let r = stop(&rig, Some(old));
+            assert!(!r.ok, "{r:?}");
+            let r = stop(&rig, None);
+            assert!(r.ok, "{r:?}");
+        }
+        // The turn, settled, can be stopped.
         let (_, p) = c.call("turn/interrupt").await;
         assert_eq!(p, json!({"threadId": THREAD, "turnId": "t2"}));
         rig.driver.abort();
@@ -2415,11 +2450,18 @@ async fn a_turn_followed_again_keeps_its_id_until_the_read_names_another() {
         c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
         let (lid, _) = c.call("thread/turns/list").await;
         let turn = if other {
-            // Another turn runs now (the Mac's): it is followed instead.
+            // Another turn runs now (the Mac's): it is followed instead, once its message
+            // settles whose it is.
             c.reply(
                 &lid,
                 json!({"data": [{"id": "m5", "status": "inProgress", "items": []}], "nextCursor": null}),
             );
+            c.note(
+                "item/started",
+                json!({"threadId": THREAD, "turnId": "m5", "item": {"type": "userMessage",
+                    "id": "u5", "clientId": "tui", "content": [{"type": "text", "text": "hi"}]}}),
+            );
+            c.opening("m5", &[json!("tui")]).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
             "m5"
         } else {
@@ -2683,7 +2725,7 @@ async fn after_a_restart_a_resumed_threads_turn_is_followed_and_can_be_stopped()
     c.check("idle").await;
     let (rid, _) = c.call("thread/resume").await;
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
-    c.turn("t1").await;
+    let started = c.turn("t1").await;
     rig.until("the turn runs", |e| {
         e.session(SID).is_some_and(|s| s.turn == TurnState::Running)
     })
@@ -2707,9 +2749,12 @@ async fn after_a_restart_a_resumed_threads_turn_is_followed_and_can_be_stopped()
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
     assert_eq!(rig.turn(), TurnState::Running);
     let (lid, _) = c.call("thread/turns/list").await;
+    // The message that opened it, as Codex lists it, settles that it is the instruction's.
     c.reply(
         &lid,
-        json!({"data": [{"id": "t1", "status": "inProgress", "items": []}], "nextCursor": null}),
+        json!({"data": [{"id": "t1", "status": "inProgress", "items": [{"type": "userMessage",
+            "id": "u1", "clientId": started["clientUserMessageId"],
+            "content": [{"type": "text", "text": "long job"}]}]}], "nextCursor": null}),
     );
     let r = rig.command(CommandOp::TurnStop {
         s: SID.into(),
@@ -3370,6 +3415,12 @@ async fn a_turn_the_read_lists_no_message_of_isnt_the_one_kept_and_isnt_stopped(
     );
     assert_eq!(rig.turn(), TurnState::Running);
     let _ = drain(&mut events);
+    // Codex's list of the turn settles that the Mac opened it: it already shows under a
+    // generation of its own, which stays.
+    let shown = lock(&rig.engine).session_turn_gen(SID);
+    c.opening("m3", &[json!("tui")]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), shown);
     // A stop of the Mac's turn, now known, reaches it.
     let r = stop(&rig, None);
     assert!(r.ok, "{r:?}");
@@ -3396,17 +3447,15 @@ async fn a_turn_found_with_no_message_isnt_taken_for_the_unnamed_one_kept() {
 }
 
 #[tokio::test]
-async fn a_stop_of_a_turn_known_by_its_id_goes_by_it_while_the_turns_are_read() {
+async fn a_stop_of_a_turn_whose_opener_isnt_known_isnt_sent() {
     let mut rig = Rig::new(Duration::from_secs(600));
-    let (mut c, lid, old, _) = an_unnamed_turn_lost(&mut rig, true).await;
+    let (mut c, lid, old, client) = an_unnamed_turn_lost(&mut rig, true).await;
     let mut events = lock(&rig.engine).subscribe();
-    // The turn is known by its id, but not whose it is: its stop names the id, so it stops
-    // no other turn; Codex refusing it leaves the turn running.
+    // The turn is known by its id, but not whose it is: it may be the Mac's, shown under
+    // the instruction's generation, so its stop waits for the read, then isn't sent.
     let r = stop(&rig, Some(old));
     assert!(r.ok, "{r:?}");
-    let (iid, ip) = c.call("turn/interrupt").await;
-    assert_eq!(ip["turnId"], "t2");
-    c.fail(&iid, "no such turn");
+    tokio::time::sleep(Duration::from_millis(50)).await;
     c.reply(
         &lid,
         json!({"data": [{"id": "t2", "status": "inProgress", "items": []}], "nextCursor": null}),
@@ -3417,6 +3466,21 @@ async fn a_stop_of_a_turn_known_by_its_id_goes_by_it_while_the_turns_are_read() 
     .await;
     assert_eq!(lock(&rig.engine).session_turn_gen(SID), old);
     assert_eq!(notices(&drain(&mut events), "turn.stop_failed").len(), 1);
+    assert!(!c.answered(-1).await);
+    assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+    // Its first message comes, and Codex's list of the turn says it opened it: the
+    // instruction's, settled, and the device's stop of it now reaches it.
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": client, "content": [{"type": "text", "text": "second"}]}}),
+    );
+    c.opening("t2", std::slice::from_ref(&client)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let r = stop(&rig, Some(old));
+    assert!(r.ok, "{r:?}");
+    let (_, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t2");
     rig.driver.abort();
 }
 
@@ -4061,8 +4125,9 @@ async fn a_message_of_another_turn_doesnt_tell_whose_the_turn_followed_is() {
 async fn an_instruction_folded_into_a_turn_of_the_macs_doesnt_make_it_the_daemons() {
     let mut rig = Rig::new(Duration::from_secs(600));
     // The Mac's t2 began just before the instruction, which Codex folded into it; the
-    // connection went before its first message came.
-    let (mut c, lid, _, client) = an_unnamed_turn_lost(&mut rig, true).await;
+    // connection went before its first message came. The session shows t2 under the
+    // instruction's generation.
+    let (mut c, lid, old, client) = an_unnamed_turn_lost(&mut rig, true).await;
     c.ask(
         76,
         "item/commandExecution/requestApproval",
@@ -4087,12 +4152,27 @@ async fn an_instruction_folded_into_a_turn_of_the_macs_doesnt_make_it_the_daemon
             "clientId": client, "content": [{"type": "text", "text": "second"}]}}),
     );
     c.opening("t2", &[json!("tui"), client.clone()]).await;
-    // Still unsure: the question stays the Mac's, and an approval left unanswered isn't
-    // declined for the Mac.
+    // The Mac opened it: it shows again, as the Mac's, under a generation of its own, so
+    // neither a stop nor a decision for the instruction's reaches it.
+    rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > old)
+        .await;
+    let r = stop(&rig, Some(old));
+    assert!(!r.ok, "{r:?}");
+    let r = decide(&rig, 1, Decision::Allow);
+    assert!(!r.ok, "{r:?}");
+    // The question and the approval stay the Mac's to answer.
     assert!(!c.answered(77).await);
-    let key = lock(&rig.engine).session_approval_keys(SID)[0];
-    lock(&rig.engine).approval_wait_ended(SID, key, crate::engine::CloseReason::Timeout);
-    assert!(!c.answered(76).await);
+    assert!(!c.answered(76).await, "{:?}", c.skipped);
+    assert!(
+        c.skipped.iter().all(|m| m["method"] != "turn/interrupt"),
+        "{:?}",
+        c.skipped
+    );
+    // A stop of the turn as it shows now, settled, reaches it.
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    let (_, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t2");
     rig.driver.abort();
 }
 
@@ -4123,5 +4203,180 @@ async fn a_message_that_came_without_its_turns_start_doesnt_tell_whose_the_turn_
         "{:?}",
         c.skipped
     );
+    rig.driver.abort();
+}
+
+/// The daemon's t1 runs and the daemon restarts during it, its turn stored as `stored`'s
+/// (`None`: as it was, the daemon's; another: as an earlier build may have stored it). The
+/// thread is opened again, found running: the read of its turns, unanswered, the generation
+/// the session shows t1 under, and the instruction's id.
+async fn restarted_during_a_turn(stored: Option<&str>) -> (Rig, Server, Value, i64, Value) {
+    let (dir, root, repo, rollout, db) = lab_with_db();
+    let keep = tempfile::tempdir().unwrap();
+    let mut rig = Rig::with(
+        keep,
+        root.clone(),
+        repo.clone(),
+        rollout.clone(),
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let (_c, p) = rig.running("long job", "t1").await;
+    lock(&rig.engine).stop_owned_driver();
+    let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+    drop(rig);
+    if let Some(owner) = stored {
+        let db = rusqlite::Connection::open(&db).unwrap();
+        let n = db
+            .execute(
+                "UPDATE launches SET codex_turn_owner = ?1 WHERE codex_turn = 't1'",
+                [owner],
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+    let mut rig = Rig::with(
+        dir,
+        root,
+        repo,
+        rollout,
+        Duration::from_secs(600),
+        Some(&db),
+    );
+    let before = lock(&rig.engine).session_turn_gen(SID);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    let (lid, _) = c.call("thread/turns/list").await;
+    (rig, c, lid, before, p["clientUserMessageId"].clone())
+}
+
+fn turn_listed(turn: &str, clients: &[Value]) -> Value {
+    let items: Vec<Value> = clients
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            json!({"type": "userMessage", "id": format!("u{i}"), "clientId": c,
+                "content": [{"type": "text", "text": "a message"}]})
+        })
+        .collect();
+    json!({"data": [{"id": turn, "status": "inProgress", "items": items}], "nextCursor": null})
+}
+
+fn question(c: &Server, id: i64, turn: &str) {
+    c.ask(
+        id,
+        "item/tool/requestUserInput",
+        json!({"threadId": THREAD, "turnId": turn, "itemId": format!("q{id}"),
+            "questions": [{"id": "a", "question": "Which one?", "options": [{"label": "A"}]}]}),
+    );
+}
+
+#[tokio::test]
+async fn after_a_restart_the_message_that_opened_a_turn_stored_as_the_daemons_can_make_it_the_macs()
+{
+    let (rig, mut c, lid, before, client) = restarted_during_a_turn(None).await;
+    // Codex lists the Mac's message first: the instruction was folded into a turn of the
+    // Mac's, whatever was stored.
+    c.reply(&lid, turn_listed("t1", &[json!("tui"), client]));
+    // It shows again, as the Mac's, under a generation of its own.
+    rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > before)
+        .await;
+    // Its question is the Mac's to answer, and a stop of the generation stored reaches
+    // nothing.
+    question(&c, 81, "t1");
+    assert!(!c.answered(81).await);
+    let r = stop(&rig, Some(before));
+    assert!(!r.ok, "{r:?}");
+    assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    let (_, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t1");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn after_a_restart_a_turn_stored_as_the_daemons_is_unsettled_until_its_opener_is_known() {
+    let (rig, mut c, lid, before, client) = restarted_during_a_turn(None).await;
+    let mut events = lock(&rig.engine).subscribe();
+    // The read lists no message of it: it stays the turn shown, but whose it is isn't
+    // settled. Its question isn't declined for anyone, and a stop of it isn't sent.
+    c.reply(&lid, turn_listed("t1", &[]));
+    question(&c, 82, "t1");
+    assert!(!c.answered(82).await);
+    let r = stop(&rig, Some(before));
+    assert!(r.ok, "{r:?}");
+    rig.until("the stop failed", |e| {
+        e.session(SID).unwrap().turn != TurnState::Stopping
+    })
+    .await;
+    let evs = drain(&mut events);
+    assert_eq!(notices(&evs, "turn.stop_failed").len(), 1, "{evs:?}");
+    assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+    // A message of it comes (after the restart, so not known to be the one that opened
+    // it): Codex's list of the turn tells. It names the instruction: the daemon's, settled,
+    // and its question is declined now, so the next instruction answers it.
+    c.note(
+        "item/completed",
+        json!({"threadId": THREAD, "turnId": "t1", "item": {"type": "userMessage", "id": "u1",
+            "clientId": client, "content": [{"type": "text", "text": "long job"}]}}),
+    );
+    c.opening("t1", std::slice::from_ref(&client)).await;
+    let e = c.error(82).await;
+    assert!(e["message"].as_str().is_some(), "{e}");
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before);
+    let r = stop(&rig, Some(before));
+    assert!(r.ok, "{r:?}");
+    let (_, ip) = c.call("turn/interrupt").await;
+    assert_eq!(ip["turnId"], "t1");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn after_a_restart_the_message_that_opened_a_turn_stored_as_the_macs_can_make_it_the_daemons()
+{
+    let (rig, mut c, lid, before, client) = restarted_during_a_turn(Some("mac")).await;
+    // Stored as the Mac's, but Codex lists the instruction's message first: the daemon's,
+    // under the generation it shows.
+    c.reply(&lid, turn_listed("t1", std::slice::from_ref(&client)));
+    question(&c, 83, "t1");
+    let e = c.error(83).await;
+    assert!(e["message"].as_str().is_some(), "{e}");
+    assert_eq!(lock(&rig.engine).session_turn_gen(SID), before);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_turn_that_starts_while_an_unanswered_instruction_is_read_is_told_by_its_opening_message()
+{
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("second").ok);
+    c.check("idle").await;
+    let (_, p) = c.call("turn/start").await;
+    // No answer: the thread is read. Meanwhile a turn starts, which may be the
+    // instruction's: its opening message names it, so it is the daemon's, and its question
+    // is declined.
+    let _ = c.call("thread/read").await;
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t2", "status": "inProgress"}}),
+    );
+    // A question before its message: whose the turn is isn't settled yet, so it is left to
+    // the Mac, until the message tells.
+    question(&c, 84, "t2");
+    assert!(!c.answered(84).await);
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t2", "item": {"type": "userMessage", "id": "u2",
+            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
+    );
+    let e = c.error(84).await;
+    assert!(e["message"].as_str().is_some(), "{e}");
     rig.driver.abort();
 }

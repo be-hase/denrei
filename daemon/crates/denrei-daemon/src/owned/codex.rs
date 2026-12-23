@@ -142,6 +142,10 @@ const RECONCILE_TRIES: u32 = 3;
 /// runs, if one does, and the others tell what Codex sent meanwhile of a turn before it.
 const READ_TURNS: u64 = 8;
 
+/// How many times the turns are read again for the message that opened a turn whose owner
+/// isn't settled (`Call::Opening`): once more if the first read lists none of its messages yet.
+const OPENING_READS: u8 = 2;
+
 /// What the driver hears from its helpers.
 enum Event {
     /// The `Stop` waiter's signal.
@@ -239,10 +243,10 @@ enum Owner {
     /// Started while the daemon's `turn/start` was unanswered: not told yet. Requests
     /// of it wait (`Thread::parked`).
     Unknown,
-    /// Named by the daemon's `turn/start`, but not told by a message of it whether it is
-    /// the instruction's or a turn of the Mac's the instruction was folded into (it ended,
-    /// or was read, before one came): its requests are shown, and nothing is answered for
-    /// the Mac.
+    /// Maybe the instruction's, maybe a turn of the Mac's the instruction was folded into:
+    /// not told by the message that opened it (it ended, or was read, before one came). Its
+    /// requests are shown, and nothing is answered for anyone. The requests of any turn
+    /// whose owner isn't settled (`Turn::verified`) are handled so.
     Unsure,
 }
 
@@ -261,8 +265,18 @@ struct Turn {
     /// The driver had its start on the connection it has now, so the first user message of
     /// it that comes is the one that opened it: only that one tells whose it is.
     opened: bool,
-    /// The turns were read again to find the message that opened it (`Call::Opening`).
-    asked: bool,
+    /// How many times the turns were read again to find the message that opened it
+    /// (`Call::Opening`): at most `OPENING_READS`.
+    reads: u8,
+    /// Whose it is was settled by a fact, not a guess: the message that opened it (as it
+    /// came after its start on this connection, or as Codex lists it), its compaction item,
+    /// or Codex's answer to the daemon's `turn/start` naming it before any other turn
+    /// started. Until then its generation is provisional: a device's stop of it isn't sent,
+    /// and none of its requests is answered for anyone (`Thread::owner_of`).
+    verified: bool,
+    /// It shows under a generation of its own, begun with its prompt (`ensure_shown`), not
+    /// under the instruction's.
+    own: bool,
 }
 
 /// An approval Codex asked for, shown on devices.
@@ -843,16 +857,24 @@ impl Thread {
             .find(is_message)
             .cloned();
         let first = listed.or(came);
-        let client = first
-            .as_ref()
-            .and_then(|i| i.get("clientId"))
-            .and_then(Value::as_str);
+        // That message settles whose the turn is, whatever it was taken to be before: the
+        // daemon's if it names the instruction (the one a turn not told yet may be, or the
+        // one sent last), else the Mac's.
+        let names = |x: &str| command_id.as_deref() == Some(x) || self.sent.as_deref() == Some(x);
+        let opener = first.as_ref().map(|i| {
+            if i.get("clientId").and_then(Value::as_str).is_some_and(names) {
+                Owner::Ours
+            } else {
+                Owner::Mac
+            }
+        });
         // With no message of it at all while an instruction may have started it, it isn't
-        // told: its first message, still to come, tells (else it is unsure).
-        let owner = match (&command_id, client) {
-            (Some(c), Some(x)) if c == x => Some(Owner::Ours),
-            (Some(_), None) if first.is_none() => None,
-            _ => Some(Owner::Mac),
+        // told: its first message, still to come, tells (else it is unsure). With none and
+        // no instruction it may be, it is taken for the Mac's, unsettled.
+        let owner = match (opener, &command_id) {
+            (Some(o), _) => Some(o),
+            (None, Some(_)) => None,
+            (None, None) => Some(Owner::Mac),
         };
         let prompt = first.as_ref().map(user_text);
         // The turn followed stays the one the session shows only on positive evidence that
@@ -861,7 +883,7 @@ impl Thread {
         let same = id.is_some()
             && self.turn.as_ref().is_some_and(|t| match &t.id {
                 Some(known) => id.as_ref() == Some(known),
-                None => owner == Some(Owner::Ours),
+                None => opener == Some(Owner::Ours),
             });
         let running = latest
             .as_ref()
@@ -875,7 +897,7 @@ impl Thread {
             if same && end_held {
                 // The turn followed is the latest, and its end, with its last output, came
                 // meanwhile: handled as it came.
-                self.keep(id.clone(), prompt, owner).await;
+                self.keep(id.clone(), prompt, owner, opener).await;
                 return self.replay(held, None).await;
             }
             // None runs any more: the turn followed is over (how isn't known), and a late
@@ -888,7 +910,7 @@ impl Thread {
             return self.replay(held, None).await;
         }
         if same {
-            self.keep(id.clone(), prompt, owner).await;
+            self.keep(id.clone(), prompt, owner, opener).await;
         } else {
             // Another turn: the one followed ended (how isn't known), and this one is a turn
             // of its own, never under the one before's generation.
@@ -902,6 +924,9 @@ impl Thread {
             if let Some(owner) = owner {
                 self.turn_is(owner).await;
             }
+            if let Some(t) = self.turn.as_mut() {
+                t.verified = opener.is_some();
+            }
             if self.turn.as_ref().is_some_and(|t| !t.shown) {
                 self.ensure_shown(prompt).await;
             }
@@ -909,26 +934,34 @@ impl Thread {
         self.replay(held, id).await;
     }
 
-    /// The turn followed is turn `id` the read found: it keeps its generation, and is
-    /// `owner`'s if that is told (an unsure one becomes the daemon's, never the Mac's).
-    async fn keep(&mut self, id: Option<String>, prompt: Option<String>, owner: Option<Owner>) {
+    /// The turn followed is turn `id` the read found. The message that opened it, if the
+    /// read or what came meanwhile has it (`opener`: whose), settles whose it is, whatever
+    /// it was taken to be (a turn found the Mac's that showed under the instruction's
+    /// generation shows again under one of its own). Without it, a turn not told yet is
+    /// `owner`'s, if that is told, and stays unsettled.
+    async fn keep(
+        &mut self,
+        id: Option<String>,
+        prompt: Option<String>,
+        owner: Option<Owner>,
+        opener: Option<Owner>,
+    ) {
         if let Some(t) = self.turn.as_mut() {
             t.id = id;
             if t.prompt.is_none() {
                 t.prompt = prompt;
             }
         }
-        if let Some(owner) = owner {
-            self.turn_is(owner).await;
-            if owner == Owner::Ours {
-                self.promote();
-            }
+        match (opener, owner) {
+            (Some(o), _) => self.opener_is(o).await,
+            (None, Some(o)) => self.turn_is(o).await,
+            (None, None) => {}
         }
     }
 
     /// What was held while the turns were read is handled, in order; then a stop that
-    /// waited for the turn is sent, if the turn is known by its id and whose it is, or told
-    /// to have failed. `running`: the turn the read found running.
+    /// waited for the turn is sent, if the turn is known by its id and whose it is is
+    /// settled, or told to have failed. `running`: the turn the read found running.
     async fn replay(&mut self, held: Vec<Value>, running: Option<String>) {
         self.sync_turn();
         for v in held {
@@ -950,29 +983,53 @@ impl Thread {
             self.turn_is(Owner::Unsure).await;
         }
         if let Some(turn_gen) = self.pending_stop.take() {
-            let known = self
-                .turn
-                .as_ref()
-                .is_some_and(|t| t.id.is_some() && matches!(t.owner, Owner::Ours | Owner::Mac));
-            if known {
-                self.interrupt(turn_gen);
-            } else {
-                // Not known by its id and whose it is: never sent on a guess. The device can
-                // stop the turn again.
-                self.e().owned_interrupt_failed(
-                    &self.sid,
-                    turn_gen,
-                    Text::plain("the turn isn't known yet"),
-                );
-            }
+            // Sent only if the turn is known by its id and whose it is is settled; never on
+            // a guess (`interrupt`).
+            self.interrupt(turn_gen);
         }
     }
 
-    /// The turn the session shows is unsure, and a message of it names the instruction: it
-    /// is the daemon's. Evidence that it is makes it so at any time; nothing makes a turn of
-    /// the daemon's anything else.
-    fn promote(&mut self) {
-        let Some(t) = self.turn.as_mut().filter(|t| t.owner == Owner::Unsure) else {
+    /// The message that opened the turn the session shows is `owner`'s: that settles whose
+    /// the turn is, whatever it was taken to be before (stored across a restart, guessed,
+    /// or found otherwise by a message that came later). A turn found the Mac's shows as the
+    /// Mac's; if it showed under the instruction's generation, it shows again under one of
+    /// its own, so a stop or a decision for the instruction's reaches nothing of it.
+    async fn opener_is(&mut self, owner: Owner) {
+        let Some(t) = self.turn.as_mut() else {
+            return;
+        };
+        t.verified = true;
+        let was = t.owner;
+        if was == Owner::Unknown {
+            return self.turn_is(owner).await;
+        }
+        if owner == Owner::Ours {
+            return self.make_ours();
+        }
+        t.owner = Owner::Mac;
+        let (turn, own, prompt) = (t.id.clone(), t.own && t.shown, t.prompt.clone());
+        // Its requests still open are the Mac's to answer from now on.
+        for a in self.asking.values_mut() {
+            if a.turn == turn {
+                a.owner = Owner::Mac;
+            }
+        }
+        if was == Owner::Mac {
+            return;
+        }
+        tracing::info!(sid = %self.sid, ?was, "the message that opened the turn is the Mac's");
+        if !own {
+            if let Some(t) = self.turn.as_mut() {
+                t.shown = false;
+            }
+            self.ensure_shown(prompt).await;
+        }
+    }
+
+    /// The turn the session shows is the daemon's, as the message that opened it tells
+    /// (taken to be so before or not: its requests may have waited for that).
+    fn make_ours(&mut self) {
+        let Some(t) = self.turn.as_mut() else {
             return;
         };
         t.owner = Owner::Ours;
@@ -981,7 +1038,7 @@ impl Thread {
         // device is declined if its wait ends unanswered, and one left to the Mac is
         // answered as in a turn of the daemon's, so the turn waits on nobody.
         for a in self.asking.values_mut() {
-            if a.owner == Owner::Unsure && a.turn == turn {
+            if a.owner != Owner::Ours && a.turn == turn {
                 a.owner = Owner::Ours;
             }
         }
@@ -1273,7 +1330,9 @@ impl Thread {
                                 last_text: None,
                                 prompt: None,
                                 opened: false,
-                                asked: false,
+                                reads: 0,
+                                verified: false,
+                                own: false,
                             });
                         }
                     }
@@ -1385,7 +1444,9 @@ impl Thread {
                                 last_text: None,
                                 prompt: None,
                                 opened: false,
-                                asked: false,
+                                reads: 0,
+                                verified: false,
+                                own: false,
                             });
                         }
                         self.read_running(Some(command_id));
@@ -1399,7 +1460,9 @@ impl Thread {
                             last_text: None,
                             prompt: None,
                             opened: false,
-                            asked: false,
+                            reads: 0,
+                            verified: false,
+                            own: false,
                         });
                         self.turn_over(None).await;
                     } else {
@@ -1421,9 +1484,14 @@ impl Thread {
             }
             (Call::Opening { turn }, r) => {
                 // The turn's first user message, as Codex lists it, is the one that opened
-                // it: if it names the instruction, the turn is the daemon's. Anything else
-                // (another client's, none listed, an error) leaves it as it is.
+                // it: it settles whose the turn is, the daemon's if it names the instruction,
+                // else the Mac's. None listed, or an error, leaves the turn as it is (a later
+                // message of it reads again). A read of which turn runs, under way, settles
+                // it instead.
                 let Ok(r) = r else { return };
+                if self.reconciling {
+                    return;
+                }
                 let opening = r
                     .get("data")
                     .and_then(Value::as_array)
@@ -1435,20 +1503,18 @@ impl Thread {
                     .into_iter()
                     .flatten()
                     .find(|i| i.get("type").and_then(Value::as_str) == Some("userMessage"))
-                    .and_then(|i| i.get("clientId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let ours = opening.is_some() && opening == self.sent;
-                let owner = self
+                    .map(|i| i.get("clientId").and_then(Value::as_str).map(str::to_owned));
+                let Some(client) = opening else { return };
+                if !self
                     .turn
                     .as_ref()
-                    .filter(|t| t.id.as_deref() == Some(turn.as_str()))
-                    .map(|t| t.owner);
-                match owner {
-                    Some(Owner::Unknown) if ours => self.turn_is(Owner::Ours).await,
-                    Some(Owner::Unsure) if ours => self.promote(),
-                    _ => {}
+                    .is_some_and(|t| t.id.as_deref() == Some(turn.as_str()))
+                {
+                    return;
                 }
+                let ours = client.is_some() && client == self.sent;
+                self.opener_is(if ours { Owner::Ours } else { Owner::Mac })
+                    .await;
             }
             (Call::Interrupt { turn_gen }, r) => {
                 if let Err(why) = r {
@@ -1564,7 +1630,9 @@ impl Thread {
                     last_text: None,
                     prompt: None,
                     opened: false,
-                    asked: false,
+                    reads: 0,
+                    verified: false,
+                    own: false,
                 });
                 self.turn_over(None).await;
             }
@@ -1578,6 +1646,8 @@ impl Thread {
                 // across a restart) stays the one the session shows only if the read of the
                 // turn that runs names it by its id; one known by none is the instruction's
                 // only if its first message names it. Anything else is a turn of its own.
+                // One stored across a restart is only taken to be whose it was stored as: the
+                // message that opened it settles that.
                 let kept = self.turn.take().or_else(|| {
                     known.map(|(id, owner)| Turn {
                         id: Some(id),
@@ -1586,7 +1656,9 @@ impl Thread {
                         last_text: None,
                         prompt: None,
                         opened: false,
-                        asked: false,
+                        reads: 0,
+                        verified: false,
+                        own: Owner::parse(&owner) == Owner::Mac,
                     })
                 });
                 let turn = match kept {
@@ -1604,7 +1676,9 @@ impl Thread {
                         last_text: None,
                         prompt: None,
                         opened: false,
-                        asked: false,
+                        reads: 0,
+                        verified: false,
+                        own: false,
                     },
                 };
                 // Whose a turn not told yet is, its first message tells: by the instruction
@@ -2177,6 +2251,14 @@ impl Thread {
             self.note_turn(id);
         }
         match &self.turn {
+            // Whose a turn is isn't settled until the message that opened it tells: until
+            // then nothing of it is answered for anyone.
+            Some(t) if (turn.is_none() || t.id.as_deref() == turn) && !t.verified => {
+                match t.owner {
+                    Owner::Unknown => Owner::Unknown,
+                    _ => Owner::Unsure,
+                }
+            }
             Some(t) if turn.is_none() || t.id.as_deref() == turn => t.owner,
             _ => Owner::Mac,
         }
@@ -2458,7 +2540,9 @@ impl Thread {
                         last_text: None,
                         prompt: None,
                         opened: false,
-                        asked: false,
+                        reads: 0,
+                        verified: false,
+                        own: false,
                     });
                 }
                 if turn.get("status").and_then(Value::as_str) == Some("failed") {
@@ -2552,6 +2636,15 @@ impl Thread {
                 } else {
                     Owner::Mac
                 };
+                // Settled: Codex's answer named it before it started (the instruction's), or
+                // it started on this connection while no instruction of the daemon's could
+                // have (none sent, none unanswered). The message that opened it still has
+                // the last word.
+                let verified = match owner {
+                    Owner::Ours => true,
+                    Owner::Mac => id.is_some() && !self.instruction_unanswered(),
+                    _ => false,
+                };
                 self.turn = Some(Turn {
                     id,
                     owner,
@@ -2561,10 +2654,27 @@ impl Thread {
                     last_text: None,
                     prompt: None,
                     opened: false,
-                    asked: false,
+                    reads: 0,
+                    verified,
+                    own: false,
                 });
             }
         }
+    }
+
+    /// An instruction (or `/compact`) of the daemon's went unanswered and what became of
+    /// it is still being read: a turn that starts may be its.
+    fn instruction_unanswered(&self) -> bool {
+        self.calls.values().any(|(c, _)| {
+            matches!(
+                c,
+                Call::Recover { .. }
+                    | Call::Running {
+                        command_id: Some(_),
+                        ..
+                    }
+            )
+        })
     }
 
     /// Codex answered the daemon's `turn/start` with turn `id`.
@@ -2579,6 +2689,8 @@ impl Thread {
         self.ours_turn = id.clone();
         match self.turn.as_mut() {
             None => {
+                // Named before any turn started on this connection: the instruction began
+                // it (one it was folded into would have started first).
                 self.turn = Some(Turn {
                     id,
                     owner: Owner::Ours,
@@ -2586,7 +2698,9 @@ impl Thread {
                     last_text: None,
                     prompt: None,
                     opened: false,
-                    asked: false,
+                    reads: 0,
+                    verified: true,
+                    own: false,
                 });
             }
             Some(t) if t.owner == Owner::Unknown => {
@@ -2632,7 +2746,7 @@ impl Thread {
             return;
         }
         t.owner = owner;
-        if owner == Owner::Mac {
+        if owner == Owner::Mac && !(t.own && t.shown) {
             t.shown = false;
             let prompt = t.prompt.clone();
             self.ensure_shown(prompt).await;
@@ -2655,13 +2769,15 @@ impl Thread {
             return;
         }
         t.shown = true;
+        t.own = true;
         let mut input = self.input("UserPromptSubmit");
         input["prompt"] = json!(prompt.unwrap_or_default());
         self.hook("UserPromptSubmit", input).await;
     }
 
     /// A user message of turn `turn` (its start or its end, whichever comes first): the
-    /// first of the turn that follows tells whose the turn is, as its prompt.
+    /// first of the turn that follows is its prompt, and the one that opened it settles whose
+    /// the turn is.
     async fn user_message(&mut self, item: &Value, turn: Option<&str>) {
         // Of the turn followed only: one Codex names by another id says nothing of it.
         if turn.is_some()
@@ -2683,48 +2799,53 @@ impl Thread {
         // Codex gives each user message the `clientUserMessageId` it was sent with, and the
         // daemon always sends one: a message with none isn't the instruction.
         let names_ours = client.is_some() && self.sent.as_deref() == client;
-        let same_turn = self
-            .turn
-            .as_ref()
-            .is_some_and(|t| t.id.is_some() && t.id.as_deref() == turn);
-        let owner = self.turn.as_ref().map(|t| t.owner);
-        if names_ours && self.compacting.is_none() && same_turn {
-            if opening && owner == Some(Owner::Unsure) {
-                // It opened an unsure turn: the daemon's.
-                self.promote();
-            } else if !opening
-                && first
-                && matches!(owner, Some(Owner::Unsure | Owner::Unknown))
-                && let Some(t) = self.turn.as_mut().filter(|t| !t.asked)
-            {
-                // Whether it opened the turn isn't known: Codex's list of the turn tells,
-                // read once.
-                t.asked = true;
-                self.call(
-                    "thread/turns/list",
-                    json!({"threadId": self.thread, "limit": READ_TURNS, "sortDirection": "desc", "itemsView": "summary"}),
-                    Call::Opening {
-                        turn: turn.unwrap_or_default().to_owned(),
-                    },
-                );
-            }
-        }
         if let Some(t) = self.turn.as_mut()
             && t.prompt.is_none()
         {
             t.prompt = Some(text.clone());
         }
-        match owner {
-            // The message that opened it tells: one that names the daemon's instruction
-            // makes it its turn; one that names another's, or any in a compaction's turn,
-            // the Mac's.
-            Some(Owner::Unknown) if opening => {
-                let ours = names_ours && self.compacting.is_none();
-                self.turn_is(if ours { Owner::Ours } else { Owner::Mac })
-                    .await;
-            }
-            Some(Owner::Ours | Owner::Unknown | Owner::Unsure) => {}
+        if opening {
+            // It settles whose the turn is, whatever it was taken to be: one that names the
+            // daemon's instruction makes it its turn; one that names another's, or any in a
+            // compaction's turn, the Mac's.
+            let ours = names_ours && self.compacting.is_none();
+            self.opener_is(if ours { Owner::Ours } else { Owner::Mac })
+                .await;
+        } else if let Some(t) = self
+            .turn
+            .as_mut()
+            .filter(|t| !t.verified && t.reads < OPENING_READS)
+            && let Some(id) = t.id.clone()
+        {
+            // Whose the turn is isn't settled, and this message may not be the one that
+            // opened it: Codex's list of the turn tells.
+            t.reads += 1;
+            self.call(
+                "thread/turns/list",
+                json!({"threadId": self.thread, "limit": READ_TURNS, "sortDirection": "desc", "itemsView": "summary"}),
+                Call::Opening { turn: id },
+            );
+        }
+        // One told, the Mac's or the daemon's, shows with it if it doesn't yet (a turn of the
+        // daemon's shows from its instruction already, but for one that began unheard of).
+        match self.turn.as_ref().map(|t| t.owner) {
+            Some(Owner::Unknown | Owner::Unsure) => {}
             _ => self.ensure_shown(Some(text)).await,
+        }
+    }
+
+    /// The turn not told yet has the compaction item of the daemon's `/compact`: it is
+    /// the daemon's, settled (a compaction's turn has no message to open it).
+    async fn compaction_is_ours(&mut self) {
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.owner == Owner::Unknown)
+        {
+            self.turn_is(Owner::Ours).await;
+            if let Some(t) = self.turn.as_mut() {
+                t.verified = true;
+            }
         }
     }
 
@@ -2734,7 +2855,7 @@ impl Thread {
             return self.user_message(item, turn).await;
         }
         if kind == "contextCompaction" && self.compacting.is_some() {
-            self.turn_is(Owner::Ours).await;
+            self.compaction_is_ours().await;
         }
         let Some((tool, tool_input)) = tool_of(item) else {
             return;
@@ -2788,7 +2909,7 @@ impl Thread {
             }
             "contextCompaction" => {
                 if self.compacting.is_some() {
-                    self.turn_is(Owner::Ours).await;
+                    self.compaction_is_ours().await;
                 }
                 self.e().owned_compacted(&self.sid, None, None);
             }
@@ -2908,16 +3029,24 @@ impl Thread {
 
     /// A stop of turn `turn_gen`: the turn is interrupted, if it is still the one running.
     fn interrupt(&mut self, turn_gen: i64) {
-        if self.reconciling && self.turn.as_ref().is_none_or(|t| t.id.is_none()) {
+        // Sent only for a turn known by its id whose owner is settled: until the message
+        // that opened it tells, the generation the session shows it under is provisional
+        // (the turn may be the Mac's, shown under the instruction's), so a stop of it isn't
+        // sent, and the device can stop it again once it shows as it is.
+        let known = self
+            .turn
+            .as_ref()
+            .and_then(|t| t.id.clone().filter(|_| t.verified));
+        if self.reconciling && known.is_none() {
             // Sent once the turn that runs is known, if it is still this one. A turn known
-            // by its id is stopped by it, which stops no other.
+            // by its id, and settled, is stopped by it, which stops no other.
             self.pending_stop = Some(turn_gen);
             return;
         }
         if !self.e().owned_interrupt_due(&self.sid, turn_gen) {
             return;
         }
-        let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) else {
+        let Some(turn) = known else {
             let why = if self.turn.is_some() {
                 Text::plain("the turn isn't known yet")
             } else {
