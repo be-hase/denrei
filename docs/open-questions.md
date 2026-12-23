@@ -29,6 +29,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q23](#q23-claude-code-session-records-that-cant-be-read) | Claude Code session records that can't be read | Open |
 | [Q24](#q24-starting-a-codex-turn-only-on-an-idle-thread) | Starting a Codex turn only on an idle thread | Open |
 | [Q25](#q25-a-hand-off-to-a-terminal-across-a-daemon-restart) | A hand-off to a terminal across a daemon restart | Open |
+| [Q26](#q26-conversations-in-the-claude-desktop-app) | Conversations in the Claude desktop app | Open |
 
 ## Questions
 
@@ -262,6 +263,14 @@ Should a Claude Code conversation handed to a terminal (`denrei resume`) stay ke
 - **Status: Open.** Raised on 2026-12-23.
 - **Note (2026-12-23):** a second way to the same two writers: for a launch that has ended, the app offers Claude Code's own `claude --resume <id>` (`denrei resume` lists only bound launches), which no hand-off keeps. Run at the Mac while a device's resume of that conversation is starting, the daemon's process may start before the terminal's agent has written its record. Closing it would take `denrei resume` accepting a conversation of an ended launch (listed, released through a path that doesn't need rc on, its looks not ending the hand-off for an ended launch) and a device's resume that waits for the hand-off; a user can always type `claude --resume` there anyway.
 - **Note (2026-12-23):** a third way, left as it is: a wrapper configured as the Claude Code command that starts Claude Code again after it crashed. The hand-off ends when the wrapper's first Claude Code has the conversation open, so an instruction waiting on the queue may start the daemon's process between the crash and the wrapper's next start. Keeping the hand-off while the wrapper lives would leave the queue waiting behind one that only stays open.
+
+### Q26. Conversations in the Claude desktop app
+
+How does a Claude Code conversation move between a device and the Claude desktop app?
+
+- **Impact:** the desktop app keeps the conversation in the same transcripts as the terminal but has a session list of its own, so one a device started doesn't show there. It also keeps its Claude Code process while the conversation is idle (seen idle for 7 hours), which denrei reads as open at the Mac: a device can't resume the conversation meanwhile, and what it sends to one it launched waits on the queue.
+- **How to check:** whether `claude --desktop --resume <id>` (documented by Claude Code) opens a conversation made with `-p`, so that the Mac app's menu could offer it; and what ends the desktop app's process for a conversation (archiving it, closing it, quitting the app), so that a device can say what to do.
+- **Status: Open.** Raised on 2026-12-23, from Claude Code's documentation and the records on one Mac; the moves themselves aren't tried yet.
 
 ## Checked behavior
 
