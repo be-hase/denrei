@@ -297,6 +297,53 @@ import Testing
         #expect(sessions.first?.agent == "claude")
     }
 
+    @Test func deviceConversationsFromResumeList() async throws {
+        let daemon = try FakeDaemon { conn in
+            #expect(conn.readJSON()?["cmd"] == "resume.list")
+            conn.result(output: [
+                "conversations": [
+                    ["session": "claude:u1", "agent": "claude", "id": "u1", "title": "Fix the build",
+                     "cwd": "/work/app", "device": "My iPhone", "held": "daemon", "busy": true,
+                     "last_active_at": 5],
+                    ["session": "claude:u2", "agent": "claude", "id": "u2", "cwd": "/work/lib",
+                     "device": "My iPhone", "held": "mac", "busy": false],
+                    ["session": "codex:t", "agent": "codex", "id": "t", "cwd": "/work/web",
+                     "device": "My iPad", "held": "shared", "busy": false],
+                    ["agent": "claude"],
+                ]
+            ])
+        }
+        let list = try await daemon.client.deviceConversations()
+        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t"])
+        #expect(list.map(\.name) == ["Fix the build", "lib", "web"])
+        #expect(list.map(\.place) == [.daemon, .mac, .shared])
+        #expect(list.map(\.place.canOpen) == [true, false, true])
+        #expect(list.first?.busy == true)
+    }
+
+    @Test func noDeviceConversationsFromAnOlderDaemon() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            conn.result(output: nil, message: "unknown command: resume.list")
+        }
+        #expect(try await daemon.client.deviceConversations() == [])
+    }
+
+    @Test func theResumeScriptQuotesWhatItRuns() {
+        let text = ResumeScript.text(
+            denrei: "/Applications/denrei for Mac.app/Contents/Helpers/denrei", session: "claude:u1",
+            directory: "/Users/me/it's here", socket: "/Users/me/Library/Application Support/denrei/control.sock")
+        #expect(
+            text == """
+                #!/bin/sh
+                rm -f "$0"
+                cd '/Users/me/it'\\''s here' 2>/dev/null
+                DENREI_CONTROL_SOCK='/Users/me/Library/Application Support/denrei/control.sock' \
+                exec '/Applications/denrei for Mac.app/Contents/Helpers/denrei' resume 'claude:u1'
+
+                """)
+    }
+
     @Test func devicesAreListedWithoutRevokedOnes() async throws {
         let requests = Inbox<JSONValue>()
         let daemon = try FakeDaemon { conn in

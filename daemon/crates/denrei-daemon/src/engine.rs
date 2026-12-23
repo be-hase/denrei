@@ -5631,6 +5631,8 @@ pub use devices::{TooOld, check_device_name};
 mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
+mod mac;
+pub use mac::{MacConversation, MacRelease};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

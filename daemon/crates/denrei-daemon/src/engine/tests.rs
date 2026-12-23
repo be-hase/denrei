@@ -2006,6 +2006,7 @@ mod codex;
 mod fuzz;
 mod launch_settings;
 mod launching;
+mod mac;
 mod overtaken;
 mod owned;
 mod resuming;

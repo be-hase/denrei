@@ -6,6 +6,7 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 - offers on its first start to open at login (`SMAppService`), which its menu's Settings can change later;
 - gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
+- lists the conversations devices started or resumed, and opens one in a Terminal window with `denrei resume` ([Opening a conversation in a terminal](#opening-a-conversation-in-a-terminal));
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
 - in an official build, updates itself with Sparkle ([Updates](#updates));
 - shows the licenses of denrei, of Sparkle and of the crates the bundled binary is built from (Acknowledgements…).
@@ -20,6 +21,15 @@ The app's questions and messages (opening at login on the first start, installin
 
 - **Why.** `runModal()` holds the code that shows a question until the user answers, and runs the main run loop in its modal mode meanwhile: a question on the first start would hold back what follows it, such as starting the daemon.
 - **How.** Code that shows a question awaits `Alerts.present(_:)`, which returns the button chosen as `runModal()` would. `Alerts.show` shows a message and returns at once.
+
+## Opening a conversation in a terminal
+
+Claude Code's `--resume` picker leaves out the conversations the daemon runs for devices, so the menu lists them (**Conversations from your iPhone**, from `resume.list`, [02-agent-adapters](../docs/spec/02-agent-adapters.md#opening-them-at-the-mac)).
+
+- **What an item does.** It writes a `.command` file, a shell script that runs the bundled `denrei resume <session id>` in the conversation's directory, with `DENREI_CONTROL_SOCK` set to the socket the app uses, and opens the file with `NSWorkspace`. `denrei resume` has the daemon let go of the conversation (asking first during a turn), then runs `claude --resume` or `codex resume` in its place.
+- **Why a `.command` file.** Opening a file needs no permission: an AppleScript to Terminal would make macOS ask the user to let denrei for Mac control Terminal (Automation), and the app would need the Apple Events entitlement. A `.command` file also opens in the app the user chose for them, not only in Terminal.
+- **The file** is the user's alone (`0700`, in the app's temporary directory) and removes itself as it starts.
+- **Disabled items.** A conversation open at the Mac already, or held by a Claude Code process from before the daemon restarted, says so and can't be chosen.
 
 ## Updates
 

@@ -445,7 +445,7 @@ impl Engine {
     /// or stops, or an instruction is being given to it. A turn the session still shows of a
     /// process being let go of, while the next one is still to start, doesn't count: that
     /// one's end isn't waited for.
-    fn owned_busy(&self, sid: &str) -> bool {
+    pub(super) fn owned_busy(&self, sid: &str) -> bool {
         let current = self.owned_launch(sid).is_some_and(|l| l.ready_run == l.run);
         current
             && self.sessions.get(sid).is_some_and(|s| {
@@ -1541,7 +1541,7 @@ impl Engine {
     /// trust the watcher's last look. Another process with it open: it is the Mac's. Records
     /// that can't be read: it isn't shown free until the watcher has read them
     /// (`owned_scanned`).
-    fn owned_check_free(&mut self, lid: &str) {
+    pub(super) fn owned_check_free(&mut self, lid: &str) {
         let Some(l) = self.launches.get(lid) else {
             return;
         };

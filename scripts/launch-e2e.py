@@ -23,7 +23,9 @@ process. The daemon lets go of the idle process (`release_after` is 5 seconds he
 next instruction resumes it with `--resume`. `/release` lets go at once, after a turn, or with
 an interrupt; each says it has, with the command for the Mac, only once the process has
 exited. A session record of another process (a terminal at the Mac) makes instructions
-refused until it goes, and lets go of the process when a turn under way ends. Codex launches a
+refused until it goes, and lets go of the process when a turn under way ends. `denrei resume`
+lists the conversation, lets go of it during a turn only with `--interrupt`, and runs `claude
+--resume` in its directory once the process has exited. Codex launches a
 thread; instructions sent during a turn follow it in order; an approval is answered from the
 device, and one answered at the Mac closes on it; Stop interrupts the turn; new settings go
 with the next turn; it lists its skills, runs `/diff`, `/review` and `/compact`; a turn goes on
@@ -258,6 +260,9 @@ def owned(a):
 a = sys.argv[1:]
 if AGENT == "claude" and a[:1] == ["-p"] and "--permission-prompt-tool" in a:
     owned(a)
+elif AGENT == "claude" and a[:1] == ["--resume"]:
+    # A terminal at the Mac opens the conversation (`denrei resume`).
+    record(argv=a, cwd=os.getcwd(), terminal=True)
 elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
     # No background session runs: the conversations listed are free to resume.
     record(argv=a, cwd=os.getcwd())
@@ -962,6 +967,31 @@ def main(work):
         got = delivered("back on the phone", "the instruction after the Mac")
         pid = got["pid"]
         print("a conversation opened at the Mac during a turn was let go of when the turn ended")
+
+        # J. `denrei resume` at the Mac lists the conversation; during a turn it lets go of
+        # nothing unless asked to interrupt, and then runs `claude --resume` in the
+        # conversation's directory once the process has exited.
+        send("slow: the terminal")
+        got = delivered("slow: the terminal", "the slow instruction")
+        pid = got["pid"]
+        r = daemon.run(["resume"])
+        assert r.returncode == 0 and "write the release notes" in r.stdout \
+            and "running a turn for e2e-device" in r.stdout, r
+        r = daemon.run(["resume", uuid_])
+        assert r.returncode == 1 and "--interrupt" in r.stderr, r
+        interrupts = len(controls("interrupt"))
+        r = daemon.run(["resume", uuid_, "--interrupt"])
+        assert r.returncode == 0, r
+        exited(pid, "the process let go of for the terminal")
+        assert len(controls("interrupt")) == interrupts + 1, controls("interrupt")
+        opened = [x for x in records(log) if x.get("terminal")]
+        assert len(opened) == 1 and opened[0]["argv"] == ["--resume", uuid_] \
+            and opened[0]["cwd"] == repo, opened
+        assert "free to open here" in daemon.run(["resume"]).stdout
+        send("back from the terminal")
+        got = delivered("back from the terminal", "the instruction after the terminal")
+        pid = got["pid"]
+        print("denrei resume listed the conversation, let go of it with an interrupt, and opened it")
 
         # K. End: the process ends.
         send(f"/end {claude_id}")

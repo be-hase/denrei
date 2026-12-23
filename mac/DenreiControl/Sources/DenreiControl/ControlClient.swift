@@ -107,6 +107,17 @@ public struct ControlClient: Sendable {
         return reply.output?["sessions"]?.arrayValue?.compactMap(SessionInfo.init) ?? []
     }
 
+    /// The conversations devices started or resumed that the daemon runs, newest first; none
+    /// from a daemon that doesn't list them.
+    public func deviceConversations() async throws(ControlError) -> [DeviceConversation] {
+        do {
+            let reply = try await cli("resume.list")
+            return reply.output?["conversations"]?.arrayValue?.compactMap(DeviceConversation.init) ?? []
+        } catch .unsupported {
+            return []
+        }
+    }
+
     /// Paired devices, revoked ones left out.
     public func devices() async throws(ControlError) -> [Device] {
         let reply = try await cli("devices.list")

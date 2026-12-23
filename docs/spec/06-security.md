@@ -319,7 +319,7 @@ The daemon's control socket ([01-architecture](01-architecture.md#local-control-
 
 | Open to any process of the user | Only the Mac app, in a signed build |
 | --- | --- |
-| Hooks and their `ack`; the CLI commands `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke` and `devices.rename`. They read state, take access away, or rename a device; none adds a device or grants access | `pair` and its `pair_confirm`, every `app` request (the menu's status), any other CLI command, and the development client's `client` |
+| Hooks and their `ack`; the CLI commands `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke`, `devices.rename`, `resume.list` and `resume.release`. They read state, take access away (`resume.release` takes a device's conversation away from it, which any terminal of the user can do by opening the conversation), or rename a device; none adds a device or grants access | `pair` and its `pair_confirm`, every `app` request (the menu's status), any other CLI command, and the development client's `client` |
 
 Hooks stay open because the agents run the hook client, which can't be tied to a signature.
 
