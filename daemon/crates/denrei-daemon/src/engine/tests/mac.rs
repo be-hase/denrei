@@ -50,6 +50,39 @@ fn running(lab: &Lab, e: &mut Engine) -> u64 {
 }
 
 #[test]
+fn a_conversation_without_a_title_is_listed_with_its_transcripts() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    bound_claude(&lab, &mut e, "");
+    // Launched without an instruction: no title, and no transcript to read one in.
+    assert_eq!(e.session(LSID).unwrap().title, None);
+    assert_eq!(listed(&mut e, LSID).title, None);
+    // One an earlier version of denrei named after its directory counts as none: what its
+    // transcript has is shown, masked.
+    e.sessions.get_mut(LSID).unwrap().rec.title = Some("repo".into());
+    assert_eq!(listed(&mut e, LSID).title, None);
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let key = "sk-abcdefghijklmnopqrstuvwxyz012345";
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            json!({"type": "custom-title", "customTitle": "repo"}),
+            json!({"type": "user", "cwd": lab.repo, "message": {"content": format!("Use {key}")}})
+        ),
+    )
+    .unwrap();
+    e.sessions.get_mut(LSID).unwrap().rec.transcript_path =
+        Some(path.to_string_lossy().into_owned());
+    let title = listed(&mut e, LSID).title.unwrap();
+    assert!(title.starts_with("Use [REDACTED"), "{title}");
+    // Claude Code reporting that name again changes no title.
+    e.sessions.get_mut(LSID).unwrap().rec.title = Some("Fix it".into());
+    e.owned_title(LSID, "repo");
+    assert_eq!(listed(&mut e, LSID).title.as_deref(), Some("Fix it"));
+}
+
+#[test]
 fn a_claude_conversation_is_listed_and_handed_to_a_terminal() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
@@ -287,6 +320,7 @@ fn what_the_macs_requests_read_is_read_before_they_are_handled() {
         }]),
         claude: Some("/opt/claude".into()),
         codex: None,
+        titles: Default::default(),
     };
     let list = e.mac_conversations(&seen).unwrap();
     assert_eq!(list[0].held, "mac");

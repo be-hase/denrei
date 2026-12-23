@@ -143,42 +143,142 @@ struct ResumeSheet: View {
     }
 }
 
-/// A past conversation of the directory picked, in New session's Resume a Conversation.
-struct PastConversationRow: View {
-    let conversation: PastConversation
-    let selected: Bool
+/// New Session's choice of conversation: a new one, or one of the directory's past ones to go
+/// on with (docs/spec/07-ios-app.md#new-session). Picking one goes back to the form.
+struct ConversationPicker: View {
+    let choice: ConversationChoice
+    /// Asks for the first page again, or for the next one.
+    let load: (_ more: Bool) -> Void
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "bubble.left.and.text.bubble.right")
-                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(minWidth: 22)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(conversation.title ?? String(localized: "Untitled conversation"))
-                    .lineLimit(2)
-                    .foregroundStyle(conversation.available ? .primary : .secondary)
-                HStack(spacing: 6) {
-                    if let updated = conversation.updated {
-                        ElapsedText(since: updated)
+        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let days = ConversationDay.days(choice.list.conversations, matching: query)
+        List {
+            if !searching {
+                Section {
+                    row(picked: choice.picked == nil) {
+                        choice.picked = nil
+                    } label: {
+                        Label("New Conversation", systemImage: "plus.bubble")
                     }
-                    if conversation.denrei {
-                        Text(verbatim: "denrei")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(.tint.opacity(0.15), in: Capsule())
+                } footer: {
+                    Text("A past conversation goes on from where it ended, in its own directory.")
+                }
+            }
+            ForEach(days) { day in
+                Section {
+                    ForEach(day.conversations) { c in
+                        row(picked: choice.picked?.id == c.id) {
+                            choice.picked = c
+                        } label: {
+                            PastConversationLabel(conversation: c)
+                        }
+                        // In use, or open at the Mac: it can't go on here until it ends there.
+                        .disabled(!c.available)
                     }
-                    if conversation.atMac {
-                        Text("Open at the Mac")
-                    } else if conversation.running {
-                        Text("In use")
+                } header: {
+                    switch day.id {
+                    case .today: Text("Today")
+                    case .yesterday: Text("Yesterday")
+                    case .earlier: Text("Earlier")
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            end(empty: days.isEmpty, searching: searching)
         }
-        .contentShape(Rectangle())
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search conversations")
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .navigationTitle("Conversation")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(picked: Bool, pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            pick()
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                label()
+                Spacer(minLength: 0)
+                if picked {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    /// After the conversations: loading, what went wrong, the next page, or that there is
+    /// nothing to show.
+    @ViewBuilder
+    private func end(empty: Bool, searching: Bool) -> some View {
+        if choice.loading {
+            HStack {
+                Spacer()
+                ProgressView()
+                Spacer()
+            }
+        } else if let error = choice.error {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { load(choice.list.cursor != nil) }
+            }
+        } else if choice.list.cursor != nil {
+            Section {
+                Button("Load More") { load(true) }
+            } footer: {
+                // The titles are searched here, not on the Mac.
+                if searching { Text("Only the conversations loaded so far are searched.") }
+            }
+        } else if empty {
+            Text(searching ? "No conversation matches." : "No past conversations in this directory.")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A past conversation in `ConversationPicker`: its title, when it was last used, and whether
+/// it is in use.
+struct PastConversationLabel: View {
+    let conversation: PastConversation
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let large = typeSize.isAccessibilitySize
+        // At the largest text sizes, each gets the whole width.
+        let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+        VStack(alignment: .leading, spacing: 3) {
+            Text(conversation.name)
+                .lineLimit(large ? 4 : 2)
+                .foregroundStyle(conversation.title == nil ? .secondary : .primary)
+            line {
+                if let updated = conversation.updated {
+                    ElapsedText(since: updated, ago: true)
+                }
+                if !large, conversation.updated != nil, !conversation.available {
+                    Text(verbatim: "·").accessibilityHidden(true)
+                }
+                if conversation.atMac {
+                    Text("Open at the Mac")
+                } else if conversation.running {
+                    Text("In use")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
         .accessibilityElement(children: .combine)
     }
+}
+
+extension PastConversation {
+    /// Its title, or that it has none.
+    var name: String { title ?? String(localized: "Untitled conversation") }
 }

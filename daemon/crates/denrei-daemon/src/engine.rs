@@ -29,6 +29,8 @@ use crate::util::{now_ms, truncate_chars};
 pub const STOP_REASON: &str =
     "Stopped from denrei. Do not use more tools; report the current state and finish.";
 pub const PREFIX: &str = "[denrei] ";
+/// What the list of an instruction's images starts with, after its text.
+pub const ATTACHED: &str = "\n\n[denrei] Attached images";
 /// Tool calls in a launch's or a wake's check turn are denied with this.
 pub const CHECK_REASON: &str = "denrei launch check: no tools. Reply only 'ready'.";
 /// In the output of a `UserPromptSubmit` with a marked prompt: the daemon bound the launch
@@ -457,6 +459,15 @@ impl Session {
         }
     }
 
+    /// The title of its own it has: the stored one, unless that is only its directory's name
+    /// (`history::is_dir_name`).
+    fn own_title(&self) -> Option<&str> {
+        self.rec
+            .title
+            .as_deref()
+            .filter(|t| !crate::launch::history::is_dir_name(t, &self.rec.cwd))
+    }
+
     pub fn summary(&self) -> SessionSummary {
         SessionSummary {
             id: self.rec.id.clone(),
@@ -633,6 +644,8 @@ pub struct Engine {
     records_seen: Option<Option<Vec<crate::owned::Live>>>,
     /// The agents' commands (Claude Code, Codex) as that request found them.
     mac_programs: (Option<String>, Option<String>),
+    /// The titles that request read in transcripts, as they were read, by session.
+    mac_titles: HashMap<String, String>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -1039,6 +1052,7 @@ impl Engine {
             mac_handoffs: HashMap::new(),
             records_seen: None,
             mac_programs: (None, None),
+            mac_titles: HashMap::new(),
             launch_reads: None,
             launch_bins: None,
             command_clock: None,
@@ -1840,6 +1854,7 @@ impl Engine {
     /// of the PC: the turn the session shows doesn't change (the daemon doesn't run that
     /// process), but replies bound to what came before no longer answer the latest turn.
     pub(super) fn mirror_pc_prompt(&mut self, sid: &str, prompt: &str) {
+        self.title_from_prompt(sid, prompt);
         let text = self.clip(prompt, MAX_EVENT_TEXT);
         self.emit(
             sid,
@@ -2127,7 +2142,8 @@ impl Engine {
 
     /// Keeps the title the agent reports for session `sid` (masked, then cleaned up), and
     /// devices get it when it changes. Masked before it is cut: the agent may have made it
-    /// of a prompt.
+    /// of a prompt. The directory's name, which an earlier version of denrei launched
+    /// conversations with, doesn't replace a launched session's title.
     fn note_title(&mut self, sid: &str, title: &str) {
         let Some(title) = crate::launch::history::clean_title(&self.redactor.text(title)) else {
             return;
@@ -2135,8 +2151,24 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
+        if s.launch.is_some() && crate::launch::history::is_dir_name(&title, &s.rec.cwd) {
+            return;
+        }
         if s.rec.title.as_deref() != Some(title.as_str()) {
             s.rec.title = Some(title);
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    /// Titles owned session `sid` after `prompt`, the first instruction it gets, when it has
+    /// no title: it was launched without one.
+    fn title_from_prompt(&mut self, sid: &str, prompt: &str) {
+        if !self.is_owned(sid) || self.sessions[sid].rec.title.is_some() {
+            return;
+        }
+        let title = crate::launch::history::launch_title(&self.redactor.text(prompt));
+        if title.is_some() {
+            self.sessions.get_mut(sid).expect("owned").rec.title = title;
             self.dirty.insert(sid.to_owned());
         }
     }
@@ -4166,6 +4198,9 @@ impl Engine {
         );
         if owned && let Some(l) = self.owned_launch_mut(sid) {
             l.unacked.insert(p.command_id.clone(), l.run);
+        }
+        if !d.compact {
+            self.title_from_prompt(sid, &p.text);
         }
         let mut attachments = self.show_attachments(&p.attachments);
         // The event must fit in a message: a long instruction keeps its images' ids but not

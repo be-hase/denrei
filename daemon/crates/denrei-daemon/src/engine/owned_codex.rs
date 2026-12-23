@@ -41,7 +41,7 @@ impl Engine {
     /// `launch.start` of Codex. A thread it resumes is bound at once, as a Claude Code
     /// conversation is, and opened. A new thread is started by the driver first, and the
     /// launch binds once Codex has (`codex_bound`). `title`: the session's name.
-    pub(super) fn codex_launch_start(&mut self, lid: &str, title: String) {
+    pub(super) fn codex_launch_start(&mut self, lid: &str, title: Option<String>) {
         let rec = self.launches[lid].rec.clone();
         if let Some(thread) = &rec.resume {
             let sid = format!("codex:{thread}");
@@ -96,7 +96,7 @@ impl Engine {
             cwd: rec.cwd.clone(),
             worktree: rec.worktree,
             resume: false,
-            name: Some(title),
+            name: title,
             settings: rec.settings.clone(),
             allow_unsafe,
             check_idle: false,
@@ -109,7 +109,7 @@ impl Engine {
     /// Binds launch `lid` to Codex session `sid` (connected already): its first instruction
     /// is queued there. `cwd`: where the thread runs, if it isn't the launch's directory (a
     /// worktree).
-    fn codex_bind(&mut self, lid: &str, sid: &str, cwd: Option<&str>, title: String) {
+    fn codex_bind(&mut self, lid: &str, sid: &str, cwd: Option<&str>, title: Option<String>) {
         let resumed = self.launches[lid].rec.resume.is_some();
         let l = self.launches.get_mut(lid).expect("stored");
         l.rec.state = LaunchState::Bound;
@@ -120,8 +120,8 @@ impl Engine {
         if let Some(cwd) = cwd {
             s.rec.cwd = cwd.to_owned();
         }
-        if !resumed || s.rec.title.is_none() {
-            s.rec.title = Some(title);
+        if !resumed || s.own_title().is_none() {
+            s.rec.title = title;
         }
         s.launch = Some(r);
         let epoch = s.rec.rc_epoch;
@@ -151,7 +151,7 @@ impl Engine {
         thread: &str,
         cwd: &str,
         dir: crate::launch::DirId,
-        title: String,
+        title: Option<String>,
     ) -> Option<String> {
         let wanted = self.launches.get(lid).is_some_and(|l| {
             l.rec.state == LaunchState::Starting && l.run == run && l.held == Held::Daemon

@@ -49,6 +49,27 @@ extension SessionModel {
         return "claude --resume \(id)"
     }
 
+    /// How the command opens the conversation at the Mac.
+    enum OpeningAtMac {
+        /// It goes on there: a Claude Code conversation is in one place at a time. Also what is
+        /// said while it isn't known which of the others a Codex session is.
+        case there
+        /// There too, at the same time: a Codex thread the Mac's denrei runs on the Codex
+        /// app-server the terminal uses.
+        case besides
+        /// There once it has been ended here: denrei for Mac 0.1.4 and older run a `codex exec`
+        /// for each turn, which the terminal knows nothing of.
+        case onceEnded
+    }
+
+    /// A Mac that resumes Codex's conversations (`launch.models` `resume`) runs them on the
+    /// app-server; one that answered and doesn't is an older one.
+    func openingAtMac(in host: HostConnection) -> OpeningAtMac {
+        guard summary.agent == .codex else { return .there }
+        if host.resumeAgents.contains(.codex) { return .besides }
+        return host.models[.codex] == nil ? .there : .onceEnded
+    }
+
     /// Whether the command hands the conversation over at the Mac (`denrei resume`), so the
     /// denrei menu on the Mac does the same.
     func handsOverAtMac(in host: HostConnection) -> Bool {

@@ -989,7 +989,7 @@ impl Engine {
         if paths.is_empty() {
             return String::new();
         }
-        let mut text = String::from("\n\n[denrei] Attached images (view them before answering):");
+        let mut text = format!("{ATTACHED} (view them before answering):");
         for p in paths {
             text.push_str("\n- ");
             text.push_str(&p);

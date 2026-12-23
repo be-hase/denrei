@@ -329,20 +329,43 @@ final class Screens: XCTestCase {
         XCTAssert(app.navigationBars[japanese ? "再開" : "Resume"].waitForExistence(timeout: 5))
         sleep(1)
         try check(app, "32f-resume-sheet-launched")
+    }
 
-        app = launch("sessions")
+    /// New session's choice of conversation: the form's row, the screen it opens (one open at
+    /// the Mac, or in use, can't be picked), its search and next page, and the form with a
+    /// past one picked.
+    @MainActor func test34Conversations() throws {
+        let app = launch("sessions")
         XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
         app.staticTexts["Studio Mac"].tap()
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         app.staticTexts["my-app"].firstMatch.tap()
         sleep(1)
-        let past = app.staticTexts[japanese ? "設定にダークモードの切り替えを追加" : "Add a dark mode toggle to Settings"].firstMatch
-        for _ in 0..<8 where !(past.exists && past.isHittable) { app.swipeUp(velocity: .slow) }
-        past.tap()
-        app.swipeUp(velocity: .slow)
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "会話" : "Conversation")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
         sleep(1)
-        try check(app, "32e-new-session-resume")
+        try check(app, "34-new-session")
+        row.tap()
+        XCTAssert(app.navigationBars[japanese ? "会話" : "Conversation"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "34b-conversations")
+        let more = app.buttons[japanese ? "さらに読み込む" : "Load More"].firstMatch
+        for _ in 0..<12 where !(more.exists && more.isHittable) { app.swipeUp(velocity: .slow) }
+        try check(app, "34c-conversations-end")
+        more.tap()
+        XCTAssert(more.waitForNonExistence(timeout: 5))
+        let field = app.searchFields.firstMatch
+        field.tap()
+        field.typeText("v7")
+        sleep(1)
+        try check(app, "34d-conversations-search")
+        let past = app.buttons.matching(NSPredicate(format: "label CONTAINS 'v7'")).firstMatch
+        past.tap()
+        XCTAssert(app.navigationBars[japanese ? "新規セッション" : "New Session"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "34e-new-session-resumes")
+        XCTAssert(row.label.contains("v7"))
     }
 
     /// A launched Claude Code session open at the Mac: its row, and its screen with the Mac's
@@ -372,19 +395,17 @@ final class Screens: XCTestCase {
         sleep(1)
         try check(app, "33d-open-on-mac-sheet")
 
-        // New session's past conversations: one open at the Mac can't be picked.
-        app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
-        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
-        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
-        app.staticTexts["my-app"].firstMatch.tap()
+        // A Codex session on this Mac: open there and here at the same time.
+        app = launch("modes")
+        open(app, "blog")
         sleep(1)
-        let past = app.staticTexts[japanese ? "画像のアップロードを速くする" : "Speed up the image upload"].firstMatch
-        for _ in 0..<8 where !(past.exists && past.isHittable) { app.swipeUp(velocity: .slow) }
-        app.swipeUp(velocity: .slow)
+        let menu = app.navigationBars.firstMatch.buttons
+        menu.element(boundBy: menu.count - 1).tap()
         sleep(1)
-        try check(app, "33e-new-session-open-at-mac")
+        app.buttons[japanese ? "Macで開く" : "Open on Mac"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "Macで開く" : "Open on Mac"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "33e-open-on-mac-codex")
     }
 
     /// The row of a session in Closed, the section opened.

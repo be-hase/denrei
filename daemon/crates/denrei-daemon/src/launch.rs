@@ -672,7 +672,7 @@ impl Reads {
             }
             let recorded = match self.agent {
                 Agent::Claude => history::claude_transcript(loc, id).map(|path| {
-                    self.resume_title = history::claude_title(&path);
+                    self.resume_title = history::claude_title(&path, &dir);
                     claude_cwd(&path)
                 }),
                 Agent::Codex => history::codex_conversation_cwd(loc, id),

@@ -40,7 +40,8 @@ pub struct MacConversation {
     pub agent: Agent,
     /// The agent's id of it: what `claude --resume` and `codex resume` take.
     pub id: String,
-    /// The user's name for it, else the agent's title.
+    /// The user's name for it, else its title, else the one its transcript has (its first
+    /// prompt, say); never only its directory's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The directory it runs in, where the agent finds it again.
@@ -63,13 +64,17 @@ pub struct MacConversation {
 }
 
 /// What a request of the Mac's reads off the engine lock (`Engine::mac_scan`): Claude Code's
-/// session records, and where the agents' commands are.
+/// session records, where the agents' commands are, and what conversations without a title
+/// are called.
 #[derive(Debug, Clone)]
 pub struct MacScan {
     sessions: std::path::PathBuf,
     claude: Option<std::path::PathBuf>,
     codex: Option<std::path::PathBuf>,
     home: std::path::PathBuf,
+    /// The conversations without a title, whose transcripts are read for one: the session,
+    /// the transcript and the directory.
+    untitled: Vec<(String, std::path::PathBuf, String)>,
 }
 
 /// What a [`MacScan`] found.
@@ -79,6 +84,8 @@ pub struct MacSeen {
     pub(super) records: Option<Vec<crate::owned::Live>>,
     pub(super) claude: Option<String>,
     pub(super) codex: Option<String>,
+    /// The titles found for the scan's `untitled`, as read.
+    pub(super) titles: HashMap<String, String>,
 }
 
 impl MacScan {
@@ -92,6 +99,14 @@ impl MacScan {
             records: crate::owned::live_records(&self.sessions),
             claude: bin(Agent::Claude, &self.claude),
             codex: bin(Agent::Codex, &self.codex),
+            titles: self
+                .untitled
+                .iter()
+                .filter_map(|(sid, path, cwd)| {
+                    let title = crate::launch::history::claude_title(path, cwd)?;
+                    Some((sid.clone(), title))
+                })
+                .collect(),
         }
     }
 }
@@ -136,6 +151,21 @@ impl Engine {
             claude: self.cfg.claude_bin.clone(),
             codex: self.cfg.codex_bin.clone(),
             home: self.locations.home.clone(),
+            untitled: self
+                .sessions
+                .values()
+                .filter(|s| {
+                    s.rec.agent == Agent::Claude
+                        && s.rec.status == SessionStatus::Active
+                        && s.rec.label.is_none()
+                        && s.own_title().is_none()
+                        && self.is_owned(&s.rec.id)
+                })
+                .filter_map(|s| {
+                    let path = s.rec.transcript_path.as_deref()?.into();
+                    Some((s.rec.id.clone(), path, s.rec.cwd.clone()))
+                })
+                .collect(),
         }
     }
 
@@ -146,6 +176,7 @@ impl Engine {
     fn mac_with<T>(&mut self, seen: &MacSeen, f: impl FnOnce(&mut Self) -> T) -> T {
         self.records_seen = Some(seen.records.clone());
         self.mac_programs = (seen.claude.clone(), seen.codex.clone());
+        self.mac_titles = seen.titles.clone();
         let out = f(self);
         self.records_seen = None;
         out
@@ -197,7 +228,16 @@ impl Engine {
             session: sid.to_owned(),
             agent,
             id: s.rec.agent_session_id.clone(),
-            title: s.rec.label.clone().or_else(|| s.rec.title.clone()),
+            title: s
+                .rec
+                .label
+                .as_deref()
+                .or(s.own_title())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let read = self.redactor.text(self.mac_titles.get(sid)?);
+                    crate::launch::history::clean_title(&read)
+                }),
             cwd: s.rec.cwd.clone(),
             device,
             held,

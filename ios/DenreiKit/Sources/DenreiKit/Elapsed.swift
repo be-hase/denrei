@@ -44,7 +44,8 @@ public struct Elapsed: Equatable, Sendable {
             .formatted(.units(allowed: [field], width: .abbreviated).locale(locale))
     }
 
-    /// For VoiceOver, as the time that has passed: "15 minutes ago".
+    /// As the time that has passed, to show where the short form could read as a length, and
+    /// for VoiceOver: "15 minutes ago".
     public var spoken: String { spoken(Self.locale) }
 
     func spoken(_ locale: Locale) -> String {
@@ -57,6 +58,9 @@ public struct Elapsed: Equatable, Sendable {
         case .hour: DateComponents(hour: -count)
         case .day: DateComponents(day: -count)
         }
-        return formatter.localizedString(from: past)
+        let spoken = formatter.localizedString(from: past)
+        // The formatter puts a space after the number in Japanese too ("6 時間前"), which the
+        // apps' Japanese doesn't have.
+        return locale.language.languageCode == .japanese ? spoken.filter { !$0.isWhitespace } : spoken
     }
 }

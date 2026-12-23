@@ -1258,7 +1258,7 @@ impl Thread {
                 if let Err(why) = self.unsafe_thread() {
                     return self.fail(why);
                 }
-                let title = self.title.clone().unwrap_or_default();
+                let title = self.title.clone();
                 let Some(dir) = self.dir else {
                     return self.fail(Text::dir_changed(&self.cwd));
                 };
@@ -1277,7 +1277,7 @@ impl Thread {
                 tracing::info!(sid, run = self.run, "Codex started the thread");
                 self.sid = sid;
                 self.bound = true;
-                if !title.is_empty() {
+                if let Some(title) = title {
                     self.call(
                         "thread/name/set",
                         json!({"threadId": self.thread, "name": title}),

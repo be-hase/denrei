@@ -156,7 +156,7 @@ impl Engine {
     /// `launch.start` of Claude Code: launch `lid` (stored, starting) is bound at once to
     /// the session of its conversation, a new one or the one it resumes, its instruction is
     /// queued there, and its process starts. `title`: the session's name.
-    pub(super) fn owned_launch_start(&mut self, lid: &str, title: String) {
+    pub(super) fn owned_launch_start(&mut self, lid: &str, title: Option<String>) {
         let rec = self.launches[lid].rec.clone();
         let conversation = rec.resume.clone().unwrap_or_else(new_conversation);
         let sid = format!("claude:{conversation}");
@@ -207,8 +207,8 @@ impl Engine {
         s.rec.transcript_offset = offset;
         s.rec.transcript_file = file;
         s.rec.surface = Surface::Launched;
-        if rec.resume.is_none() || s.rec.title.is_none() {
-            s.rec.title = Some(title);
+        if rec.resume.is_none() || s.own_title().is_none() {
+            s.rec.title = title;
         }
         s.launch = Some(r);
         let epoch = s.rec.rc_epoch;

@@ -139,16 +139,16 @@ struct ResumeTests {
         let page = PastConversations(data: .object([
             "conversations": .array([
                 .object(["id": .string("a"), "title": .string("  Fix the login  "), "updated_at": .integer(1_700_000_000_000),
-                         "running": .bool(true), "session": .string("claude:a")]),
+                         "running": .bool(true)]),
                 .object(["id": .string("b"), "title": .string("")]),
                 .object(["title": .string("no id")]),
             ]),
             "cursor": .string("next"),
         ]))
         #expect(page.conversations.map(\.id) == ["a", "b"])
-        #expect(page.conversations[0].title == "Fix the login" && page.conversations[0].running && page.conversations[0].denrei)
+        #expect(page.conversations[0].title == "Fix the login" && page.conversations[0].running)
         #expect(page.conversations[0].updated == Date(timeIntervalSince1970: 1_700_000_000))
-        #expect(page.conversations[1].title == nil && !page.conversations[1].running && !page.conversations[1].denrei)
+        #expect(page.conversations[1].title == nil && !page.conversations[1].running)
         #expect(page.cursor == "next")
         #expect(PastConversations(data: nil).conversations.isEmpty)
     }
@@ -181,5 +181,82 @@ struct ResumeTests {
         #expect(!requests.unsupported)
         requests.refused(latest)
         #expect(requests.unsupported)
+    }
+
+    private func page(_ ids: [String], cursor: String? = nil) -> PastConversations {
+        PastConversations(conversations: ids.map { PastConversation(id: $0, running: false) }, cursor: cursor)
+    }
+
+    @Test func theConversationPickedStaysUntilAnotherDirectoryIsPicked() async {
+        let choice = ConversationChoice()
+        await choice.load { cursor in
+            #expect(cursor == nil)
+            return page(["a", "b"], cursor: "2")
+        }
+        #expect(choice.list.conversations.map(\.id) == ["a", "b"] && !choice.loading && choice.error == nil)
+        // The next page, which repeats one the Mac's list moved meanwhile.
+        await choice.load(more: true) { cursor in
+            #expect(cursor == "2")
+            return page(["b", "c"])
+        }
+        #expect(choice.list.conversations.map(\.id) == ["a", "b", "c"] && choice.list.cursor == nil)
+        // No page after the last.
+        await choice.load(more: true) { _ in
+            Issue.record("asked for a page there isn't")
+            return page([])
+        }
+        choice.picked = choice.list.conversations[1]
+        // The connection lost and back: listed anew, still picked.
+        choice.notConnected()
+        #expect(choice.list.conversations.isEmpty && choice.error != nil && choice.picked?.id == "b")
+        await choice.load { _ in page(["a"]) }
+        #expect(choice.error == nil && choice.picked?.id == "b")
+        choice.reset()
+        #expect(choice.list.conversations.isEmpty && choice.picked == nil)
+    }
+
+    @Test func aPageThatFailsIsAskedForAgainAndALateOneIsDropped() async {
+        let choice = ConversationChoice()
+        await choice.load { _ in page(["a"], cursor: "1") }
+        await choice.load(more: true) { _ in throw ConnectionError.notConnected }
+        // What was listed stays, with the page to ask for again.
+        #expect(choice.error != nil && !choice.loading)
+        #expect(choice.list.conversations.map(\.id) == ["a"] && choice.list.cursor == "1")
+        // Another directory is picked while its answer is under way.
+        await choice.load(more: true) { _ in
+            choice.reset()
+            return page(["late"])
+        }
+        #expect(choice.list.conversations.isEmpty && !choice.loading && choice.error == nil)
+        // An older Mac: not asked again.
+        await choice.load { _ in throw HostConnection.CommandFailed(code: "unsupported", message: nil) }
+        #expect(choice.unsupported && choice.error == nil)
+        await choice.load { _ in
+            Issue.record("asked a Mac that doesn't know")
+            return page([])
+        }
+    }
+
+    @Test func pastConversationsAreGroupedByDayAndSearchedByTitle() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 1)))
+        func past(_ id: String, _ hours: Double?, _ title: String?) -> PastConversation {
+            PastConversation(id: id, title: title, updated: hours.map { now.addingTimeInterval(-$0 * 3600) }, running: false)
+        }
+        let all = [
+            past("ahead", -0.1, "Clock"), past("today", 0.5, "Fix the login"), past("yesterday", 2, "Café menu"),
+            past("earlier", 26, "ログインを直す"), past("unknown", nil, nil),
+        ]
+        func ids(_ query: String = "") -> [[String]] {
+            ConversationDay.days(all, matching: query, now: now, calendar: calendar).map { $0.conversations.map(\.id) }
+        }
+        let days = ConversationDay.days(all, now: now, calendar: calendar)
+        #expect(days.map(\.id) == [.today, .yesterday, .earlier])
+        #expect(ids() == [["ahead", "today"], ["yesterday"], ["earlier", "unknown"]])
+        #expect(ids(" LOGIN ") == [["today"]])
+        #expect(ids("cafe") == [["yesterday"]])
+        #expect(ids("ログイン") == [["earlier"]])
+        #expect(ids("nothing like it").isEmpty)
     }
 }

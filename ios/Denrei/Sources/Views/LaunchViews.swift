@@ -43,6 +43,7 @@ struct NewSessionView: View {
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppLock.self) private var lock
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// What the alert shows: the kept refusal or a send error, one at a time.
     @State private var shownAlert: ShownAlert?
 
@@ -60,18 +61,9 @@ struct NewSessionView: View {
     @State private var worktrees: [String: Bool] = [:]
     /// The settings as set for each agent, by its raw value: from those last launched with.
     @State private var settings: [String: SettingsDraft] = [:]
-    /// The past conversations of the directory picked (`launch.history`), newest first.
-    @State private var history = PastConversations(conversations: [], cursor: nil)
-    @State private var historyLoading = false
-    @State private var historyError: String?
-    /// Bumped by Try Again: the list is asked for again.
-    @State private var historyGeneration = 0
-    /// The history requests: only the latest one's answer is used, and only it ends the
-    /// spinner, shows an error or hides the section (the Mac doesn't list past
-    /// conversations, an older one).
-    @State private var historyRequests = HistoryRequests()
-    /// The conversation picked to go on with; nil: a new conversation.
-    @State private var resumed: PastConversation?
+    /// The past conversations of the directory picked (`launch.history`), and the one picked to
+    /// go on with.
+    @State private var conversation = ConversationChoice()
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -103,9 +95,19 @@ struct NewSessionView: View {
                 .disabled(locked)
                 directories.disabled(locked)
                 if showsHistory {
-                    conversations.disabled(locked)
+                    Section {
+                        NavigationLink {
+                            ConversationPicker(choice: conversation) { more in Task { await loadHistory(more: more) } }
+                        } label: {
+                            LabeledContent("Conversation") {
+                                Text(conversation.picked?.name ?? String(localized: "New Conversation"))
+                                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                            }
+                        }
+                    }
+                    .disabled(locked)
                 }
-                if let selected, selected.git, resumed == nil {
+                if let selected, selected.git, conversation.picked == nil {
                     Section {
                         Toggle("Worktree", isOn: $worktree)
                     } footer: {
@@ -205,109 +207,112 @@ struct NewSessionView: View {
                     }
                 }
             }
-            .onChange(of: ListKey(agent: agent, query: query), initial: true) { _, key in
-                // What was listed for another agent or query can't be picked any more.
-                generation += 1
-                listed = key
-                reloaded = nil
-                candidates = []
-                cursor = nil
-                loadError = nil
-                loading = false
-                // Only what is listed can be picked.
-                selected = nil
+        }
+        // On the stack, not the form: the form goes away, and comes back, as a conversation is
+        // picked on a screen of its own.
+        .onChange(of: ListKey(agent: agent, query: query), initial: true) { _, key in
+            // What was listed for another agent or query can't be picked any more.
+            generation += 1
+            listed = key
+            reloaded = nil
+            candidates = []
+            cursor = nil
+            loadError = nil
+            loading = false
+            // Only what is listed can be picked.
+            selected = nil
+        }
+        .task(id: generation) {
+            // Typing: wait for a pause before asking the Mac.
+            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            await load(more: false)
+        }
+        .onChange(of: host.state) { _, state in
+            // Reconnected after a failed load: try again.
+            if state == .online, loadError != nil { generation += 1 }
+            // Uploads cut off by the connection go on.
+            if state == .online { images.resume(to: host) }
+        }
+        .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
+            // The form as the lock left it first, whichever comes first.
+            takeDraft()
+            // The answer to a launch whose wait was given up (also while this was closed):
+            // a send under way takes it when it ends. A launch not known here yet (the
+            // app restarted, the Mac not reached) waits until it can be opened.
+            guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
+            show(settled)
+        }
+        .task(id: VocabularyFor(path: selected?.path, online: host.state == .online)) {
+            // Words of the chosen directory, for dictation: none of another one meanwhile,
+            // and asked again once connected.
+            voice.vocabulary = []
+            guard let path = selected?.path, host.state == .online,
+                  let vocabulary = try? await host.vocabulary(.path(path)),
+                  !Task.isCancelled, selected?.path == path
+            else { return }
+            voice.vocabulary = vocabulary.terms
+        }
+        .task(id: ModelsFor(agent: agent, online: host.state == .online)) {
+            // The agent's models, from its catalog on the Mac: asked again once connected.
+            await host.loadModels(agent)
+        }
+        .onChange(of: host.models) { _, catalogs in
+            // Drafts made before the catalog came take it.
+            for (key, draft) in settings {
+                var draft = draft
+                draft.use(catalogs[draft.agent] ?? draft.catalog)
+                draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
+                settings[key] = draft
             }
-            .task(id: generation) {
-                // Typing: wait for a pause before asking the Mac.
-                if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
-                guard !Task.isCancelled else { return }
-                await load(more: false)
+        }
+        .onChange(of: voice.leftover) { _, _ in
+            // Cut short: what was heard, to look at.
+            if let heard = voice.takeLeftover() { prompt = prompt.appending(dictation: heard) }
+        }
+        .onAppear { takeDraft() }
+        .onDisappear {
+            quiet()
+            // Closed by the lock (not by Cancel or a launch): kept for the next opening.
+            // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
+            host.launchDraft = form.kept(locked: lock.locked, taken: taken)
+            // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
+            // the unanswered request, which may still be sent again.
+            if host.launchDraft == nil, !taken {
+                images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
             }
-            .onChange(of: host.state) { _, state in
-                // Reconnected after a failed load: try again.
-                if state == .online, loadError != nil { generation += 1 }
-                // Uploads cut off by the connection go on.
-                if state == .online { images.resume(to: host) }
-            }
-            .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
-                // The form as the lock left it first, whichever comes first.
-                takeDraft()
-                // The answer to a launch whose wait was given up (also while this was closed):
-                // a send under way takes it when it ends. A launch not known here yet (the
-                // app restarted, the Mac not reached) waits until it can be opened.
-                guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
-                show(settled)
-            }
-            .task(id: VocabularyFor(path: selected?.path, online: host.state == .online)) {
-                // Words of the chosen directory, for dictation: none of another one meanwhile,
-                // and asked again once connected.
-                voice.vocabulary = []
-                guard let path = selected?.path, host.state == .online,
-                      let vocabulary = try? await host.vocabulary(.path(path)),
-                      !Task.isCancelled, selected?.path == path
-                else { return }
-                voice.vocabulary = vocabulary.terms
-            }
-            .task(id: ModelsFor(agent: agent, online: host.state == .online)) {
-                // The agent's models, from its catalog on the Mac: asked again once connected.
-                await host.loadModels(agent)
-            }
-            .onChange(of: host.models) { _, catalogs in
-                // Drafts made before the catalog came take it.
-                for (key, draft) in settings {
-                    var draft = draft
-                    draft.use(catalogs[draft.agent] ?? draft.catalog)
-                    draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
-                    settings[key] = draft
-                }
-            }
-            .onChange(of: voice.leftover) { _, _ in
-                // Cut short: what was heard, to look at.
-                if let heard = voice.takeLeftover() { prompt = prompt.appending(dictation: heard) }
-            }
-            .onAppear { takeDraft() }
-            .onDisappear {
-                quiet()
-                // Closed by the lock (not by Cancel or a launch): kept for the next opening.
-                // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
-                host.launchDraft = form.kept(locked: lock.locked, taken: taken)
-                // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
-                // the unanswered request, which may still be sent again.
-                if host.launchDraft == nil, !taken {
-                    images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
-                }
-            }
-            .onChange(of: scenePhase) { _, phase in
-                // Nothing is heard once the app isn't in front.
-                if phase == .background { quiet() }
-            }
-            .onChange(of: lock.locked) { _, locked in
-                if locked { quiet() }
-            }
-            .onChange(of: selected) { _, c in
-                // Each directory's own choice: off until chosen for it.
-                worktree = c.map { (worktrees[Self.key(agent, $0.path)] ?? false) && $0.git } ?? false
-                remember()
-            }
-            .onChange(of: worktree) { _, _ in remember() }
-            .task(id: HistoryFor(agent: agent, path: selectedAgent == agent ? selected?.path : nil,
-                                 online: host.state == .online, resumes: host.resumeAgents.contains(agent),
-                                 generation: historyGeneration)) {
-                await loadHistory(more: false)
-            }
-            // A refusal is kept on the host until acknowledged here, so a sheet closed by the
-            // lock (or the app ended) shows it again when opened.
-            .alert("Couldn't launch", isPresented: Binding(
-                get: { shownAlert != nil },
-                set: { if !$0 { acknowledge() } }
-            ), presenting: shownAlert) { _ in
-                Button("OK") {}
-            } message: { shown in
-                Text(shown.text)
-            }
-            .onChange(of: alerted, initial: true) { _, next in
-                if shownAlert == nil { shownAlert = next }
-            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Nothing is heard once the app isn't in front.
+            if phase == .background { quiet() }
+        }
+        .onChange(of: lock.locked) { _, locked in
+            if locked { quiet() }
+        }
+        .onChange(of: selected) { _, c in
+            // What was picked in another directory can't be resumed here.
+            conversation.reset()
+            // Each directory's own choice: off until chosen for it.
+            worktree = c.map { (worktrees[Self.key(agent, $0.path)] ?? false) && $0.git } ?? false
+            remember()
+        }
+        .onChange(of: worktree) { _, _ in remember() }
+        .task(id: HistoryFor(agent: agent, path: selectedAgent == agent ? selected?.path : nil,
+                             online: host.state == .online, resumes: host.resumeAgents.contains(agent))) {
+            await loadHistory(more: false)
+        }
+        // A refusal is kept on the host until acknowledged here, so a sheet closed by the
+        // lock (or the app ended) shows it again when opened.
+        .alert("Couldn't launch", isPresented: Binding(
+            get: { shownAlert != nil },
+            set: { if !$0 { acknowledge() } }
+        ), presenting: shownAlert) { _ in
+            Button("OK") {}
+        } message: { shown in
+            Text(shown.text)
+        }
+        .onChange(of: alerted, initial: true) { _, next in
+            if shownAlert == nil { shownAlert = next }
         }
     }
 
@@ -353,61 +358,10 @@ struct NewSessionView: View {
         }
     }
 
-    /// Whether Resume a Conversation shows: a directory is picked, and the Mac lists its past
+    /// Whether the choice of conversation shows: a directory is picked, and the Mac lists its past
     /// conversations.
     private var showsHistory: Bool {
-        selected != nil && selectedAgent == agent && host.resumeAgents.contains(agent) && !historyRequests.unsupported
-    }
-
-    /// New conversation first (the default), then the directory's past ones.
-    @ViewBuilder
-    private var conversations: some View {
-        Section {
-            Button {
-                resumed = nil
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: resumed == nil ? "checkmark.circle.fill" : "plus.bubble")
-                        .foregroundStyle(resumed == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .frame(minWidth: 22)
-                        .accessibilityHidden(true)
-                    Text("New Conversation")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(resumed == nil ? .isSelected : [])
-            ForEach(history.conversations) { c in
-                Button {
-                    resumed = c
-                } label: {
-                    PastConversationRow(conversation: c, selected: resumed?.id == c.id)
-                }
-                .buttonStyle(.plain)
-                // In use, or open at the Mac: it can't go on here until it ends there.
-                .disabled(!c.available)
-                .accessibilityAddTraits(resumed?.id == c.id ? .isSelected : [])
-            }
-            if historyLoading {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-            } else if let historyError {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(historyError).foregroundStyle(.secondary)
-                    Button("Try Again") { historyGeneration += 1 }
-                }
-            } else if history.cursor != nil {
-                Button("Load More") { Task { await loadHistory(more: true) } }
-            }
-        } header: {
-            Text("Resume a Conversation")
-        } footer: {
-            Text("A past conversation goes on from where it ended, in its own directory.")
-        }
+        selected != nil && selectedAgent == agent && host.resumeAgents.contains(agent) && !conversation.unsupported
     }
 
     private struct HistoryFor: Equatable {
@@ -415,43 +369,22 @@ struct NewSessionView: View {
         var path: String?
         var online: Bool
         var resumes: Bool
-        var generation: Int
     }
 
     /// The first page of the picked directory's past conversations (from `.task`, whenever
     /// the directory changes), or the next.
     private func loadHistory(more: Bool) async {
-        let path = selectedAgent == agent ? selected?.path : nil
-        let key = (agent, path)
-        let asked = historyRequests.begin()
-        if !more {
-            history = PastConversations(conversations: [], cursor: nil)
-            historyError = nil
-            // What was picked in another directory can't be resumed here.
-            if resumed != nil { resumed = nil }
-        }
-        guard let path, host.resumeAgents.contains(agent), !historyRequests.unsupported else {
-            historyLoading = false
+        guard let path = selectedAgent == agent ? selected?.path : nil, host.resumeAgents.contains(agent) else {
+            conversation.reset()
             return
         }
-        guard host.state == .online else {
-            historyLoading = false
-            historyError = String(localized: "Not connected to the Mac.")
+        guard more || host.state == .online else {
+            conversation.notConnected()
             return
         }
-        historyLoading = true
-        defer { if historyRequests.isLatest(asked) { historyLoading = false } }
-        do {
-            let page = try await host.history(agent: key.0, path: path, cursor: more ? history.cursor : nil)
-            guard historyRequests.isLatest(asked), agent == key.0, selected?.path == path else { return }
-            let known = Set(history.conversations.map(\.id))
-            history.conversations += page.conversations.filter { !known.contains($0.id) }
-            history.cursor = page.cursor
-        } catch let failed as HostConnection.CommandFailed where failed.code == "unsupported" {
-            historyRequests.refused(asked)
-        } catch {
-            guard historyRequests.isLatest(asked) else { return }
-            historyError = error.userText
+        let agent = agent
+        await conversation.load(more: more) { cursor in
+            try await host.history(agent: agent, path: path, cursor: cursor)
         }
     }
 
@@ -513,7 +446,7 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
-                resume: resumed?.id)
+                resume: conversation.picked?.id)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return

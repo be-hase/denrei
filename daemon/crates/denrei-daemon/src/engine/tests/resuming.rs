@@ -195,19 +195,193 @@ fn a_launch_is_titled_after_its_first_instruction() {
     let spawn = opened(&mut e);
     assert_eq!(spawn.name.as_deref(), Some("Write the release notes"));
     let sid = e
-        .codex_bound(
-            &id,
-            spawn.run,
-            THREAD,
-            &lab.repo,
-            (1, 2),
-            spawn.name.unwrap(),
-        )
+        .codex_bound(&id, spawn.run, THREAD, &lab.repo, (1, 2), spawn.name)
         .expect("bound");
     assert_eq!(
         e.session(&sid).unwrap().title.as_deref(),
         Some("Write the release notes")
     );
+}
+
+#[test]
+fn a_launch_without_an_instruction_is_titled_after_the_first_it_gets() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    // Codex: the thread is given no name.
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
+    let spawn = opened(&mut e);
+    assert_eq!(spawn.name, None);
+    let codex = e
+        .codex_bound(&id, spawn.run, THREAD, &lab.repo, (1, 2), None)
+        .expect("bound");
+    assert_eq!(e.session(&codex).unwrap().title, None);
+    // Claude Code: no `--name`.
+    launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, ""));
+    let spawn = opened(&mut e);
+    assert_eq!(spawn.name, None);
+    let sid = spawn.sid.clone();
+    let args = crate::owned::claude_args(&spawn);
+    assert!(!args.iter().any(|a| a == "--name"), "{args:?}");
+    assert_eq!(e.session(&sid).unwrap().title, None);
+    // The first instruction titles it, masked; the next doesn't.
+    let key = "sk-abcdefghijklmnopqrstuvwxyz012345";
+    e.title_from_prompt(&sid, &format!("Use {key}\nnow"));
+    let title = e.session(&sid).unwrap().title.unwrap();
+    assert!(title.starts_with("Use [REDACTED"), "{title}");
+    e.title_from_prompt(&sid, "And the tests");
+    assert_eq!(e.session(&sid).unwrap().title, Some(title));
+    // So does one typed at the Mac, for a Codex thread too.
+    e.mirror_pc_prompt(&codex, "Look at the logs");
+    assert_eq!(
+        e.session(&codex).unwrap().title.as_deref(),
+        Some("Look at the logs")
+    );
+}
+
+/// The ids and the cursor of a page of the lab's Claude Code history.
+fn history_page(
+    lab: &Lab,
+    e: &mut Engine,
+    cursor: Option<&str>,
+    agents: &[u8],
+) -> (Vec<String>, Option<String>) {
+    let c = cmd(CommandOp::LaunchHistory {
+        agent: Agent::Claude,
+        path: lab.repo.clone(),
+        cursor: cursor.map(str::to_owned),
+    });
+    let data = lab.command_seeing(e, &c, agents).data.unwrap();
+    let ids = data["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect();
+    (ids, data["cursor"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn conversations_with_nothing_said_are_left_out_of_every_page() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let dir = lab.root.join("claude/projects/p0");
+    for f in std::fs::read_dir(&dir).unwrap() {
+        std::fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    // 90 of them, newest first by number; two of three were only opened and closed.
+    let id = |n: usize| format!("0b1f6c2e-1111-4222-8333-{n:012}");
+    let now = std::time::SystemTime::now();
+    for n in 0..90 {
+        let path = dir.join(format!("{}.jsonl", id(n)));
+        let v = if n % 3 == 1 {
+            json!({"type": "user", "cwd": lab.repo, "message": {"content": format!("task {n}")}})
+        } else {
+            json!({"type": "system", "subtype": "local_command", "cwd": lab.repo,
+                "content": "<command-name>/resume</command-name>"})
+        };
+        std::fs::write(&path, format!("{v}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(n as u64))
+            .unwrap();
+    }
+    let said: Vec<String> = (0..90).filter(|n| n % 3 == 1).map(id).collect();
+    let (first, cursor) = history_page(&lab, &mut e, None, b"[]");
+    assert_eq!(first, said[..25]);
+    let (second, end) = history_page(&lab, &mut e, cursor.as_deref(), b"[]");
+    assert_eq!(second, said[25..]);
+    assert_eq!(end, None);
+    // One that may run is listed all the same, also when it takes a place of the page, or
+    // comes after its last.
+    let running = [id(0), id(74), id(76), id(89)];
+    let agents = serde_json::to_vec(&json!([
+        {"sessionId": running[0], "kind": "background", "state": "working"},
+        {"sessionId": running[1], "kind": "background", "state": "working"},
+        {"sessionId": running[3], "kind": "background", "state": "working"},
+    ]))
+    .unwrap();
+    let mut want: Vec<String> = (0..90)
+        .filter(|n| n % 3 == 1 || [0, 74, 89].contains(n))
+        .map(id)
+        .collect();
+    want.sort();
+    let (mut got, mut cursor) = history_page(&lab, &mut e, None, &agents);
+    assert_eq!(got.len(), crate::launch::history::PAGE);
+    while let Some(c) = cursor {
+        let (more, next) = history_page(&lab, &mut e, Some(&c), &agents);
+        assert!(!more.is_empty());
+        got.extend(more);
+        cursor = next;
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_conversation_denrei_has_a_turn_of_is_listed_and_one_never_used_isnt() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, ""));
+    let spawn = opened(&mut e);
+    let (sid, uuid) = (spawn.sid, spawn.conversation);
+    let path = lab.root.join(format!("claude/projects/p0/{uuid}.jsonl"));
+    std::fs::write(
+        path,
+        format!("{}\n", json!({"type": "mode", "cwd": lab.repo})),
+    )
+    .unwrap();
+    // Held by its launch.
+    assert!(history_page(&lab, &mut e, None, b"[]").0.contains(&uuid));
+    e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: Some(sid.clone()),
+            launch: None,
+        }),
+    );
+    e.owned_exited(&sid, spawn.run, None);
+    assert!(!history_page(&lab, &mut e, None, b"[]").0.contains(&uuid));
+    e.sessions.get_mut(&sid).unwrap().rec.turn_gen = 1;
+    assert!(history_page(&lab, &mut e, None, b"[]").0.contains(&uuid));
+}
+
+#[test]
+fn the_directorys_name_is_no_title_in_the_history() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    closed_terminal_session(&mut e);
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let history = || {
+        cmd(CommandOp::LaunchHistory {
+            agent: Agent::Claude,
+            path: lab.repo.clone(),
+            cursor: None,
+        })
+    };
+    let mut title = |lines: &[Value]| {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        e.sessions.get_mut(LSID).unwrap().rec.title = Some("repo".into());
+        let data = lab.command(&mut e, &history()).data.unwrap();
+        data["conversations"][0]["title"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let named = json!({"type": "custom-title", "customTitle": "repo"});
+    let prompt = json!({"type": "user", "cwd": lab.repo, "message": {"content": "Fix the login"}});
+    let made = json!({"type": "ai-title", "aiTitle": "Login fix"});
+    let reply = json!({"type": "assistant", "cwd": lab.repo, "message": {"content": []}});
+    assert_eq!(
+        title(&[named.clone(), prompt.clone(), made]).as_deref(),
+        Some("Login fix")
+    );
+    assert_eq!(
+        title(&[named.clone(), prompt]).as_deref(),
+        Some("Fix the login")
+    );
+    // Nor is the one stored with the session.
+    assert_eq!(title(&[named, reply]), None);
 }
 
 #[test]

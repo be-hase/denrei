@@ -38,22 +38,31 @@ struct OpenOnMacSheet: View {
     var body: some View {
         let command = session.commandAtMac(in: host)
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                if let command {
-                    Text(session.summary.agent == .codex
-                         ? "Codex can't run this session in two places. End it here first, then run this in a terminal on the Mac:"
-                         : "Run this in a terminal on the Mac to continue this session there:")
-                    CommandToCopy(command: command)
-                    // `denrei resume`, which the denrei menu on the Mac runs too.
-                    if session.handsOverAtMac(in: host) {
-                        Text("Or choose it under Conversations from your iPhone in the denrei menu on the Mac.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+            // Scrolls at the largest text sizes.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let command {
+                        switch session.openingAtMac(in: host) {
+                        case .there:
+                            Text("Run this in a terminal on the Mac to continue this session there:")
+                        case .besides:
+                            Text("Run this in a terminal on the Mac to open this session there too. You can go on using it here:")
+                        case .onceEnded:
+                            Text("Codex can't run this session in two places. End it here first, then run this in a terminal on the Mac:")
+                        }
+                        CommandToCopy(command: command)
+                        // `denrei resume`, which the denrei menu on the Mac runs too.
+                        if session.handsOverAtMac(in: host) {
+                            Text("Or choose it under Conversations from your iPhone in the denrei menu on the Mac.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
             }
-            .padding()
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle("Open on Mac")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -62,7 +71,7 @@ struct OpenOnMacSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .onChange(of: command == nil, initial: true) { _, gone in
             if gone { dismiss() }
         }

@@ -749,11 +749,12 @@ impl Engine {
         self.launches.insert(launch_id.clone(), l);
         self.bind_attachments(attachments, None, Some(&launch_id));
         self.launch_changed(&launch_id);
-        // A new conversation is named after its first instruction; a resumed one keeps its
+        // A new conversation is named after its first instruction (one started without is
+        // named after the first it gets, `title_from_prompt`); a resumed one keeps its
         // name. Masked, then cut: the agent reports the name back as the session's title,
         // and a cut inside a secret would leave a start the masker no longer matches.
         let launch_name =
-            || launch::history::launch_title(&self.redactor.text(prompt.unwrap_or("")), &cwd);
+            || launch::history::launch_title(&self.redactor.text(prompt.unwrap_or("")));
         let title = match resume {
             None => launch_name(),
             Some(conv) => reads
@@ -763,9 +764,10 @@ impl Engine {
                 .or_else(|| {
                     self.sessions
                         .get(&format!("{}:{conv}", agent.as_str()))
-                        .and_then(|s| s.rec.title.clone())
+                        .and_then(Session::own_title)
+                        .map(str::to_owned)
                 })
-                .unwrap_or_else(launch_name),
+                .or_else(launch_name),
         };
         match agent {
             Agent::Claude => self.owned_launch_start(&launch_id, title),
@@ -890,19 +892,9 @@ impl Engine {
         let Some(reads) = reads.filter(|r| r.agent == agent && r.candidates.is_some()) else {
             return err(id, "unavailable", Text::history_slow());
         };
-        let is_candidate = reads
-            .resolved
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .is_some_and(|real| {
-                reads
-                    .candidates
-                    .as_ref()
-                    .is_some_and(|c| c.iter().any(|c| &c.path == real))
-            });
-        if !is_candidate {
+        let Some(dir) = reads.candidate().map(|c| c.path.clone()) else {
             return err(id, "not_found", Text::not_a_candidate());
-        }
+        };
         let (page, next) = match reads.conversations {
             None => return err(id, "unavailable", Text::history_slow()),
             Some(Err(why)) => return err(id, "unavailable", why),
@@ -916,6 +908,27 @@ impl Engine {
         if agent == Agent::Claude && !agents.as_deref().is_some_and(launch::agents::is_roster) {
             return err(id, "unavailable", Text::history_unreadable());
         }
+        // One nothing was said in is left out, unless it may run or denrei has more of it.
+        let runs = |p: &launch::history::Past, sid: &str| {
+            self.conversation_held(agent, &p.id, None)
+                || self.owned_at_mac(sid)
+                || agents.as_deref().is_some_and(|out| {
+                    launch::agents::in_use(out, &p.id, service_gone) == Some(true)
+                })
+        };
+        let listed = page
+            .into_iter()
+            .filter(|p| {
+                let sid = format!("{}:{}", agent.as_str(), p.id);
+                !p.empty
+                    || runs(p, &sid)
+                    || self
+                        .sessions
+                        .get(&sid)
+                        .is_some_and(|s| s.rec.turn_gen > 0 || !s.queue.is_empty())
+            })
+            .collect();
+        let (page, next) = launch::history::cut(listed, next);
         let conversations = page
             .into_iter()
             .map(|p| {
@@ -935,7 +948,10 @@ impl Engine {
                 let title = s
                     .and_then(|s| s.rec.label.as_deref())
                     .or(p.title.as_deref())
-                    .or_else(|| s.and_then(|s| s.rec.title.as_deref()))
+                    .or_else(|| {
+                        s.and_then(Session::own_title)
+                            .filter(|t| !launch::history::is_dir_name(t, &dir))
+                    })
                     .and_then(|t| launch::history::clean_title(&self.redactor.text(t)));
                 denrei_proto::Conversation {
                     title,

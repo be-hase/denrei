@@ -92,6 +92,22 @@ struct AtMacTests {
         #expect(command("claude:o-1") == "claude attach o-1")
     }
 
+    @Test func aCodexSessionOpensAtTheMacBesidesOnlyOnAMacThatRunsItsThread() throws {
+        let host = FakeHosts().connection
+        let codex = try session(#""id":"codex:019b","agent":"codex","surface":"launched","status":"active","rc":true,"turn":"idle""#,
+                                launch: #""attach_hint":"codex resume 019b""#)
+        // Not known yet: only what is true of any Mac.
+        #expect(codex.openingAtMac(in: host) == .there)
+        // An older Mac answered, and resumes no Codex conversation: it runs `codex exec`.
+        host.models[.codex] = []
+        #expect(codex.openingAtMac(in: host) == .onceEnded)
+        host.resumeAgents = [.codex]
+        #expect(codex.openingAtMac(in: host) == .besides)
+        // Claude Code goes on there.
+        let claude = try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"daemon""#)
+        #expect(claude.openingAtMac(in: host) == .there)
+    }
+
     @Test func refusalsReadClearly() {
         // An older Mac refuses an instruction while the conversation is open at the Mac: the
         // app's words, the Mac's adding nothing.

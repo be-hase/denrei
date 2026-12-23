@@ -32,7 +32,7 @@ struct ElapsedTests {
         #expect(elapsed.text(Self.english).replacing(/\s/, with: " ") == each.en)
         #expect(elapsed.text(Self.japanese).replacing(/\s/, with: "") == each.ja)
         #expect(elapsed.spoken(Self.english) == each.spokenEn)
-        #expect(elapsed.spoken(Self.japanese).replacing(/\s/, with: "") == each.spokenJa)
+        #expect(elapsed.spoken(Self.japanese) == each.spokenJa)
     }
 
     /// The app's language decides the words, and the region stays.

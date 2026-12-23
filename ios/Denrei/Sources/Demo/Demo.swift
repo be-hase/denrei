@@ -566,23 +566,30 @@ enum Demo: String {
                  "efforts": ["medium", "high"]],
             ], "permission_modes": ["manual", "auto", "plan"], "resume": true]
         }
-        if case .launchHistory = op {
-            data = ["conversations": [
-                (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, true, true),
-                (say("Add a dark mode toggle to Settings", "設定にダークモードの切り替えを追加"), 3, false, true),
-                (say("Why is the build slow on CI?", "CIでビルドが遅いのはなぜ？"), 26, false, false),
-                (say("Upgrade the router to v7", "ルーターをv7に上げる"), 75, false, false),
-            ].enumerated().map { i, c -> [String: Any] in
-                var e: [String: Any] = ["id": "c\(i)", "title": c.0, "updated_at": now - Int64(c.1 * 3_600_000), "running": c.2]
-                if c.3 { e["session"] = "claude:c\(i)" }
-                return e
-            }, "cursor": "more"]
-            // One the user went on with in a terminal at the Mac.
-            if var list = data?["conversations"] as? [[String: Any]] {
-                list.insert(["id": "c-mac", "title": say("Speed up the image upload", "画像のアップロードを速くする"),
-                             "updated_at": now - 600_000, "running": true, "at_mac": true, "session": "claude:c-mac"], at: 1)
-                data?["conversations"] = list
+        if case .launchHistory(_, _, let cursor) = op {
+            typealias Past = (title: String?, hours: Double, more: [String: Any])
+            let first: [Past] = [
+                (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, ["running": true]),
+                // One the user went on with in a terminal at the Mac.
+                (say("Speed up the image upload", "画像のアップロードを速くする"), 0.5, ["running": true, "at_mac": true]),
+                (say("Add a dark mode toggle to Settings, and keep the choice across restarts of the app",
+                     "設定にダークモードの切り替えを追加し、選んだ内容をアプリの再起動後も保持する"), 0.7, [:]),
+                (say("Why is the build slow on CI?", "CIでビルドが遅いのはなぜ？"), 25, [:]),
+                (say("Write the release notes for 2.4", "2.4のリリースノートを書く"), 26, [:]),
+                (say("Upgrade the router to v7", "ルーターをv7に上げる"), 75, [:]),
+                (nil, 100, [:]),
+            ]
+            let second: [Past] = [
+                (say("Drop the old payment API", "古い決済APIを削除する"), 220, [:]),
+                (say("Set up the project", "プロジェクトをセットアップする"), 400, [:]),
+            ]
+            let conversations = (cursor == nil ? first : second).enumerated().map { i, c -> [String: Any] in
+                var e: [String: Any] = ["id": "\(cursor ?? "first")-\(i)", "updated_at": now - Int64(c.hours * 3_600_000)]
+                e["title"] = c.title
+                return e.merging(c.more) { a, _ in a }
             }
+            data = ["conversations": conversations]
+            if cursor == nil { data?["cursor"] = "more" }
         }
         if case .commandsList(let session) = op {
             data = ["commands": commands(session), "fresh_at": now]

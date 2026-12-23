@@ -34,6 +34,10 @@ pub struct Past {
     pub title: Option<String>,
     /// When it was last written (ms since the epoch).
     pub updated_at: i64,
+    /// Claude Code: its transcript, read whole, has nothing said in it (`claude_told`).
+    pub empty: bool,
+    /// Claude Code: its place in the list, which the cursor of a page that starts at it is.
+    pub at: usize,
 }
 
 /// A title as shown: the first line of `text` that isn't empty, with runs of white space
@@ -82,29 +86,40 @@ fn clean_title_to(text: &str, max: usize) -> Option<String> {
 }
 
 /// The title of a launch: the first line of its first instruction (at most
-/// `MAX_LAUNCH_TITLE` characters), or the directory's name.
-pub fn launch_title(prompt: &str, cwd: &str) -> String {
-    clean_title_to(prompt, MAX_LAUNCH_TITLE)
-        .filter(|_| !is_marked(prompt))
-        .or_else(|| {
-            Path::new(cwd)
-                .file_name()
-                .and_then(|n| clean_title(&n.to_string_lossy()))
-        })
-        .unwrap_or_else(|| cwd.to_owned())
+/// `MAX_LAUNCH_TITLE` characters). `None` without one: it has no title yet.
+pub fn launch_title(prompt: &str) -> Option<String> {
+    clean_title_to(prompt, MAX_LAUNCH_TITLE).filter(|_| !is_marked(prompt))
 }
 
-/// A page from `cursor` (an index, `None`: the first) of `all`: `None` when the cursor isn't
-/// one of this list's.
-fn page_of<T: Clone>(all: &[T], cursor: Option<&str>) -> Option<(Vec<T>, Option<String>)> {
-    let start = match cursor {
-        Some(c) => c.parse::<usize>().ok().filter(|&n| n <= all.len())?,
-        None => 0,
+/// Whether `title` is only the name of directory `dir`, or of the one a worktree Claude Code
+/// made (`<dir>/.claude/worktrees/<name>`) is of. Conversations are given such a name when
+/// they have none of their own (an earlier version of denrei launches them so), and it tells nothing in a list of
+/// that directory's: it counts as no title.
+pub fn is_dir_name(title: &str, dir: &str) -> bool {
+    let named = |d: &str| {
+        Path::new(d)
+            .file_name()
+            .and_then(|n| clean_title(&n.to_string_lossy()))
     };
-    let page: Vec<T> = all.iter().skip(start).take(PAGE).cloned().collect();
-    let end = start + page.len();
-    let next = (end < all.len()).then(|| end.to_string());
-    Some((page, next))
+    let Some(title) = clean_title(title) else {
+        return false;
+    };
+    named(dir).as_ref() == Some(&title)
+        || dir
+            .split_once("/.claude/worktrees/")
+            .is_some_and(|(of, _)| named(of).as_ref() == Some(&title))
+}
+
+/// The page of what is left of `listed` once the engine has left out what isn't shown, with
+/// its cursor: at most `PAGE`, and then the place of the first one after them. With no more
+/// than that, `next`, the cursor the agent gave.
+pub fn cut(mut listed: Vec<Past>, next: Option<String>) -> (Vec<Past>, Option<String>) {
+    let Some(over) = listed.get(PAGE) else {
+        return (listed, next);
+    };
+    let next = Some(over.at.to_string());
+    listed.truncate(PAGE);
+    (listed, next)
 }
 
 // ------------------------------------------------------------------------- Claude Code
@@ -169,8 +184,10 @@ fn project_name(dir: &str) -> String {
         .collect()
 }
 
-/// One page of Claude Code's conversations in `dir`, with their titles; `None`: not a
-/// cursor of this list.
+/// Claude Code's conversations in `dir` from `cursor` (an index; `None`: the first), with
+/// their titles: up to one more than a page of those with something said in them, and the
+/// empty ones among them, or all there are. Whether an empty one is shown is the engine's to
+/// say (it may run), and then `cut` makes the page. `None`: not a cursor of this list.
 pub fn claude_page(
     loc: &Locations,
     dir: &str,
@@ -178,29 +195,43 @@ pub fn claude_page(
     cursor: Option<&str>,
 ) -> Option<(Vec<Past>, Option<String>)> {
     let all = claude_transcripts(loc, dir, worktrees);
-    let (page, next) = page_of(&all, cursor)?;
-    let page = page
-        .into_iter()
-        .map(|(path, at)| Past {
+    let start = match cursor {
+        Some(c) => c.parse::<usize>().ok().filter(|&n| n <= all.len())?,
+        None => 0,
+    };
+    let mut out = Vec::new();
+    let mut said = 0;
+    for (at, (path, updated_at)) in all.into_iter().enumerate().skip(start) {
+        let (title, empty) = claude_told(&path, dir);
+        out.push(Past {
             id: path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            title: claude_title(&path),
-            updated_at: at,
-        })
-        .collect();
-    Some((page, next))
+            title,
+            updated_at,
+            empty,
+            at,
+        });
+        said += usize::from(!empty);
+        if said > PAGE {
+            break;
+        }
+    }
+    Some((out, None))
 }
 
 /// The text of a user record of the main conversation (not a subagent's, not Claude Code's
-/// own), as typed.
+/// own), as typed, or as a device sent it to a session of the plugin's
+/// (`device_instruction`).
 fn user_prompt(v: &Value) -> Option<String> {
     if v.get("type")?.as_str()? != "user"
-        || v.get("isMeta").and_then(Value::as_bool) == Some(true)
         || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
     {
         return None;
+    }
+    if v.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        return device_instruction(v).map(str::to_owned);
     }
     let content = v.get("message")?.get("content")?;
     let text = match content {
@@ -215,15 +246,93 @@ fn user_prompt(v: &Value) -> Option<String> {
     (!text.trim_start().starts_with('<')).then_some(text)
 }
 
+/// The instruction of a device in a record Claude Code wrote of the plugin's `Stop` hook,
+/// which delivers them to a session at a terminal. Without the list of its images, so it is
+/// empty for images alone.
+fn device_instruction(v: &Value) -> Option<&str> {
+    let text = v.pointer("/message/content")?.as_str()?;
+    let sent = text
+        .strip_prefix("Stop hook feedback:\n")?
+        .strip_prefix(crate::engine::PREFIX)?;
+    Some(
+        sent.split_once(crate::engine::ATTACHED)
+            .map_or(sent, |(text, _)| text),
+    )
+}
+
+/// What a record of a Claude transcript shows was said in the conversation.
+#[derive(Debug, PartialEq, Eq)]
+enum Said {
+    /// Nothing: Claude Code's own records, and the commands it runs itself (`/resume`,
+    /// `/model`). A custom command, which is for the model, starts with `<command-message>`
+    /// and is a prompt.
+    Nothing,
+    /// The check prompt an earlier version of denrei launched a session with.
+    Check,
+    /// A prompt, a queued one included.
+    Prompt,
+    /// A reply, or a tool call's result.
+    Reply,
+}
+
+fn said(v: &Value) -> Said {
+    let text = |t: &str| {
+        let t = t.trim_start();
+        if t.is_empty() || t.starts_with("<command-name>") || t.starts_with("<local-command-") {
+            Said::Nothing
+        } else if is_marked(t) {
+            Said::Check
+        } else {
+            Said::Prompt
+        }
+    };
+    let of = |key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map_or(Said::Nothing, text)
+    };
+    match v.get("type").and_then(Value::as_str) {
+        Some("assistant") => Said::Reply,
+        Some("last-prompt") => of("lastPrompt"),
+        Some("queue-operation") => of("content"),
+        Some("user") if v.get("isMeta").and_then(Value::as_bool) == Some(true) => {
+            device_instruction(v).map_or(Said::Nothing, |_| Said::Prompt)
+        }
+        Some("user") => match v.pointer("/message/content") {
+            Some(Value::String(s)) => text(s),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .map(|b| match b.get("type").and_then(Value::as_str) {
+                    Some("text") => text(b.get("text").and_then(Value::as_str).unwrap_or("")),
+                    Some("tool_result") => Said::Reply,
+                    // An image, say.
+                    _ => Said::Prompt,
+                })
+                .find(|s| *s != Said::Nothing)
+                .unwrap_or(Said::Nothing),
+            _ => Said::Prompt,
+        },
+        _ => Said::Nothing,
+    }
+}
+
 /// What a Claude transcript says it is called. Claude Code writes the title records again
 /// as a session goes on, so the last of them is near the end: the start of the transcript
 /// (`head_lines`) gives its first prompt, its last `TAIL` bytes the latest title. A title
 /// the user set (`/rename`, `--name`) comes first, then the one Claude Code made, then the
-/// first prompt, then the last. A conversation a launch started begins with denrei's check
-/// prompt: the title made of it, and that prompt, are left out. Whole, as read: the engine
-/// masks it, then cuts it.
-pub fn claude_title(path: &Path) -> Option<String> {
+/// first prompt, then the last. One set that is only the name of the directory (`dir`, or
+/// where it ran) is none (`is_dir_name`). A conversation an earlier version of denrei launched may
+/// begin with its check prompt: the title made of it, and that prompt, are left out. Whole,
+/// as read: the engine masks it, then cuts it.
+pub fn claude_title(path: &Path, dir: &str) -> Option<String> {
+    claude_told(path, dir).0
+}
+
+/// `claude_title`, and whether the transcript was read whole (it is no longer than `TAIL`)
+/// and has nothing said in it: no prompt, and no reply but to denrei's check prompt.
+fn claude_told(path: &Path, dir: &str) -> (Option<String>, bool) {
     let mut first = None;
+    let mut cwd = None;
     let mut launched = false;
     let mut custom = None;
     let mut made = None;
@@ -254,31 +363,52 @@ pub fn claude_title(path: &Path) -> Option<String> {
             continue;
         };
         note(&v, &mut custom, &mut made);
+        if cwd.is_none() {
+            cwd = v.get("cwd").and_then(Value::as_str).map(str::to_owned);
+        }
         if first.is_none()
             && let Some(p) = user_prompt(&v)
         {
-            launched = is_marked(&p);
-            first = Some(p);
+            launched |= is_marked(&p);
+            first = Some(p).filter(|p| !is_marked(p) && clean_title(p).is_some());
         }
     }
-    if let Some(tail) = read_tail(path) {
+    let mut empty = false;
+    if let Some((tail, whole)) = read_tail(path) {
+        empty = whole;
+        let (mut check, mut reply) = (false, false);
         for line in tail.split(|b| *b == b'\n') {
             let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                // A record that can't be read may be anything.
+                empty &= line.trim_ascii().is_empty();
                 continue;
             };
+            match said(&v) {
+                Said::Nothing => {}
+                Said::Check => check = true,
+                Said::Prompt => empty = false,
+                Said::Reply => reply = true,
+            }
             note(&v, &mut custom, &mut made);
+            // The first prompt comes after the start read, behind what hooks add, say.
+            if first.is_none() {
+                first = user_prompt(&v).filter(|p| !is_marked(p) && clean_title(p).is_some());
+            }
         }
+        empty &= !reply || check;
     }
-    let first = first.filter(|p| !is_marked(p));
     let last_prompt = last_prompt.filter(|p| !is_marked(p));
-    custom
+    let title = custom
+        .filter(|t| !is_dir_name(t, dir) && !cwd.is_some_and(|c| is_dir_name(t, &c)))
         .or(made.filter(|_| !launched))
         .or_else(|| first.as_deref().and_then(raw_title))
-        .or_else(|| last_prompt.as_deref().and_then(raw_title))
+        .or_else(|| last_prompt.as_deref().and_then(raw_title));
+    (title, empty)
 }
 
-/// The last `TAIL` bytes of a regular file, from its first whole line.
-fn read_tail(path: &Path) -> Option<Vec<u8>> {
+/// The last `TAIL` bytes of a regular file, from its first whole line, and whether that is
+/// all of it.
+fn read_tail(path: &Path) -> Option<(Vec<u8>, bool)> {
     let mut f = open_regular(path)?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL);
@@ -289,7 +419,7 @@ fn read_tail(path: &Path) -> Option<Vec<u8>> {
         let nl = buf.iter().position(|b| *b == b'\n')?;
         buf.drain(..=nl);
     }
-    Some(buf)
+    Some((buf, start == 0))
 }
 
 /// Where Claude Code keeps the transcript of session `sid` (`claude:<uuid>`) that runs in
@@ -337,12 +467,15 @@ pub fn codex_conversation_cwd(loc: &Locations, id: &str) -> Option<Option<String
     Some(codex_cwd(&rollout))
 }
 
-/// The title of a Codex thread of `thread/list`: its name, else its first prompt
-/// (`preview`) unless that is denrei's check prompt. Whole, as `claude_title`.
+/// The title of a Codex thread of `thread/list`: its name, unless that is only the name of
+/// its directory (`is_dir_name`), else its first prompt (`preview`) unless that is denrei's
+/// check prompt. Whole, as `claude_title`.
 pub fn codex_title(thread: &Value) -> Option<String> {
     let name = thread.get("name").and_then(Value::as_str);
     let preview = thread.get("preview").and_then(Value::as_str);
-    name.and_then(raw_title)
+    let cwd = thread.get("cwd").and_then(Value::as_str).unwrap_or("");
+    name.filter(|n| !is_dir_name(n, cwd))
+        .and_then(raw_title)
         .or_else(|| preview.filter(|p| !is_marked(p)).and_then(raw_title))
 }
 
@@ -388,6 +521,9 @@ pub fn codex_page(result: &Value, dirs: &[&str]) -> (Vec<Past>, Option<String>) 
                 title: codex_title(t),
                 // Seconds.
                 updated_at: t.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) * 1000,
+                // Codex leaves out threads nothing was said in itself.
+                empty: false,
+                at: 0,
             })
         })
         .collect();
@@ -595,13 +731,103 @@ mod tests {
         let t = clean_title(&long).unwrap();
         assert_eq!(t.chars().count(), MAX_TITLE);
         assert!(t.ends_with('…'));
-        assert_eq!(launch_title("", "/Users/me/app"), "app");
-        assert_eq!(launch_title("Add tests\nplease", "/x/app"), "Add tests");
-        assert_eq!(launch_title("[denrei abc] check", "/x/app"), "app");
+        assert_eq!(launch_title(" \n"), None);
+        assert_eq!(
+            launch_title("Add tests\nplease").as_deref(),
+            Some("Add tests")
+        );
+        assert_eq!(launch_title("[denrei abc] check"), None);
         let long = "word ".repeat(30);
-        let t = launch_title(&long, "/x/app");
+        let t = launch_title(&long).unwrap();
         assert_eq!(t.chars().count(), MAX_LAUNCH_TITLE);
         assert!(t.ends_with('…'));
+    }
+
+    #[test]
+    fn a_directorys_name_is_no_title() {
+        assert!(is_dir_name("app", "/Users/me/app"));
+        assert!(is_dir_name(" app\n", "/Users/me/app/"));
+        assert!(is_dir_name("app", "/Users/me/app/.claude/worktrees/w1"));
+        assert!(is_dir_name("w1", "/Users/me/app/.claude/worktrees/w1"));
+        assert!(!is_dir_name("App", "/Users/me/app"));
+        assert!(!is_dir_name("app tests", "/Users/me/app"));
+        assert!(!is_dir_name("me", "/Users/me/app"));
+        assert!(!is_dir_name("", "/"));
+    }
+
+    #[test]
+    fn a_transcript_with_nothing_said_is_told_only_when_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let user = |c: Value| json!({"type": "user", "cwd": "/x", "message": {"content": c}});
+        let opened = [
+            json!({"type": "mode", "cwd": "/x"}),
+            json!({"type": "user", "isMeta": true, "message": {"content": "Caveat: …"}}),
+            user(json!(
+                "<command-name>/model</command-name>\n<command-message>model</command-message>"
+            )),
+            user(
+                json!([{"type": "text", "text": "<local-command-stdout>ok</local-command-stdout>"}]),
+            ),
+            json!({"type": "last-prompt", "leafUuid": "u"}),
+        ];
+        write(&p, &opened);
+        assert_eq!(claude_told(&p, "/x"), (None, true));
+        for said in [
+            user(json!("hello")),
+            user(json!("<div> is broken")),
+            user(json!(
+                "<command-message>review</command-message>\n<command-name>/review</command-name>"
+            )),
+            user(json!([{"type": "image"}])),
+            json!({"type": "assistant", "message": {"content": []}}),
+            json!({"type": "last-prompt", "lastPrompt": "hello"}),
+            json!({"type": "queue-operation", "operation": "enqueue", "content": "hello"}),
+            user(json!([{"type": "tool_result", "content": "ok"}])),
+            json!({"type": "user", "isMeta": true,
+                "message": {"content": "Stop hook feedback:\n[denrei] hello"}}),
+        ] {
+            let mut lines = opened.to_vec();
+            lines.push(said.clone());
+            write(&p, &lines);
+            assert!(!claude_told(&p, "/x").1, "{said}");
+        }
+        // Only denrei's check prompt and what it was answered with.
+        let check = "[denrei abcdefghijklmnopqrstuvwxyz234567] denrei launch check.";
+        let mut lines = opened.to_vec();
+        lines.push(user(json!(check)));
+        lines.push(json!({"type": "assistant", "message": {"content": []}}));
+        lines.push(json!({"type": "last-prompt", "lastPrompt": check}));
+        write(&p, &lines);
+        assert_eq!(claude_told(&p, "/x"), (None, true));
+        // A device's instruction to it is a prompt, and titles it, however far down it is.
+        for _ in 0..80 {
+            lines.push(json!({"type": "attachment"}));
+        }
+        let sent = |t: &str| {
+            json!({"type": "user", "isMeta": true,
+                "message": {"content": format!("Stop hook feedback:\n[denrei] {t}")}})
+        };
+        lines.push(sent(&format!(
+            "{} (view them before answering):\n- /a.png",
+            crate::engine::ATTACHED
+        )));
+        write(&p, &lines);
+        assert_eq!(claude_told(&p, "/x"), (None, false));
+        lines.push(sent("Look at the logs"));
+        lines.push(sent("And the tests"));
+        write(&p, &lines);
+        assert_eq!(
+            claude_told(&p, "/x"),
+            (Some("Look at the logs".to_owned()), false)
+        );
+        // A record that can't be read may be anything.
+        std::fs::write(&p, "{\"type\": \"user\", \"mess").unwrap();
+        assert!(!claude_told(&p, "/x").1);
+        // Too long to be read whole: what lies between the two reads isn't known.
+        let long = json!({"type": "attachment", "text": "x".repeat(TAIL as usize)});
+        write(&p, &[opened[0].clone(), long, opened[2].clone()]);
+        assert!(!claude_told(&p, "/x").1);
     }
 
     fn write(path: &Path, lines: &[Value]) {
@@ -623,7 +849,7 @@ mod tests {
                 json!({"type": "ai-title", "aiTitle": "Login bug fix"}),
             ],
         );
-        assert_eq!(claude_title(&p).as_deref(), Some("Login bug fix"));
+        assert_eq!(claude_title(&p, "/x").as_deref(), Some("Login bug fix"));
         write(
             &p,
             &[
@@ -633,9 +859,9 @@ mod tests {
                 json!({"type": "custom-title", "customTitle": "Auth work"}),
             ],
         );
-        assert_eq!(claude_title(&p).as_deref(), Some("Auth work"));
+        assert_eq!(claude_title(&p, "/x").as_deref(), Some("Auth work"));
         write(&p, &[user("Fix the login bug")]);
-        assert_eq!(claude_title(&p).as_deref(), Some("Fix the login bug"));
+        assert_eq!(claude_title(&p, "/x").as_deref(), Some("Fix the login bug"));
         // An older denrei's launch: its check prompt, and the title made of it, are left out.
         write(
             &p,
@@ -644,7 +870,7 @@ mod tests {
                 json!({"type": "ai-title", "aiTitle": "denrei launch check"}),
             ],
         );
-        assert_eq!(claude_title(&p), None);
+        assert_eq!(claude_title(&p, "/x"), None);
     }
 
     #[test]
@@ -774,6 +1000,8 @@ mod tests {
              "updatedAt": 1797898000, "cwd": "/w"},
             {"id": "01a29b1c-2614-7d71-9349-f4a87b8c52f8", "preview": "[denrei abcdefghijklmnopqrstuvwxyz234567] denrei launch check.",
              "updatedAt": 1, "cwd": "/w"},
+            {"id": "01a29b1c-2614-7d71-9349-f4a87b8c52fa", "name": "w", "preview": "Named by denrei",
+             "updatedAt": 1, "cwd": "/w"},
             {"id": "01a29b1c-2614-7d71-9349-f4a87b8c52f9", "preview": "elsewhere", "updatedAt": 1, "cwd": "/v"},
             {"id": "bad", "preview": "x", "updatedAt": 1, "cwd": "/w"}
         ], "nextCursor": "c|1"});
@@ -789,6 +1017,8 @@ mod tests {
                 ("f6", Some("Review the diff\nplease"), 1797898867000),
                 ("f7", Some("Named"), 1797898000000),
                 ("f8", None, 1000),
+                // Its directory's name is no title.
+                ("fa", Some("Named by denrei"), 1000),
             ]
         );
         assert_eq!(next.as_deref(), Some("c|1"));

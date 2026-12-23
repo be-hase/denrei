@@ -17,12 +17,98 @@ struct PastConversation: Identifiable, Equatable {
     /// Claude Code: open at the Mac (`at_mac`), so it can't be resumed until it is closed
     /// there.
     var atMac = false
-    /// denrei's session for it, when denrei has one (remote control was on in it).
-    var session: String?
 
-    var denrei: Bool { session != nil }
     /// Whether it may be picked to resume.
     var available: Bool { !running && !atMac }
+}
+
+/// The past conversations of the directory picked in New Session, and which of them goes on.
+@MainActor @Observable
+final class ConversationChoice {
+    /// The pages loaded so far, newest first.
+    private(set) var list = PastConversations(conversations: [], cursor: nil)
+    private(set) var loading = false
+    private(set) var error: String?
+    /// The conversation picked to go on with; nil: a new conversation.
+    var picked: PastConversation?
+    /// Only the latest request's answer is used, and only it ends the spinner or shows an
+    /// error.
+    private var requests = HistoryRequests()
+
+    /// The Mac doesn't list past conversations (an older one).
+    var unsupported: Bool { requests.unsupported }
+
+    /// Another directory or agent: what was listed and picked isn't its, and an answer still
+    /// to come is dropped.
+    func reset() {
+        clear()
+        picked = nil
+    }
+
+    private func clear() {
+        _ = requests.begin()
+        list = PastConversations(conversations: [], cursor: nil)
+        loading = false
+        error = nil
+    }
+
+    /// The first page, in place of what was listed (`more`: the next one), from `ask`, which
+    /// takes the page's cursor. What was picked stays: the list is asked for again when the
+    /// Mac is connected again, and the form mustn't change under the user.
+    func load(more: Bool = false, ask: (String?) async throws -> PastConversations) async {
+        if !more { clear() }
+        guard !unsupported, !more || list.cursor != nil else { return }
+        let asked = requests.begin()
+        loading = true
+        error = nil
+        defer { if requests.isLatest(asked) { loading = false } }
+        do {
+            let page = try await ask(more ? list.cursor : nil)
+            guard requests.isLatest(asked) else { return }
+            // A page may repeat one the list has, if the Mac's list changed in between.
+            let known = Set(list.conversations.map(\.id))
+            list.conversations += page.conversations.filter { !known.contains($0.id) }
+            list.cursor = page.cursor
+        } catch let failed as HostConnection.CommandFailed where failed.code == "unsupported" {
+            requests.refused(asked)
+        } catch {
+            guard requests.isLatest(asked) else { return }
+            self.error = error.userText
+        }
+    }
+
+    /// The first page can't be asked for: the Mac isn't connected.
+    func notConnected() {
+        clear()
+        error = String(localized: "Not connected to the Mac.")
+    }
+}
+
+/// Past conversations as they are listed: by the day they were last used, newest first.
+struct ConversationDay: Identifiable, Equatable {
+    enum Day: Hashable { case today, yesterday, earlier }
+
+    var id: Day
+    var conversations: [PastConversation]
+
+    /// `conversations` whose titles have `query` (all of them, for none), by day.
+    static func days(
+        _ conversations: [PastConversation], matching query: String = "", now: Date = .now, calendar: Calendar = .current
+    ) -> [ConversationDay] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
+        func day(_ c: PastConversation) -> Day {
+            guard let updated = c.updated else { return .earlier }
+            // One the Mac's clock puts a little ahead is today's.
+            if updated >= calendar.startOfDay(for: now) { return .today }
+            return yesterday.map { calendar.isDate(updated, inSameDayAs: $0) } == true ? .yesterday : .earlier
+        }
+        let shown = conversations.filter { query.isEmpty || $0.title?.localizedStandardContains(query) == true }
+        let byDay = Dictionary(grouping: shown, by: day)
+        return [Day.today, .yesterday, .earlier].compactMap { day in
+            byDay[day].map { ConversationDay(id: day, conversations: $0) }
+        }
+    }
 }
 
 /// The `launch.history` requests of one New Session sheet: only the latest one's answer
@@ -70,11 +156,9 @@ struct PastConversations: Equatable {
                 }
                 var updated: Date?
                 if case .integer(let ms)? = e["updated_at"], ms > 0 { updated = Date(timeIntervalSince1970: Double(ms) / 1000) }
-                var session: String?
-                if case .string(let s)? = e["session"], !s.isEmpty { session = s }
                 list.append(PastConversation(
                     id: id, title: title, updated: updated, running: e["running"] == .bool(true),
-                    atMac: e["at_mac"] == .bool(true), session: session))
+                    atMac: e["at_mac"] == .bool(true)))
             }
         }
         conversations = list

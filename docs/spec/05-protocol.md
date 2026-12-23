@@ -917,7 +917,7 @@ A launch's `state`:
 
 #### Past conversations
 
-`launch.history` lists the agent's own past conversations in a candidate directory and in the worktrees agents made of its repository, newest first, including those started at the Mac ([02-agent-adapters](02-agent-adapters.md#past-conversations)). It answers with `data`:
+`launch.history` lists the agent's own past conversations in a candidate directory and in the worktrees agents made of its repository, newest first, including those started at the Mac ([02-agent-adapters](02-agent-adapters.md#past-conversations)), but for Claude Code's with nothing said in them. It answers with `data`:
 
 ```json
 {"conversations": [{"id": "019b2c4d-0000-7000-8000-000000000002", "title": "Fix the login bug",
@@ -927,12 +927,12 @@ A launch's `state`:
 ```
 
 - `id` is the agent's conversation id (Claude Code's session id, Codex's thread id), which `launch.start` takes as `resume`.
-- `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. Absent when none is known; the app then shows when it was last used.
+- `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. A title that is only the directory's name counts as none. Absent when none is known; the app then says it is untitled.
 - `updated_at` is when it was last written, in ms since the Unix epoch.
 - `running: true` when it may be running: rc on in denrei, a launch of it starting, bound or still stopping what it started, or (Claude Code) something of it that `claude agents` lists as possibly running. Left out, it is `false`. Resuming one that runs is refused.
 - `at_mac: true` (Claude Code) when it is open at the Mac: a launched conversation the daemon let go of that a terminal has open (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has open. Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
-- `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can show the two as one.
-- A page holds at most 25. `cursor` is present when there are more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
+- `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can tell they are the same. The app doesn't show it.
+- A page holds at most 25, and may hold fewer. `cursor` is present when there are more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
 - `path` must be a candidate of the agent, where it leads (`not_found`, `not_a_candidate`). When the agent's list can't be read, or for Claude Code whether its conversations run (`claude agents`), the answer is `unavailable` (`history_unreadable`, or `history_slow`).
 
 #### Resuming
