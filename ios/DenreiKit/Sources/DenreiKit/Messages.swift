@@ -502,6 +502,18 @@ public struct Command: Encodable, Sendable {
         /// answer with a `command.output` event; `compact` compacts a launched session's
         /// conversation (Claude Code's as an instruction, Codex's on its app-server).
         case sessionCommand(session: String, name: String, args: String? = nil)
+        /// What runs in the background of a session, what is scheduled in it and what ended
+        /// last: `data` reads with `SessionTask.list(data:)`. A Mac too old for it answers
+        /// `unsupported`.
+        case tasksList(session: String)
+        /// The end of what `task` wrote, running or ended: `data` reads as
+        /// `SessionTaskOutput`.
+        case taskOutput(session: String, task: String)
+        /// Ends `task`, or without one all that run and are the session's. One started at the
+        /// Mac, or that may have been, ends only by itself, with `mac`.
+        case taskStop(session: String, task: String? = nil, mac: Bool = false)
+        /// Cancels a schedule, as its `cancel` says.
+        case scheduleCancel(session: String, task: String)
         /// Has the Mac let go of a Claude Code conversation it runs for a launched session,
         /// so it can go on at the Mac: at once when idle, else when its turn ends, or at once
         /// with an interrupt (`interrupt`). The result's `data.attach_hint` continues it. A
@@ -527,7 +539,8 @@ public struct Command: Encodable, Sendable {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .attachBegin, .attachChunk,
-                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand:
+                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
+                 .tasksList, .taskOutput, .taskStop, .scheduleCancel:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
@@ -540,7 +553,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
-        "session.release",
+        "session.release", "tasks.list", "task.output", "task.stop", "schedule.cancel",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -662,6 +675,22 @@ public struct Command: Encodable, Sendable {
             try c.put(s, "s")
             try c.put(name, "name")
             try c.put(args, "args")
+        case .tasksList(let s):
+            try c.put("tasks.list", "op")
+            try c.put(s, "s")
+        case .taskOutput(let s, let task):
+            try c.put("task.output", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
+        case .taskStop(let s, let task, let mac):
+            try c.put("task.stop", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
+            if mac { try c.put(true, "mac") }
+        case .scheduleCancel(let s, let task):
+            try c.put("schedule.cancel", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
         case .sessionEnd(let target):
             try c.put("session.end", "op")
             switch target {

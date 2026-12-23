@@ -13,7 +13,7 @@ struct SessionView: View {
     @State private var showingSettings = false
     /// The composer's mode button's sheet.
     @State private var showingModes = false
-    @State private var showingRunning = false
+    @State private var showingTasks = false
     @State private var resuming = false
     /// `/compact` chosen, with its instructions, until it is confirmed.
     @State private var compacting: String?
@@ -102,7 +102,7 @@ struct SessionView: View {
                     .padding(.top, 8)
                 }
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
-                    showingRunning = true
+                    showingTasks = true
                 }
                 if session.openAtMac, session.summary.rc {
                     AtMacBanner()
@@ -175,6 +175,12 @@ struct SessionView: View {
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
+                let running = BackgroundTasks.named(in: session.summary).count { $0.state == .running }
+                Button(running > 0 ? "Background Tasks (\(running))" : "Background Tasks", systemImage: "square.stack.3d.up") {
+                    showingTasks = true
+                }
+            }
+            ToolbarItem(placement: .secondaryAction) {
                 Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.summary.cwd }
             }
             if session.endable(in: host) {
@@ -199,8 +205,8 @@ struct SessionView: View {
         .sheet(isPresented: $showingModes) {
             ModeSheet(host: host, session: session, apply: apply(mode:))
         }
-        .sheet(isPresented: $showingRunning) {
-            RunningSheet(session: session)
+        .sheet(isPresented: $showingTasks) {
+            BackgroundTasksSheet(host: host, session: session)
         }
         .sheet(isPresented: $resuming) {
             ResumeSheet(host: host, session: session)
@@ -217,7 +223,7 @@ struct SessionView: View {
             if locked {
                 showingSettings = false
                 showingModes = false
-                showingRunning = false
+                showingTasks = false
                 resuming = false
                 openOnMac = false
                 ending = nil
@@ -960,17 +966,17 @@ private struct StatusLine: View {
     let session: SessionModel
     /// The user closed the connection to this Mac.
     let closed: Bool
-    let showRunning: () -> Void
+    let showTasks: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var summary: SessionSummary { session.summary }
 
     /// What else runs: its background tasks and subagents.
-    private var others: Int { RunningSheet.entries(summary).count }
+    private var others: Int { BackgroundTasks.named(in: summary).count }
 
-    /// All of it is scheduled for later: nothing runs now.
-    private var onlyScheduled: Bool { RunningSheet.entries(summary).allSatisfy(\.scheduled) }
+    /// What runs now, not scheduled for later.
+    private var running: Int { BackgroundTasks.named(in: summary).count { $0.state == .running } }
 
     var body: some View {
         Group {
@@ -990,16 +996,20 @@ private struct StatusLine: View {
             } else if let activity = session.activity, !(activity == .approval && session.approval != nil && others == 0) {
                 activityLine(activity)
             } else if others > 0 {
-                Button(action: showRunning) {
-                    if onlyScheduled {
+                Button(action: showTasks) {
+                    if running == 0 {
                         line(Text("\(others) scheduled"), icon: Image(systemName: "clock"), more: true)
+                    } else if session.turnStopped {
+                        // A Stop ends the turn, and leaves these.
+                        line(Text("\(running) still running in the background"), icon: Image(systemName: "square.stack.3d.up"),
+                             more: true)
                     } else {
-                        line(Text("\(others) running in the background"), icon: Image(systemName: "square.stack.3d.up"),
+                        line(Text("\(running) running in the background"), icon: Image(systemName: "square.stack.3d.up"),
                              more: true)
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Shows what runs")
+                .accessibilityHint("Opens Background Tasks")
             }
         }
     }
@@ -1073,9 +1083,9 @@ private struct StatusLine: View {
             .accessibilityValue(Self.spokenValue(seconds, others))
         }
         if others > 0 {
-            Button(action: showRunning) { row }
+            Button(action: showTasks) { row }
                 .buttonStyle(.plain)
-                .accessibilityHint("Shows what runs")
+                .accessibilityHint("Opens Background Tasks")
         } else {
             row
         }
@@ -1096,78 +1106,6 @@ private struct StatusLine: View {
         case .thinking, .tool, .stopping:
             ThinkingDots(animated: !reduceMotion)
         }
-    }
-}
-
-/// What a session runs besides its turn: its subagents, the background tasks a turn left
-/// running, and what is scheduled in it for later.
-private struct RunningSheet: View {
-    let session: SessionModel
-    @Environment(\.dismiss) private var dismiss
-
-    struct Entry: Identifiable {
-        var id: String
-        var icon: String
-        var text: String
-        /// A prompt the agent scheduled for later.
-        var scheduled = false
-    }
-
-    static func entries(_ summary: SessionSummary) -> [Entry] {
-        guard summary.section != .ended else { return [] }
-        let tasks = summary.background.map { task in
-            let (icon, text) = switch task.kind {
-            case "schedule": ("clock", String(localized: "Scheduled: \(task.description)"))
-            case "subagent": ("person.2", subagent(task.agentType, task.description))
-            default:
-                ("terminal", task.description.isEmpty
-                    ? String(localized: "A background command")
-                    : String(localized: "In the background: \(task.description)"))
-            }
-            return Entry(id: "task-" + task.id, icon: icon, text: text, scheduled: task.kind == "schedule")
-        }
-        // The subagents of the running turn; a background one is listed above.
-        let subagents = summary.subagents.filter { a in !summary.background.contains { $0.id == a.id } }.map {
-            Entry(id: "subagent-" + $0.id, icon: "person.2", text: subagent($0.agentType, ""))
-        }
-        return tasks + subagents
-    }
-
-    private static func subagent(_ type: String?, _ description: String) -> String {
-        switch (type, description.isEmpty) {
-        case (let type?, false): String(localized: "Subagent (\(type)): \(description)")
-        case (let type?, true): String(localized: "Subagent (\(type))")
-        case (nil, false): String(localized: "Subagent: \(description)")
-        case (nil, true): String(localized: "Subagent")
-        }
-    }
-
-    var body: some View {
-        let summary = session.summary
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(Self.entries(summary)) { entry in
-                        Label {
-                            Text(entry.text)
-                        } icon: {
-                            Image(systemName: entry.icon)
-                        }
-                    }
-                } footer: {
-                    if summary.resumesByItself, summary.turn == .idle {
-                        Text("The agent goes on when its subagents finish. What you send is delivered after that.")
-                    }
-                }
-            }
-            .navigationTitle("Running")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
-            }
-            .onChange(of: Self.entries(summary).isEmpty) { _, empty in if empty { dismiss() } }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 

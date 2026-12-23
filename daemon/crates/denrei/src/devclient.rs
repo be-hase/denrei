@@ -76,6 +76,11 @@ commands:
   /commands           list the selected session's slash commands, and how each runs
   /run <name> [args]  send slash command <name> for the agent to run (run: agent)
   /cmd <name> [args]  run built-in <name> the daemon carries out (run: daemon)
+  /tasks              list what runs in the background of the selected session, and what did
+  /output <id>        the end of what a background task wrote
+  /stop-task <id|all> [mac]
+                      end one, or all that are the session's (mac: also one that may be the Mac's)
+  /cancel <id>        cancel a schedule
   /launches           list launches
   /end [launch id]    end the selected launched session, or a launch
   /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
@@ -992,6 +997,35 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (no commands)");
         }
     }
+    if let Some(list) = data.get("tasks").and_then(|t| t.as_array()) {
+        for t in list {
+            let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let by = match text("by") {
+                "" => String::new(),
+                by => format!(" by={by}"),
+            };
+            println!(
+                "  {} {} {}{by}: {} {}",
+                text("id"),
+                text("kind"),
+                text("state"),
+                text("title"),
+                text("command")
+            );
+        }
+        if list.is_empty() {
+            println!("  (nothing in the background)");
+        }
+    }
+    if let (Some(text), Some(state)) = (
+        data.get("text").and_then(|t| t.as_str()),
+        data.get("state").and_then(|s| s.as_str()),
+    ) {
+        println!("  output ({state}):");
+        for line in text.lines() {
+            println!("  | {line}");
+        }
+    }
     if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
         println!("  launch {id} is starting");
     }
@@ -1248,6 +1282,30 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 })
             })
         }
+        "/tasks" => need_session(st).map(|s| Op::Cmd(CommandOp::TasksList { s })),
+        "/output" if !rest.is_empty() => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::TaskOutput {
+                s,
+                task: rest.to_owned(),
+            })
+        }),
+        "/stop-task" if !rest.is_empty() => need_session(st).map(|s| {
+            let (id, mac) = match rest.split_once(' ') {
+                Some((id, more)) => (id, more.trim() == "mac"),
+                None => (rest, false),
+            };
+            Op::Cmd(CommandOp::TaskStop {
+                s,
+                task: (id != "all").then(|| id.to_owned()),
+                mac,
+            })
+        }),
+        "/cancel" if !rest.is_empty() => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::ScheduleCancel {
+                s,
+                task: rest.to_owned(),
+            })
+        }),
         "/launches" => {
             if st.launches.is_empty() {
                 println!("(no launches)");

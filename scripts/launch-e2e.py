@@ -16,7 +16,8 @@ restart.
 A device client (`denrei dev-client`) lists the candidates from a temporary Claude and Codex
 history. It launches Claude Code with a model, effort and permission mode, and checks the
 process's flags, directory, environment and first instruction; allows an approval for the
-session; changes the settings in place; stops a turn; lists the session's slash commands
+session; changes the settings in place; stops a turn; reads and ends a command that goes on in
+the background over a stop; lists the session's slash commands
 (from the fake's answer to the SDK's `initialize`), runs a custom command, gets `/context`,
 `/usage` and `/btw` as command output (`claude -p`), and compacts the conversation in the
 process. The daemon lets go of the idle process (`release_after` is 5 seconds here), and the
@@ -205,6 +206,26 @@ def main(work):
         until(lambda l: "turn: Idle" in l, "the turn over after the stop")
         assert len(owned_runs()) == 1 and not [r for r in records(log) if r.get("exited")]
         print("Stop interrupted the turn")
+
+        # What runs in the background goes on over a stop, is read, and ends when asked to.
+        def task_of(state):
+            """The id of the background task listed as `state`."""
+            send("/tasks")
+            line = until(lambda l: f" shell {state}: " in l, f"a {state} task", 10)
+            return line.split()[0]
+        send("serve: npm run dev")
+        until(lambda l: "serving" in l, "the reply of the turn that left a command running")
+        send("slow: another long job")
+        delivered("slow: another long job", "the other slow instruction")
+        send("/stop")
+        until(lambda l: "turn: Idle" in l, "the turn over after the other stop")
+        task = task_of("running")
+        send(f"/output {task}")
+        until(lambda l: l.strip() == "| listening", "what the command wrote", 10)
+        send(f"/stop-task {task}")
+        assert task_of("stopped") == task
+        assert controls("stop_task")[-1]["task_id"] == "b1"
+        print("a command left running went on over a stop, was read, and ended when asked to")
 
         # E. Slash commands: the list from Claude Code's answer to initialize, run in the
         # session's directory, with the built-ins devices are offered and how each runs.
@@ -447,7 +468,7 @@ def main(work):
         wait_for(log, lambda r: "resolved_elsewhere" in r, "the Mac's answer")
         assert len([r for r in records(log) if "answer" in r and r["agent"] == "codex"]) == 1
         print("a Codex approval was answered from the device; one answered at the Mac closed on it")
-        # Stop: the turn is interrupted, and then the command it left running ends.
+        # Stop: the turn is interrupted, and then the command it was waiting for ends.
         send("slow: a long Codex job")
         wait_for(log, lambda r: r.get("delivered") == "slow: a long Codex job", "the long Codex turn")
         send("/stop")
@@ -455,7 +476,15 @@ def main(work):
         assert interrupt["threadId"] == thread, interrupt
         until(lambda l: "turn: Idle" in l, "the Codex turn over after the stop")
         wait_for(log, lambda r: r.get("terminated") and r.get("sid") == thread, "the command ended after the stop")
-        print("Stop interrupted the Codex turn and ended its command")
+        print("Stop interrupted the Codex turn and ended the command it waited for")
+        send("serve: npm run dev")
+        until(lambda l: "serving" in l, "the reply of the Codex turn that left a command running")
+        task = task_of("running")
+        send(f"/output {task}")
+        until(lambda l: l.strip() == "| listening", "what the Codex command wrote", 10)
+        send(f"/stop-task {task}")
+        assert task_of("stopped") == task
+        print("a command Codex left running was read, and ended when asked to")
         # The models of Codex's catalog, read with `codex debug models`; then an effort only
         # the catalog has for the model is taken.
         send("/models codex")

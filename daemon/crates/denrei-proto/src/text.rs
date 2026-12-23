@@ -170,6 +170,16 @@ fixed! {
     session_ending = "denrei is ending this session";
     codex_unsure_turn = "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.";
     codex_left_at_mac = "What was started at the Mac in this conversation goes on there.";
+    // Background tasks.
+    task_unknown = "the Mac doesn't know this task any more";
+    task_over = "it had already ended";
+    task_runs_on = "it hasn't stopped yet; try again in a moment";
+    task_of_mac = "it was started at the Mac, or may have been";
+    task_unread = "its output can't be read now";
+    schedule_gone = "it isn't scheduled any more";
+    schedule_cancelling = "cancelling it";
+    schedule_not_cancelled = "Claude Code didn't cancel what it scheduled";
+    schedule_after_turn = "it is cancelled when this turn ends";
     file_changed_denied = "the file changed since this request was shown, so it was denied";
     wait_ended_denied = "the wait for this request ended, so it was denied";
     old_turn = "the turn this stop was meant for has ended";
@@ -727,13 +737,13 @@ impl Text {
         .with_text("reason", reason)
     }
 
-    /// Notice `turn.stop_failed`: Codex ended the turn, but what it started (commands,
-    /// subagents) isn't known to have ended.
+    /// Notice `turn.stop_failed`: Codex ended the turn, but the command it was waiting for isn't
+    /// known to have ended.
     pub fn codex_work_left(reason: &Text) -> Self {
         Self::coded(
             "codex_work_left",
             format!(
-                "Codex stopped the turn, but denrei couldn't end what it left running ({reason}). End stops that too."
+                "Codex stopped the turn, but denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs."
             ),
         )
         .with_text("reason", reason)

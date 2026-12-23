@@ -207,6 +207,8 @@ final class SessionModel: Identifiable {
         else { return false }
         return tool.ok == nil && tool.id == running.last?.id
     }
+    /// The latest turn was stopped, and none has begun since.
+    private(set) var turnStopped = false
     /// When the running turn started: from its `turn.updated` (the Mac's clock), or else when
     /// this device first saw it run.
     private(set) var turnSince: Date?
@@ -499,6 +501,7 @@ final class SessionModel: Identifiable {
             pending.removeAll()
             turnGen = nil
             turnSince = nil
+            turnStopped = false
             running = []
             // The welcome said whether a turn runs; the replay may not show its start.
             noteTurnSeen()
@@ -642,6 +645,7 @@ final class SessionModel: Identifiable {
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, generation, _):
             if live { summary.turn = state }
+            if state == .running { turnStopped = false }
             if state == .idle {
                 turnGen = nil
                 turnSince = nil
@@ -699,6 +703,7 @@ final class SessionModel: Identifiable {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
         case let .notice(level, code, text, _):
+            if code == "turn.stopped" { turnStopped = true }
             // A command that failed says so itself.
             if code == "command.failed" { items.removeAll { $0.id.hasPrefix("running-") } }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).

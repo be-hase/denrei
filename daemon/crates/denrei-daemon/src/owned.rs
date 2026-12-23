@@ -293,10 +293,13 @@ pub fn claude_args(spec: &Spawn) -> Vec<String> {
 /// The `initialize` request, with the daemon's `PreToolUse` hook, which sees every tool call
 /// before it runs, whatever Claude Code's own permission rules allow (one that fails blocks
 /// the call), and its `Stop` hook. Sent again (`Driver::ask_work`), its hooks replace the ones
-/// registered before, so it is always sent whole.
+/// registered before, so it is always sent whole. A device can stop each background task by
+/// itself (`task.stop`), so an interrupt is to end the turn and leave them all
+/// (`perTaskStopAffordance`): without it, Claude Code ends the background subagents too.
 fn initialize_request() -> Value {
     json!({
         "subtype": "initialize",
+        "perTaskStopAffordance": true,
         "hooks": {
             "PreToolUse": [{
                 "hookCallbackIds": [PRE_TOOL_HOOK],
@@ -843,6 +846,8 @@ struct Task {
     kind: &'static str,
     description: String,
     agent_type: Option<String>,
+    /// When it started (ms since the epoch).
+    started_at: Option<i64>,
 }
 
 /// A prompt scheduled in the process (`CronCreate`, `ScheduleWakeup`, `/loop`): only a
@@ -853,6 +858,9 @@ struct Schedule {
     prompt: String,
     /// It comes once; otherwise again and again.
     once: bool,
+    /// A wakeup the agent set itself (`ScheduleWakeup`): cancelled with the others by a
+    /// request, where another is cancelled by the agent alone (`CronDelete`).
+    wakeup: bool,
     /// When it comes next (ms since the epoch), if Claude Code says.
     next_at: Option<i64>,
 }
@@ -867,6 +875,7 @@ impl Schedule {
                     id: s(v, "id")?,
                     prompt: s(v, "prompt").unwrap_or_default(),
                     once: v.get("recurring").and_then(Value::as_bool) == Some(false),
+                    wakeup: v.get("loop").and_then(Value::as_bool) == Some(true),
                     // With a fraction.
                     next_at: v
                         .get("next_fire_at")
@@ -965,6 +974,7 @@ struct Driver {
     /// Why the driver ended the process, when it did for a fault (an unsafe mode, an old
     /// Claude Code): reported as its end.
     failure: Option<Text>,
+    tasks: tasks::Tasks,
 }
 
 /// Whether the directory a process is to run in is still the one it was: a real directory,
@@ -1093,7 +1103,10 @@ async fn drive(
         first_init: true,
         closing: false,
         failure: None,
+        tasks: tasks::Tasks::default(),
     };
+    let (door, mut asks) = mpsc::unbounded_channel();
+    lock(&engine).tasks_door(&spec.sid, spec.run, door);
     d.initialize().await;
     let mut lines = Lines::new(stdout);
     let mut out_open = true;
@@ -1126,6 +1139,7 @@ async fn drive(
                 None => out_open = false,
             },
             Some(m) = inner_rx.recv() => d.inner(m).await,
+            Some(ask) = asks.recv() => d.task_ask(ask).await,
             m = rx.recv(), if rx_open => match m {
                 Some(ToDriver::Close { interrupt }) => {
                     if interrupt && d.turn {
@@ -1416,11 +1430,13 @@ impl Driver {
     fn in_background(&self) -> Value {
         let tasks = self.background.iter().chain(&self.waiting).map(|t| {
             json!({"id": t.id, "type": t.kind, "status": "running",
-                "description": t.description, "agent_type": t.agent_type})
+                "description": t.description, "agent_type": t.agent_type,
+                "started_at": t.started_at, "command": self.tasks.commands.get(&t.id)})
         });
         let schedules = self.schedules.iter().map(|s| {
             json!({"id": s.id, "type": denrei_proto::SCHEDULE, "status": "running",
-                "description": s.prompt})
+                "description": s.prompt, "next_at": s.next_at, "recurring": !s.once,
+                "wakeup": s.wakeup})
         });
         tasks.chain(schedules).collect()
     }
@@ -1849,6 +1865,7 @@ impl Driver {
                 } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
                     self.asked = None;
                     self.said(r.get("response").filter(|_| !failed));
+                } else if self.task_answered(id, &r).await {
                 } else if let Some(turn_gen) = self.interrupts.remove(id) {
                     if failed {
                         let why = why();
@@ -1989,7 +2006,12 @@ impl Driver {
         let (away, here): (Vec<Value>, Vec<Value>) = list("tasks")
             .unwrap_or_default()
             .into_iter()
-            .partition(|t| t.get("off_host").and_then(Value::as_bool) == Some(true));
+            // `ambient`: Claude Code's own housekeeping, which nobody started.
+            .partition(|t| {
+                ["off_host", "ambient"]
+                    .iter()
+                    .any(|k| t.get(k).and_then(Value::as_bool) == Some(true))
+            });
         self.elsewhere = away.len() as u64;
         // One that waits is named by its id only: what it does is known from when it ran.
         let mut known = std::mem::take(&mut self.background);
@@ -2004,6 +2026,7 @@ impl Driver {
                     kind: "subagent",
                     description: String::new(),
                     agent_type: None,
+                    started_at: None,
                 })
             })
             .collect();
@@ -2016,10 +2039,12 @@ impl Driver {
                     kind: if agent { "subagent" } else { "shell" },
                     description: s(t, "description").unwrap_or_default(),
                     agent_type: s(t, "subagent_type").filter(|_| agent),
+                    started_at: t.get("start_time").and_then(Value::as_i64),
                 })
             })
             .collect();
         self.show_background();
+        self.stops_settled();
         if self.busy() {
             self.idle_since = None;
         } else if was || !self.leaving() && self.idle_since.is_none() {
@@ -2060,6 +2085,7 @@ impl Driver {
         if task.is_empty() {
             return;
         }
+        self.note_command(&task, &tool_use);
         if kind == "local_agent" {
             if !tool_use.is_empty() {
                 self.subagents.insert(tool_use, task.clone());
@@ -2077,6 +2103,7 @@ impl Driver {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
+        self.note_ended(&task, msg).await;
         if self.subagents.values().any(|t| *t == task) {
             self.subagents.retain(|_, t| *t != task);
             let mut input = self.input("SubagentStop");
@@ -2096,6 +2123,7 @@ impl Driver {
         }
         input["background_tasks"] = self.in_background();
         let reply = self.hook("Stop", input).await;
+        self.cancel_wakeups().await;
         if !self.busy() {
             self.idle_since = Some(Instant::now());
         }
@@ -2228,6 +2256,7 @@ impl Driver {
             // The turn ends: its `result` follows.
             if let Some(list) = input.get("session_crons").and_then(Value::as_array) {
                 self.list_schedules(list);
+                self.show_background();
             }
             self.respond(id, json!({})).await;
             return;
@@ -2506,6 +2535,7 @@ pub fn open_in(records: Option<&[Live]>, conversation: &str, ours: &[u32]) -> Op
 }
 
 pub mod codex;
+mod tasks;
 #[cfg(test)]
 mod tests;
 

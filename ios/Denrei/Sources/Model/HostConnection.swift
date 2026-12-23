@@ -1468,7 +1468,10 @@ final class HostConnection: Identifiable {
         handedOff: @escaping @MainActor () -> Void = {}, allowed: @escaping @MainActor () -> Bool = { true }
     ) async throws -> CommandResult {
         #if DEBUG
-        if let result = demoAnswer?(op) { return result }
+        if let result = demoAnswer?(op) {
+            guard result.ok else { throw CommandFailed(code: result.code, message: result.message, data: result.data) }
+            return result
+        }
         #endif
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)

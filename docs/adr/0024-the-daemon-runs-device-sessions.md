@@ -1,7 +1,7 @@
 # ADR-0024: The daemon runs the sessions a device starts or resumes
 
 - Status: Accepted. The Claude Code part is built (2026-12-22), and the Codex part (2026-12-23). Amended by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: terminal sessions don't keep the hooks, and a terminal's own read of an attachment isn't checked
-- Date: 2026-12-22; the Codex decisions below, listing the conversations at the Mac, and a hand-off with nothing to do on the device, added on 2026-12-23
+- Date: 2026-12-22; the Codex decisions below, listing the conversations at the Mac, and a hand-off with nothing to do on the device, added on 2026-12-23; a Stop that leaves the background, on 2026-12-24
 - Amends [ADR-0001](0001-attach-via-hooks.md); supersedes [ADR-0020](0020-waking-launched-claude-sessions.md); amends [ADR-0023](0023-resuming-conversations-from-a-device.md), and on 2026-12-23 [ADR-0021](0021-slash-commands-from-a-device.md) and [ADR-0022](0022-codex-permission-modes.md)
 
 ## Context
@@ -48,6 +48,12 @@ Both agents can be driven by a program over a documented protocol, and both keep
   - While a terminal at the Mac has the conversation open, the daemon follows its transcript and shows its turns on devices as the PC's (the prompts, the assistant's text, the reply that ends each turn), from where the daemon's cursor stood, so that this and the catch-up when a device takes the conversation up again neither overlap nor skip.
   - Instructions sent meanwhile are queued, not refused (`at_mac` is no longer an answer to an instruction), and wait until the terminal's process is gone. Then the daemon starts its own process, catches up, and delivers them in order. They are kept through a hand-off to a terminal (`resume.release`) too.
   The hooks stay out of it, so the plugins can still go later.
+- **Stop ends the turn, not the background.** Added on 2026-12-24. The user asked for a screen of what runs in the background, as Claude's own apps have, and for the Stop button to end the main turn alone. Both agents end only what the turn waits for with it:
+  - Claude Code's interrupt ends the background subagents unless `initialize` says that each task can be stopped by itself (`perTaskStopAffordance`, seen with 2.1.357 in what its desktop app sends). The daemon says so, and offers just that (`task.stop`).
+  - For Codex, the daemon ended all that the stopped turn had started. It ends only the command whose call the turn was still in, so that a Stop also stops, say, a command the user saw doing harm. A command Codex has put in the background goes on, though the turn may have been waiting for it.
+  - What is left shows in the status line, a tap from Stop All. End still ends everything of the session's.
+  - A background subagent that outlives a stopped turn makes it matter what its tool calls and approvals do between turns: they start no turn, and an approval is shown as one that is over with the answer.
+  - Not done: a stop that waits longer than 3 seconds for its task (a device's commands wait in line behind it), and an event for each task's start and end (the summary's change is enough for an open screen to ask again).
 - **Claude Code background launches end.** A bound launch the daemon ran as a background session (`claude --bg`) is ended when the daemon starts, its session rc off, and its process left to the user: denrei doesn't stop a process it no longer drives. Resuming the conversation from a device goes on with it in the daemon's process.
 - **Terminal sessions keep the hooks, for now.** Attaching a terminal session with rc on stays as it is ([ADR-0001](0001-attach-via-hooks.md)). Whether the hooks and the plugins stay is decided after using both.
 

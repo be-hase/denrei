@@ -1851,7 +1851,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
             | denrei_proto::CommandOp::AttachDiscard { .. }
             | denrei_proto::CommandOp::AttachGet { .. }
             | denrei_proto::CommandOp::VocabGet { .. }
-    )
+    ) || crate::tasks::is_command(op)
 }
 
 /// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>` for
@@ -2057,7 +2057,7 @@ async fn offlock_command(
             });
             r
         }
-        _ => denrei_proto::CommandResult::err(id, "bad_request", Text::plain("not run here")),
+        op => crate::tasks::command(engine, id, op).await,
     }
 }
 

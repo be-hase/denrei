@@ -293,6 +293,8 @@ struct Approval {
     /// Codex: a subagent's request, the subagent's rollout, whose sandbox an allow is checked
     /// against. A request of the session's own agent is checked against the session's.
     rollout: Option<String>,
+    /// A background subagent's: the turn's end leaves it open (`Engine::aside_turn`).
+    aside: bool,
 }
 
 /// Codex: what becomes of a device's allow after its final check (`finish_allow`).
@@ -383,6 +385,9 @@ pub struct Session {
     background: Vec<denrei_proto::BackgroundTask>,
     /// The subagents running now, from `SubagentStart` and `SubagentStop` (in memory).
     subagents: Vec<denrei_proto::Subagent>,
+    /// No turn runs: the one shown as awaiting approval only stands for what background
+    /// subagents ask for (`Engine::aside_turn`).
+    aside: bool,
     /// The generation a turn of the agent's own background work followed
     /// (`Engine::background_turn`).
     background_from: Option<i64>,
@@ -448,6 +453,7 @@ impl Session {
             tail_gone: false,
             background: Vec::new(),
             subagents: Vec::new(),
+            aside: false,
             background_from: None,
             idle_since: 0,
             prompts_before: None,
@@ -655,6 +661,11 @@ pub struct Engine {
     claude_catalog: std::sync::Arc<crate::launch::models::Catalog>,
     /// The agents' slash commands by directory (`set_command_lists`).
     command_lists: std::sync::Arc<crate::launch::slash::Lists>,
+    /// What runs besides the turn in the sessions the daemon runs, by session.
+    tasks: HashMap<String, tasks::Live>,
+    /// What each of the latest `task.stop`s of all ended, by its `command_id`: a retry ends no
+    /// more than that.
+    task_stops: VecDeque<(String, Vec<String>)>,
     /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
     attachments: attachments::Attachments,
     attachments_dir: Option<std::path::PathBuf>,
@@ -1047,6 +1058,8 @@ impl Engine {
             codex_models: std::sync::Arc::new(crate::launch::models::Catalog::none()),
             claude_catalog: std::sync::Arc::new(crate::launch::models::Catalog::none()),
             command_lists: std::sync::Arc::new(crate::launch::slash::Lists::none()),
+            tasks: HashMap::new(),
+            task_stops: VecDeque::new(),
         };
         engine.recover()?;
         engine.recover_enrollment()?;
@@ -1188,6 +1201,7 @@ impl Engine {
         }
         self.recover_launches()?;
         self.recover_attachments()?;
+        self.recover_tasks()?;
         self.recovered = self.pending_events.clone();
         self.commit();
         if self.store_failed {
@@ -1438,6 +1452,7 @@ impl Engine {
             s.tail_hold = None;
         }
         s.rec.turn = state;
+        s.aside &= new_turn.is_none() && state != TurnState::Idle;
         self.dirty.insert(sid.to_owned());
         if changed {
             let (gen_, origin) = (s.rec.turn_gen, s.rec.turn_origin.unwrap_or(Origin::Pc));
@@ -1508,6 +1523,8 @@ impl Engine {
         }
         let want = if s.approvals.iter().any(|a| a.n.is_some()) {
             TurnState::AwaitingApproval
+        } else if s.aside {
+            return self.aside_over(sid);
         } else {
             TurnState::Running
         };
@@ -2843,6 +2860,10 @@ impl Engine {
         if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
             return;
         }
+        // Nor does what goes on beside it.
+        if self.of_background_agent(sid, input) {
+            return;
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -3470,8 +3491,10 @@ impl Engine {
             s.rec.stop_requested = false;
             self.set_turn(sid, TurnState::Stopping, None);
         }
+        // A stop ends the turn, not what a background subagent does.
+        let aside = self.of_background_agent(sid, input);
         let s = self.sessions.get(sid)?;
-        if s.rec.turn == TurnState::Stopping {
+        if s.rec.turn == TurnState::Stopping && !aside {
             if !stale {
                 self.hook_seen(sid);
             }
@@ -3587,10 +3610,11 @@ impl Engine {
         diff: Option<String>,
         base: Option<crate::diff::Base>,
     ) -> HookReply {
+        let aside = self.of_background_agent(sid, input);
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
-        if s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+        if !aside && (s.rec.turn == TurnState::Stopping || s.rec.stop_requested) {
             // A stop is underway (or waiting for the PC's answer to another request): nothing
             // new is approved, from devices or by waiting; a request that may be of an
             // earlier turn included, denying being the safe side.
@@ -3619,6 +3643,9 @@ impl Engine {
         }
         self.hook_seen(sid);
         self.resync_running(sid, input);
+        if aside && self.sessions[sid].rec.turn == TurnState::Idle {
+            self.aside_turn(sid);
+        }
         let agent = self.sessions[sid].rec.agent;
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -3701,6 +3728,8 @@ impl Engine {
                     None,
                 ),
             );
+            // A turn shown for this alone is over with it.
+            self.refresh_turn(sid);
             return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
                 message: "denrei: this request can't be shown on a device".into(),
             })));
@@ -3730,6 +3759,7 @@ impl Engine {
                 digest: None,
                 base: None,
                 rollout: None,
+                aside,
             });
             let summary = self.clip(&summary, 400);
             self.emit(
@@ -3780,6 +3810,7 @@ impl Engine {
             digest: None,
             base,
             rollout: subagent_rollout(agent, input).map(str::to_owned),
+            aside,
         });
         self.show_next_approval(sid);
         HookReply::PermWait(PermWait {
@@ -3972,7 +4003,7 @@ impl Engine {
                 },
             );
         }
-        self.close_approvals(sid, ApprovalResolution::Expired);
+        let asked_aside = self.close_turns_approvals(sid);
         let background = self.running_background(input);
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.idle_since = self.hook_arrival;
@@ -4036,6 +4067,9 @@ impl Engine {
             delivering: None,
             turn: prompt_id(input),
         });
+        if asked_aside {
+            self.aside_turn(sid);
+        }
         match self.take_for_delivery(sid) {
             Some(d) => HookReply::Deliver(d),
             // A background subagent still runs: the hook returns, so that Claude Code takes up
@@ -4065,6 +4099,10 @@ impl Engine {
         // An owned conversation being let go takes nothing more; one open at the Mac takes
         // what was queued once it is closed there.
         if self.owned_refusal("", sid).is_some() || self.owned_queued_for_mac(sid) {
+            return None;
+        }
+        // What a background subagent asks for is answered first.
+        if self.sessions.get(sid).is_some_and(|s| s.aside) {
             return None;
         }
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
@@ -4278,6 +4316,8 @@ impl Engine {
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+        // A background subagent asked for something since it was offered.
+        self.carry_aside(sid);
         self.positions_changed(sid);
         block(d.text.clone())
     }
@@ -5090,9 +5130,15 @@ impl Engine {
             CommandOp::SessionCommand { s: sid, name, args } => {
                 self.session_command(device, device_id, cmd, sid, name, args.as_deref())
             }
+            CommandOp::ScheduleCancel { s: sid, task } => {
+                self.schedule_cancel(device, device_id, cmd, sid, task)
+            }
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
             | CommandOp::CommandsList { .. }
+            | CommandOp::TasksList { .. }
+            | CommandOp::TaskOutput { .. }
+            | CommandOp::TaskStop { .. }
             | CommandOp::AttachChunk { .. }
             | CommandOp::AttachEnd { .. }
             | CommandOp::AttachDiscard { .. }
@@ -5176,7 +5222,7 @@ impl Engine {
                     s.bound.insert(id.clone());
                 }
                 let position = s.queue.len();
-                let waiting = s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
+                let waiting = !s.aside && s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
                 let busy = s.turn_active() || s.rec.turn == TurnState::Stopping;
                 if let Some(w) = &s.waiter {
                     let _ = w.tx.send(WaitSignal::Wake);
@@ -5527,6 +5573,12 @@ impl Engine {
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
         self.discard_queue(sid, Text::turn_stopped());
+        if self.sessions[sid].aside {
+            // No turn runs: what the background subagents ask for is denied.
+            self.deny_for_stop(sid, device);
+            self.refresh_turn(sid);
+            return CommandResult::ok(id, None);
+        }
         if self.owned_codex_driven(sid) {
             // A Codex thread the daemon runs: its driver sends the interrupt only for a turn
             // whose owner is settled, so what the stop denies waits for that.
@@ -5549,7 +5601,7 @@ impl Engine {
         CommandResult::ok(id, Some(Text::stopping()))
     }
 
-    /// Session `sid`'s requests still answerable from devices are denied with the stop
+    /// Session `sid`'s turn's requests still answerable from devices are denied with the stop
     /// message, by `device`'s stop.
     fn deny_for_stop(&mut self, sid: &str, device: &str) {
         let Some(s) = self.sessions.get_mut(sid) else {
@@ -5557,8 +5609,10 @@ impl Engine {
         };
         let mut resolved = Vec::new();
         let mut stop_denials = Vec::new();
+        // Those of background subagents aren't the turn's.
+        let all = s.aside;
         s.approvals.retain_mut(|a| {
-            if !a.device_open {
+            if !a.device_open || (a.aside && !all) {
                 return true;
             }
             if let Some(tx) = a.tx.take() {
@@ -5938,6 +5992,7 @@ pub(crate) fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult
     }
 }
 
+mod aside;
 mod devices;
 pub use devices::{TooOld, check_device_name};
 mod attachments;
@@ -5953,6 +6008,7 @@ pub use owned::set_next_conversation;
 pub use owned::{Held, Watched};
 pub use owned_codex::CodexStart;
 mod slash;
+mod tasks;
 
 /// What reading session `s`'s transcript between hooks asks for: of the turn that runs, or
 /// of its conversation open at the Mac. `None` with no transcript known.

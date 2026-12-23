@@ -24,6 +24,7 @@ pub mod plugins;
 pub mod redact;
 pub mod relay;
 pub mod store;
+pub mod tasks;
 pub mod transcript;
 pub mod util;
 pub mod vocab;

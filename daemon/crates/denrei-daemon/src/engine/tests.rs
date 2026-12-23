@@ -2013,6 +2013,7 @@ mod owned;
 mod resuming;
 mod slash;
 mod tail;
+mod tasks;
 
 #[test]
 fn the_transcript_is_read_outside_the_engine() {

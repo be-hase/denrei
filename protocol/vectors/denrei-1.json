@@ -805,6 +805,15 @@
       "ok": false,
       "t": "result"
     },
+    "schedule_cancel": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "schedule.cancel",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "task": "402d7b4d"
+    },
     "session_close": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "id": "7",
@@ -984,6 +993,104 @@
       "synced": true,
       "t": "event",
       "turn": "idle"
+    },
+    "task_output": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "task.output",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "task": "b6u4pbyg1"
+    },
+    "task_output_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "data": {
+        "state": "running",
+        "text": "listening on 3000",
+        "truncated": true
+      },
+      "id": "9",
+      "ok": true,
+      "t": "result"
+    },
+    "task_stop": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "mac": true,
+      "op": "task.stop",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "task": "exec-1"
+    },
+    "task_stop_all": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "task.stop",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "tasks_list": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "tasks.list",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "tasks_list_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000004",
+      "data": {
+        "tasks": [
+          {
+            "can_stop": true,
+            "command": "npm run dev",
+            "id": "b6u4pbyg1",
+            "kind": "shell",
+            "started_at": 1765700000000,
+            "state": "running",
+            "title": "Start the dev server"
+          },
+          {
+            "by": "mac",
+            "can_stop": true,
+            "id": "exec-1",
+            "kind": "shell",
+            "state": "running",
+            "title": "make watch"
+          },
+          {
+            "cancel": "ask",
+            "id": "402d7b4d",
+            "kind": "schedule",
+            "next_at": 1765703600000,
+            "recurring": true,
+            "state": "scheduled",
+            "title": "Check the build"
+          },
+          {
+            "agent_type": "Explore",
+            "ended_at": 1765699060000,
+            "id": "ac5e462e0472933f1",
+            "kind": "subagent",
+            "started_at": 1765699000000,
+            "state": "stopped",
+            "title": "Look around"
+          },
+          {
+            "exit": 101,
+            "id": "bhxvyhm81",
+            "kind": "shell",
+            "state": "failed",
+            "title": "Run all tests"
+          }
+        ]
+      },
+      "id": "8",
+      "ok": true,
+      "t": "result"
     },
     "welcome_local_only": {
       "clock": 1765700000456,
@@ -2023,6 +2130,60 @@
         "code": "codex_left_at_mac"
       },
       "english": "What was started at the Mac in this conversation goes on there."
+    },
+    {
+      "detail": {
+        "code": "task_unknown"
+      },
+      "english": "the Mac doesn't know this task any more"
+    },
+    {
+      "detail": {
+        "code": "task_over"
+      },
+      "english": "it had already ended"
+    },
+    {
+      "detail": {
+        "code": "task_runs_on"
+      },
+      "english": "it hasn't stopped yet; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "task_of_mac"
+      },
+      "english": "it was started at the Mac, or may have been"
+    },
+    {
+      "detail": {
+        "code": "task_unread"
+      },
+      "english": "its output can't be read now"
+    },
+    {
+      "detail": {
+        "code": "schedule_gone"
+      },
+      "english": "it isn't scheduled any more"
+    },
+    {
+      "detail": {
+        "code": "schedule_cancelling"
+      },
+      "english": "cancelling it"
+    },
+    {
+      "detail": {
+        "code": "schedule_not_cancelled"
+      },
+      "english": "Claude Code didn't cancel what it scheduled"
+    },
+    {
+      "detail": {
+        "code": "schedule_after_turn"
+      },
+      "english": "it is cancelled when this turn ends"
     },
     {
       "detail": {
@@ -3216,7 +3377,7 @@
           "code": "codex_still_runs"
         }
       },
-      "english": "Codex stopped the turn, but denrei couldn't end what it left running (Codex still runs what the session started). End stops that too."
+      "english": "Codex stopped the turn, but denrei couldn't end the command it was waiting for (Codex still runs what the session started). Background Tasks shows what still runs."
     },
     {
       "detail": {

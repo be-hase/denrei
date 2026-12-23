@@ -1,0 +1,78 @@
+@testable import DenreiKit
+import CryptoKit
+import Foundation
+import Testing
+@testable import Denrei
+
+/// The Background Tasks screen's list: what the Mac says, or on an older one, what the session's
+/// summary names.
+@MainActor
+struct BackgroundTasksTests {
+    private func host(_ session: String, answer: @escaping (Command.Op) -> String) throws -> (HostConnection, SessionModel) {
+        let host = HostConnection(
+            host: PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "Mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                             discoveryKey: nil),
+            keys: DeviceKeys(signer: P256.Signing.PrivateKey(), box: P256.KeyAgreement.PrivateKey()))
+        host.demo([Data(#"{"t":"welcome","host":{"name":"Mac"},"clock":1,"sessions":[\#(session)]}"#.utf8)], path: .local)
+        host.demoAnswer = { op in try? JSONDecoder().decode(CommandResult.self, from: Data(answer(op).utf8)) }
+        return (host, try #require(host.sessions["claude:a"]))
+    }
+
+    private let session = #"{"id":"claude:a","agent":"claude","cwd":"/w/app","surface":"launched","rc":true,"status":"active","turn":"running","launch":{"id":"k","held":"daemon"},"background":[{"id":"b1","kind":"shell","description":"Serve"},{"id":"w1","kind":"schedule","description":"Go on"}],"subagents":[{"id":"a1","agent_type":"Explore"}]}"#
+
+    @Test func theMacsListReplacesWhatTheSummaryNames() async throws {
+        var asked: [String] = []
+        let (host, model) = try host(session) { op in
+            switch op {
+            case .tasksList:
+                return #"{"t":"result","ok":true,"data":{"tasks":[{"id":"b1","kind":"shell","state":"running","title":"Serve","can_stop":true},{"id":"m1","kind":"shell","state":"running","title":"make","can_stop":true,"by":"mac"},{"id":"a1","kind":"subagent","state":"running"},{"id":"w1","kind":"schedule","state":"scheduled","title":"Go on","cancel":"together"},{"id":"w2","kind":"schedule","state":"scheduled","title":"Then","cancel":"together"},{"id":"c1","kind":"schedule","state":"scheduled","title":"Daily","cancel":"ask"},{"id":"b0","kind":"shell","state":"failed","title":"Test","exit":2,"started_at":1000,"ended_at":63000}]}}"#
+            case let .taskStop(_, task, mac):
+                asked.append("\(task ?? "all") \(mac)")
+                return task == "b1"
+                    ? #"{"t":"result","ok":false,"code":"still_runs","message":"it hasn't stopped yet; try again in a moment","detail":{"code":"task_runs_on"}}"#
+                    : #"{"t":"result","ok":true}"#
+            case .taskOutput(_, "b0"): return #"{"t":"result","ok":false,"code":"no_output","message":"x"}"#
+            case .taskOutput: return #"{"t":"result","ok":true,"data":{"text":"ready","state":"done"}}"#
+            default: return "{}"
+            }
+        }
+        let tasks = BackgroundTasks(host: host, session: model)
+        // Until it has answered.
+        #expect(tasks.running.map(\.id) == ["b1", "a1"] && tasks.scheduled.map(\.id) == ["w1"] && tasks.stoppable.isEmpty)
+        await tasks.load()
+        #expect(tasks.running.map(\.id) == ["b1", "m1", "a1"])
+        // Stop All leaves the Mac's, and the subagent the turn waits for.
+        #expect(tasks.stoppable.map(\.id) == ["b1"])
+        #expect(tasks.scheduled.map { tasks.together(with: $0) } == [1, 1, 0])
+        let failed = try #require(tasks.finished.first)
+        #expect(failed.elapsed(at: .now) == TurnActivity.elapsed(62))
+        #expect(await tasks.read(failed) == .notKept)
+        #expect(await tasks.read(tasks.running[0]) == .output(SessionTaskOutput(text: "ready", state: .done)))
+        // What goes wrong is said, and nothing stays marked as ending.
+        #expect(await tasks.stop(tasks.running[0]) != nil)
+        #expect(await tasks.stop(tasks.running[1]) == nil)
+        #expect(await tasks.stopAll() == nil)
+        #expect(asked == ["b1 false", "m1 true", "all false"] && tasks.ending.isEmpty)
+    }
+
+    @Test func anOlderMacOnlyNamesWhatRuns() async throws {
+        let (host, model) = try host(session) { _ in #"{"t":"result","ok":false,"code":"unsupported","message":"x"}"# }
+        let tasks = BackgroundTasks(host: host, session: model)
+        await tasks.load()
+        #expect(tasks.unsupported && tasks.tasks.map(\.name) == ["Serve", "Go on", SessionTask(id: "", kind: .subagent, state: .running, agentType: "Explore").kindText])
+        #expect(tasks.tasks.allSatisfy { !$0.canStop && $0.cancel == nil })
+    }
+
+    @Test func aStopIsRememberedUntilTheNextTurn() throws {
+        let (host, model) = try host(session) { _ in "{}" }
+        func event(_ seq: Int, _ fields: String) -> Data {
+            Data(#"{"t":"event","s":"claude:a","seq":\#(seq),"at":1,\#(fields)}"#.utf8)
+        }
+        host.demo([Data(#"{"t":"caught_up"}"#.utf8),
+                   event(1, #""kind":"notice","level":"info","code":"turn.stopped","text":"Stopped.""#),
+                   event(2, #""kind":"turn.updated","state":"idle","gen":1,"origin":"device""#)])
+        #expect(model.turnStopped)
+        host.demo([event(3, #""kind":"turn.updated","state":"running","gen":2,"origin":"device""#)])
+        #expect(!model.turnStopped)
+    }
+}

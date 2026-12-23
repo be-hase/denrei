@@ -33,6 +33,9 @@ enum Demo: String {
     /// The shop session open at the Mac, so instructions wait for it to be closed there; one
     /// ended while it is; and two sessions of one name.
     case atMac = "at-mac"
+    /// The API session after a Stop, with what goes on in its background; and what the Mac
+    /// started in a Codex session.
+    case tasks
     /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
     /// one of them disconnected, and one started from the app.
     case oldMac = "old-mac"
@@ -109,6 +112,8 @@ enum Demo: String {
             ])
         case .commands:
             studio.demo(commandsMessages())
+        case .tasks:
+            studio.demo(tasksMessages())
         case .modes:
             let s = "codex:blog"
             studio.demo([
@@ -611,6 +616,107 @@ enum Demo: String {
         ]
     }
 
+    // MARK: Background tasks
+
+    private static func tasksMessages() -> [Data] {
+        func updated(_ s: [String: Any], _ seq: Int) -> Data {
+            json(s.merging(["t": "event", "s": s["id"] ?? "", "seq": seq, "at": now - 5000, "kind": "session.updated"]) { a, _ in a })
+        }
+        let named = { (tasks: [[String: Any]]) in
+            tasks.filter { ["running", "scheduled"].contains($0["state"] as? String) }.map {
+                ["id": $0["id"] ?? "", "kind": $0["kind"] ?? "", "description": $0["title"] ?? ""]
+            }
+        }
+        return [
+            json(["t": "event", "s": "claude:api", "seq": 500, "at": now - 8000, "kind": "tool.finished",
+                  "tool_use_id": "t2", "ok": false]),
+            json(["t": "event", "s": "claude:api", "seq": 501, "at": now - 7000, "kind": "notice", "level": "info",
+                  "code": "turn.stopped", "text": "Stopped.", "detail": ["code": "stopped"]]),
+            json(["t": "event", "s": "claude:api", "seq": 502, "at": now - 7000, "kind": "turn.updated", "state": "idle",
+                  "gen": 7, "origin": "device"]),
+            updated(summary("claude:api", "claude", "api-server", title: say("Discount endpoint", "割引のエンドポイント"),
+                            more: ["background": named(tasks("claude:api"))]), 503),
+            updated(summary("codex:notes", "codex", "notes", title: say("Notes by date", "メモの日付順"),
+                            more: ["background": named(tasks("codex:notes"))]), 504),
+        ]
+    }
+
+    /// The tasks stopped or cancelled here.
+    @MainActor private static var ended: Set<String> = []
+
+    /// What `tasks.list` says of a session.
+    private static func tasks(_ session: String) -> [[String: Any]] {
+        func minutes(_ m: Double) -> Int64 { now - Int64(m * 60_000) }
+        switch session {
+        case "claude:api":
+            let wakeup: (String, String, Int64) -> [String: Any] = { id, title, at in
+                ["id": id, "kind": "schedule", "state": "scheduled", "title": title, "next_at": at, "cancel": "together"]
+            }
+            return [
+                ["id": "b1", "kind": "shell", "state": "running", "title": say("Start the dev server", "開発サーバーを起動"),
+                 "command": "npm run dev -- --port 4000", "started_at": minutes(14.2), "can_stop": true],
+                ["id": "a1", "kind": "subagent", "state": "running",
+                 "title": say("Find every place a discount is applied", "割引を適用している箇所をすべて探す"),
+                 "agent_type": "Explore", "started_at": minutes(0.8), "can_stop": true],
+                wakeup("w1", say("Check whether the deploy finished", "デプロイが終わったか確認する"), now + 1_200_000),
+                wakeup("w2", say("Check the build", "ビルドを確認する"), now + 3_000_000),
+                ["id": "c1", "kind": "schedule", "state": "scheduled", "title": say("Summarize the new issues", "新しいIssueをまとめる"),
+                 "next_at": now + 32_400_000, "recurring": true, "cancel": "ask"],
+                ["id": "b0", "kind": "shell", "state": "failed", "title": say("Run all tests", "すべてのテストを実行"),
+                 "command": "cargo test --workspace", "exit": 101, "started_at": minutes(9), "ended_at": minutes(6.6)],
+                ["id": "a0", "kind": "subagent", "state": "done", "title": say("Review the endpoint's errors", "エンドポイントのエラーを確認"),
+                 "agent_type": "general-purpose", "started_at": minutes(12), "ended_at": minutes(10.5)],
+                ["id": "b2", "kind": "shell", "state": "stopped", "title": say("Watch the logs", "ログを監視"),
+                 "command": "tail -f log/dev.log", "started_at": minutes(31), "ended_at": minutes(20)],
+            ]
+        case "codex:notes":
+            return [["id": "m1", "kind": "shell", "state": "running", "title": "python3 -m http.server 8000",
+                     "started_at": minutes(42), "can_stop": true, "by": "mac"]]
+        default: return []
+        }
+    }
+
+    /// What `task.output` says of a task; `nil` for one with none.
+    private static func output(_ task: String) -> String? {
+        switch task {
+        case "b1":
+            """
+              VITE v7.2.1  ready in 412 ms
+
+              ➜  Local:   http://localhost:4000/
+              ➜  press h + enter to show help
+            14:02:11 GET /api/carts/18 200 12ms
+            14:02:12 GET /api/discounts?code=SPRING 200 8ms
+            14:03:40 POST /api/carts/18/discount 200 31ms
+            14:03:41 GET /api/carts/18 200 9ms
+            14:05:02 [warn] coupon SPRING expires in 2 days
+            14:05:02 GET /api/carts/21 200 11ms
+            """
+        case "a1":
+            """
+            Grep discount
+            Read /Users/me/src/api-server/src/cart.ts
+            Read /Users/me/src/api-server/src/checkout.ts
+
+            """ + say("Two places so far: the cart total and the receipt.", "これまでに2か所：カートの合計と領収書です。")
+        case "b0":
+            """
+            running 48 tests
+            ................................F...............
+            failures:
+
+            ---- discount::rejects_expired stdout ----
+            assertion `left == right` failed
+              left: 200
+             right: 422
+
+            test result: FAILED. 47 passed; 1 failed
+            """
+        case "m1": "Serving HTTP on :: port 8000 (http://[::]:8000/) ..."
+        default: nil
+        }
+    }
+
     // MARK: Answers
 
     /// What the Mac answers to the commands the screens send by themselves.
@@ -671,6 +777,25 @@ enum Demo: String {
         if case .sessionCommand = op {
             data = [:]
         }
+        switch op {
+        case .tasksList(let session):
+            data = ["tasks": tasks(session).map { task -> [String: Any] in
+                guard ended.contains(task["id"] as? String ?? "") else { return task }
+                return task.merging(["state": "stopped", "ended_at": now, "can_stop": false]) { _, b in b }
+            }.filter { !($0["kind"] as? String == "schedule" && $0["state"] as? String == "stopped") }]
+        case .taskOutput(_, let task):
+            guard let text = output(task) else {
+                return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": ["text": "", "state": "done"]]))
+            }
+            data = ["text": text, "state": "running", "truncated": task == "b1"]
+        case .taskStop(let session, let task, _):
+            ended.formUnion(task.map { [$0] } ?? tasks(session).filter { $0["can_stop"] != nil && $0["by"] == nil }.compactMap { $0["id"] as? String })
+            data = [:]
+        case .scheduleCancel(_, let task):
+            ended.formUnion(task.hasPrefix("w") ? ["w1", "w2"] : [task])
+            data = [:]
+        default: break
+        }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
     }
@@ -682,6 +807,8 @@ enum Demo: String {
         case .launchModels:
             try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": ["models": [Any]()]]))
         case .launchHistory: nil
+        case .tasksList:
+            try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": false, "code": "unsupported"]))
         default: answer(op)
         }
     }

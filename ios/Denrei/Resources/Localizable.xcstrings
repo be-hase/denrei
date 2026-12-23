@@ -491,6 +491,16 @@
         }
       }
     },
+    "%lld still running in the background" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドで%lld件がまだ実行中"
+          }
+        }
+      }
+    },
     "%lld tools" : {
       "localizations" : {
         "ja" : {
@@ -599,16 +609,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@という名前のMacは、すでにペアリングされています。同じ名前の別のMacでペアリングを始めたところでなければ、「キャンセル」をタップしてください。"
-          }
-        }
-      }
-    },
-    "A background command" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドのコマンド"
           }
         }
       }
@@ -781,17 +781,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理者"
-          }
-        }
-      }
-    },
-    "After dictation" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音声入力のあと"
           }
         }
       }
@@ -1152,6 +1141,36 @@
         }
       }
     },
+    "Background Tasks" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク"
+          }
+        }
+      }
+    },
+    "Background Tasks (%lld)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク（%lld）"
+          }
+        }
+      }
+    },
+    "Background task" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク"
+          }
+        }
+      }
+    },
     "Built-in" : {
       "localizations" : {
         "ja" : {
@@ -1208,6 +1227,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キャンセル"
+          }
+        }
+      }
+    },
+    "Cancel %lld schedules?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件の予定をキャンセルしますか？"
+          }
+        }
+      }
+    },
+    "Cancel All" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてキャンセル"
+          }
+        }
+      }
+    },
+    "Cancel Schedule" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定をキャンセル"
           }
         }
       }
@@ -1278,6 +1327,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、表示されたQRコードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "Claude Code cancels the ones it set itself all together: this one and %lld more." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが自分で入れた予定は、まとめてキャンセルされます（これと、ほかに%lld件）。"
           }
         }
       }
@@ -1388,6 +1447,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeは新しいモードをすぐに反映します。会話はそのまま続きます。"
+          }
+        }
+      }
+    },
+    "Claude is asked to cancel it, as an instruction in the session." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの指示として、Claudeにキャンセルを頼みます。"
+          }
+        }
+      }
+    },
+    "Claude is told, and may answer." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止するとClaudeに伝わり、返答が来ることがあります。"
           }
         }
       }
@@ -1520,12 +1599,33 @@
         }
       }
     },
+    "Command" : {
+      "comment" : "A command line that runs in the background",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンド"
+          }
+        }
+      }
+    },
     "Commands" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "コマンド"
+          }
+        }
+      }
+    },
+    "Commands and subagents that go on beside a turn show here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンとは別に実行が続くコマンドやサブエージェントが、ここに表示されます。"
           }
         }
       }
@@ -2231,6 +2331,7 @@
       }
     },
     "Ended" : {
+      "comment" : "A background task, when how it ended isn't known",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2311,12 +2412,32 @@
         }
       }
     },
+    "Failed (exit code %lld)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "失敗（終了コード%lld）"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "失敗：%@"
+          }
+        }
+      }
+    },
+    "Finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了したタスク"
           }
         }
       }
@@ -2608,16 +2729,6 @@
         }
       }
     },
-    "In the background: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンド：%@"
-          }
-        }
-      }
-    },
     "In use" : {
       "localizations" : {
         "ja" : {
@@ -2688,6 +2799,16 @@
         }
       }
     },
+    "It hasn't written anything yet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ出力はありません。"
+          }
+        }
+      }
+    },
     "It isn't running on the Mac any more." : {
       "localizations" : {
         "ja" : {
@@ -2724,6 +2845,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "共有してから10分以上経過しています。"
+          }
+        }
+      }
+    },
+    "It wrote nothing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力はありませんでした。"
           }
         }
       }
@@ -2784,6 +2915,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのエージェントが停止します。"
+          }
+        }
+      }
+    },
+    "Its output can't be read now." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "いまは出力を読み込めません。"
           }
         }
       }
@@ -3102,6 +3243,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最大サイズ"
+          }
+        }
+      }
+    },
+    "May have been started at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始された可能性あり"
           }
         }
       }
@@ -3445,6 +3596,16 @@
         }
       }
     },
+    "Nothing in the Background" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクはありません"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "ja" : {
@@ -3525,6 +3686,16 @@
         }
       }
     },
+    "Only the end is shown." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "末尾だけを表示しています。"
+          }
+        }
+      }
+    },
     "Open at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -3541,6 +3712,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで開く"
+          }
+        }
+      }
+    },
+    "Opens Background Tasks" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクを開きます"
           }
         }
       }
@@ -3819,6 +4000,16 @@
         }
       }
     },
+    "Repeats" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繰り返し"
+          }
+        }
+      }
+    },
     "Repository" : {
       "comment" : "Where a Codex skill comes from",
       "localizations" : {
@@ -3966,12 +4157,12 @@
         }
       }
     },
-    "Scheduled: %@" : {
+    "Scheduled" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "予定：%@"
+            "value" : "予定"
           }
         }
       }
@@ -4206,17 +4397,6 @@
         }
       }
     },
-    "Settings…" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定…"
-          }
-        }
-      }
-    },
     "Share the conversation as Markdown" : {
       "localizations" : {
         "ja" : {
@@ -4315,16 +4495,6 @@
         }
       }
     },
-    "Shows what runs" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中のものを表示します"
-          }
-        }
-      }
-    },
     "Skills" : {
       "localizations" : {
         "ja" : {
@@ -4385,6 +4555,16 @@
         }
       }
     },
+    "Started at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始"
+          }
+        }
+      }
+    },
     "Starting" : {
       "localizations" : {
         "ja" : {
@@ -4411,6 +4591,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止"
+          }
+        }
+      }
+    },
+    "Stop %lld tasks?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件を停止しますか？"
+          }
+        }
+      }
+    },
+    "Stop All" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて停止"
           }
         }
       }
@@ -4455,6 +4655,46 @@
         }
       }
     },
+    "Stop what may have been started at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始された可能性のあるものを停止しますか？"
+          }
+        }
+      }
+    },
+    "Stop what was started at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始されたものを停止しますか？"
+          }
+        }
+      }
+    },
+    "Stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止済み"
+          }
+        }
+      }
+    },
+    "Stopping it here stops it at the Mac too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで停止すると、Macでも停止します。"
+          }
+        }
+      }
+    },
     "Stopping…" : {
       "localizations" : {
         "ja" : {
@@ -4481,32 +4721,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サブエージェント（%@）"
-          }
-        }
-      }
-    },
-    "Subagent (%@): %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Subagent (%1$@): %2$@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サブエージェント（%1$@）：%2$@"
-          }
-        }
-      }
-    },
-    "Subagent: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サブエージェント：%@"
           }
         }
       }
@@ -4983,16 +5197,6 @@
         }
       }
     },
-    "The agent goes on when its subagents finish. What you send is delivered after that." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サブエージェントが終わると、エージェントが続きを進めます。送った指示はそのあとに配信されます。"
-          }
-        }
-      }
-    },
     "The app lock and Face ID for approvals need a passcode on this device." : {
       "localizations" : {
         "ja" : {
@@ -5221,6 +5425,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップロードが完了しませんでした。もう一度送信してください。"
+          }
+        }
+      }
+    },
+    "The work under way in them is lost. The session goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中の作業は失われます。セッションは続きます。"
           }
         }
       }
@@ -5859,6 +6073,26 @@
         }
       }
     },
+    "What it wrote isn't text." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力はテキストではありません。"
+          }
+        }
+      }
+    },
+    "What it wrote wasn't kept." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力は残っていません。"
+          }
+        }
+      }
+    },
     "What should it do?" : {
       "localizations" : {
         "ja" : {
@@ -6103,6 +6337,28 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
+    },
+    "After dictation" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声入力のあと"
+          }
+        }
+      }
+    },
+    "Settings…" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定…"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

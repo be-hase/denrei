@@ -519,12 +519,12 @@
         }
       }
     },
-    "Codex stopped the turn, but denrei couldn't end what it left running (%@). End stops that too." : {
+    "Codex stopped the turn, but denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexはターンを停止しましたが、実行中のまま残ったものをdenreiが終了できませんでした（%@）。「終了」でそれも停止します。"
+            "value" : "Codexはターンを停止しましたが、待っていたコマンドをdenreiが終了できませんでした（%@）。実行中のものは「バックグラウンドタスク」で確認できます。"
           }
         }
       }
@@ -577,16 +577,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスに表示できないリクエストを拒否しました（%1$@）：%2$@"
-          }
-        }
-      }
-    },
-    "denrei is ending this session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiがこのセッションを終了しています"
           }
         }
       }
@@ -779,16 +769,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止しました。"
-          }
-        }
-      }
-    },
-    "the Codex turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexのターン"
           }
         }
       }
@@ -1199,6 +1179,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このiPhoneのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "What was started at the Mac in this conversation goes on there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話でMacから開始したものは、Macで続きます。"
           }
         }
       }
@@ -1758,6 +1748,16 @@
         }
       }
     },
+    "denrei is ending this session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiがこのセッションを終了しています"
+          }
+        }
+      }
+    },
     "denrei is letting go of the conversation; continue it at the Mac once it says it has" : {
       "localizations" : {
         "ja" : {
@@ -1958,12 +1958,52 @@
         }
       }
     },
+    "it had already ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終わっていました"
+          }
+        }
+      }
+    },
+    "it hasn't stopped yet; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ停止していません。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "it is cancelled when this turn ends" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンが終わるとキャンセルされます"
+          }
+        }
+      }
+    },
     "it is open in a terminal at the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのターミナルで開かれています"
+          }
+        }
+      }
+    },
+    "it isn't scheduled any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この予定はもうありません"
           }
         }
       }
@@ -2018,6 +2058,16 @@
         }
       }
     },
+    "it was started at the Mac, or may have been" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始されたか、その可能性があります"
+          }
+        }
+      }
+    },
     "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" : {
       "localizations" : {
         "ja" : {
@@ -2064,6 +2114,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "codex execがほかのプログラムを実行しています"
+          }
+        }
+      }
+    },
+    "its output can't be read now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "いまは出力を読み込めません"
           }
         }
       }
@@ -2565,6 +2625,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexのスレッドにまだターンがないため、Codexが再び開けません。新しいセッションを起動してください"
+          }
+        }
+      }
+    },
+    "the Codex turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのターン"
+          }
+        }
+      }
+    },
+    "the Mac doesn't know this task any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このタスクはもうMacにありません"
           }
         }
       }
@@ -3651,12 +3731,22 @@
         }
       }
     },
-    "What was started at the Mac in this conversation goes on there." : {
+    "cancelling it" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この会話でMacから開始したものは、Macで続きます。"
+            "value" : "キャンセルしています"
+          }
+        }
+      }
+    },
+    "Claude Code didn't cancel what it scheduled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeは予定をキャンセルしませんでした"
           }
         }
       }

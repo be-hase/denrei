@@ -953,6 +953,9 @@ impl Engine {
         for lid in &gone {
             self.launch_changed(lid);
         }
+        if self.tasks.get(sid).is_some_and(|t| t.run() == run) {
+            self.tasks_over(sid);
+        }
         if !gone.is_empty() {
             self.commit();
         }
@@ -1166,13 +1169,14 @@ impl Engine {
         if !current || !self.rc_is_on(sid) {
             return;
         }
+        self.note_tasks(sid, run, list);
         let list = self.running_background(list);
         let s = self.sessions.get_mut(sid).expect("rc on");
         if s.background != list {
             s.background = list;
             self.dirty.insert(sid.to_owned());
-            self.commit();
         }
+        self.commit();
     }
 
     /// The driver's timer: owned session `sid` has been idle for `release_after`, with
@@ -1359,6 +1363,7 @@ impl Engine {
             let lid = l.rec.id.clone();
             self.launch_changed(&lid);
         }
+        self.own_turn(sid, run);
         self.commit();
     }
 

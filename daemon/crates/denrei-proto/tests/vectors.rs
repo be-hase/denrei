@@ -873,8 +873,8 @@ fn message_vectors() -> Value {
         CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
-        ServerMessage, SessionStatus, SessionSummary, SlashCommand, Subagent, Surface, Text,
-        TurnState, Want, Welcome,
+        ServerMessage, SessionStatus, SessionSummary, SlashCommand, Subagent, Surface, TaskInfo,
+        TaskOutput, TasksList, Text, TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1221,6 +1221,97 @@ fn message_vectors() -> Value {
             },
         }))
         .unwrap(),
+        // Background tasks (docs/spec/05-protocol.md#background-tasks).
+        "tasks_list": cmd(CommandOp::TasksList {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+        }),
+        "tasks_list_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("8".into()),
+            data: serde_json::to_value(TasksList {
+                tasks: vec![
+                    TaskInfo {
+                        id: "b6u4pbyg1".into(),
+                        kind: "shell".into(),
+                        state: "running".into(),
+                        title: "Start the dev server".into(),
+                        command: Some("npm run dev".into()),
+                        started_at: Some(1_765_700_000_000),
+                        can_stop: true,
+                        ..TaskInfo::default()
+                    },
+                    TaskInfo {
+                        id: "exec-1".into(),
+                        kind: "shell".into(),
+                        state: "running".into(),
+                        title: "make watch".into(),
+                        by: Some("mac".into()),
+                        can_stop: true,
+                        ..TaskInfo::default()
+                    },
+                    TaskInfo {
+                        id: "402d7b4d".into(),
+                        kind: "schedule".into(),
+                        state: "scheduled".into(),
+                        title: "Check the build".into(),
+                        next_at: Some(1_765_703_600_000),
+                        recurring: true,
+                        cancel: Some("ask".into()),
+                        ..TaskInfo::default()
+                    },
+                    TaskInfo {
+                        id: "ac5e462e0472933f1".into(),
+                        kind: "subagent".into(),
+                        state: "stopped".into(),
+                        title: "Look around".into(),
+                        agent_type: Some("Explore".into()),
+                        started_at: Some(1_765_699_000_000),
+                        ended_at: Some(1_765_699_060_000),
+                        ..TaskInfo::default()
+                    },
+                    TaskInfo {
+                        id: "bhxvyhm81".into(),
+                        kind: "shell".into(),
+                        state: "failed".into(),
+                        title: "Run all tests".into(),
+                        exit: Some(101),
+                        ..TaskInfo::default()
+                    },
+                ],
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000004", None)
+        }))
+        .unwrap(),
+        "task_output": cmd(CommandOp::TaskOutput {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            task: "b6u4pbyg1".into(),
+        }),
+        "task_output_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("9".into()),
+            data: serde_json::to_value(TaskOutput {
+                text: "listening on 3000".into(),
+                truncated: true,
+                binary: false,
+                state: "running".into(),
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000005", None)
+        }))
+        .unwrap(),
+        "task_stop": cmd(CommandOp::TaskStop {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            task: Some("exec-1".into()),
+            mac: true,
+        }),
+        "task_stop_all": cmd(CommandOp::TaskStop {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            task: None,
+            mac: false,
+        }),
+        "schedule_cancel": cmd(CommandOp::ScheduleCancel {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            task: "402d7b4d".into(),
+        }),
         // Slash commands (docs/spec/05-protocol.md#slash-commands).
         "commands_list": cmd(CommandOp::CommandsList {
             s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
