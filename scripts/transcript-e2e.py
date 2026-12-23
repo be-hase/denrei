@@ -1,79 +1,43 @@
 #!/usr/bin/env python3
-"""End-to-end check of the transcript read while a turn runs.
+"""End-to-end check of the transcript read while a conversation is open at the Mac.
 
-Runs a daemon and plays a Claude session through `denrei hook`, as the plugin does, with a
-transcript it writes itself. A paired device client (`denrei dev-client`) sends an
-instruction; the device gets it as delivered under its command id. While the turn runs, the
-session appends assistant text to its transcript and calls no hook: the text reaches the
-device anyway. The text the transcript ends with is the final reply, which comes once, from
-`Stop`. Last, no turn runs and nothing more is read.
+Runs a daemon with a fake `claude` (fake_agents.py). A paired device client (`denrei
+dev-client`) starts a session; then a terminal at the Mac, played by this script, opens its
+conversation and writes the transcript. What is said there reaches the device as it is
+written: the prompt typed at the Mac, text while the turn runs, a line still being written
+only once it ends, and the final reply once. Thinking isn't mirrored. An instruction from the
+device meanwhile waits until the conversation is closed at the Mac, after what was written
+right before that. Last, nothing more is read once it is closed there.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/transcript-e2e.py daemon/target/debug/denrei
 
-No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
+No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, pair_dev_client, read_until, spawn
+from fake_agents import (open_at_mac, owned_gone, records, said, said_by_user, use_fakes, wait_for,
+                         write_transcript)
 
 DENREI = None  # the denrei binary, set by the command line
-SESSION = "3d2e6b1a-5c4f-4e8d-9a7b-1f0e2d3c4b5a"
-
-
-class Session:
-    """A Claude session in `cwd`, played through `denrei hook`, with its transcript."""
-
-    def __init__(self, daemon, sid, cwd):
-        self.daemon, self.sid, self.cwd = daemon, sid, cwd
-        self.transcript = os.path.join(cwd, "transcript.jsonl")
-        with open(self.transcript, "w") as f:
-            f.write(json.dumps({"type": "user", "message": {"content": "earlier"}}) + "\n")
-
-    def input(self, fields):
-        return {"session_id": self.sid, "cwd": self.cwd, "permission_mode": "default",
-                "transcript_path": self.transcript, **fields}
-
-    def hook(self, event, **fields):
-        r = subprocess.run([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
-                           input=json.dumps(self.input(fields)), capture_output=True, text=True,
-                           timeout=30)
-        assert r.returncode == 0, r.stderr
-        return json.loads(r.stdout) if r.stdout.strip() else None
-
-    def waiting(self, event, **fields):
-        p = subprocess.Popen([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        p.stdin.write(json.dumps(self.input(fields)))
-        p.stdin.close()
-        return p
-
-    def write(self, *records, end=True):
-        """Appends records to the transcript, as Claude Code does while it works."""
-        with open(self.transcript, "a") as f:
-            text = "\n".join(json.dumps(r) for r in records)
-            f.write(text + ("\n" if end else ""))
-
-
-def said(text):
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
 
 
 def thought(text):
-    return {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": text, "signature": "x"}]}}
+    return {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": text, "signature": "x"}]}}
 
 
 def tool_use():
-    return {"type": "assistant", "message": {"content": [
+    return {"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "npm test"}}]}}
 
 
@@ -81,29 +45,27 @@ def main(work):
     work = os.path.realpath(work)
     project = os.path.join(work, "project")
     os.makedirs(project)
-    daemon = Daemon(DENREI, work)
+    config, log = use_fakes(work, project, work)
+    daemon = Daemon(DENREI, work, config)
     client = None
-    stop = None
+    close = None
     try:
         print(f"daemon listening on {daemon.addr}")
         env = pair_dev_client(DENREI, daemon, work, "e2e-device")
         print("paired")
-
-        s = Session(daemon, SESSION, project)
-        out = s.hook("UserPromptExpansion", command_name="denrei:on", prompt="/denrei:on", prompt_id="p0")
-        assert "remote control is now ON" in json.dumps(out), out
-        s.hook("UserPromptSubmit", prompt="/denrei:on", prompt_id="p0")
-        stop = s.waiting("Stop", stop_hook_active=False, last_assistant_message="Remote control is on.")
-
         client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0", "--raw"], env)
-        read_until(client, lambda l: l.startswith("using "), "the session to be selected")
+        read_until(client, lambda l: "/help for commands" in l, "the welcome")
         seen = []
+
+        def send(line):
+            client.stdin.write(line + "\n")
+            client.stdin.flush()
 
         def event(line):
             if not line.startswith("{"):
                 return None
             msg = json.loads(line)
-            if msg.get("s") != f"claude:{SESSION}" or "kind" not in msg:
+            if "kind" not in msg:
                 return None
             seen.append(msg)
             return msg
@@ -111,82 +73,85 @@ def main(work):
         def until(pred, what, seconds=30):
             return json.loads(read_until(client, lambda l: (m := event(l)) is not None and pred(m), what, seconds))
 
-        # The instruction is delivered; the device's message names its command.
-        client.stdin.write("fix the failing test\n")
-        client.stdin.flush()
-        with deadline(30, "the instruction at the Stop hook", stop):
-            out = json.loads(stop.stdout.read())
-        stop.wait()
-        stop = None
-        assert out == {"decision": "block", "reason": "[denrei] fix the failing test"}, out
-        user = until(lambda m: m["kind"] == "message.user", "the delivered instruction")
-        delivered = [m for m in seen if m["kind"] == "prompt.state" and m["state"] == "delivered"]
-        assert user["origin"] == "device" and user["text"] == "fix the failing test", user
-        assert delivered and user.get("command_id") == delivered[-1]["command_id"], (user, delivered)
-        until(lambda m: m["kind"] == "turn.updated" and m["state"] == "running", "the running turn")
-        print("the device got its instruction as delivered, under its command id")
+        def text(m):
+            return m["kind"] == "message.assistant"
 
-        # The agent writes; no hook comes. Thinking isn't mirrored, the text is.
-        s.write(thought("the snapshot is stale"), said("The snapshot is stale; updating it."), tool_use())
+        send(f"/launch claude {project} fix the failing test")
+        session = until(lambda m: m["kind"] == "launch.updated" and m["state"] == "bound", "the session")["session"]
+        until(lambda m: text(m) and m["markdown"] == "done: fix the failing test", "the first reply")
+        until(lambda m: m["kind"] == "turn.updated" and m["state"] == "idle", "the end of the first turn")
+        send(f"/use {session}")
+        uuid = session.split(":", 1)[1]
+
+        # Opened at the Mac: the daemon lets go of the conversation.
+        close = open_at_mac(uuid, project)
+        until(lambda m: m["kind"] == "session.updated" and (m.get("launch") or {}).get("held") == "mac",
+              "the conversation open at the Mac")
+        print("the conversation is open at the Mac")
+
+        # A turn there. Thinking isn't mirrored, the text is.
+        write_transcript(uuid, said_by_user("why does it fail?"))
+        m = until(lambda m: m["kind"] == "message.user", "the prompt typed at the Mac", 10)
+        assert (m["origin"], m["text"]) == ("pc", "why does it fail?"), m
         started = time.monotonic()
-        m = until(lambda m: m["kind"] == "message.assistant", "the text written between hooks", 10)
-        assert m == {**m, "final": False, "markdown": "The snapshot is stale; updating it."}, m
-        print(f"text written between hooks reached the device in {time.monotonic() - started:.1f} s")
+        write_transcript(uuid, thought("the snapshot is stale"), said("The snapshot is stale; updating it."), tool_use())
+        m = until(text, "the text written during the turn", 10)
+        assert (m["final"], m["markdown"]) == (False, "The snapshot is stale; updating it."), m
+        print(f"text written at the Mac reached the device in {time.monotonic() - started:.1f} s")
 
-        # A line still being written waits for its newline, and isn't lost.
-        s.write(said("Half a line, then the rest."), end=False)
+        # A line still being written waits for its line end, and isn't lost.
+        half = len(seen)
+        write_transcript(uuid, said("Half a line, then the rest."), end=False)
         time.sleep(3.5)
-        s.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm test"}, tool_use_id="toolu_1",
-               tool_response={"stdout": "1 failing", "stderr": "", "interrupted": False})
-        mark = len(seen)
-        until(lambda m: m["kind"] == "tool.finished", "the tool's end")
-        assert not [m for m in seen[mark:] if m["kind"] == "message.assistant"], seen[mark:]
-        with open(s.transcript, "a") as f:
-            f.write("\n")
-        s.write(tool_use())
-        m = until(lambda m: m["kind"] == "message.assistant", "the text once its line ended", 10)
+        send("and update the docs")
+        until(lambda m: m["kind"] == "prompt.state" and m["state"] == "queued", "the instruction that waits")
+        assert not [m for m in seen[half:] if text(m)], seen[half:]
+        write_transcript(uuid)
+        m = until(text, "the text once its line ended", 10)
         assert (m["final"], m["markdown"]) == (False, "Half a line, then the rest."), m
         print("a line still being written was read once it ended")
 
-        # The final reply: written last, then Stop. It comes once, as the final reply.
-        s.write(said("All tests pass now."))
-        time.sleep(1.6)
-        stop = s.waiting("Stop", stop_hook_active=True, last_assistant_message="All tests pass now.")
-        until(lambda m: m["kind"] == "message.assistant" and m["final"], "the final reply")
-        until(lambda m: m["kind"] == "turn.updated" and m["state"] == "idle", "the idle turn")
-        finals = [(x["final"], x["markdown"]) for x in seen
-                  if x["kind"] == "message.assistant" and x["markdown"] == "All tests pass now."]
-        assert finals == [(True, "All tests pass now.")], finals
-        print("the final reply came once, from Stop")
+        # The final reply, written right before the conversation is closed there: it comes
+        # once, and before the reply to the instruction that waited.
+        assert not [r for r in records(log) if r.get("delivered") == "and update the docs"]
+        write_transcript(uuid, said("All tests pass now.", end=True))
+        close()
+        until(lambda m: text(m) and m["markdown"] == "done: and update the docs", "the reply to what waited")
+        finals = [(m["final"], m["markdown"]) for m in seen[half:] if text(m)]
+        assert finals == [(False, "Half a line, then the rest."), (True, "All tests pass now."),
+                          (True, "done: and update the docs")], finals
+        wait_for(log, lambda r: r.get("delivered") == "and update the docs", "the instruction that waited")
+        print("the final reply came once, and the instruction that waited was delivered after it")
 
-        # No turn runs: what the transcript gets now isn't read until the next hook.
-        s.write(said("written while idle"), tool_use())
+        # Closed at the Mac: what the transcript gets now isn't read.
+        until(lambda m: m["kind"] == "turn.updated" and m["state"] == "idle", "the end of the turn")
+        write_transcript(uuid, said("written while it isn't open there"), tool_use())
         time.sleep(4)
-        client.stdin.write("/quit\n")
-        client.stdin.flush()
+        send("/quit")
         with deadline(20, "the device client to quit", client):
             rest = client.stdout.read()
             assert client.wait() == 0
         client = None
         for line in rest.splitlines():
             m = event(line)
-            assert not (m and m["kind"] == "message.assistant"), m
-        print("nothing is read while no turn runs")
-        stop.kill()
-        stop = None
+            assert not (m and text(m)), m
+        print("nothing is read once it is closed at the Mac")
         print("transcript e2e: ok")
     except BaseException:
+        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in records(log)), file=sys.stderr)
         print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
         raise
     finally:
-        for p in (client, stop):
-            if p is not None:
-                p.kill()
+        if client is not None:
+            client.kill()
+        if close is not None:
+            close()
         daemon.stop()
+        owned_gone()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="End-to-end check of the transcript read while a turn runs.")
+    parser = argparse.ArgumentParser(description="End-to-end check of the transcript read while a conversation is open at the Mac.")
     parser.add_argument("denrei", help="the denrei binary")
     DENREI = os.path.abspath(parser.parse_args().denrei)
     with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:

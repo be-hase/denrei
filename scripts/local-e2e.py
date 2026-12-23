@@ -2,7 +2,8 @@
 """End-to-end check of the local path with a development client.
 
 Runs a daemon, checks that it announces the pairing tag with Bonjour, pairs a device client
-over TCP, connects, breaks the connection while events stream and resumes the channel on a
+over TCP, connects, breaks the connection while events of a session (a fake `claude`,
+fake_agents.py) stream and resumes the channel on a
 new one (no handshake, no event lost or repeated), then revokes the device and checks that
 its live connection ends and it can't reconnect but is told it was removed, and has the
 second device unpair itself. With the Swift client, a third device forgets the Mac while the
@@ -34,7 +35,8 @@ import time
 import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, hook, read_until, require_dev_client, spawn
+from e2e_support import Daemon, deadline, read_until, require_dev_client, spawn
+from fake_agents import Feed, owned_gone, use_fakes
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("denrei", help="the denrei binary")
@@ -42,8 +44,8 @@ parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev a
 parser.add_argument("--no-bonjour", action="store_true", help="skip the Bonjour check")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(ARGS.denrei)
-if not ARGS.swift:
-    require_dev_client(DENREI)
+# With the Swift client too: a local client starts the session whose events stream.
+require_dev_client(DENREI)
 
 
 def pairing_tag(link):
@@ -164,20 +166,19 @@ class SwiftDevice:
         client.stdin.flush()
 
 
-def resume_mid_stream(daemon, device):
+def resume_mid_stream(daemon, device, feed):
     """Events stream to the device while its connection breaks; the channel is resumed on a
     new connection, and every event arrives once, in order."""
     handshakes = daemon.log_text().count("device connected")
     client = spawn(device.connect_args() + ["--raw"], device.env)
     read_until(client, device.welcomed, "the welcome")
-    hook(daemon, "UserPromptExpansion", {"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"})
-    hook(daemon, "UserPromptSubmit", {"prompt": "/denrei:on", "prompt_id": "p0"})
+    feed = feed()
     seqs, tools, seen = [], [], {"resumed": False, "last": False}
 
     def session_event(line):
         if line.startswith("{"):
             msg = json.loads(line)
-            if msg.get("s") == "claude:e2e-session" and "seq" in msg:
+            if msg.get("s") == feed.session and "seq" in msg:
                 seqs.append(msg["seq"])
                 return True
         return False
@@ -190,15 +191,13 @@ def resume_mid_stream(daemon, device):
         client.stdin.flush()
 
     for n in range(30):
-        hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": f"/tmp/e2e-{n}"},
-                                     "tool_use_id": f"t{n}"})
+        feed.read(f"t{n}")
         if n == 10:
             command("/drop")
             time.sleep(0.5)  # the daemon sees the connection end, and keeps what it seals
         if n == 20:
             command("/resume")
-    hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/tmp/e2e-last"},
-                                 "tool_use_id": "t-last"})
+    feed.read("t-last")
 
     def until_last(line):
         if not line.startswith("{"):
@@ -207,11 +206,11 @@ def resume_mid_stream(daemon, device):
         if msg.get("resumed"):
             assert msg["resumed"] == "local", msg
             seen["resumed"] = True
-        if msg.get("s") == "claude:e2e-session" and "seq" in msg:
+        if msg.get("s") == feed.session and "seq" in msg:
             seqs.append(msg["seq"])
             if msg.get("kind") == "tool.finished":
                 tools.append(msg.get("tool_use_id"))
-            seen["last"] = seen["last"] or msg.get("tool_use_id") == "t-last"
+                seen["last"] = seen["last"] or msg.get("tool_use_id") == "t-last"
         # A client may print what it reads and what it did in either order.
         return seen["resumed"] and seen["last"]
 
@@ -261,7 +260,11 @@ def forget_while_away(daemon, device, pair_device):
 
 
 def main(work: str) -> None:
-    daemon = Daemon(DENREI, work)
+    work = os.path.realpath(work)
+    project = os.path.join(work, "project")
+    os.makedirs(project)
+    config, log = use_fakes(work, project, work)
+    daemon = Daemon(DENREI, work, config + "dev_local_clients = true\n")
     host_env = daemon.env
     try:
         addr = daemon.addr
@@ -303,7 +306,7 @@ def main(work: str) -> None:
             device.check_connection(client)
             assert client.wait(timeout=10) == 0, client.stdout.read()
         print("connected over the local path")
-        resume_mid_stream(daemon, device)
+        resume_mid_stream(daemon, device, lambda: Feed(daemon, work, log, project))
 
         live = spawn(device.connect_args(), device.env)
         with deadline(30, "the live connection", live):
@@ -372,6 +375,7 @@ def main(work: str) -> None:
         print("local e2e: ok")
     finally:
         daemon.stop()
+        owned_gone()
 
 
 with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:

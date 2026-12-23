@@ -1,6 +1,6 @@
 # ADR-0001: Attach to agents through plugin hooks; don't run agents
 
-- Status: Accepted, amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: the daemon runs the Claude Code sessions a device starts or resumes
+- Status: Superseded by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23; before that amended by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-22: the daemon runs the Claude Code sessions a device starts or resumes
 - Date: 2026-12-14
 
 ## Context

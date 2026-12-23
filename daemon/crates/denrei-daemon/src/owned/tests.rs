@@ -975,6 +975,46 @@ async fn every_tool_call_goes_through_the_daemons_hook() {
     rig.driver.abort();
 }
 
+/// An image in a tool's result (as MCP tools give it) reaches devices with the tool's end,
+/// as a copy of its own.
+#[tokio::test]
+async fn an_image_in_a_tools_result_is_shown() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let dir = crate::attach::ensure_dir(&rig._dir.path().join("attachments")).unwrap();
+    lock(&rig.engine).set_attachments_dir(dir.clone());
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    let tool = "mcp__browser__screenshot";
+    p.write(
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": tool, "input": {}}]}}),
+    )
+    .await;
+    p.pre_tool("t1", tool, json!({})).await;
+    let mut events = lock(&rig.engine).subscribe();
+    let data = data_encoding::BASE64.encode(&crate::attach::tests::png(40, 20, false));
+    p.write(json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "text", "text": "taken"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}}))
+        .await;
+    let image = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EventBody::ToolFinished { image, .. } = events.recv().await.unwrap().body {
+                return image;
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .expect("the image");
+    assert_eq!((image.width, image.height), (40, 20));
+    assert!(dir.join(format!("{}.jpg", image.id)).exists());
+    rig.driver.abort();
+}
+
 #[tokio::test]
 async fn a_stop_interrupts_only_its_own_turn_and_a_refused_one_goes_on() {
     let mut rig = Rig::new(Duration::from_secs(600));

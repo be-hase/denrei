@@ -3,7 +3,7 @@
 //! app-server, which a terminal at the Mac uses too: the daemon is one more JSON-RPC client of
 //! it, over `codex app-server proxy`. One driver task per run opens the thread
 //! (`thread/start` or `thread/resume`), turns what Codex reports into the hook calls the
-//! engine knows (`control::run_hook`, marked `owned`), and what the engine decides into
+//! engine knows (`control::run_hook`), and what the engine decides into
 //! requests: instructions as `turn/start` with the settings of the launch, approvals as
 //! answers to Codex's requests, a stop as `turn/interrupt`, `/compact` as
 //! `thread/compact/start`. A thread the daemon no longer needs is unsubscribed from, and
@@ -1736,15 +1736,7 @@ impl Thread {
     }
 
     async fn hook(&self, event: &str, input: Value) -> HookReply {
-        run_hook(
-            &self.engine,
-            Agent::Codex,
-            event.to_owned(),
-            input,
-            None,
-            true,
-        )
-        .await
+        run_hook(&self.engine, Agent::Codex, event.to_owned(), input).await
     }
 
     /// What the thread does after a turn (or as it opens): wait, or take an instruction.
@@ -2902,8 +2894,8 @@ impl Thread {
         input["tool_input"] = tool_input.clone();
         input["tool_use_id"] = json!(id);
         self.items.insert(id, (tool, tool_input));
-        // Its answer stops nothing here: the plugin's own `PreToolUse` hook, which Codex
-        // runs, has the daemon's word on the call before it runs.
+        // Its answer stops nothing: Codex has no request that lets a client refuse a call
+        // before it runs (docs/spec/06-security.md, T19).
         self.hook("PreToolUse", input).await;
     }
 

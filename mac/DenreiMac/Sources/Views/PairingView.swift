@@ -167,22 +167,9 @@ struct PairingView: View {
                 Text(Self.printable(message))
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
-                VStack(spacing: 6) {
-                    Text("To see a session on the device, run this in it:")
-                        .foregroundStyle(.secondary)
-                    // On lines of their own, so that a command is never broken across two.
-                    Grid(alignment: .leading, verticalSpacing: 4) {
-                        GridRow {
-                            Text(verbatim: "/denrei:on").font(.body.monospaced())
-                            Text(verbatim: "Claude Code").foregroundStyle(.secondary)
-                        }
-                        GridRow {
-                            Text(verbatim: "$denrei:on").font(.body.monospaced())
-                            Text(verbatim: "Codex").foregroundStyle(.secondary)
-                        }
-                    }
-                    .textSelection(.enabled)
-                }
+                Text("To begin, tap + on the device: start a new session, or resume one of this Mac's conversations.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
             } else {
                 Text("Not paired")
                     .font(.title2.bold())

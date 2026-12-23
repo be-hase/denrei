@@ -1828,6 +1828,16 @@
         }
       }
     },
+    "ended at the Mac with denrei end" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでdenrei endにより終了"
+          }
+        }
+      }
+    },
     "ended from %@" : {
       "localizations" : {
         "ja" : {
@@ -1944,6 +1954,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何も出力しませんでした"
+          }
+        }
+      }
+    },
+    "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始されたセッションで、denreiは操作しません。続けるには、Macでまだ開いていれば閉じてから、会話を再開してください"
           }
         }
       }

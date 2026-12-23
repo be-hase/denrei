@@ -8,7 +8,7 @@ use rand_core::{OsRng, RngCore};
 
 use super::Engine;
 use crate::store::{DeviceRec, StoreOp};
-use crate::util::{now_ms, now_secs};
+use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
 /// The epoch of the discovery key: each key that replaces one has a higher epoch.
@@ -419,17 +419,6 @@ impl Engine {
                 (d.added_at == o.added_at).then_some((d.name, o.too_old))
             })
             .collect()
-    }
-
-    /// A hook of `agent` came, run by a plugin of `version` (as its launcher gave it).
-    /// `arrival` is the hook's place in the order hooks arrived in (`next_arrival`).
-    pub fn plugin_hook(&mut self, agent: denrei_proto::Agent, version: Option<&str>, arrival: u64) {
-        self.plugins.hook(agent, version, now_secs(), arrival);
-    }
-
-    /// What the latest hook of each agent's plugin reported, since the daemon started.
-    pub fn plugins_seen(&self) -> Vec<crate::plugins::PluginSeen> {
-        self.plugins.seen()
     }
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {

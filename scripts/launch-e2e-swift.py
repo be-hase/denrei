@@ -18,7 +18,6 @@ Claude or Codex setup.
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import subprocess
@@ -27,11 +26,9 @@ import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, read_until, spawn
+from fake_agents import owned_gone, records, use_fakes, wait_for
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("launch_e2e", os.path.join(HERE, "launch-e2e.py"))
-launch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(launch)
+DENREI = None  # the denrei binary, set by the command line
 
 
 def main(work, swift):
@@ -43,16 +40,13 @@ def main(work, swift):
     subprocess.run(git + ["init", "-q"], check=True)
     subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
     os.makedirs(plain)
-    bin_dir, log = launch.write_fakes(work)
-    os.environ["CLAUDE_CONFIG_DIR"], os.environ["CODEX_HOME"] = launch.write_history(work, repo, plain)
-    config = (f"[launch]\nclaude = {json.dumps(os.path.join(bin_dir, 'claude'))}\n"
-              f"codex = {json.dumps(os.path.join(bin_dir, 'codex'))}\n")
-    daemon = Daemon(launch.DENREI, work, config)
+    config, log = use_fakes(work, repo, plain)
+    daemon = Daemon(DENREI, work, config)
     client = None
     try:
         home = os.path.join(work, "swift")
         env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
-        p = spawn([launch.DENREI, "pair"], daemon.env)
+        p = spawn([DENREI, "pair"], daemon.env)
         link = read_until(p, lambda l: l.startswith("denrei://pair"), "the link").strip()
         dev = spawn([swift, "pair", link, "--addr", daemon.addr, "--dir", home, "--name", "swift"], env)
         read_until(p, lambda l: l.startswith("Words:"), "the words")
@@ -117,7 +111,7 @@ def main(work, swift):
         su = message(lambda m: m.get("kind") == "session.updated" and m.get("s") == sid and "launch" in m,
                      "the launched session")
         assert su["surface"] == "launched" and su["launch"]["id"] == lid, su
-        got = launch.wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
+        got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
         assert got["delivered"] == "write the release notes", got
         print("a Claude launch is bound, and its session gets the first instruction")
 
@@ -141,10 +135,10 @@ def main(work, swift):
         ev = update(lambda m: m.get("launch") == cid and m["state"] in ("bound", "failed"), "the Codex binding")
         assert ev["state"] == "bound" and ev["attach_hint"].startswith("codex resume "), ev
         # The thread runs in a worktree of the repository under Codex's home.
-        started = launch.wait_for(log, lambda r: "thread_start" in r, "the Codex thread")["thread_start"]
+        started = wait_for(log, lambda r: "thread_start" in r, "the Codex thread")["thread_start"]
         worktrees = os.path.realpath(os.path.join(os.environ["CODEX_HOME"], "worktrees"))
         assert started["cwd"].startswith(worktrees + "/" + cid + "/") and started["cwd"].endswith("/repo"), started
-        launch.wait_for(log, lambda r: r.get("delivered") == "add a test", "the Codex instruction")
+        wait_for(log, lambda r: r.get("delivered") == "add a test", "the Codex instruction")
         send(f"/end launch {cid}")
         update(lambda m: m.get("launch") == cid and m["state"] in ("ended", "cancelled"), "the Codex launch ended")
         assert result("End of the Codex launch")["ok"]
@@ -153,18 +147,18 @@ def main(work, swift):
         send("/quit")
         assert client.wait(timeout=10) == 0
         client = None
-        unknown = [r for r in launch.records(log) if r.get("unknown")]
+        unknown = [r for r in records(log) if r.get("unknown")]
         assert not unknown, unknown
         print("swift launch e2e: ok")
     except BaseException:
-        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in launch.records(log)), file=sys.stderr)
+        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in records(log)), file=sys.stderr)
         print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
         raise
     finally:
         if client is not None:
             client.kill()
         daemon.stop()  # Claude Code's process ends with it
-        launch.owned_gone()
+        owned_gone()
 
 
 if __name__ == "__main__":
@@ -172,6 +166,6 @@ if __name__ == "__main__":
     parser.add_argument("denrei", help="the denrei binary")
     parser.add_argument("swift", help="the denrei-swift-dev binary")
     args = parser.parse_args()
-    launch.DENREI = os.path.abspath(args.denrei)
+    DENREI = os.path.abspath(args.denrei)
     with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
         main(work, os.path.abspath(args.swift))

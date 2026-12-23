@@ -25,9 +25,8 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # gateway = "https://..."         # the Mac app passes its own; set here, it takes precedence (https, or http to localhost)
 
 # [attach]
-# approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
-# return_on_input = true          # PC-started turns: input at the Mac hands an approval to the PC
-# stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
+# approval_wait = "7d"            # turns started at the Mac (Codex): how long devices can answer an approval (max 7d)
+# stop_wait = "7d"                # turns started from a device: how long devices can answer an approval (max 7d)
 # off_session_close_after = "7d"
 # closed_session_retention = "7d"
 # allow_unsafe_modes = false
@@ -64,9 +63,6 @@ pub struct Config {
     pub off_session_close_after: Duration,
     pub closed_session_retention: Duration,
     pub allow_unsafe_modes: bool,
-    /// In turns started at the PC, input at the Mac hands an open approval to the agent's
-    /// own prompt (`attach.return_on_input`).
-    pub return_on_input: bool,
     pub queue_limit: usize,
     pub stale_threshold: Duration,
     /// Launches that may count at once (`maxLaunched`).
@@ -109,7 +105,6 @@ impl Default for Config {
             off_session_close_after: MAX_WAIT,
             closed_session_retention: MAX_WAIT,
             allow_unsafe_modes: false,
-            return_on_input: true,
             queue_limit: 5,
             stale_threshold: Duration::from_secs(10 * 60),
             max_launched: 5,
@@ -310,7 +305,10 @@ struct RawAttach {
     off_session_close_after: Option<String>,
     closed_session_retention: Option<String>,
     allow_unsafe_modes: Option<bool>,
-    return_on_input: Option<bool>,
+    /// Read and ignored: configuration files may have it, and nothing uses it.
+    #[serde(default)]
+    #[allow(dead_code)]
+    return_on_input: serde::de::IgnoredAny,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -396,18 +394,6 @@ fn check_patterns(patterns: &[String]) -> anyhow::Result<()> {
 }
 
 impl Config {
-    /// Only the extra masking patterns, validated. Cheap and runs nothing, for the hook client.
-    pub fn load_redact_patterns(path: &Path) -> anyhow::Result<Vec<String>> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-        };
-        let raw: RawConfig = toml::from_str(&text).map_err(|_| anyhow::anyhow!("config error"))?;
-        check_patterns(&raw.redact.extra_patterns)?;
-        Ok(raw.redact.extra_patterns)
-    }
-
     /// Writes [`DEFAULT_FILE`] to `path` if there is no file there. Never replaces one.
     /// Returns whether it wrote the file.
     pub fn write_default(path: &Path) -> anyhow::Result<bool> {
@@ -534,7 +520,6 @@ impl Config {
                 Duration::from_secs(365 * 24 * 3600),
             )?,
             allow_unsafe_modes: raw.attach.allow_unsafe_modes.unwrap_or(false),
-            return_on_input: raw.attach.return_on_input.unwrap_or(d.return_on_input),
             queue_limit: raw.limits.queue_limit.unwrap_or(d.queue_limit).clamp(1, 50),
             stale_threshold: duration(
                 "limits.stale_threshold",
@@ -583,10 +568,20 @@ mod tests {
     fn empty_is_default() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.approval_wait, MAX_WAIT);
-        assert!(c.return_on_input);
         assert_eq!(c.queue_limit, 5);
-        let c = Config::parse("[attach]\nreturn_on_input = false\n").unwrap();
-        assert!(!c.return_on_input);
+    }
+
+    /// The file denrei 0.1.4 writes, with every item uncommented, loads: one that nothing
+    /// uses any more is ignored, not refused as an unknown key.
+    #[test]
+    fn files_of_earlier_versions_load() {
+        let text = include_str!("../fixtures/config-0.1.4.toml");
+        assert!(text.contains("\nreturn_on_input = true"));
+        assert_eq!(Config::parse(text).unwrap().queue_limit, 5);
+        for value in ["false", "\"no\"", "[1]"] {
+            Config::parse(&format!("[attach]\nreturn_on_input = {value}\n")).unwrap();
+        }
+        assert!(Config::parse("[attach]\nreturn_on_inputs = true\n").is_err());
     }
 
     #[test]

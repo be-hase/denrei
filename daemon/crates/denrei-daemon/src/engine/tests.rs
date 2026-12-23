@@ -2000,6 +2000,7 @@ fn the_digest_is_of_the_sorted_compact_masked_input() {
     );
 }
 
+mod attached;
 mod attachments;
 mod background;
 mod codex;
@@ -2151,32 +2152,6 @@ fn welcome_says_when_the_mac_is_a_hub() {
     assert_eq!(e.welcome(&hello).0.host.hub, None);
     e.set_hub(true);
     assert_eq!(e.welcome(&hello).0.host.hub, Some(true));
-}
-
-#[test]
-fn only_an_approval_in_a_turn_started_at_the_pc_watches_for_input_there() {
-    // From a device: devices have it until a decision or the stop wait.
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    assert!(!permission(&mut e, "t1", "make").at_pc);
-    // Typed at the PC.
-    let mut e = engine();
-    let w = on_and_wait(&mut e);
-    drop(w);
-    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
-    assert_eq!(e.sessions[SID].rec.turn_origin, Some(Origin::Pc));
-    assert!(permission(&mut e, "t1", "make").at_pc);
-    // Unless the configuration says not to.
-    let config = Config {
-        return_on_input: false,
-        ..Default::default()
-    };
-    let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
-    let w = on_and_wait(&mut e);
-    drop(w);
-    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
-    assert!(!permission(&mut e, "t1", "make").at_pc);
 }
 
 #[test]

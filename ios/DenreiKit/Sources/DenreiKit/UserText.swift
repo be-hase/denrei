@@ -545,6 +545,11 @@ public struct MacText: Hashable, Sendable {
         case "ran_with_exec":
             LocalizedStringResource(
                 "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on", bundle: kit)
+        case "started_at_mac":
+            LocalizedStringResource(
+                "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on",
+                bundle: kit)
+        case "ended_at_mac": LocalizedStringResource("ended at the Mac with denrei end", bundle: kit)
         case "codex_open_in_app":
             LocalizedStringResource(
                 "the thread is open in the Codex app; close it there, then send again", bundle: kit)

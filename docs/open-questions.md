@@ -20,9 +20,9 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q14](#q14-push-delivery-for-signaling) | Push delivery for signaling | Resolved 2026-12-21: signaling through the relay |
 | [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
 | [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
-| [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Open |
+| [Q17](#q17-codex-subagent-hooks-in-the-plugin) | Codex subagent hooks in the plugin | Closed 2026-12-23: no plugins |
 | [Q18](#q18-staying-connected-in-the-background) | Staying connected in the background | Resolved 2026-12-21: no ([ADR-0019](adr/0019-letting-connections-go-in-the-background.md)) |
-| [Q19](#q19-slash-commands-the-model-cant-run) | Slash commands the model can't run, in launched sessions | Open |
+| [Q19](#q19-slash-commands-the-model-cant-run-in-launched-sessions) | Slash commands the model can't run, in launched sessions | Open |
 | [Q20](#q20-new-settings-for-a-claude-background-session) | New settings for a Claude background session | Resolved 2026-12-22: the daemon runs device sessions and changes settings in place ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)) |
 | [Q21](#q21-binding-a-launch-without-a-check-prompt) | Binding a launch without a check prompt | Resolved 2026-12-22 for Claude Code, 2026-12-23 for Codex ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)) |
 | [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Narrowed 2026-12-23: Codex is asked ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)); open for a process that writes a thread without holding it |
@@ -47,7 +47,7 @@ Can a device turn on rc for a PC session at all? An idle session has no waiting 
 
 - **Impact:** the scope of "continue on the phone".
 - **How to check:** whether Claude Code channels are available in the target environments; what `codex queue` can do for idle Codex threads.
-- **Status: Resolved, 2026-12-14.** Not supported: rc on is done only at the PC. Starting *new* sessions from a device stays in scope ([02-agent-adapters](spec/02-agent-adapters.md#launching-sessions-from-a-device)).
+- **Status: Resolved, 2026-12-14.** Not supported: rc on is done only at the PC. Since 2026-12-23 a session of a terminal isn't connected at all: it is closed there, and its conversation resumed from the device ([ADR-0025](adr/0025-no-agent-plugins.md)). Starting *new* sessions from a device stays in scope ([02-agent-adapters](spec/02-agent-adapters.md#launching-sessions-from-a-device)).
 
 ### Q3. Codex delivery path
 
@@ -65,7 +65,7 @@ Does Claude Code ask for permission when `Read` reads a file outside the project
 
 - **Impact:** attachments without prompts ([ADR-0006](adr/0006-attachments-as-files.md)).
 - **How to check:** real builds, M10.
-- **Status: Open.** M10 is built: denrei's `PreToolUse` hook allows `Read` of the session's own attachment files, which `scripts/attach-e2e.py` checks with hooks played by the script. Not yet checked against real Claude Code and Codex builds in every permission mode. If Claude Code still asks, the request reaches devices as an approval ([02-agent-adapters](spec/02-agent-adapters.md#attachments)).
+- **Status: Open.** M10 is built: denrei's `PreToolUse` hook allows `Read` of the session's own attachment files, which `scripts/attach-e2e.py` checks with a fake `claude`. Not yet checked against real Claude Code and Codex builds in every permission mode. If Claude Code still asks, the request reaches devices as an approval ([02-agent-adapters](spec/02-agent-adapters.md#attachments)).
 
 ### Q5. Reading transcripts for intermediate text
 
@@ -185,7 +185,7 @@ When should the Codex plugin register `SubagentStart` and `SubagentStop`, so tha
 
 - **Impact:** whether a Codex session shows its subagents; whether a daemon too old for these hooks misreads them.
 - **How to check:** once a denrei for Mac that handles them has been released for a while.
-- **Status: Open.** The daemon handles them ([02-agent-adapters](spec/02-agent-adapters.md#subagents-and-background-tasks)), but the plugin doesn't register them. The plugin installs from this repository and updates apart from denrei for Mac, and a daemon without that handling reads a subagent's hook, which names the subagent's own turn, as a new turn started at the PC. Codex also asks to trust each new hook. Claude Code's plugin registers them: there a daemon without that handling treats them like a subagent's tool calls.
+- **Status: Closed, 2026-12-23.** denrei needs no plugins ([ADR-0025](adr/0025-no-agent-plugins.md)), and nothing of `plugins/` changes. Whether a Codex thread the daemon runs should list its subagents, from what the app-server reports, is a question of its own. As it stood: the daemon handled them ([02-agent-adapters](spec/02-agent-adapters.md#subagents-and-background-tasks)), but the plugin didn't register them. The plugin installs from this repository and updates apart from denrei for Mac, and a daemon without that handling reads a subagent's hook, which names the subagent's own turn, as a new turn started at the PC. Codex also asks to trust each new hook. Claude Code's plugin registers them: there a daemon without that handling treats them like a subagent's tool calls.
 
 ### Q18. Staying connected in the background
 
@@ -308,7 +308,7 @@ With the M1 daemon and plugin (`claude -p "/denrei:on"`): rc on, the `Stop` wait
 
 ### 2026-12-15, Codex CLI 0.177.4: end to end with the plugin
 
-With the plugin installed from this repository and `codex exec '$denrei:on'` in the workspace-write sandbox (`scripts/codex-e2e.py`): rc on, the `Stop` wait, an instruction delivered from the client, its `apply_patch` mirrored with the patch as diff, the final reply mirrored, and rc off releasing the wait so that `exec` ends.
+With the plugin installed from this repository and `codex exec '$denrei:on'` in the workspace-write sandbox (a script of its own, removed with [ADR-0025](adr/0025-no-agent-plugins.md)): rc on, the `Stop` wait, an instruction delivered from the client, its `apply_patch` mirrored with the patch as diff, the final reply mirrored, and rc off releasing the wait so that `exec` ends.
 
 Not checked: the desktop app (its skill link format and hook review), and a session with `approval_policy = "never"` or `danger-full-access`.
 
@@ -390,6 +390,14 @@ Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch direct
 - `SubagentStart` and `SubagentStop` (with a `matcher`) come in the parent's session (`session_id`) with the subagent's own `turn_id`, `agent_id` and `agent_type` (`default`). `SubagentStart`'s `transcript_path` is the subagent's rollout; `SubagentStop` has the parent's, and adds `agent_transcript_path`, `last_assistant_message` and `stop_hook_active`.
 - The subagent's tool hooks (`PreToolUse`, `PostToolUse`) come the same way: the parent's `session_id`, the subagent's `turn_id`, `agent_id` and rollout.
 - The parent spawns and waits for its subagents with tools of its own (`collaborationspawn_agent`, `collaborationwait_agent`) within its turn, and its `Stop` has no background tasks.
+
+### 2026-12-23, Claude Code 2.1.357 and Codex CLI 0.179.0: a plugin left installed
+
+With denrei's plugins installed in a temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, their hooks trusted, the `denrei hook` of [ADR-0025](adr/0025-no-agent-plugins.md), and a fake model API:
+
+- Claude Code (`-p`, a turn with a `Bash` call): `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` exit 0 with no output, and the turn runs as without the plugin. Codex (`exec`): `UserPromptSubmit` and `Stop` complete, and the turn runs.
+- `/denrei:on` and `$denrei:on` are blocked at `UserPromptSubmit`, with no request to the model. Claude Code shows the reason; `codex exec` says only that the hook blocked it.
+- `claude plugin uninstall denrei@denrei` and `claude plugin marketplace remove denrei` take the plugin out of `plugins/installed_plugins.json`. `codex plugin remove denrei@denrei` and `codex plugin marketplace remove denrei` take `[plugins."denrei@denrei"]` out of `config.toml`, and leave the trust of its hooks (`[hooks.state…]`) there.
 
 ### 2026-12-23, Claude Code 2.1.328 to 2.1.353: compaction appends
 

@@ -1,6 +1,5 @@
-//! The `denrei` binary: daemon, hook client and CLI.
+//! The `denrei` binary: daemon and CLI.
 
-mod codexcheck;
 #[cfg(feature = "dev-client")]
 mod devclient;
 #[cfg(feature = "dev-client")]
@@ -17,12 +16,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use denrei_daemon::config::Config;
 use denrei_daemon::control::{LocalReply, LocalRequest};
 use denrei_daemon::paths::Paths;
 use denrei_daemon::util::printable;
-use denrei_proto::Agent;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -34,12 +32,6 @@ use serde_json::{Value, json};
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum AgentArg {
-    Claude,
-    Codex,
 }
 
 #[derive(Subcommand)]
@@ -58,17 +50,12 @@ enum Cmd {
         #[arg(long, overrides_with = "hub")]
         no_hub: bool,
     },
-    /// Hook client, run by the agent plugins. Reads the hook input from stdin.
-    Hook {
-        #[arg(long, value_enum, default_value = "claude")]
-        agent: AgentArg,
-        /// Hook event name, e.g. Stop.
-        event: String,
-    },
     /// Show the daemon and its sessions.
     Status,
-    /// Turn rc off for a session (by its id, with or without the agent prefix), or for all connected sessions.
-    Off { session: Option<String> },
+    /// End a session your devices started or resumed: a turn that runs is interrupted. Its
+    /// conversation stays, and can be resumed.
+    #[command(alias = "off")]
+    End(EndArgs),
     /// List the conversations your devices started or resumed (in a terminal, choose one by
     /// its number), or open one in this terminal by its id.
     Resume {
@@ -135,6 +122,17 @@ enum Cmd {
     },
 }
 
+/// One session, or all of them said so.
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct EndArgs {
+    /// The session's id, as `denrei status` shows it, with or without the agent prefix.
+    session: Option<String>,
+    /// End every session.
+    #[arg(long)]
+    all: bool,
+}
+
 #[derive(Subcommand)]
 enum DevicesCmd {
     /// List paired devices.
@@ -156,22 +154,19 @@ enum ConfigCmd {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.command {
-        Cmd::Hook { agent, event } => {
-            let agent = match agent {
-                AgentArg::Claude => Agent::Claude,
-                AgentArg::Codex => Agent::Codex,
-            };
-            ExitCode::from(hook::run(agent, &event) as u8)
+    // Before the command line is parsed: an argument clap doesn't know would exit with 2,
+    // which blocks the agent (`hook.rs`).
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "hook") {
+        hook::run(args);
+        return ExitCode::SUCCESS;
+    }
+    match run(Cli::parse().command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("denrei: {e:#}");
+            ExitCode::FAILURE
         }
-        other => match run(other) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("denrei: {e:#}");
-                ExitCode::FAILURE
-            }
-        },
     }
 }
 
@@ -224,10 +219,20 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             print!("{}", message.unwrap_or_default());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Off { session } => {
-            let (_, message) = cli_request(&paths, "off", json!({"session": session}))?;
+        Cmd::End(EndArgs { session, .. }) => {
+            // The request older daemons know too: without a session, every one ends.
+            let (output, message) = cli_request(&paths, "off", json!({"session": session}))?;
             println!("{}", message.unwrap_or_default());
-            Ok(ExitCode::SUCCESS)
+            let ended = output
+                .as_ref()
+                .and_then(|o| o.get("sessions"))
+                .and_then(Value::as_array)
+                .is_some_and(|s| !s.is_empty());
+            Ok(if ended || session.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         Cmd::Resume {
             conversation,
@@ -326,7 +331,6 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             println!("{}: ok", paths.config_file.display());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Hook { .. } => unreachable!("handled in main"),
     }
 }
 
@@ -659,10 +663,9 @@ fn doctor(paths: &Paths) -> ExitCode {
             println!("WARN  internet path: {message}; only the local path works");
         }
     }
-    // Not failures: what the daemon noted of devices and plugins since it started.
+    // Not failures: what the daemon noted of devices since it started.
     if let Ok((Some(out), _)) = cli_request(paths, "status", json!({})) {
         use denrei_daemon::engine::TooOld;
-        use denrei_daemon::plugins::{self, PluginSeen};
         for o in out
             .get("outdated")
             .and_then(Value::as_array)
@@ -678,63 +681,20 @@ fn doctor(paths: &Paths) -> ExitCode {
                 println!("WARN  device revisions: {}", too_old.describe(name));
             }
         }
-        // Each entry on its own: one of an agent this CLI doesn't know is skipped.
-        // A daemon that doesn't give them (an older one) gets no lines.
-        let seen: Option<Vec<PluginSeen>> = out.get("plugins").and_then(Value::as_array).map(|a| {
-            a.iter()
-                .filter_map(|p| serde_json::from_value(p.clone()).ok())
-                .collect()
-        });
-        for agent in seen
-            .is_some()
-            .then_some([Agent::Claude, Agent::Codex])
-            .into_iter()
-            .flatten()
-        {
-            let seen = seen.as_deref().unwrap_or_default();
-            let check = plugins::check_name(agent);
-            match seen.iter().find(|p| p.agent == agent) {
-                Some(p) if p.outdated => println!("WARN  {check}: {}", p.describe()),
-                Some(p) => println!("ok    {check}: {}", p.describe()),
-                None => println!("-     {check}: no hook of it since the daemon started"),
-            }
-        }
     }
-    let mut found = Vec::new();
     for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
         let r = std::process::Command::new(name).args(args).output();
         match r {
-            Ok(o) if o.status.success() => {
-                found.push(name);
-                println!(
-                    "ok    {name}: {}",
-                    String::from_utf8_lossy(&o.stdout).trim()
-                );
-            }
+            Ok(o) if o.status.success() => println!(
+                "ok    {name}: {}",
+                String::from_utf8_lossy(&o.stdout).trim()
+            ),
             _ => println!("-     {name}: not found on PATH"),
         }
     }
-    // Not failures: they matter only for Codex sessions.
-    if found.contains(&"codex") {
-        // Hooks can differ by project (its own `.codex` hooks); this checks the current one.
-        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        match codexcheck::plugin_hooks(&cwd) {
-            Ok(detail) => println!("ok    Codex plugin: {detail}"),
-            Err(detail) => println!("WARN  Codex plugin: {detail}"),
-        }
-    }
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    match codexcheck::launcher_target() {
-        Some(p) => println!(
-            "ok    denrei binary: the hook launchers run {} (this is {exe})",
-            p.display()
-        ),
-        None => println!(
-            "WARN  denrei binary: the hook launchers find none (they try DENREI_BIN, denrei for Mac, \
-             ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin, then PATH); this is {exe}"
-        ),
+    // Not failures: a plugin of denrei's that is still there does nothing.
+    for p in denrei_daemon::plugins::installed(&denrei_daemon::launch::Locations::from_env()) {
+        println!("WARN  {}: {}", p.name(), p.describe());
     }
     if ok {
         ExitCode::SUCCESS
@@ -746,6 +706,31 @@ fn doctor(paths: &Paths) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_takes_a_session_or_all_of_them_said_so() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.command) {
+            Ok(Cmd::End(EndArgs { session, all })) => Some((session, all)),
+            _ => None,
+        };
+        assert_eq!(
+            parse(&["denrei", "end", "claude:u"]),
+            Some((Some("claude:u".into()), false))
+        );
+        assert_eq!(parse(&["denrei", "end", "--all"]), Some((None, true)));
+        // Its other name, and never all of them unsaid.
+        assert_eq!(
+            parse(&["denrei", "off", "u"]),
+            Some((Some("u".into()), false))
+        );
+        for args in [
+            &["denrei", "end"][..],
+            &["denrei", "off"],
+            &["denrei", "end", "u", "--all"],
+        ] {
+            assert_eq!(parse(args), None, "{args:?}");
+        }
+    }
 
     #[test]
     fn resume_takes_a_conversation_and_an_interrupt() {

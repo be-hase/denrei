@@ -4,12 +4,12 @@ Each record states a decision, its context and its consequences, with the date i
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](0001-attach-via-hooks.md) | Attach to agents through plugin hooks; don't run agents | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
+| [0001](0001-attach-via-hooks.md) | Attach to agents through plugin hooks; don't run agents | Superseded by [0025](0025-no-agent-plugins.md) |
 | [0002](0002-native-ios-app.md) | A native iOS app as the client | Accepted, amended by [0011](0011-official-builds-and-push-gateway.md) |
-| [0003](0003-rust-host.md) | Rust for the daemon and the hook client | Accepted, amended by [0010](0010-mac-app-runs-the-daemon.md) and [0012](0012-webrtc-with-str0m.md) |
+| [0003](0003-rust-host.md) | Rust for the daemon and the hook client | Accepted, amended by [0010](0010-mac-app-runs-the-daemon.md), [0012](0012-webrtc-with-str0m.md) and [0025](0025-no-agent-plugins.md) |
 | [0004](0004-relay-first-transport.md) | Relay first, WebRTC as an upgrade | Superseded by [0009](0009-direct-connections-only.md) and [0011](0011-official-builds-and-push-gateway.md) |
 | [0005](0005-p256-identities-and-e2e.md) | P-256 identities and an end-to-end channel | Accepted |
-| [0006](0006-attachments-as-files.md) | Images reach the agent as files referenced by path | Accepted, amended for Codex ([Q3](../open-questions.md#q3-codex-delivery-path)) |
+| [0006](0006-attachments-as-files.md) | Images reach the agent as files referenced by path | Accepted, amended for Codex ([Q3](../open-questions.md#q3-codex-delivery-path)) and by [0025](0025-no-agent-plugins.md) |
 | [0007](0007-on-device-speech.md) | On-device speech recognition | Accepted |
 | [0008](0008-minimal-live-activity-content.md) | Minimal plaintext in Live Activities | Superseded by [0017](0017-signaling-through-a-relay.md) |
 | [0009](0009-direct-connections-only.md) | Direct connections only, with signaling through push notifications | Accepted, amended by [0017](0017-signaling-through-a-relay.md) and [0018](0018-reaching-a-mac-through-another-mac.md) |
@@ -19,12 +19,13 @@ Each record states a decision, its context and its consequences, with the date i
 | [0013](0013-mac-distribution.md) | Distributing denrei for Mac outside the App Store, with in-app updates | Accepted |
 | [0014](0014-staying-connected-in-the-background.md) | Staying connected in the background with a continued processing task | Superseded by [0019](0019-letting-connections-go-in-the-background.md) |
 | [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted, amended by [0017](0017-signaling-through-a-relay.md) and [0018](0018-reaching-a-mac-through-another-mac.md) |
-| [0016](0016-approvals-wait-until-the-user-is-at-the-mac.md) | Approvals of PC-started turns wait until the user is at the Mac | Accepted |
+| [0016](0016-approvals-wait-until-the-user-is-at-the-mac.md) | Approvals of PC-started turns wait until the user is at the Mac | Superseded by [0025](0025-no-agent-plugins.md) |
 | [0017](0017-signaling-through-a-relay.md) | Signaling through a relay the Mac stays connected to, and no push notifications | Accepted |
 | [0018](0018-reaching-a-mac-through-another-mac.md) | Reaching a local-only Mac through another Mac on its network | Accepted |
 | [0019](0019-letting-connections-go-in-the-background.md) | Letting connections go in the background | Accepted |
 | [0020](0020-waking-launched-claude-sessions.md) | Waking launched Claude sessions by restarting them, for an instruction | Superseded by [0024](0024-the-daemon-runs-device-sessions.md) |
-| [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21 and by [0024](0024-the-daemon-runs-device-sessions.md) |
-| [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
+| [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21, by [0024](0024-the-daemon-runs-device-sessions.md) and by [0025](0025-no-agent-plugins.md) |
+| [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) and [0025](0025-no-agent-plugins.md) |
 | [0023](0023-resuming-conversations-from-a-device.md) | Resuming conversations from a device, as launches of the same session | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
-| [0024](0024-the-daemon-runs-device-sessions.md) | The daemon runs the sessions a device starts or resumes | Accepted |
+| [0024](0024-the-daemon-runs-device-sessions.md) | The daemon runs the sessions a device starts or resumes | Accepted, amended by [0025](0025-no-agent-plugins.md) |
+| [0025](0025-no-agent-plugins.md) | No agent plugins: denrei follows only the conversations it runs | Accepted |

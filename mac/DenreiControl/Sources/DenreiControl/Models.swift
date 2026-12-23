@@ -34,13 +34,20 @@ public struct DaemonStatus: Sendable, Equatable {
     public var internetNoAddress: Bool
     /// Paired devices the daemon refused for their revisions since they last connected.
     public var outdated: [Outdated]
-    /// The agents whose plugin's latest hook came from a plugin older than the daemon needs.
-    public var outdatedPlugins: [Plugin]
+    /// denrei's agent plugins that are still installed. denrei doesn't use them.
+    public var installedPlugins: [Plugin]
 
-    /// An agent's denrei plugin.
-    public enum Plugin: Sendable, Equatable {
-        case claude
-        case codex
+    /// An installed plugin of denrei's.
+    public struct Plugin: Sendable, Equatable {
+        /// The agent it is installed in (`claude`, `codex`).
+        public var agent: String
+        /// The shell commands that remove it, in order.
+        public var remove: [String]
+
+        public init(agent: String, remove: [String]) {
+            self.agent = agent
+            self.remove = remove
+        }
     }
 
     /// A device the daemon refused: its app is too old for this Mac, or this Mac's app is
@@ -63,7 +70,7 @@ public struct DaemonStatus: Sendable, Equatable {
     public init(
         version: String? = nil, localPath: LocalPath = .unknown, devices: Int? = nil,
         pairingOpen: Bool? = nil, relay: Relay = .unknown, internetNoAddress: Bool = false,
-        outdated: [Outdated] = [], outdatedPlugins: [Plugin] = []
+        outdated: [Outdated] = [], installedPlugins: [Plugin] = []
     ) {
         self.version = version
         self.localPath = localPath
@@ -72,7 +79,7 @@ public struct DaemonStatus: Sendable, Equatable {
         self.relay = relay
         self.internetNoAddress = internetNoAddress
         self.outdated = outdated
-        self.outdatedPlugins = outdatedPlugins
+        self.installedPlugins = installedPlugins
     }
 
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
@@ -86,20 +93,17 @@ public struct DaemonStatus: Sendable, Equatable {
         relay = Self.relay(o["relay"])
         internetNoAddress = o["internet"]?["no_address"]?.boolValue == true
         outdated = Self.outdated(o["outdated"])
-        outdatedPlugins = Self.outdatedPlugins(o["plugins"])
+        installedPlugins = Self.installedPlugins(o["installed_plugins"])
     }
 
-    /// The plugins the daemon says are too old; one of an agent this version doesn't know is
-    /// left out.
-    static func outdatedPlugins(_ v: JSONValue?) -> [Plugin] {
+    /// One without the commands that remove it is left out.
+    static func installedPlugins(_ v: JSONValue?) -> [Plugin] {
         guard case .array(let a)? = v else { return [] }
         return a.compactMap { entry in
-            guard entry["outdated"]?.boolValue == true else { return nil }
-            switch entry["agent"]?.stringValue {
-            case "claude": return .claude
-            case "codex": return .codex
-            default: return nil
-            }
+            guard let agent = entry["agent"]?.stringValue,
+                let remove = entry["remove"]?.arrayValue?.compactMap(\.stringValue), !remove.isEmpty
+            else { return nil }
+            return Plugin(agent: agent, remove: remove)
         }
     }
 
@@ -219,43 +223,6 @@ public struct Device: Sendable, Equatable, Identifiable, Hashable {
         addedAt = DaemonStatus.date(v["added_at"])
         lastSeenAt = DaemonStatus.date(v["last_seen_at"])
         revoked = v["revoked"]?.boolValue ?? false
-    }
-}
-
-/// A session the daemon knows, as the CLI's `status` reports it.
-public struct SessionInfo: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var agent: String
-    public var cwd: String
-    public var label: String?
-    /// Whether it is connected (rc on).
-    public var rc: Bool
-    public var turn: String
-
-    public init(id: String, agent: String, cwd: String, label: String?, rc: Bool, turn: String) {
-        self.id = id
-        self.agent = agent
-        self.cwd = cwd
-        self.label = label
-        self.rc = rc
-        self.turn = turn
-    }
-
-    public init?(_ v: JSONValue) {
-        guard let id = v["id"]?.stringValue else { return nil }
-        self.id = id
-        agent = v["agent"]?.stringValue ?? ""
-        cwd = v["cwd"]?.stringValue ?? ""
-        label = v["label"]?.stringValue
-        rc = v["rc"]?.boolValue ?? false
-        turn = v["turn"]?.stringValue ?? ""
-    }
-
-    /// The label, or the last part of the working directory.
-    public var title: String {
-        if let label, !label.isEmpty { return label }
-        let last = cwd.split(separator: "/").last.map(String.init) ?? cwd
-        return last.isEmpty ? id : last
     }
 }
 

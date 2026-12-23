@@ -23,30 +23,12 @@ With the official builds, nothing else is needed: no developer account and no cl
 2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
 
    The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
-3. Choose **Settings > Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
+3. Choose **Settings > Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal.
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
 The app's questions open as ordinary windows, not as modal dialogs: a modal run loop would hold back what follows a question, such as starting the daemon, until it is answered.
 
-## 2. Install the plugins
-
-From this repository's marketplace:
-
-```sh
-claude plugin marketplace add be-hase/denrei
-claude plugin install denrei@denrei
-
-codex plugin marketplace add be-hase/denrei
-codex plugin add denrei@denrei                    # then trust the hooks: at the next TUI start, or with /hooks
-```
-
-From a clone of the repository, give its path instead of `be-hase/denrei` (for example `claude plugin marketplace add ~/src/denrei`). For one Claude Code session only, `claude --plugin-dir <clone>/plugins/claude` loads the plugin without installing it.
-
-Codex runs a plugin's hooks only once they are trusted, and asks again when an update changes them ([02-agent-adapters](02-agent-adapters.md#codex)).
-
-The hooks run `denrei hook <event>` through a small launcher, because hooks may run without the terminal's environment. It takes the first executable it finds, in this order: `DENREI_BIN`; the copy inside denrei for Mac, in `/Applications` or `~/Applications`; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`; then the absolute entries of `PATH`. When it finds none, the hook does nothing, and the agent behaves as if the plugin weren't installed. `denrei doctor` shows which binary the launchers run.
-
-## 3. Install the iOS app and pair
+## 2. Install the iOS app and pair
 
 1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow local network access when it asks.
 2. On the Mac, choose **Pair a New Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it **Copy Link**, which copies a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
@@ -66,23 +48,16 @@ The Mac app's **Paired Devices…** window (or `denrei devices`) lists the paire
 
 ## Daily use
 
-At the PC:
+In the app, tap **+** to start a session in one of the directories you use with the agent, or to resume a conversation, one you began at the Mac included. A Claude Code conversation is in one place at a time: close it at the Mac before you resume it on the phone, and to go on at the Mac, open it there with `denrei resume` or from the menu ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)).
 
-```
-> /denrei:on       (Claude Code)
-> $denrei:on       (Codex)
-```
-
-The session appears on the phone. When you are back, press Esc to leave the wait, and type as usual. To disconnect, leave the wait first, then `/denrei:off` or `$denrei:off`. `/denrei:status` and `$denrei:status` say whether the session is connected.
-
-The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a plugin or a device to update, or an internet answer without an address. Then the sessions that are rc on, as a submenu with their count, so that the menu's height doesn't grow with them, and the conversations devices started or resumed (**Conversations from your iPhone**), each with where it is; choosing one opens a Terminal window that runs `denrei resume` for it, which asks first during a Claude Code turn. One open at the Mac already, being opened in a terminal, or held by a process from before a restart, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
+The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the commands that remove it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your iPhone**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is; choosing one opens a Terminal window that runs `denrei resume` for it, which asks first during a Claude Code turn. One open at the Mac already, being opened in a terminal, or held by a process from before a restart, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
 
 CLI:
 
 | Command | Purpose |
 | --- | --- |
-| `denrei status` | The daemon's version, the devices connected, the relay connection's state, devices and plugins to update, the internet path's state, and its sessions that aren't closed (rc on or off) |
-| `denrei off [<session>]` | Turn rc off for one session (its full id, or the id without its `claude:` or `codex:` prefix), or for all connected sessions |
+| `denrei status` | The daemon's version, the devices connected, the relay connection's state, devices to update, agent plugins that can be removed, the internet path's state, and its sessions that aren't closed, each `open` or `ended` |
+| `denrei end <session>`, `denrei end --all` | End one session that a device started or resumed (its id as `denrei status` shows it, or the id without its `claude:` or `codex:` prefix), or every one. A turn that runs is interrupted; the conversation stays, and can be resumed. It needs a session or `--all`, and exits with an error when the session isn't open. `denrei off` is another name of it |
 | `denrei resume [<id>] [--interrupt]` | Without an argument, list the conversations devices started or resumed that the daemon runs, newest first, with where each is and its id; in a terminal, they are numbered and it asks which to open. With an id (the session id, the agent's id, or a prefix of it that names one alone), open it in this terminal: `claude --resume <id>` or `codex resume <id>` in its directory, once denrei has handed a Claude Code conversation over. During a Claude Code turn it asks whether to stop the turn; `--interrupt` stops it without asking. A Codex thread opens at any time, beside the daemon ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)) |
 | `denrei pair` | Pair a new device, in the terminal: compare the words and answer `y`, then it waits for the device to confirm too (Ctrl-C cancels). Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
@@ -98,7 +73,7 @@ The daemon's logs are files ([Logs](#logs)); there is no log command.
 
 ## Configuration
 
-`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
+`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. `attach.return_on_input`, which files written by denrei up to 0.1.4 may set, is read and ignored. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
 
 ```toml
 [transport]
@@ -113,9 +88,8 @@ hub = false                     # a hub: relay this Mac's devices to other Macs 
 # gateway = "https://..."       # overrides the gateway the Mac app was built with
 
 [attach]
-approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
-return_on_input = true          # PC-started turns: input at the Mac hands an approval to the PC
-stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
+approval_wait = "7d"            # turns started at the Mac (Codex): how long devices can answer an approval (max 7d)
+stop_wait = "7d"                # turns started from a device: how long devices can answer an approval (max 7d)
 off_session_close_after = "7d"
 closed_session_retention = "7d"
 allow_unsafe_modes = false
@@ -155,12 +129,11 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `transport.port_mapping` | | Whether the daemon asks the router for a mapping, with PCP or NAT-PMP | [04 Port mapping](04-transport.md#port-mapping) |
 | `transport.hub` | | Whether the Mac is a hub: it relays its paired devices' channels to other Macs on its network. Only with `transport.internet`. denrei for Mac starts the daemon with `--hub` or `--no-hub`, from its menu, which decides over this item | [04 Through a hub](04-transport.md#through-a-hub) |
 | `relay.gateway` | `https` without credentials, query or fragment; `http` only to this Mac's loopback address | Unset, the daemon uses the gateway the Mac app passes it (`denrei daemon --gateway`, which must be `https` to a public host name). Set, it overrides that one, for example with a local gateway during development. `[push] gateway` is read as the same item | [04 Relay](04-transport.md#relay) |
-| `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC | `approvalWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
-| `attach.return_on_input` | | Whether input at the Mac after an approval of a turn started at the PC opened hands it to the PC | `returnOnInput`, [02 Claude Code](02-agent-adapters.md#claude-code) |
-| `attach.stop_wait` | 10 s to 7 days | How long a `Stop` hook waits for an instruction; also how long devices can answer an approval in a turn started from a device | `stopWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
-| `attach.off_session_close_after` | 1 hour to 365 days | How long a session stays rc off and idle before the daemon closes it | `offSessionCloseAfter`, [03 Transitions](03-session-lifecycle.md#transitions) |
+| `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn a terminal started on a Codex thread | `approvalWait`, [02 Codex](02-agent-adapters.md#codex) |
+| `attach.stop_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started from a device | `stopWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
+| `attach.off_session_close_after` | 1 hour to 365 days | How long an ended session stays listed before the daemon closes it | `offSessionCloseAfter`, [03 Transitions](03-session-lifecycle.md#transitions) |
 | `attach.closed_session_retention` | 1 hour to 365 days | How long a closed session, its events and its attachments are kept | `closedSessionRetention`, [03 Transitions](03-session-lifecycle.md#transitions) |
-| `attach.allow_unsafe_modes` | | Lets rc on through for sessions without a sandbox or with permission checks off | `allowUnsafeModes`, [06 Unsafe modes](06-security.md#unsafe-modes) |
+| `attach.allow_unsafe_modes` | | Lets sessions run without a sandbox or with permission checks off | `allowUnsafeModes`, [06 Unsafe modes](06-security.md#unsafe-modes) |
 | `limits.queue_limit` | 1 to 50 (a value outside is clamped) | Instructions that can wait in one session's queue | `queueLimit`, [03 Transitions](03-session-lifecycle.md#transitions) |
 | `limits.stale_threshold` | 10 s to 7 days | How old a device command may be when it arrives | `staleThreshold`, [03 Ordering and freshness](03-session-lifecycle.md#ordering-and-freshness) |
 | `limits.max_launched` | 1 to 50 | Launches from devices that may count at once | `maxLaunched`, [02 Limits](02-agent-adapters.md#limits) |
@@ -191,12 +164,10 @@ Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't
 | `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
 | `internet path` | ok when the running daemon uses the local network only (`transport.internet`). Otherwise WARN when it is off, with the reason (no relay gateway, or the daemon has no host keys: only the local path works), when its last attempt failed or was rejected, with the reason, or, while the relay is connected, when the latest answer it gathered had no address a device could reach (no STUN reply or router mapping; on a Mac, Local Network access is the usual cause) |
 | `device revisions` | A WARN for each paired device the daemon last refused for its protocol revisions (a channel, or a sealed command of a revision the daemon doesn't speak), naming the side to update: denrei on the device, or denrei for Mac ([05-protocol](05-protocol.md#when-the-two-dont-fit)). The daemon keeps these notes across restarts, until the device connects with revisions in common, is revoked or is paired again |
-| `Claude Code plugin version`, `Codex plugin version` | The plugin version the agent's latest hook reported since the daemon started; WARN when it is older than the daemon needs, `-` when no hook of the agent has run since then ([02-agent-adapters](02-agent-adapters.md#plugin-versions)) |
 | `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |
-| `Codex plugin` | Only when `codex` is found: WARN when the plugin isn't installed or any of its hooks isn't trusted, for the current directory (a project can add hooks of its own) |
-| `denrei binary` | Which binary the plugins' launchers run ([2](#2-install-the-plugins)); WARN when they find none |
+| `Claude Code plugin`, `Codex plugin` | Only when denrei's plugin for the agent is installed: a WARN that denrei doesn't need it, with the commands that remove it ([Removing the agent plugins](#removing-the-agent-plugins)) |
 
-The design also has `denrei doctor` check the Mac app, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and the Mac app's Local Network permission itself (the `internet path` check sees only its effect, an answer without an address). This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
+The design also has `denrei doctor` check the Mac app, the gateway's `/v1/healthz`, whether any device is paired, `allow_unsafe_modes`, and the Mac app's Local Network permission itself (the `internet path` check sees only its effect, an answer without an address). This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
 
 ## Logs
 
@@ -219,8 +190,8 @@ Start with `denrei doctor` and the menu bar.
 | Pairing ends with "denrei for Mac on this Mac is too old for the device." or "denrei on the device is too old for this Mac." | The app and the Mac speak no protocol revision in common ([Other upgrades](#other-upgrades)). Update the side it names (denrei for Mac with **Check for Updates…**, the app from the App Store), then pair again |
 | A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else through the relay, and on the local network while the app is open, for up to 30 days. While the app's list says "Removing from <Mac>…", open the app with the Mac awake and its app running. If the Mac uses the local network only and never shows up on the same network, or after **Stop Trying**, the Mac doesn't hear of it: revoke the device in the Mac app |
 | The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
-| `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
-| "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
+| A session shows as ended with "it was started at the Mac, where denrei doesn't drive it", or `/denrei:on` or `$denrei:on` is blocked | denrei follows the conversations it runs for a device. Close the conversation at the Mac if it is open there, then resume it from the app |
+| "the denrei daemon is not running" | Open the Mac app, or run `denrei daemon` |
 | The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install denrei for Mac](#build-and-install-denrei-for-mac)) |
 | The menu says "On · local network only (no gateway in this build)" | The app was built without a gateway (`DENREI_GATEWAY_URL_DEVELOPMENT` or `_PRODUCTION`, [Local settings](#local-settings)), and `relay.gateway` isn't set. Only the local path works |
 | The menu stays at "On · internet path connecting…" or "reconnecting…" | The daemon can't keep its relay connection. Check that `curl <gateway>/v1/healthz` answers `ok`, and see `denrei status`, which gives the last try's reason, and the daemon log ([Logs](#logs)) |
@@ -234,8 +205,8 @@ Start with `denrei doctor` and the menu bar.
 | Event | Behavior | Recovery |
 | --- | --- | --- |
 | Mac asleep or offline | Devices show the host as unreachable. Commands wait in the device outbox | Automatic on wake. Stale commands are refused and reported |
-| Mac app not running | The daemon isn't running either: no connections. Hooks return immediately | Open the Mac app |
-| Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again, except a session launched from a device, which the daemon runs: its next instruction starts Claude Code again or opens the Codex thread, and a Codex turn under way is followed again at once ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)) |
+| Mac app not running | The daemon isn't running either: no connections, and the sessions devices started don't run (a Codex turn under way goes on) | Open the Mac app |
+| Daemon crash | The Claude Code processes it runs end with it; Codex's threads go on | The Mac app restarts the daemon. A session's next instruction starts Claude Code again or opens the Codex thread, and a Codex turn under way is followed again at once ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)) |
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway down | No new internet connections. Open channels and local connections work | Automatic when it is back: the daemon connects again |
 | A device doesn't connect for months | Its relay grant expires 90 days after the Mac last gave it one (every `welcome` renews it), and the relay refuses it | Connect once over the local path (Personal Hotspot), which gives a new grant, or pair again |
@@ -257,19 +228,30 @@ Start with `denrei doctor` and the menu bar.
 - **An update found.** The app shows it with its release notes: at once when the check was asked for or the app has just started, and otherwise as **Update to denrei for Mac <version>…** in its menu, so that no window opens over other work. The window offers to install it now, later or never, and to download and install later updates by themselves.
 - **Integrity.** The app installs only an update signed with the project's key, or one signed with Developer ID by the same team, which is how a new key reaches it ([06-security](06-security.md#updates-of-denrei-for-mac)).
 - **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit denrei for Mac** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place. **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
-- **Running sessions** keep running while the daemon is replaced. Hooks that run meanwhile return at once, and the new daemon starts from the state in its database, as after any restart of the daemon ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)):
-  - sessions stay rc on, and devices reconnect;
-  - an approval waiting on a device goes back to the terminal, and queued instructions are dropped, with a notice to the device;
-  - a session that was waiting for its next instruction from the phone needs one input at the PC before the phone can talk to it again; a Codex session launched from a device is woken by the daemon instead;
+- **Running sessions.** The new daemon starts from the state in its database, as after any restart of the daemon ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)):
+  - sessions stay open, and devices reconnect; the next instruction goes on with the conversation;
+  - a Claude Code turn under way is interrupted, and a Codex one goes on and is followed again;
+  - approvals waiting on a device and queued instructions are dropped, with a notice to the device;
+  - a session of a terminal that denrei up to 0.1.4 had connected (`/denrei:on`) is ended: close it at the Mac, then resume it from the device;
   - a launch that was still starting fails.
 - **Homebrew.** The cask declares `auto_updates true`: the app updates itself, and `brew upgrade` replaces it only when the installed app is older than the cask's version (it hasn't installed the release yet), quitting it first. When the app has already updated itself, `brew upgrade` leaves it alone.
 - **Builds without updates.** Only a build given an appcast and its key (`DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY`, [Local settings](#local-settings)) has an updater. Others, such as Debug builds and apps built by someone else, show no update items in the menu, and are updated by building them again.
 - **Uninstalling.** Quit the app and move it to the Trash, or `brew uninstall --cask denrei` (`--zap` also removes denrei's data, configuration, logs, preferences and caches). The host keys stay in the login keychain until you delete the items `denrei host_sign` and `denrei host_box`, and an installed command-line tool stays a link in `~/.local/bin`.
 
+### Removing the agent plugins
+
+denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the commands for that install:
+
+```sh
+claude plugin uninstall denrei@denrei && claude plugin marketplace remove denrei
+codex plugin remove denrei@denrei && codex plugin marketplace remove denrei
+```
+
+Then restart the Claude Code and Codex sessions that run. One started before keeps running the plugin's hooks.
+
 ### Other upgrades
 
-- The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
-- The plugins pass their version with each hook. A daemon that needs a newer plugin than an agent's latest hook came from says so in `denrei status`, `denrei doctor` and its menu ("Update denrei's Claude Code plugin"), and serves the hooks as before ([02-agent-adapters](02-agent-adapters.md#plugin-versions)). Update the plugin from its marketplace, then restart its sessions.
+- The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon.
 - The iOS app and denrei for Mac work together across releases. The protocol revision changes only with a breaking change, and each side keeps speaking older revisions for as long as it can, at least the one before its own ([05-protocol](05-protocol.md#versions-and-compatibility)). Further apart than that, the side that is too old is named: the iPhone shows "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", and the Mac's menu shows "Update denrei on <device>" or "A newer iPhone app needs this Mac's app updated", until the device connects with revisions in common (across restarts of the daemon too); `denrei status` and `denrei doctor` name them as well. Pairing across that gap fails with the same texts on both sides (when it is the iPhone that gives up, an older denrei for Mac says only "Cancelled on the iPhone."), and stores nothing.
 - Devices paired before the direct paths (M4 to M6) lack the discovery key, and pair again.
 - A Claude Code session launched from a device as a background session (`claude --bg`) is ended at the daemon's start, with the reason "it ran as a background session, which denrei doesn't drive; resume the conversation to go on", and its session goes rc off. The background session itself is left running: stop it with `claude stop <short id>` or keep using it at the Mac (`claude attach`). Resuming the conversation from a device goes on with it in the daemon's process once nothing else runs it ([02](02-agent-adapters.md#where-a-claude-code-conversation-is)).
@@ -285,7 +267,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 2. [Deploy your gateway](#deploy-your-gateway), for the internet path.
 3. Put your values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig` ([Local settings](#local-settings)).
 4. [Build and install denrei for Mac](#build-and-install-denrei-for-mac), then [the iOS app](#build-and-install-the-ios-app).
-5. [Install the plugins](#2-install-the-plugins), and pair as in [3](#3-install-the-ios-app-and-pair), from its step 2.
+5. Pair as in [2](#2-install-the-ios-app-and-pair), from its step 2.
 
 ### What building needs
 
@@ -377,7 +359,7 @@ open "/Applications/denrei for Mac.app"
 cd ..
 ```
 
-In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2.
+It then starts as in [1](#1-install-the-mac-app), from step 2.
 
 - **Keys and pairing.** A Debug build signed by your team has a team identifier, so its daemon works as a release's does: it keeps the host keys in the login keychain, and takes pairing only from the app ([06-security](06-security.md#control-socket)).
 - **Debugger.** Unlike a release, a Debug build of the app carries `get-task-allow`, so a debugger running as you can attach to it.
@@ -445,16 +427,15 @@ Without `--device`, `denrei dev-client` talks to the daemon over the local contr
 
 ### End-to-end checks
 
-The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py` without `--swift`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`, `codex-e2e.py`) need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
+The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`), and `local-e2e.py --swift`, which starts a session as a local client, need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
 
 | Script | Checks |
 | --- | --- |
 | `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself; with `--swift`, also a device that forgets the Mac while the daemon is stopped, and tells it on a channel opened only for that once the daemon is back |
 | `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images |
 | `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands; `launch-e2e.py` also drives a launched Claude session through the daemon's stream-json process (its `initialize` and the `PreToolUse` hook it calls back, an approval allowed for the session, settings in place, a stop, the idle release and the resume after it, `session.release` at once, after a turn and with an interrupt, each said done only once the process has exited, the conversation opened at the Mac while released and during a turn, `denrei resume` listing it and opening it in its directory with the daemon's Claude directory, during a turn only with `--interrupt`, a daemon killed mid-turn); it lists a session's slash commands (Claude Code's and Codex's), sends one for the model, runs `/context`, `/usage`, `/btw` and `/compact`, and drives launched Codex sessions as threads on a fake resident app-server (`codex app-server proxy`, over its WebSocket): instructions queued during a turn, approvals decided on the device and answered at the Mac first, a stop, settings and modes per turn, Codex's `/diff`, `/review` and `/compact`, a daemon restart mid-turn, End, a thread the Codex app holds; it takes an ended Codex session off the list (`session.close`), lists the past conversations of a directory and resumes a closed session of each agent (`launch.history`, `launch.start` with `resume`), and reads Claude Code's models from it |
-| `transcript-e2e.py` | The assistant's text read from the transcript while a turn runs, and the final reply once |
+| `transcript-e2e.py` | A conversation open at the Mac: what is said there reaches the device as the transcript is written, the final reply once, and an instruction sent meanwhile is delivered once it is closed there |
 | `internet-e2e.py` | The internet path on one machine, through the gateway Worker run locally |
-| `codex-e2e.py` | The Codex plugin against a real `codex exec`. It calls the model, so it runs only with `DENREI_CODEX_E2E=1` |
 | `check-release-build.sh` | That a `denrei` binary has no test switch: neither the `e2e-unsignaled-classes` nor the `dev-client` feature |
 
 The `-swift` variants, and the scripts given `--swift <path>`, play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) this way, and also checks that revoking the device ends its live connection.

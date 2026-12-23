@@ -251,15 +251,15 @@ import Testing
                     ["device": "Watch", "too_old": "something new"], ["too_old": "mac"],
                 ]
             ]).outdated == [.init(device: "iPad", tooOld: .device), .init(device: "iPhone", tooOld: .mac)])
-        #expect(DaemonStatus(appStatus: [:]).outdatedPlugins == [])
+        #expect(DaemonStatus(appStatus: [:]).installedPlugins == [])
+        let remove = ["codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]
         #expect(
             DaemonStatus(appStatus: [
-                "plugins": [
-                    ["agent": "claude", "version": "0.0.9", "seen_at": 1, "outdated": true],
-                    ["agent": "codex", "version": "0.1.0", "seen_at": 1, "outdated": false],
-                    ["agent": "gemini", "outdated": true], ["outdated": true],
+                "installed_plugins": [
+                    ["agent": "codex", "plugin": "denrei@denrei", "remove": .array(remove.map(JSONValue.string))],
+                    ["agent": "claude", "plugin": "denrei@denrei"], ["agent": "claude", "remove": []],
                 ]
-            ]).outdatedPlugins == [.claude])
+            ]).installedPlugins == [.init(agent: "codex", remove: remove)])
         // As the daemon writes it: the local path's port or null, the relay's connection time
         // in Unix seconds.
         let s = DaemonStatus(appStatus: [
@@ -276,25 +276,6 @@ import Testing
         ])
         #expect(off.localPath == .down)
         #expect(off.relay == .off(reason: "this Mac has no host keys"))
-    }
-
-    @Test func sessionsFromTheCLIStatus() async throws {
-        let daemon = try FakeDaemon { conn in
-            #expect(conn.readJSON()?["cmd"] == "status")
-            conn.result(
-                output: [
-                    "sessions": [
-                        ["id": "s1", "agent": "claude", "cwd": "/work/app", "rc": true, "turn": "idle",
-                         "surface": "terminal", "status": "active", "synced": true, "queue": 0, "last_seq": 4],
-                        ["id": "s2", "agent": "codex", "cwd": "/work/lib", "label": "fix", "rc": false,
-                         "turn": "running"],
-                    ]
-                ], message: "text")
-        }
-        let sessions = try await daemon.client.sessions()
-        #expect(sessions.map(\.title) == ["app", "fix"])
-        #expect(sessions.map(\.rc) == [true, false])
-        #expect(sessions.first?.agent == "claude")
     }
 
     @Test func deviceConversationsFromResumeList() async throws {

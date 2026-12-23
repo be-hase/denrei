@@ -1,10 +1,12 @@
 # 03. Session lifecycle
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md)
+Related ADRs: [0024](../adr/0024-the-daemon-runs-device-sessions.md), [0025](../adr/0025-no-agent-plugins.md)
 
 Formal model: [docs/model/lifecycle.qnt](../model/lifecycle.qnt) (how to run it, and what it leaves out: [docs/model/README.md](../model/README.md)). The state and action names below match the model.
 
-A session is one agent conversation running on the host. It is either connected on the PC (rc on) or launched from a device. The agent runs in the terminal, a desktop app or a launched process. The daemon only answers its hooks.
+A session is one agent conversation that a device started or resumed, which the daemon runs on the host. While the daemon runs it, it is *rc on*: mirrored to devices, which can steer it. Ended, it is *rc off*. Hook names here (`Stop`, `PermissionRequest`, `PreToolUse`) are the events the daemon makes of what the agents report ([02-agent-adapters](02-agent-adapters.md#claude-code)).
+
+**A terminal's sessions.** The state machine and the model also have the transitions of a session that a terminal at the Mac reports through the agents' hooks, marked † below. No such session exists: the daemon follows no hooks ([ADR-0025](../adr/0025-no-agent-plugins.md)), and ends those its database still holds as it starts ([Daemon restart](#daemon-restart)).
 
 ## Settings
 
@@ -12,12 +14,11 @@ The lifecycle's deadlines and limits are configuration items ([08-setup-and-oper
 
 | Name | Configuration key | Default | Range | Meaning |
 | --- | --- | --- | --- | --- |
-| `approvalWait` | `attach.approval_wait` | 7 days | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC, unless input at the Mac hands it to the PC first (`returnOnInput`) |
-| `returnOnInput` | `attach.return_on_input` | true | | In a turn started at the PC, input at the Mac (keyboard, mouse or trackpad) after an approval opened hands it to the PC ([02-agent-adapters](02-agent-adapters.md#claude-code)) |
-| `stopWait` | `attach.stop_wait` | 7 days | 10 s to 7 days | How long a `Stop` hook waits for an instruction; also how long devices can answer an approval in a turn started from a device |
-| `offSessionCloseAfter` | `attach.off_session_close_after` | 7 days | 1 hour to 365 days | How long a session can stay rc off and idle before it is closed |
+| `approvalWait` | `attach.approval_wait` | 7 days | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC (on a Codex thread a terminal shares) |
+| `stopWait` | `attach.stop_wait` | 7 days | 10 s to 7 days | How long devices can answer an approval in a turn started from a device. † How long a `Stop` hook waits for an instruction |
+| `offSessionCloseAfter` | `attach.off_session_close_after` | 7 days | 1 hour to 365 days | How long an ended session (rc off, idle) stays listed before it is closed |
 | `closedSessionRetention` | `attach.closed_session_retention` | 7 days | 1 hour to 365 days | How long a closed session is kept before it is purged |
-| `allowUnsafeModes` | `attach.allow_unsafe_modes` | false | | Lets sessions in unsafe modes be connected ([06-security](06-security.md#unsafe-modes)) |
+| `allowUnsafeModes` | `attach.allow_unsafe_modes` | false | | Lets sessions run in unsafe modes ([06-security](06-security.md#unsafe-modes)) |
 | `queueLimit` | `limits.queue_limit` | 5 | 1 to 50 (clamped) | Instructions queued per session |
 | `staleThreshold` | `limits.stale_threshold` | 10 min | 10 s to 7 days | How old a device command may be when it arrives |
 | `maxLaunched` | `limits.max_launched` | 5 | 1 to 50 | Launches that may count at once ([02-agent-adapters](02-agent-adapters.md#limits)) |
@@ -43,25 +44,24 @@ A duration outside its range makes the configuration invalid.
 
 | State | Model | Meaning |
 | --- | --- | --- |
-| (none) | `NoSession` | Nothing is connected for this agent session |
+| (none) | `NoSession` | denrei has no session of this conversation |
 | Active, rc on | `Active`, `rc = true` | Mirrored to devices. Instructions, approvals and stops from devices are accepted |
-| Active, rc off | `Active`, `rc = false` | Not connected. History is kept, and rc on resumes in the same place on devices |
-| Closed | `Closed` | The agent ended the session (`SessionEnd`), a device took it off the list (`session.close`), or it was idle and off for too long. Hooks of a closed session leave it closed; an rc on in it opens it again (rc on (again), below) |
+| Active, rc off | `Active`, `rc = false` | Ended. History is kept, and a launch that resumes the conversation goes on in the same place on devices |
+| Closed | `Closed` | A device took it off the list (`session.close`), or it was ended and idle for too long. A launch that resumes its conversation opens it again |
 
 Each rc on starts a new **epoch** (`rc_epoch`). Instructions, approval decisions, stops and `session.rc_off` created on a device before the current epoch began are rejected (`old_epoch`).
 
-A session is **unsynced** after a daemon restart: the daemon doesn't know the agent's state until the next hook.
+A session is **unsynced** while the daemon doesn't know the agent's state. That is so for a terminal's session after a daemon restart (†), until its next hook.
 
-- rc on doesn't leave a session unsynced. The `on` comes from the session's own hook, so the daemon knows the agent's state: the session is synced in the same transaction, and the one-line turn that answers `on` runs (`Running`) until its `Stop` (see rc on below).
 - While unsynced, instructions, stops and approvals from devices are rejected with "checking session state, try again in a moment" (`unsynced`). rc off is accepted.
-- A launched Claude Code session isn't unsynced by a restart: the daemon runs its process, which ended with the old daemon, so it knows the session is idle ([Daemon restart](#daemon-restart)).
+- A session the daemon runs isn't unsynced by a restart: a Claude Code process ended with the old daemon, so the session is idle, and a Codex thread is asked ([Daemon restart](#daemon-restart)).
 - A session that was stopping before the restart, or had `stop_requested`, is stopping after it, and keeps denying tools until a stop is confirmed.
 
 ### Turn (at most one per session)
 
 | State | Model | Meaning |
 | --- | --- | --- |
-| Idle | `Idle` | Waiting for input. The `Stop` hook may be waiting for a device |
+| Idle | `Idle` | Waiting for input |
 | Running | `Running` | The agent is working |
 | AwaitingApproval | `AwaitingApproval` | The latest approval is pending |
 | Stopping | `Stopping` | A stop was requested but not yet confirmed. All tool calls are denied |
@@ -72,10 +72,10 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 
 | State | Meaning |
 | --- | --- |
-| queued | Accepted. Waiting for the `Stop` hook, in arrival order |
-| sent | Codex only: handed to the `Stop` hook, which Codex may still drop, or (a session the daemon runs) its `turn/start` sent; a later hook, or Codex's answer, settles it as `delivered` or `discarded` ([02-agent-adapters](02-agent-adapters.md#codex)) |
-| delivered | Claude Code: handed to the `Stop` hook and acknowledged by the hook process. Codex: a later hook showed Codex went on with it |
-| unknown | Delivered, but no later hook showed that the agent received it ([Unknown deliveries](#unknown-deliveries)) |
+| queued | Accepted. Waiting for the turn to end, in arrival order |
+| sent | Claude Code: taken for the process, its write not yet confirmed. Codex: its `turn/start` sent; Codex's answer settles it ([02-agent-adapters](02-agent-adapters.md#codex-1)) |
+| delivered | Claude Code: written to the process. Codex: Codex answered with the turn it runs in |
+| unknown | Sent, but nothing showed that the agent received it ([Unknown deliveries](#unknown-deliveries)) |
 | discarded | Dropped after acceptance: a stop, rc off, end, a daemon restart, a turn started at the PC before a reply was delivered, or the revocation of the device that sent it. The device is told why |
 | rejected | Not accepted. The device is told why (below) |
 
@@ -83,7 +83,7 @@ Reasons an instruction is rejected:
 
 | Code | Reason |
 | --- | --- |
-| `rc_off` | The session is not connected (or unknown: `no_session`) |
+| `rc_off` | The session has ended (or is unknown: `no_session`) |
 | `unsynced` | The session is unsynced |
 | `stale` | Older than `staleThreshold` |
 | `old_epoch` | Sent before the current epoch began, or a reply (`epoch`, `after_seq`) to an earlier epoch |
@@ -104,7 +104,7 @@ A launch's prompt is not an instruction until the launch is bound: it is kept wi
 | allowed / denied | Decided, on a device or at the PC |
 | expired | The turn ended, was interrupted or re-synced, the session closed, or the daemon restarted |
 
-`device_open` says whether devices can still answer. It becomes 0 on timeout, rc off, a lost hook connection or a restart, and never becomes 1 again. From then on, only the PC can answer.
+`device_open` says whether devices can still answer. It becomes 0 on timeout, rc off, a lost connection to Codex or a restart, and never becomes 1 again. From then on, only a terminal that has the Codex thread open can answer; a request of a Claude Code process is denied.
 
 ### Launch
 
@@ -114,7 +114,7 @@ A launch's prompt is not an instruction until the launch is bound: it is kept wi
 | bound | The session exists, rc on: for Claude Code at once, as the launch starts; for Codex once Codex has started its new thread, or at once for a thread it resumes. Counts toward `maxLaunched` while the session is active with rc on |
 | failed | Not started (Codex can't be reached, is too old, or refuses the thread), refused at binding (unsafe mode, or a Codex sandbox denrei doesn't know), or `starting` across a daemon restart |
 | cancelled | Ended from a device before binding; or `starting` when its device was revoked |
-| ended | Ended from a device after binding, its session ended at the PC (`SessionEnd`), its conversation was cleared (Claude Code), its thread can't be opened again because no turn ran in it (Codex, after a lost connection or a restart), its session was purged, or (Claude Code) it ran as a background session the daemon doesn't run |
+| ended | Ended from a device or with `denrei end` after binding, its conversation was cleared (Claude Code), its thread can't be opened again because no turn ran in it (Codex, after a lost connection or a restart), its session was purged, or (Claude Code) it ran as a background session the daemon doesn't run |
 
 A bound Claude launch is also **held** in one place ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)):
 
@@ -136,26 +136,28 @@ A bound Codex launch is connected to its thread on the resident app-server, or n
 
 ## Transitions
 
+A transition marked † is a terminal's session's, or has a part that is.
+
 | Transition | Model | From | Effect |
 | --- | --- | --- | --- |
-| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (an approval it showed) matches it. The `on` itself comes from this session's hook, so the session is synced in the same transaction, and the one-line turn runs (`Running`) until its `Stop` |
-| rc on (again) | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
-| rc off | `rcOffPc`, `handle(RcOff)` | PC / device | Discard queued instructions (tell devices), close approvals on devices, release a waiting `Stop` hook, emit `session.disconnected`. A launched Claude session's launch ends and its process is let go of, as End does |
+| rc on (first) † | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (an approval it showed) matches it. The `on` itself comes from this session's hook, so the session is synced in the same transaction, and the one-line turn runs (`Running`) until its `Stop` |
+| rc on (again) † | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
+| rc off | `rcOffPc`, `handle(RcOff)` | PC / device | `denrei end` (`rcOffPc`), or an older app's `session.rc_off`. Discard queued instructions (tell devices), close approvals on devices, emit `session.disconnected`. The session's launch ends, a turn under way is interrupted, and its process or thread is let go of, as End does |
 | Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch, wasn't sent before a stop the same device sent and the daemon took ([Ordering](#ordering-and-freshness)), and fits the queue (`queueLimit`). Otherwise rejected with a reason ([Instruction](#instruction-device--agent)) |
 | Stop | `handle(Stop)` | device | If a turn is running or awaiting approval, it becomes Stopping, and a pending approval still open on devices is answered deny (on a Codex thread the daemon runs, once the interrupt is sent: a stop the driver doesn't send, for a turn whose owner isn't settled, fails and leaves the approval open, [02](02-agent-adapters.md#codex-1)). If the approval was already handed back to the terminal, it can't be revoked: `stop_requested` is recorded and the stop happens after the PC decides. Queued instructions are discarded. A stop while the turn is already stopping (or its stop waits for the PC) changes nothing, so instructions queued after the first stop stay. Every stop that gets this far, the ones that change nothing included, records its `sent_at` for its sender ([Ordering](#ordering-and-freshness)). A stop naming a turn that has already ended (`gen`) records nothing, since it takes nothing back |
-| Approval requested | `permissionRequest` | PC | `PermissionRequest` while rc is on and the session is synced: approval #n, AwaitingApproval. A request devices can't show in full (its input too large, or omitted by the hook client) gets no number: it is left to the PC, and devices get an `approval.at_pc` notice. So does a request beyond the 32 that may wait on devices per session (a stop then waits for its answer at the PC) |
+| Approval requested | `permissionRequest` | PC | `PermissionRequest` while rc is on and the session is synced: approval #n, AwaitingApproval. A request devices can't show in full (its input too large), or one beyond the 32 that may wait on devices per session, gets no number: it is denied, and devices get a notice that says why, or, in a turn a terminal started on a Codex thread, left to the terminal |
 | Approval decision | `handle(Decide)` | device | Applied only to the latest approval while `pending` and `device_open`. The first decision wins, whether from a device or the PC. An allow goes through only if the daemon's last check right before it passes (the files of an edit, a Codex session's sandbox); otherwise the request is handed back to the PC, or, in a Claude session the daemon runs, which has no PC, denied |
-| Approval closed on devices | `approvalDeviceClose` | daemon | Timeout (`approvalWait` for PC-started turns, `stopWait` for device-started turns), input at the Mac in a PC-started turn (`returnOnInput`), rc off, or a lost hook connection |
-| Allowed at the PC | `terminalAllow` | PC | Seen as the linked `PostToolUse`. If a stop was requested, it takes effect at the next `PreToolUse` |
-| Denied at the PC | `localTurnStart` | PC | Seen only at the next `UserPromptSubmit`: the approval is closed as decided at the PC, and a new turn starts |
-| Turn starts at the PC | `localTurnStart` | PC | `UserPromptSubmit` with a new `prompt_id` / `turn_id`. Queued instructions are kept, except replies (`after_seq`) to what came before, which are discarded. A waiting `Stop` hook is released. A stop still to be confirmed counts as confirmed |
-| Background work | `localTurnStart` | agent | Claude Code: between turns, while no `Stop` hook waits, a background subagent's tool hook or a `<task-notification>` prompt, a background task's result ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)). A turn starts as at the PC, but of the latest turn's origin. Queued instructions are kept, except replies (`after_seq`) to what came before |
-| Codex newer turn | `codexNewerTurn` | PC | A Codex hook whose `turn_id` names a turn newer than the current one: the current turn ends, with any stop asked for it, and the new turn is running (or, for a `Stop`, ended) |
-| Turn starts from a device | `deliver`, `ownedOffer`, `ownedClaim`, `ownedRewait` | daemon | The head of the queue is delivered through a waiting `Stop` hook, or to a launched Claude session's process between its turns. Only while rc is on. To the process in two steps: the driver is offered the head of the queue (`ownedOffer`; the process counts as busy) and claims it (`ownedClaim`). A stop, or anything else that discards the queue, between the two makes the claim fail and drops the waiter; the driver then waits again (`ownedRewait`), only for the current, started, idle process with no waiter. So does a claim once the conversation was opened at the Mac since the offer, which leaves the instruction queued. One that was to go after its turn (opened at the Mac, or released while the offer stood) goes then instead |
-| Stop wait ends | `stopWaitEnds` | PC / daemon | The `Stop` hook's wait ends without an instruction: `stopWait`, Esc, rc off, input at the PC, or an `Interrupt`. A `Stop` that leaves a background subagent running (Claude Code) ends its wait at once, with nothing queued |
-| Turn ends | `finishTurn` | PC | `Stop` hook. Codex also uses `Interrupt` |
-| Stop confirmed | `stopConfirmed` | PC | `Stop` hook while Stopping. Codex also uses `Interrupt` |
-| Re-sync | `resyncIdle`, `preToolUse`, `localTurnStart` | PC | The first hook after an unsynced period: `UserPromptSubmit`, `PreToolUse` or `PostToolUse` means running; `Stop` means idle |
+| Approval closed on devices | `approvalDeviceClose` | daemon | Timeout (`approvalWait` for PC-started turns, `stopWait` for device-started turns), rc off, or a lost connection to Codex |
+| Allowed at the PC † | `terminalAllow` | PC | Seen as the linked `PostToolUse`, or, on a Codex thread, as Codex says that the request was answered. If a stop was requested, it takes effect at the next `PreToolUse` |
+| Denied at the PC † | `localTurnStart` | PC | Seen only at the next `UserPromptSubmit`: the approval is closed as decided at the PC, and a new turn starts |
+| Turn starts at the PC | `localTurnStart` | PC | A terminal starts a turn on a Codex thread the daemon has open (`UserPromptSubmit` with a new `turn_id`). Queued instructions are kept, except replies (`after_seq`) to what came before, which are discarded. A waiting `Stop` hook is released. A stop still to be confirmed counts as confirmed |
+| Background work † | `localTurnStart` | agent | Claude Code: between turns, while no `Stop` hook waits, a background subagent's tool hook or a `<task-notification>` prompt, a background task's result ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)). A turn starts as at the PC, but of the latest turn's origin. Queued instructions are kept, except replies (`after_seq`) to what came before |
+| Codex newer turn † | `codexNewerTurn` | PC | A Codex hook whose `turn_id` names a turn newer than the current one: the current turn ends, with any stop asked for it, and the new turn is running (or, for a `Stop`, ended) |
+| Turn starts from a device | `deliver`, `ownedOffer`, `ownedClaim`, `ownedRewait` | daemon | The head of the queue is delivered to the session's process or thread between its turns († through a waiting `Stop` hook). Only while rc is on. To the process in two steps: the driver is offered the head of the queue (`ownedOffer`; the process counts as busy) and claims it (`ownedClaim`). A stop, or anything else that discards the queue, between the two makes the claim fail and drops the waiter; the driver then waits again (`ownedRewait`), only for the current, started, idle process with no waiter. So does a claim once the conversation was opened at the Mac since the offer, which leaves the instruction queued. One that was to go after its turn (opened at the Mac, or released while the offer stood) goes then instead |
+| Stop wait ends † | `stopWaitEnds` | PC / daemon | The `Stop` hook's wait ends without an instruction: `stopWait`, Esc, rc off, input at the PC, or an `Interrupt`. A `Stop` that leaves a background subagent running (Claude Code) ends its wait at once, with nothing queued |
+| Turn ends | `finishTurn` | agent | `Stop` († also Codex's `Interrupt`) |
+| Stop confirmed | `stopConfirmed` | agent | `Stop` while Stopping († also Codex's `Interrupt`) |
+| Re-sync † | `resyncIdle`, `preToolUse`, `localTurnStart` | PC | The first hook after an unsynced period: `UserPromptSubmit`, `PreToolUse` or `PostToolUse` means running; `Stop` means idle |
 | Launch | `handle(LaunchStart)` | device | Accepted only from a paired device (or a local client when `[launch] dev_local_clients = true`), for a candidate directory, fresh (`staleThreshold`), and while fewer than `maxLaunched` launches count. The launch is `starting`; its prompt is kept with it, not queued. A launch that resumes a conversation is refused while the conversation's session is rc on, a launch of it is starting or bound, any launch of it (one cancelled before it bound included) hasn't finished stopping what it started, or the agent may be running it ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)) |
 | Bind | `launchBind`, `handle(LaunchStart)` | agent / daemon | Codex: once Codex has started the new thread of a `starting` launch (`launchBind`), or at once for a thread it resumes; the session (`codex:<thread id>`) is created rc on. Claude: at once, as the launch starts (`handle(LaunchStart)`): the session (`claude:<id>`, the id the daemon chose or the resumed conversation's) is created rc on, held `daemon`. A launch that resumes a conversation binds only to that conversation's session; a session the daemon has of it (closed, or rc off with no launch of it starting or bound) is opened again instead, as rc on again opens one: the same id and history, a new epoch, instructions of unknown delivery reported, approvals left from before expired, surface `launched`. The launch's prompt is then queued. A prompt that carries a launch marker is blocked |
 | Launch fails | `launchFail` | daemon | Codex: the thread didn't start (Codex can't be reached, is too old, its answer an error, Git's error for a worktree), or an unsafe mode at binding |
@@ -168,8 +170,8 @@ A bound Codex launch is connected to its thread on the resident app-server, or n
 | Opened at the Mac | `macTerminal`, `macOpens`, `macCloses` | PC | A Claude Code process the daemon doesn't run has the conversation open: held `daemon` and idle, the process goes at once; during a turn, the turn goes on and the process goes when it ends; held `releasing`, it shows `mac` once the process has exited; held `released`, it shows `mac`. Instructions are queued meanwhile, what was queued already stays queued (also during a hand-off to a terminal), and the daemon shows the Mac's turns on devices. When that process is gone (`macCloses`): `released`, and what is queued starts the daemon's process, which takes it in order (caught up first); gone before the daemon's turn ended, the daemon keeps its process |
 | Claude process ends | `ownedExited` | agent | The process ends by itself while held `daemon`: the turn is over, approvals expire (denied), a release asked for after the turn is done with, and the session is held `released` ([Shown free](#shown-free)) with the queue discarded, or `mac` if the conversation was opened at the Mac meanwhile, the queue waiting for it to be closed there; rc stays on. Every exit of a process forgets its pid and start time, also when the next process is already asked for A process the daemon let go of may still report, or end mid-turn, before the next one starts: its turn is over, and it waits for nothing |
 | End | `handle(End)`, `ownedExited` | device / agent | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch is cancelled. Codex: the launch ends, a turn under way is interrupted, and the daemon unsubscribes from the thread, which stays in Codex's history. Claude: the launch ends and its process is let go of (its input closed, a turn under way interrupted). Held `daemon`, the ended launch is held `releasing` (to `mac` if the conversation was opened at the Mac during the turn, else `released`); held `releasing`, `released`, `mac` or `leftover`, it stays so (`releasing` goes where it was going). The watcher follows an ended launch while its session still shows it: held `mac`, it is `released` once closed at the Mac, and held `released`, `mac` once opened there. A process still to start doesn't start. Once the process has exited (`ownedExited`), the launch is held where it was going, and the turn it was in is over if its session is still as the launch left it (rc off, same epoch) |
-| Device revoked | `revoke` | Mac | Its instructions still queued in any session are discarded (reason: the device was revoked); one being handed to a `Stop` hook isn't delivered. Its `starting` launches are cancelled, and what they started is stopped. Sessions it launched that are bound stay as they are, for the PC and other devices. Its sealed results still to be sent are dropped. All of this is stored in the revocation's transaction ([06-security](06-security.md#revocation)) |
-| Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire. A launch bound to it ends (nothing is stopped; a stop under way stays to do), so it no longer holds the conversation. A `SessionEnd` of a session already closed (idle and off for too long) does the same for its launch |
+| Device revoked | `revoke` | Mac | Its instructions still queued in any session are discarded (reason: the device was revoked); one being handed over isn't delivered. Its `starting` launches are cancelled, and what they started is stopped. Sessions it launched that are bound stay as they are, for the PC and other devices. Its sealed results still to be sent are dropped. All of this is stored in the revocation's transaction ([06-security](06-security.md#revocation)) |
+| Session end † | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire. A launch bound to it ends (nothing is stopped; a stop under way stays to do), so it no longer holds the conversation. A `SessionEnd` of a session already closed (idle and off for too long) does the same for its launch |
 | Device close | `handle(Close)` | device | `session.close` of a session that is rc off, with no launch of it `starting` or `bound` and no stop of denrei's under way (of its turn, or of its launch's process): close it as `localSessionEnd` does (a turn it still shows counts as ended, approvals expire). Nothing is stopped ([05-protocol](05-protocol.md#sessionclose)) |
 | Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter`, with nothing queued: close it |
 | Purge | `purge` | daemon (hourly) | Closed for `closedSessionRetention`: delete the session, its events, its recorded stops and its attachments (attachments also go 30 days after they were stored, [02](02-agent-adapters.md#attachments)). The session's counters are kept, so a session made again with the id starts above them |
@@ -191,16 +193,17 @@ A bound Codex launch is connected to its thread on the resident app-server, or n
 
 ## Unknown deliveries
 
-Delivery is acknowledged by the hook *process*, not by the agent. If no hook arrives for a delivered instruction before the next PC input, rc on, a daemon restart or the session's end, devices are told "this instruction may not have arrived" (`prompt.state` `unknown`). The daemon never redelivers it, so it is never run twice. The user can resend it.
+An instruction is `delivered` once it is written to Claude Code's process, or once Codex answered with its turn. If the input closes first, the connection to Codex is lost before the answer, or the daemon restarts meanwhile, nobody knows whether the agent has it, and devices are told "this instruction may not have arrived" (`prompt.state` `unknown`). The daemon never redelivers it, so it is never run twice. The user can resend it.
 
 ## Daemon restart
 
-The agents keep running during a daemon restart, but for the Claude Code processes the daemon runs for launches, which end with it. Hooks that run while the daemon is down return immediately ([01-architecture](01-architecture.md#local-control-socket)). Before accepting connections, the daemon:
+The Claude Code processes the daemon runs end with it; Codex's threads go on on the resident app-server. Before accepting connections, the daemon:
 
-1. Marks all sessions unsynced, and expires pending approvals: their hook connections are gone and the decision has moved to the PC.
-2. Keeps sessions that were stopping in Stopping. A session that had `stop_requested` (AwaitingApproval, with its approval handed back to the terminal) becomes Stopping: the approval it waited for expired in step 1, so the stop no longer waits for the PC's decision. Their tools are denied until a stop is confirmed (`Stop`, `Interrupt`, the next PC input, or for Codex a different `turn_id`).
+1. Marks all sessions unsynced, and expires pending approvals: nothing waits for their decision any more.
+2. Keeps sessions that were stopping in Stopping. A session that had `stop_requested` (AwaitingApproval, with its approval handed back to the terminal) becomes Stopping: the approval it waited for expired in step 1.
 3. Discards queued instructions and tells devices why.
 4. Recovers launches, as below.
+5. Ends the sessions of terminals and desktop apps: denrei up to 0.1.4 followed them by the agents' hooks, and its database holds them (`Engine::end_attached_sessions`; the model leaves the step out). They are the sessions with no launch the daemon runs. One that was rc on goes rc off, with "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" (`started_at_mac`). Whatever turn or stop one still showed is over, and it is synced, since no hook comes that would settle it. The agent at the Mac isn't touched. The session stays listed, ended, and its conversation can be resumed once it is closed there.
 
 **Launches.**
 
@@ -228,7 +231,7 @@ The agents keep running during a daemon restart, but for the Claude Code process
 | `deviceOpenOnlyWhileOn` | Approvals are open on devices only while pending and rc on |
 | `launchLimit` | A launch never starts while `maxLaunched` launches count |
 | `launchedPromptOnlyWhenBound` | The real prompt of a launch is delivered only after the launch is bound |
-| `attachedNotFromDevice` | A session becomes connected only by rc on at the PC or by a launch requested by a paired device |
+| `attachedNotFromDevice` | A session becomes connected only by rc on at the PC (†) or by a launch requested by a paired device |
 | `ownedConnected` | A bound launch of a Claude process the daemon runs has its session active, rc on, synced and in the epoch it bound in, and an approval of it pending is open on devices |
 | `releasedInert` | A conversation the daemon let go of, or open at the Mac, runs nothing in denrei: no turn, approval, stop, waiting process or settings change waiting for an answer, and nothing queued but what waits for the Mac to close it, or for a hand-off to a terminal to end |
 | `lettingGoOnlyMidTurn` | The daemon keeps a process it is to let go of (opened at the Mac, `session.release` after the turn) only during the turn under way (or until a failed claim's driver waits again), and nothing is queued for one it lets go of after the turn |

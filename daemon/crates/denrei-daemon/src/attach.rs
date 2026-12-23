@@ -573,7 +573,7 @@ pub fn sweep(dir: &Path, keep: &HashSet<String>) {
     remove_files(dir, &stray);
 }
 
-/// The largest image (base64) the hook client hands over from a tool's result.
+/// The largest image (base64) taken from a tool's result.
 pub const INLINE_MAX: usize = 6 * 1024 * 1024;
 
 /// The first image in a tool's result, base64, at most `INLINE_MAX`: a block as MCP tools

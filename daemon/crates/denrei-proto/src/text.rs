@@ -241,7 +241,7 @@ fixed! {
     may_not_have_arrived = "this instruction may not have arrived; resend it if needed";
     attachment_gone = "an image of it is no longer kept";
 
-    // Why remote control went off.
+    // Why a session went off (rc off): how it ended, for one the daemon runs.
     turned_off_at_pc = "turned off at the PC";
     turned_off_from_device = "turned off from a device";
     turned_off_daemon_off = "turned off with denrei off";
@@ -254,6 +254,8 @@ fixed! {
     conversation_cleared = "the conversation was cleared, and goes on as a new session";
     ran_in_background = "it ran as a background session, which denrei doesn't drive; resume the conversation to go on";
     ran_with_exec = "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on";
+    started_at_mac = "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on";
+    ended_at_mac = "ended at the Mac with denrei end";
 
     // Why a launch failed, or ended.
     bound_elsewhere = "bound to a session it didn't start";

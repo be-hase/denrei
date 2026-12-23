@@ -30,11 +30,6 @@ enum Demo {
             status: DaemonStatus(
                 version: "0.1.0", localPath: .up(port: 51820), devices: 2, pairingOpen: false,
                 relay: .connected(since: .now)),
-            sessions: ["my-app", "website", "api-server"].map {
-                SessionInfo(
-                    id: $0, agent: $0 == "website" ? "codex" : "claude", cwd: "/Users/me/src/\($0)", label: nil, rc: true,
-                    turn: "idle")
-            },
             conversations: [
                 DeviceConversation(
                     id: "claude:1", agent: "claude", title: "Fix the flaky login test", cwd: "/Users/me/src/my-app",
@@ -53,16 +48,22 @@ enum Demo {
         failed.demo(
             .failed(reason: DaemonText.shown("another denrei daemon is already running (lock /Users/me/denrei/daemon.lock)")))
         draw(MenuList { MenuContent() }.environment(running), "01-menu-items", in: directory)
-        draw(MenuList { SessionItems() }.environment(running), "01b-menu-sessions", in: directory)
         draw(MenuList { ConversationItems() }.environment(running), "01f-menu-conversations", in: directory)
         draw(MenuList { SettingsItems() }.environment(running), "01c-menu-settings", in: directory)
         draw(MenuList { AboutItems(open: { _ in }) }.environment(running), "01d-menu-about", in: directory)
+        let plugins = [
+            DaemonStatus.Plugin(
+                agent: "claude",
+                remove: ["claude plugin uninstall denrei@denrei", "claude plugin marketplace remove denrei"]),
+            DaemonStatus.Plugin(
+                agent: "codex", remove: ["codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]),
+        ]
         let localOnly = AppModel(paths: nowhere)
         localOnly.demo(
             .running, version: "0.1.0",
             status: DaemonStatus(
                 version: "0.1.0", localPath: .up(port: 56678), devices: 1, pairingOpen: false, relay: .localOnly,
-                outdatedPlugins: [.claude]))
+                installedPlugins: plugins))
         draw(MenuList { MenuContent() }.environment(localOnly), "01e-menu-local-only", in: directory)
         draw(MenuList { MenuContent() }.environment(failed), "02-menu-items-daemon-failed", in: directory)
         let attention = AppModel(paths: nowhere)
@@ -112,6 +113,7 @@ enum Demo {
 
         draw(LoginItem.question(), "10-login-question", in: directory)
         draw(CommandLineTool.question(), "11-command-line-tool", in: directory)
+        draw(InstalledPlugins.alert(plugins), "11b-installed-plugins", in: directory)
         draw(
             AcknowledgementsView(), "12-acknowledgements", title: String(localized: "Acknowledgements"),
             size: CGSize(width: 640, height: 560), in: directory)

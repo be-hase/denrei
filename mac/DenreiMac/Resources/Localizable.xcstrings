@@ -320,6 +320,16 @@
         }
       }
     },
+    "Close" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "閉じる"
+          }
+        }
+      }
+    },
     "Compare the words" : {
       "localizations" : {
         "ja" : {
@@ -368,6 +378,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コピー"
+          }
+        }
+      }
+    },
+    "Copy Commands" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドをコピー"
           }
         }
       }
@@ -763,6 +783,16 @@
         }
       }
     },
+    "No conversations from your iPhone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneからの会話はありません"
+          }
+        }
+      }
+    },
     "No paired devices" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -770,16 +800,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリング済みのデバイスなし"
-          }
-        }
-      }
-    },
-    "No sessions with remote control on" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リモートコントロールがオンのセッションはありません"
           }
         }
       }
@@ -1262,16 +1282,6 @@
         }
       }
     },
-    "Sessions with remote control on: %lld" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リモートコントロールがオンのセッション：%lld"
-          }
-        }
-      }
-    },
     "Settings" : {
       "localizations" : {
         "ja" : {
@@ -1414,12 +1424,12 @@
         }
       }
     },
-    "The plugins look for denrei on PATH and in the usual install directories, such as ~/.local/bin and /opt/homebrew/bin." : {
+    "The ones installed for Claude Code and Codex do nothing. To remove them, run this in a terminal, then restart the sessions that run:\n\n%@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "プラグインは、PATHと、~/.local/binや/opt/homebrew/binなどの一般的なインストール先でdenreiを探します。"
+            "value" : "インストール済みのClaude CodeやCodex用のプラグインは、何もしません。削除するには、ターミナルで次を実行してから、実行中のセッションを再起動してください：\n\n%@"
           }
         }
       }
@@ -1460,23 +1470,12 @@
         }
       }
     },
-    "To see a session on the device, run /denrei:on in it (in Codex, $denrei:on)." : {
-      "extractionState" : "stale",
+    "To begin, tap + on the device: start a new session, or resume one of this Mac's conversations." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションをデバイスに表示するには、そのセッションで /denrei:on（Codexでは $denrei:on）を実行します。"
-          }
-        }
-      }
-    },
-    "To see a session on the device, run this in it:" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションをデバイスに表示するには、そのセッションで次を実行します："
+            "value" : "始めるには、デバイスで「＋」をタップして、新しいセッションを起動するか、このMacの会話を再開してください。"
           }
         }
       }
@@ -1507,26 +1506,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@のdenreiをアップデートしてください"
-          }
-        }
-      }
-    },
-    "Update denrei's Claude Code plugin" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiのClaude Codeプラグインをアップデートしてください"
-          }
-        }
-      }
-    },
-    "Update denrei's Codex plugin" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiのCodexプラグインをアップデートしてください"
           }
         }
       }
@@ -1662,12 +1641,12 @@
     "denrei for Mac" : {
       "shouldTranslate" : false
     },
-    "denrei for Mac links denrei into %@. The agents' plugins and your terminal use it." : {
+    "denrei for Mac links denrei into %@, so that you can use it in a terminal." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@にdenreiへのリンクを作成します。エージェントのプラグインとターミナルから使われます。"
+            "value" : "%@にdenreiへのリンクを作成し、ターミナルから使えるようにします。"
           }
         }
       }
@@ -1740,6 +1719,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiを実行中"
+          }
+        }
+      }
+    },
+    "denrei's Plugins Aren't Needed Anymore…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのプラグインは不要になりました…"
+          }
+        }
+      }
+    },
+    "denrei's plugins aren't needed anymore" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのプラグインは不要になりました"
           }
         }
       }

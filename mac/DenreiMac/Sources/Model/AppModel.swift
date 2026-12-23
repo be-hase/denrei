@@ -14,8 +14,6 @@ import os
     let devices: DevicesModel
 
     private(set) var status: DaemonStatus?
-    /// The sessions that are rc on.
-    private(set) var connectedSessions: [SessionInfo] = []
     /// The conversations devices started or resumed that the daemon runs.
     private(set) var deviceConversations: [DeviceConversation] = []
     /// Why the last status request failed.
@@ -41,12 +39,11 @@ import os
     #if DEBUG
     /// Shows this state, with no daemon behind it (Demo.swift).
     func demo(
-        _ state: DaemonSupervisor.State, version: String? = nil, status: DaemonStatus? = nil, sessions: [SessionInfo] = [],
+        _ state: DaemonSupervisor.State, version: String? = nil, status: DaemonStatus? = nil,
         conversations: [DeviceConversation] = []
     ) {
         supervisor.demo(state, version: version)
         self.status = status
-        connectedSessions = sessions
         deviceConversations = conversations
     }
     #endif
@@ -117,7 +114,6 @@ import os
         let current = refreshes
         guard supervisor.isReachable else {
             status = nil
-            connectedSessions = []
             deviceConversations = []
             statusError = nil
             return
@@ -127,18 +123,15 @@ import os
             guard current == refreshes else { return }
             supervisor.observed(pid: peer.pid, version: peer.version)
             let next = try await client.status()
-            let sessions = try await client.sessions().filter(\.rc)
             let conversations = try await client.deviceConversations()
             guard current == refreshes else { return }
             if next != status { log.debug("status: \(String(describing: next), privacy: .public)") }
             status = next
-            connectedSessions = sessions
             deviceConversations = conversations
             statusError = nil
         } catch .notRunning {
             guard current == refreshes else { return }
             status = nil
-            connectedSessions = []
             deviceConversations = []
             supervisor.lostDaemon()
         } catch {
@@ -215,9 +208,8 @@ import os
     }
 
     /// What needs the user, each a line: devices refused for their revisions (each too-old
-    /// one by name, and once if this Mac's app is too old for a device's), plugins older
-    /// than the daemon needs as their latest hooks said, and an internet answer without an
-    /// address.
+    /// one by name, and once if this Mac's app is too old for a device's), and an internet
+    /// answer without an address.
     var attentionLines: [String] {
         guard supervisor.isReachable, statusError == nil, let status else { return [] }
         var lines: [String] = []
@@ -227,46 +219,31 @@ import os
         if status.outdated.contains(where: { $0.tooOld == .mac }) {
             lines.append(String(localized: "A newer iPhone app needs this Mac's app updated"))
         }
-        for plugin in status.outdatedPlugins {
-            switch plugin {
-            case .claude: lines.append(String(localized: "Update denrei's Claude Code plugin"))
-            case .codex: lines.append(String(localized: "Update denrei's Codex plugin"))
-            }
-        }
         if needsLocalNetwork {
             lines.append(String(localized: "Internet path: this Mac found no address for devices"))
         }
         return lines
     }
 
-    /// The rc-on sessions, as the latest status poll gave them; nil while it can't be trusted.
-    var sessions: [SessionInfo]? {
-        supervisor.isReachable && statusError == nil && status != nil ? connectedSessions : nil
+    /// denrei's agent plugins still installed on this Mac, which denrei doesn't need. Not an
+    /// attention line: they do no harm.
+    var installedPlugins: [DaemonStatus.Plugin] {
+        supervisor.isReachable && statusError == nil ? status?.installedPlugins ?? [] : []
     }
 
-    /// The rc-on sessions, for the sessions submenu.
-    var sessionLines: [(id: String, text: String)] {
-        guard let sessions else { return [] }
-        let shown = sessions.prefix(Self.sessionsShown).map { s in
-            (id: s.id, text: String(localized: "\(Self.short(s.title, limit: 40)) — \(Self.agentName(s.agent))"))
-        }
-        let more = sessions.count - shown.count
-        return more > 0 ? shown + [(id: "", text: String(localized: "and \(more) more"))] : shown
-    }
-
-    static let sessionsShown = 30
+    static let conversationsShown = 30
 
     /// The conversations devices started or resumed, as the latest poll gave them; nil while
     /// it can't be trusted.
     var conversations: [DeviceConversation]? {
-        sessions == nil ? nil : deviceConversations
+        supervisor.isReachable && statusError == nil && status != nil ? deviceConversations : nil
     }
 
     /// The conversations from devices, for their submenu: each opens in a terminal, but one
     /// open at the Mac already or held by a process from before a restart, which says why.
     var conversationLines: [(conversation: DeviceConversation, text: String)] {
         guard let conversations else { return [] }
-        return conversations.prefix(Self.sessionsShown).map { c in
+        return conversations.prefix(Self.conversationsShown).map { c in
             let name = Self.short(c.name, limit: 40)
             let agent = Self.agentName(c.agent)
             guard let place = Self.placeName(c) else {
@@ -274,6 +251,12 @@ import os
             }
             return (c, String(localized: "\(name) — \(agent) · \(place)"))
         }
+    }
+
+    /// How many conversations the submenu leaves out, if any.
+    var moreConversations: String? {
+        let more = (conversations?.count ?? 0) - Self.conversationsShown
+        return more > 0 ? String(localized: "and \(more) more") : nil
     }
 
     /// Where a device's conversation is, as its menu item says it.

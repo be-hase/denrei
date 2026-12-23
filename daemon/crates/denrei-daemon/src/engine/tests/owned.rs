@@ -2,7 +2,7 @@
 //! process, instructions go to it, and the process is let go when idle, on
 //! `session.release`, or when the conversation is opened at the Mac, and started again by
 //! the next instruction. The driver isn't run: the tests read the actions the engine hands
-//! it and report back as it would, its hooks made of the stream marked `owned`.
+//! it and report back as it would.
 
 use super::launching::*;
 use super::*;
@@ -2509,4 +2509,34 @@ fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed(
     assert_eq!(shown, ["final: Answer."]);
     assert_eq!(e.sessions[LSID].rec.transcript_reply_at, None);
     assert_eq!(e.session(LSID).unwrap().queue, 1);
+}
+
+/// `denrei end`: as End from the device, a turn under way included, and what it ended can be
+/// resumed.
+#[test]
+fn ending_at_the_mac_ends_the_session_and_its_process() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "go");
+    e.take_owned_actions();
+    assert!(e.cli_end(Some("claude:other")).is_empty());
+    assert!(e.session(LSID).unwrap().rc);
+    let mut events = e.subscribe();
+    let conversation = LSID.strip_prefix("claude:").unwrap();
+    assert_eq!(e.cli_end(Some(conversation)), [LSID]);
+    assert!(!e.session(LSID).unwrap().rc);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
+    assert!(matches!(
+        e.take_owned_actions()[..],
+        [OwnedAction::Close {
+            interrupt: true,
+            ..
+        }]
+    ));
+    assert!(drain(&mut events).iter().any(|ev| matches!(
+        ev,
+        EventBody::SessionDisconnected { by: Origin::Pc, detail: Some(d), .. } if d["code"] == "ended_at_mac"
+    )));
+    // Every session, of which none is left.
+    assert!(e.cli_end(None).is_empty());
 }

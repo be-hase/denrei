@@ -50,7 +50,7 @@ enum CommandLineTool {
         alert.messageText = String(localized: "Install the denrei command-line tool?")
         alert.informativeText = String(
             localized:
-                "denrei for Mac links denrei into \(display(defaultDirectory)). The agents' plugins and your terminal use it.")
+                "denrei for Mac links denrei into \(display(defaultDirectory)), so that you can use it in a terminal.")
         alert.addButton(withTitle: String(localized: "Install"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Choose Another Folder…"))
@@ -86,12 +86,6 @@ enum CommandLineTool {
                 + String(
                     localized:
                         "\(display(directory)) isn't on your shell's PATH. To run denrei in a terminal, add this line to your shell profile (for example ~/.zprofile):\n\nexport PATH=\"\(quoted):$PATH\"")
-        }
-        if directory.standardizedFileURL != defaultDirectory.standardizedFileURL {
-            detail += "\n\n"
-                + String(
-                    localized:
-                        "The plugins look for denrei on PATH and in the usual install directories, such as ~/.local/bin and /opt/homebrew/bin.")
         }
         Alerts.show(String(localized: "denrei is installed"), detail, style: .informational)
     }

@@ -207,8 +207,8 @@ pub enum ImageSource {
         inline: Option<String>,
         expect: Option<FileStat>,
     },
-    /// An image in the tool's result, base64, as the hook client hands it over
-    /// (`denrei_image`).
+    /// An image in the tool's result, base64, as `control::run_hook` found
+    /// it (`denrei_image`).
     Inline(String),
 }
 

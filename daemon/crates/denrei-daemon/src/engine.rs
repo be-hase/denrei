@@ -1,9 +1,10 @@
-//! AttachedSessions, Mirror and EventLog: the session, turn, instruction and approval state
-//! machines of docs/spec/03-session-lifecycle.md, driven by agent hooks and device commands.
+//! The engine, Mirror and EventLog: the session, turn, instruction and approval state
+//! machines of docs/spec/03-session-lifecycle.md, driven by what the agents the daemon runs
+//! report, in the shape of their hooks, and by device commands.
 //!
-//! All methods are synchronous and run under one lock. Hooks that must wait (a `Stop` hook
-//! waiting for an instruction, a `PermissionRequest` waiting for a decision) get a channel
-//! back and wait outside the lock (see `control.rs`).
+//! All methods are synchronous and run under one lock. What must wait (a `Stop` waiting for
+//! an instruction, a `PermissionRequest` waiting for a decision) gets a channel back and
+//! waits outside the lock (see `owned.rs` and `owned/codex.rs`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -225,10 +226,6 @@ pub struct PermWait {
     pub rx: oneshot::Receiver<PermOutcome>,
     pub deadline: Instant,
     pub event: String,
-    /// The turn was started at the PC: input at the Mac hands the approval to the terminal.
-    pub at_pc: bool,
-    /// When the approval opened, for the input check.
-    pub opened: std::time::Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -553,8 +550,6 @@ pub struct Engine {
     /// Devices whose note in the database may differ from `outdated`: a write of it failed,
     /// and is tried again at the device's next refusal or channel.
     outdated_unsaved: HashSet<String>,
-    /// The plugin version each agent's latest hook reported (in memory only).
-    plugins: crate::plugins::Plugins,
     /// The last pairing whose answer was written (device id, `added_at`).
     answered_enrollment: Option<(String, i64)>,
     /// Ends what a revoked device still has open (connections, channels, internet
@@ -817,9 +812,7 @@ pub fn permission_output(outcome: &PermOutcome) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
-/// denrei's own commands, as typed at the PC.
-/// The input field in which the hook client names the denrei command a Codex desktop-app skill
-/// link stands for.
+/// The input field that names the denrei command a Codex desktop-app skill link stands for.
 pub const DENREI_SKILL: &str = "denrei_skill";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -858,8 +851,7 @@ fn parse_denrei_command(agent: Agent, event: &str, input: &Value) -> Option<Denr
     }
 }
 
-/// Whether a hook input names one of denrei's commands. Used by the hook client when the daemon
-/// can't be reached.
+/// Whether a hook input names one of denrei's commands. Nothing outside the engine asks.
 pub fn is_denrei_command(agent: Agent, event: &str, input: &Value) -> bool {
     matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
         && parse_denrei_command(agent, event, input).is_some()
@@ -1006,7 +998,6 @@ impl Engine {
             device_epoch: 0,
             outdated: BTreeMap::new(),
             outdated_unsaved: HashSet::new(),
-            plugins: crate::plugins::Plugins::default(),
             answered_enrollment: None,
             cut_off: None,
             ops: Vec::new(),
@@ -1204,6 +1195,48 @@ impl Engine {
             anyhow::bail!("cannot write the recovered state to the database");
         }
         Ok(())
+    }
+
+    /// Ends the sessions of terminals and the desktop app that the database holds from a
+    /// daemon that followed them by the agents' hooks (docs/spec/03-session-lifecycle.md#daemon-restart).
+    /// Nothing reports of them any more: a session that was connected is shown as ended, with
+    /// why, and its conversation can be resumed from a device once it is closed at the Mac.
+    /// Called once, as the daemon starts.
+    pub fn end_attached_sessions(&mut self) {
+        let attached: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(sid, s)| {
+                // One the daemon ran, ended before the restart, isn't touched: what is left of
+                // its process is dealt with by its launch.
+                let ran_here = s
+                    .launch
+                    .as_ref()
+                    .and_then(|l| self.launches.get(&l.id))
+                    .is_some_and(|l| l.rec.owned);
+                s.rec.status == SessionStatus::Active
+                    && !self.is_owned(sid)
+                    && (s.rec.rc || !ran_here)
+            })
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in attached {
+            let Some(s) = self.sessions.get_mut(&sid) else {
+                continue;
+            };
+            let connected = s.rec.rc;
+            // No hook brings what these wait for.
+            s.rec.synced = true;
+            s.rec.stop_requested = false;
+            s.rec.check_turn = false;
+            self.dirty.insert(sid.clone());
+            if connected {
+                tracing::info!(sid, "ended a session of a terminal at the Mac");
+                self.rc_off(&sid, Origin::Pc, Text::started_at_mac());
+            }
+            self.set_turn(&sid, TurnState::Idle, None);
+        }
+        self.commit();
     }
 
     // ---------------------------------------------------------------- events and persistence
@@ -3702,7 +3735,6 @@ impl Engine {
             return HookReply::Done(None);
         }
         let from_pc = s.rec.turn_origin != Some(Origin::Device);
-        let at_pc = from_pc && self.cfg.return_on_input;
         let wait = if from_pc {
             self.cfg.approval_wait
         } else {
@@ -3747,8 +3779,6 @@ impl Engine {
             rx,
             deadline,
             event: "PermissionRequest".into(),
-            at_pc,
-            opened: std::time::Instant::now(),
         })
     }
 
@@ -5672,8 +5702,10 @@ impl Engine {
 
     // ---------------------------------------------------------------- CLI
 
-    /// `denrei off`: turns rc off for one session, or for all.
-    pub fn cli_off(&mut self, target: Option<&str>) -> Vec<String> {
+    /// `denrei end`: ends a session a device started or resumed, or all of them, as End from
+    /// the device would: a turn that runs is interrupted, and the conversation can be
+    /// resumed. Those it ended.
+    pub fn cli_end(&mut self, target: Option<&str>) -> Vec<String> {
         let ids: Vec<String> = self
             .sessions
             .iter()
@@ -5684,7 +5716,7 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &ids {
-            self.rc_off(id, Origin::Pc, Text::turned_off_daemon_off());
+            self.rc_off(id, Origin::Pc, Text::ended_at_mac());
         }
         self.commit();
         ids

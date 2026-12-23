@@ -1,10 +1,10 @@
-//! LocalControl: the Unix socket used by hooks, CLI commands and the development client
+//! LocalControl: the Unix socket used by CLI commands, the Mac app and the development client
 //! (docs/spec/01-architecture.md#local-control-socket).
 //!
 //! The first line of a connection says what it is:
-//! - `{"type":"hook","agent":..,"event":..,"input":{..},"plugin":..}`: one hook call, with
-//!   the version of the plugin that ran it when its launcher gave one. The daemon answers
-//!   with optional `deliver` messages (each acknowledged by `ack`), then one `result`.
+//! - `{"type":"hook",..}`: a hook, from the `denrei hook` of a denrei up to 0.1.4 that an
+//!   agent plugin still runs. The daemon follows no hooks: it answers one with a `result`
+//!   without output, which that `denrei hook` prints nothing for.
 //! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
 //! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its menu's
 //!   status), answered by one `result`.
@@ -32,23 +32,18 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::time::{sleep_until, timeout};
+use tokio::time::timeout;
 
 use crate::codesign::{AuditToken, PeerCheck};
-use crate::engine::{
-    AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, Engine, HookCall, HookReply,
-    PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
-};
+use crate::engine::{BaseCheck, DiffToken, Engine, HookCall, HookReply};
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
 use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
 
-/// A hook's input is cut down to 1 MiB by the hook client, but for an image of a tool's
-/// result (`attach::INLINE_MAX`).
+/// The longest line a connection may send: more than any `denrei hook` sends.
 pub const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
-const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 /// Limits of the reads a command waits for: the check of an allow's files, and the agents'
@@ -61,25 +56,15 @@ const HISTORY_TIMEOUT: Duration = crate::launch::HISTORY_TIMEOUT;
 const BASE_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long reading a Codex rollout for its sandbox may take.
-const SANDBOX_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long a transcript read for a hook may take.
+/// How long a transcript read may take.
 const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LocalRequest {
-    Hook {
-        agent: Agent,
-        event: String,
-        input: Value,
-        /// The version of the plugin whose launcher ran the hook, as it gave it
-        /// (`DENREI_PLUGIN_VERSION`; docs/spec/02-agent-adapters.md#plugin-versions). Any
-        /// JSON value is taken, so one that isn't a string never fails the hook: it counts
-        /// as no version.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        plugin: Option<Value>,
-    },
+    /// A hook an agent plugin's older `denrei hook` sends. Whatever else it carries is
+    /// ignored: an error would be printed as the hook's output.
+    Hook {},
     Cli {
         cmd: String,
         #[serde(default)]
@@ -96,10 +81,6 @@ pub enum LocalRequest {
         #[serde(default)]
         device: Option<String>,
     },
-    Ack {
-        #[serde(rename = "promptId")]
-        prompt_id: String,
-    },
     /// `denrei pair`: open a pairing ticket and report progress.
     Pair,
     /// `denrei pair`: the user's answer after comparing the words.
@@ -109,11 +90,6 @@ pub enum LocalRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LocalReply {
-    Deliver {
-        #[serde(rename = "promptId")]
-        prompt_id: String,
-        text: String,
-    },
     Result {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<Value>,
@@ -180,11 +156,12 @@ pub enum Access {
     App,
 }
 
-/// CLI commands any process of the user may run: they read state, take access away (rc off,
-/// revoking a device, letting go of a device's conversation so that a terminal opens it) or
-/// rename a device. None adds a device or grants access, and the command line of a signed
-/// build still needs them. A terminal of the user can open a device's conversation anyway,
-/// which the daemon then gives up (docs/spec/02-agent-adapters.md#opening-them-at-the-mac).
+/// CLI commands any process of the user may run: they read state, take access away (ending
+/// a device's session, revoking a device, letting go of a device's conversation so that a
+/// terminal opens it) or rename a device. None adds a device or grants access, and the
+/// command line of a signed build still needs them. A terminal of the user can open a
+/// device's conversation anyway, which the daemon then gives up
+/// (docs/spec/02-agent-adapters.md#opening-them-at-the-mac).
 const OPEN_CLI: &[&str] = &[
     "ping",
     "status",
@@ -202,7 +179,7 @@ impl LocalRequest {
     pub fn access(&self) -> Access {
         match self {
             // Agents run the hook client: hooks can't be tied to a signature.
-            Self::Hook { .. } | Self::Ack { .. } => Access::Any,
+            Self::Hook {} => Access::Any,
             Self::Cli { cmd, .. } if OPEN_CLI.contains(&cmd.as_str()) => Access::Any,
             Self::Cli { .. } | Self::App { .. } | Self::Pair | Self::PairConfirm { .. } => {
                 Access::App
@@ -851,19 +828,6 @@ impl HeldReads {
     }
 }
 
-/// Codex: reads the sandbox from the rollout at `path`, off the engine lock and bounded in
-/// time (a read that doesn't finish, or can't start, counts as unverified).
-async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
-    let path = path?;
-    let at = path.clone();
-    let sandbox = bounded_read(format!("sandbox:{path}"), SANDBOX_TIMEOUT, move || {
-        crate::codex::sandbox(&at)
-    })
-    .await
-    .unwrap_or_else(|| crate::codex::Sandbox::Unknown("reading the rollout took too long".into()));
-    Some((path, sandbox))
-}
-
 /// Reads the transcript a hook needs, off the engine lock and bounded in time (a read
 /// that doesn't finish, or can't start, mirrors nothing this time).
 async fn read_transcript(
@@ -1000,15 +964,14 @@ async fn handle(
         }
     }
     match request {
-        LocalRequest::Hook {
-            agent,
-            event,
-            input,
-            plugin,
-        } => {
-            let plugin = plugin.as_ref().and_then(Value::as_str).map(str::to_owned);
-            let reply = run_hook(&engine, agent, event, input, plugin.as_deref(), false).await;
-            handle_hook(reply, &engine, &mut lines, &mut wr).await
+        // Nothing of it is read, and the engine isn't asked.
+        LocalRequest::Hook {} => {
+            let reply = LocalReply::Result {
+                output: None,
+                message: None,
+            };
+            write_json(&mut wr, &reply).await?;
+            Ok(())
         }
         LocalRequest::Cli { cmd, args } => {
             let reply = if cmd.starts_with("devices.") {
@@ -1024,13 +987,15 @@ async fn handle(
                     None => failed("the local path is not running"),
                 }
             } else {
-                cli(&engine, &services, &cmd, &args)
+                let plugins = installed_plugins(&engine, &cmd).await;
+                cli(&engine, &services, &cmd, &args, &plugins)
             };
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
         LocalRequest::App { cmd, .. } => {
-            let reply = app(&engine, &services, &cmd);
+            let plugins = installed_plugins(&engine, &cmd).await;
+            let reply = app(&engine, &services, &cmd, &plugins);
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
@@ -1042,60 +1007,49 @@ async fn handle(
             let device = device.unwrap_or_else(|| "dev-client".to_owned());
             client(engine, device, lines, wr).await
         }
-        LocalRequest::Ack { .. } => Ok(()),
     }
 }
 
-/// Runs a hook call: what it needs read off the lock, then the engine. `owned`: made by the
-/// daemon from the stream of a Claude Code process it runs (`owned.rs`), not sent by a hook.
+/// Runs what a driver reports of a process or thread the daemon runs (`owned.rs`,
+/// `owned/codex.rs`), in the shape of the agent's hook of that name: what it needs read off
+/// the lock, then the engine.
 pub(crate) async fn run_hook(
     engine: &SharedEngine,
     agent: Agent,
     event: String,
     mut input: Value,
-    plugin: Option<&str>,
-    owned: bool,
 ) -> HookReply {
     let engine = engine.clone();
-    // When and in which turn the hook arrived, before anything is read for it.
+    // When and in which turn it was reported, before anything is read for it.
     let arrival = crate::engine::next_arrival();
     let turn_gen = {
-        let mut e = lock(&engine);
-        if !owned {
-            e.plugin_hook(agent, plugin, arrival);
-        }
+        let e = lock(&engine);
         e.of_parent_turn(agent, &mut input);
         e.hook_turn_gen_for(agent, &event, &input)
     };
+    // An image in a tool's result, for `image_wanted`.
+    let image = (event == "PostToolUse")
+        .then(|| input.get("tool_response"))
+        .flatten()
+        .and_then(crate::attach::image_block_data)
+        .map(str::to_owned);
+    if let (Some(data), Some(input)) = (image, input.as_object_mut()) {
+        input.insert("denrei_image".into(), Value::String(data));
+    }
     let EditReads {
         diff,
         diff_token,
         base,
     } = edit_reads(&engine, agent, &event, &input).await;
-    let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
+    let (want_transcript, want_image, attachments) = {
         let mut e = lock(&engine);
         (
-            e.sandbox_wanted(agent, &event, &input),
             e.transcript_wanted(agent, &event, &input),
-            e.last_prompt_wanted(agent, &event, &input),
             e.image_wanted(agent, &event, &input),
             e.read_check_dir(),
         )
     };
-    let (sandbox, transcript) =
-        tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
-    // A Stop that may end a launch's check turn from before a restart: the last
-    // prompt of its transcript says whether it does.
-    let last_prompt = match want_last_prompt {
-        Some(path) => bounded_read(
-            format!("transcript:{path}"),
-            TRANSCRIPT_TIMEOUT,
-            move || crate::transcript::last_exchange(&path).0,
-        )
-        .await
-        .flatten(),
-        None => None,
-    };
+    let transcript = read_transcript(want_transcript).await;
     // A tool that reads a file: which file it is (denrei's attachments are their
     // session's alone).
     let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
@@ -1111,7 +1065,6 @@ pub(crate) async fn run_hook(
     };
     let (reply, unused) = {
         let mut e = lock(&engine);
-        e.set_hook_last_prompt(last_prompt);
         e.set_hook_read(read_check);
         e.set_hook_image(image);
         let reply = e.hook(HookCall {
@@ -1120,14 +1073,13 @@ pub(crate) async fn run_hook(
             input,
             diff,
             diff_token,
-            sandbox,
+            sandbox: None,
             transcript,
             turn_gen,
             base,
             arrival: Some(arrival),
-            owned,
+            owned: true,
         });
-        e.set_hook_last_prompt(None);
         e.set_hook_read(None);
         let unused = e.take_unused_image().zip(e.attachments_dir());
         (reply, unused)
@@ -1139,230 +1091,6 @@ pub(crate) async fn run_hook(
         .await;
     }
     reply
-}
-
-async fn result(wr: &mut OwnedWriteHalf, output: Option<Value>) -> anyhow::Result<()> {
-    write_json(
-        wr,
-        &LocalReply::Result {
-            output,
-            message: None,
-        },
-    )
-    .await?;
-    Ok(())
-}
-
-async fn handle_hook(
-    reply: HookReply,
-    engine: &SharedEngine,
-    lines: &mut Lines,
-    wr: &mut OwnedWriteHalf,
-) -> anyhow::Result<()> {
-    match reply {
-        HookReply::Done(output) => result(wr, output).await,
-        HookReply::Deliver(d) => deliver(d, engine, lines, wr).await,
-        HookReply::StopWait(w) => stop_wait(w, engine, lines, wr).await,
-        HookReply::PermWait(p) => perm_wait(p, engine, lines, wr).await,
-    }
-}
-
-async fn stop_wait(
-    w: StopWait,
-    engine: &SharedEngine,
-    lines: &mut Lines,
-    wr: &mut OwnedWriteHalf,
-) -> anyhow::Result<()> {
-    let StopWait {
-        sid,
-        waiter,
-        mut rx,
-        deadline,
-    } = w;
-    loop {
-        tokio::select! {
-            sig = rx.recv() => match sig {
-                Some(WaitSignal::Wake) => {
-                    // Codex: the sandbox is read again before an instruction is offered.
-                    let recheck = lock(engine).sandbox_recheck(&sid);
-                    let reading = read_sandbox(recheck).await;
-                    let poll = {
-                        let mut e = lock(engine);
-                        if let Some(r) = reading
-                            && e.waiter_current(&sid, waiter)
-                        {
-                            e.note_sandbox(&sid, r);
-                        }
-                        e.stop_poll(&sid, waiter)
-                    };
-                    match poll {
-                        StopPoll::Deliver(d) => return deliver(d, engine, lines, wr).await,
-                        StopPoll::Wait => {}
-                        StopPoll::Release => return result(wr, None).await,
-                    }
-                }
-                Some(WaitSignal::Release) | None => return result(wr, None).await,
-            },
-            _ = sleep_until(deadline.into()) => {
-                lock(engine).stop_wait_ended(&sid, waiter);
-                return result(wr, None).await;
-            }
-            line = lines.next() => {
-                if !matches!(line, Ok(Some(_))) {
-                    // The hook process went away (Esc at the PC).
-                    lock(engine).stop_wait_ended(&sid, waiter);
-                    return Ok(());
-                }
-            }
-        }
-    }
-}
-
-async fn deliver(
-    d: Delivery,
-    engine: &SharedEngine,
-    lines: &mut Lines,
-    wr: &mut OwnedWriteHalf,
-) -> anyhow::Result<()> {
-    let sent = write_json(
-        wr,
-        &LocalReply::Deliver {
-            prompt_id: d.command_id.clone(),
-            text: d.text.clone(),
-        },
-    )
-    .await;
-    let acked = sent.is_ok()
-        && match timeout(ACK_TIMEOUT, lines.next()).await {
-            Ok(Ok(Some(line))) => matches!(
-                serde_json::from_str::<LocalRequest>(&line),
-                Ok(LocalRequest::Ack { prompt_id }) if prompt_id == d.command_id
-            ),
-            _ => false,
-        };
-    if !acked {
-        lock(engine).delivery_failed(&d);
-        let _ = result(wr, None).await;
-        return Ok(());
-    }
-    // Codex: and once more right before it is handed over.
-    let recheck = lock(engine).sandbox_recheck(&d.sid);
-    let reading = read_sandbox(recheck).await;
-    let output = {
-        let mut e = lock(engine);
-        // Read for this waiter: once it is over, the reading may be older than the turn now.
-        if let Some(r) = reading
-            && e.waiter_current(&d.sid, d.waiter)
-        {
-            e.note_sandbox(&d.sid, r);
-        }
-        e.confirm_delivery(&d)
-    };
-    if let Err(e) = result(wr, output).await {
-        // Claude Code may or may not have seen the instruction.
-        lock(engine).delivery_unknown(&d);
-        return Err(e);
-    }
-    Ok(())
-}
-
-/// How often an approval of a turn started at the PC looks for input at the Mac.
-const PRESENCE_CHECK: Duration = Duration::from_secs(1);
-
-async fn perm_wait(
-    p: PermWait,
-    engine: &SharedEngine,
-    lines: &mut Lines,
-    wr: &mut OwnedWriteHalf,
-) -> anyhow::Result<()> {
-    let PermWait {
-        sid,
-        key,
-        mut rx,
-        deadline,
-        at_pc,
-        opened,
-        ..
-    } = p;
-    // In a turn started at the PC, the user may still be there: input at the Mac after the
-    // approval opened hands it to the terminal (docs/spec/02-agent-adapters.md#claude-code).
-    let mut look = tokio::time::interval(PRESENCE_CHECK);
-    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let output = loop {
-        tokio::select! {
-            outcome = &mut rx => break outcome.ok().map(|o| permission_output(&o)),
-            _ = look.tick(), if at_pc => {
-                if crate::presence::input_within(opened.elapsed(), crate::presence::since_last_input()) {
-                    lock(engine).approval_wait_ended(&sid, key, CloseReason::AtTheMac);
-                    break rx.try_recv().ok().map(|o| permission_output(&o));
-                }
-            }
-            _ = sleep_until(deadline.into()) => {
-                lock(engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
-                // A decision may have landed just before the timeout was handled.
-                break rx.try_recv().ok().map(|o| permission_output(&o));
-            }
-            line = lines.next() => {
-                if !matches!(line, Ok(Some(_))) {
-                    lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
-                    return Ok(());
-                }
-            }
-        }
-    };
-    // Codex: a device's allow reaches the agent only if the sandbox, read once more, holds.
-    let gate = lock(engine).allow_gate(&sid, key);
-    let output = match gate {
-        Some(rollout) if output.as_ref().is_some_and(is_allow) => {
-            let read = read_sandbox(rollout);
-            tokio::pin!(read);
-            let reading = loop {
-                tokio::select! {
-                    // The hook going away counts first.
-                    biased;
-                    line = lines.next() => {
-                        if !matches!(line, Ok(Some(_))) {
-                            // The hook went away meanwhile: the allow never reaches Codex.
-                            lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
-                            return Ok(());
-                        }
-                    }
-                    reading = &mut read => break reading,
-                }
-            };
-            match lock(engine).finish_allow(&sid, key, reading, deadline) {
-                AllowCheck::Allow => output,
-                AllowCheck::Deny(message) => {
-                    Some(permission_output(&PermOutcome::Deny { message }))
-                }
-                AllowCheck::HandBack => None,
-            }
-        }
-        _ => output,
-    };
-    // A hook that went away as a device's decision came (its agent asks at the PC, or was
-    // answered there) never takes it: what was shown as decided is corrected.
-    let gone = tokio::select! {
-        biased;
-        line = lines.next() => !matches!(line, Ok(Some(_))),
-        () = std::future::ready(()) => false,
-    };
-    if gone {
-        lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
-        return Ok(());
-    }
-    let written = result(wr, output).await;
-    let mut e = lock(engine);
-    if written.is_ok() {
-        e.decision_delivered(key);
-    } else {
-        e.decision_undelivered(&sid, key);
-    }
-    written
-}
-
-fn is_allow(output: &Value) -> bool {
-    output.pointer("/hookSpecificOutput/decision/behavior") == Some(&json!("allow"))
 }
 
 fn failed(message: impl Into<String>) -> LocalReply {
@@ -1679,11 +1407,34 @@ async fn pair_wait(
     }
 }
 
-/// Requests from the Mac app. Each is answered at once.
-pub(crate) fn app(engine: &SharedEngine, services: &Services, cmd: &str) -> LocalReply {
+/// How long looking for denrei's plugins in the agents' files may take.
+const PLUGINS_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// For a `status` request, denrei's agent plugins that are still installed, read off the
+/// engine lock; none for any other.
+async fn installed_plugins(engine: &SharedEngine, cmd: &str) -> Vec<crate::plugins::Installed> {
+    if cmd != "status" {
+        return Vec::new();
+    }
+    let loc = lock(engine).launch_locations();
+    bounded_read("plugins".into(), PLUGINS_TIMEOUT, move || {
+        crate::plugins::installed(&loc)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Requests from the Mac app. Each is answered at once. `plugins`: for `status`
+/// (`installed_plugins`).
+fn app(
+    engine: &SharedEngine,
+    services: &Services,
+    cmd: &str,
+    plugins: &[crate::plugins::Installed],
+) -> LocalReply {
     match cmd {
         "status" => {
-            let (devices, outdated, plugins) = {
+            let (devices, outdated) = {
                 let e = lock(engine);
                 let devices = e
                     .devices()
@@ -1695,7 +1446,7 @@ pub(crate) fn app(engine: &SharedEngine, services: &Services, cmd: &str) -> Loca
                     .into_iter()
                     .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
                     .collect();
-                (devices, outdated, e.plugins_seen())
+                (devices, outdated)
             };
             LocalReply::Result {
                 output: Some(json!({
@@ -1703,7 +1454,7 @@ pub(crate) fn app(engine: &SharedEngine, services: &Services, cmd: &str) -> Loca
                     "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
                     "devices": devices,
                     "outdated": outdated,
-                    "plugins": plugins,
+                    "installed_plugins": plugins,
                     "pairing": services.pairing.is_open(),
                     "relay": serde_json::to_value(relay_status(engine, services)).unwrap_or_default(),
                     "internet": serde_json::to_value(internet_status(engine, services)).unwrap_or_default(),
@@ -1762,7 +1513,13 @@ fn internet_status(engine: &SharedEngine, services: &Services) -> crate::interne
     }
 }
 
-fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+fn cli(
+    engine: &SharedEngine,
+    services: &Services,
+    cmd: &str,
+    args: &Value,
+    plugins: &[crate::plugins::Installed],
+) -> LocalReply {
     if cmd == "internet" {
         let status = internet_status(engine, services);
         return LocalReply::Result {
@@ -1794,7 +1551,6 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 e.clients()
             );
             let outdated = e.outdated_devices();
-            let plugins = e.plugins_seen();
             // The relay's status locks the engine itself.
             drop(e);
             let relay = relay_status(engine, services);
@@ -1802,8 +1558,8 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             for (name, too_old) in &outdated {
                 text.push_str(&format!("{}\n", too_old.describe(name)));
             }
-            for p in &plugins {
-                text.push_str(&format!("{}\n", p.describe()));
+            for p in plugins {
+                text.push_str(&format!("{}: {}\n", p.name(), p.describe()));
             }
             let internet = internet_status(engine, services);
             text.push_str(&format!("internet path: {internet}\n"));
@@ -1813,7 +1569,7 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             for s in &sessions {
                 text.push_str(&format!(
                     "{} {} {:?} turn={:?} queue={} {}{}\n",
-                    if s.rc { "ON " } else { "off" },
+                    if s.rc { "open " } else { "ended" },
                     s.id,
                     s.surface,
                     s.turn,
@@ -1831,18 +1587,22 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                     "outdated": outdated.iter()
                         .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
                         .collect::<Vec<_>>(),
-                    "plugins": plugins,
+                    "installed_plugins": plugins,
                 })),
                 message: Some(text),
             }
         }
+        // `denrei end`: one session, or every one without a `session` (`--all`). An older
+        // `denrei off` asks the same.
         "off" => {
             let target = args.get("session").and_then(Value::as_str);
-            let ids = e.cli_off(target);
-            let message = if ids.is_empty() {
-                "no connected session matched".to_owned()
+            let ids = e.cli_end(target);
+            let message = if !ids.is_empty() {
+                format!("ended: {}", ids.join(", "))
+            } else if target.is_some() {
+                "no open session matched".to_owned()
             } else {
-                format!("rc off: {}", ids.join(", "))
+                "no session is open".to_owned()
             };
             LocalReply::Result {
                 output: Some(json!({"sessions": ids})),
@@ -3030,7 +2790,6 @@ mod tests {
         let req = |v: Value| serde_json::from_value::<LocalRequest>(v).unwrap().access();
         let hook = json!({"type": "hook", "agent": "claude", "event": "Stop", "input": {}});
         assert_eq!(req(hook), Access::Any);
-        assert_eq!(req(json!({"type": "ack", "promptId": "p"})), Access::Any);
         for cmd in OPEN_CLI {
             assert_eq!(
                 req(json!({"type": "cli", "cmd": cmd})),
@@ -3192,57 +2951,75 @@ mod tests {
         }
     }
 
-    /// The plugin version a hook carries is kept per agent, latest first, and the `status`
-    /// requests say when it is older than the daemon needs; a hook without one counts as
-    /// 0.1.0.
+    /// A hook an older `denrei hook` sends is answered at once with a result without output,
+    /// whatever it carries: that client prints nothing for it. Nothing comes of it.
     #[tokio::test]
-    async fn hooks_report_their_plugins_version() {
-        async fn ask(fx: &Fixture, req: Value) -> Value {
+    #[allow(clippy::await_holding_lock)]
+    async fn hooks_are_answered_with_no_output() {
+        let fx = Fixture::new();
+        // The engine isn't asked: it could be held.
+        let held = fx.engine.clone();
+        let _held = held.lock().unwrap();
+        for hook in [
+            json!({"type": "hook", "agent": "claude", "event": "UserPromptExpansion",
+                   "input": {"session_id": "s", "command_name": "denrei:on", "prompt": "/denrei:on"},
+                   "plugin": "0.2.0"}),
+            json!({"type": "hook", "agent": "codex", "event": "Stop", "input": {"session_id": "s"}}),
+            json!({"type": "hook", "agent": "claude", "event": "PermissionRequest",
+                   "input": {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}}}),
+            json!({"type": "hook", "agent": 7, "event": null, "input": "x", "plugin": 9}),
+            json!({"type": "hook"}),
+        ] {
             let (near, far) = UnixStream::pair().unwrap();
             let token = crate::codesign::peer_token(&near);
             let task = tokio::spawn(handle(near, token, fx.engine.clone(), Services::default()));
             let (rd, mut wr) = far.into_split();
-            write_json(&mut wr, &req).await.unwrap();
+            write_json(&mut wr, &hook).await.unwrap();
             let line = Lines::new(rd).next().await.unwrap().unwrap();
-            drop(wr);
-            let _ = task.await;
-            serde_json::from_str(&line).unwrap()
+            assert_eq!(line, r#"{"type":"result"}"#, "{hook}");
+            task.await.unwrap().unwrap();
         }
+    }
+
+    /// `status` says which of denrei's plugins are still installed, for the CLI and the Mac
+    /// app.
+    #[tokio::test]
+    async fn status_names_the_plugins_still_installed() {
         let fx = Fixture::new();
-        let r = ask(&fx, json!({"type": "app", "cmd": "status"})).await;
-        assert_eq!(r["output"]["plugins"], json!([]));
-        // A version that isn't a string doesn't fail the hook: it counts as none.
-        for (agent, plugin) in [
-            ("codex", json!(9)),
-            ("codex", json!("0.0.9")),
-            ("claude", Value::Null),
-        ] {
-            let mut hook =
-                json!({"type": "hook", "agent": agent, "event": "SessionEnd", "input": {}});
-            if !plugin.is_null() {
-                hook["plugin"] = plugin;
-            }
-            let r = ask(&fx, hook).await;
-            assert_eq!(r["type"], "result", "{r}");
-        }
-        let r = ask(&fx, json!({"type": "app", "cmd": "status"})).await;
-        let plugins = &r["output"]["plugins"];
-        assert_eq!(plugins[0]["agent"], "claude");
-        assert_eq!(plugins[0]["version"], Value::Null);
-        assert_eq!(plugins[0]["outdated"], false);
-        assert_eq!(plugins[1]["agent"], "codex");
-        assert_eq!(plugins[1]["version"], "0.0.9");
-        assert_eq!(plugins[1]["outdated"], true);
-        let r = ask(&fx, json!({"type": "cli", "cmd": "status"})).await;
-        assert_eq!(r["output"]["plugins"], *plugins);
-        let text = r["message"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let loc = crate::launch::Locations {
+            home: dir.path().to_owned(),
+            claude: dir.path().join("claude"),
+            codex: dir.path().join("codex"),
+        };
+        fx.engine.lock().unwrap().set_launch_locations(loc.clone());
+        assert!(installed_plugins(&fx.engine, "status").await.is_empty());
+        std::fs::create_dir_all(&loc.codex).unwrap();
+        std::fs::write(
+            loc.codex.join("config.toml"),
+            "[plugins.\"denrei@denrei\"]\nenabled = true\n",
+        )
+        .unwrap();
+        let plugins = installed_plugins(&fx.engine, "status").await;
+        assert!(installed_plugins(&fx.engine, "ping").await.is_empty());
+        let services = Services::default();
+        let expected = json!([{"agent": "codex", "plugin": "denrei@denrei", "remove": [
+            "codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]}]);
+        let LocalReply::Result { output, .. } = app(&fx.engine, &services, "status", &plugins)
+        else {
+            panic!("a result");
+        };
+        assert_eq!(output.unwrap()["installed_plugins"], expected);
+        let LocalReply::Result { output, message } =
+            cli(&fx.engine, &services, "status", &json!({}), &plugins)
+        else {
+            panic!("a result");
+        };
+        assert_eq!(output.unwrap()["installed_plugins"], expected);
         assert!(
-            text.contains("the Codex plugin 0.0.9 is older than this denrei for Mac needs (0.1.0)"),
-            "{text}"
-        );
-        assert!(
-            text.contains("the Claude Code plugin 0.1.0 or older"),
-            "{text}"
+            message
+                .unwrap()
+                .contains("Codex plugin: denrei@denrei is installed, but denrei doesn't need it"),
         );
     }
 

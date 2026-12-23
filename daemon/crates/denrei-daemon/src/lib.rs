@@ -1,4 +1,4 @@
-//! The denrei daemon: session state, agent hook handling and the local control socket.
+//! The denrei daemon: session state, the agents it runs and the local control socket.
 //!
 //! See docs/spec/01-architecture.md for how the parts fit together.
 
@@ -21,7 +21,6 @@ pub mod owned;
 pub mod pairing;
 pub mod paths;
 pub mod plugins;
-pub mod presence;
 pub mod redact;
 pub mod relay;
 pub mod store;
@@ -68,6 +67,7 @@ pub async fn run(
         claude_config: loc.claude,
     };
     let mut engine = Engine::new(cfg, store)?;
+    engine.end_attached_sessions();
     // Codex's model catalog, read when a device asks for it.
     engine.set_codex_models(Arc::new(launch::models::Catalog::new(bins.clone())));
     // Claude Code's, and the agents' slash commands, likewise.

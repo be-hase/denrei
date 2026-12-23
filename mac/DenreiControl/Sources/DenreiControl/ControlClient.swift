@@ -101,12 +101,6 @@ public struct ControlClient: Sendable {
         return status
     }
 
-    /// The daemon's active sessions (the CLI's `status`).
-    public func sessions() async throws(ControlError) -> [SessionInfo] {
-        let reply = try await cli("status")
-        return reply.output?["sessions"]?.arrayValue?.compactMap(SessionInfo.init) ?? []
-    }
-
     /// The conversations devices started or resumed that the daemon runs, newest first; none
     /// from a daemon that doesn't list them.
     public func deviceConversations() async throws(ControlError) -> [DeviceConversation] {

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """End-to-end check of images from the Swift client.
 
-The same setup as attach-e2e.py (a daemon, and a Claude session played through `denrei hook`),
-driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of `denrei dev-client`. The
-device prepares a photo as the app does (its location and other metadata dropped) and
+The same setup as attach-e2e.py (a daemon with a fake `claude`, fake_agents.py), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of `denrei dev-client`. The
+device starts a session, prepares a photo as the app does (its location and other metadata dropped) and
 uploads it; the same photo again resumes the same upload. An upload cut off mid-chunk (the
 connection dropped) goes on from what the Mac has, on the next connection; one discarded
 starts anew. It sends the photo with an
-instruction, which the session's Stop hook gets with the image's path, and the device sees
+instruction, which the session gets with the image's path, and the device sees
 it in message.user with a preview, and fetches it back whole; a sent upload can't be
 discarded. A file that isn't the image
 it claims to be, the same id twice in one instruction and an unknown id are refused. An
@@ -18,7 +17,7 @@ Last, the device asks for the session's words for speech recognition.
     swift build --package-path ios/DenreiKit
     python3 scripts/attach-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
-No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
+No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
@@ -34,13 +33,13 @@ import tempfile
 import zlib
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, read_until, spawn
+from e2e_support import Daemon, read_until, spawn
+from fake_agents import owned_gone, records, use_fakes, wait_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("attach_e2e", os.path.join(HERE, "attach-e2e.py"))
 attach = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(attach)
-SESSION = attach.SESSION
 
 
 # A GPS position, as a phone's photo has: seconds over 4242, which nothing else writes.
@@ -117,9 +116,9 @@ def main(work, swift):
     with open(fake, "wb") as f:
         f.write(b"not an image at all")
 
-    daemon = Daemon(denrei, work)
+    config, log = use_fakes(work, project, work)
+    daemon = Daemon(denrei, work, config)
     client = None
-    stop = None
     cut = None
     try:
         print(f"daemon listening on {daemon.addr}")
@@ -128,20 +127,17 @@ def main(work, swift):
         pair(denrei, daemon, swift, home, env)
         print("paired")
 
-        s = attach.Session(daemon, SESSION, project)
-        out = s.hook("UserPromptExpansion", command_name="denrei:on", prompt="/denrei:on", prompt_id="p0")
-        assert "remote control is now ON" in json.dumps(out), out
-        s.hook("UserPromptSubmit", prompt="/denrei:on", prompt_id="p0")
-        stop = s.waiting("Stop", stop_hook_active=False, last_assistant_message="Remote control is on.")
-
-        # The session's id, from a first look.
-        look = spawn([swift, "connect", "--dir", home, "--addr", daemon.addr], env)
-        welcome = json.loads(read_until(look, lambda l: l.startswith("{") and json.loads(l).get("t") == "welcome",
-                                        "the welcome"))
-        sid = next(x["id"] for x in welcome["sessions"] if x.get("cwd") == project)
-        look.stdin.write("/quit\n")
-        look.stdin.flush()
-        assert look.wait(timeout=10) == 0
+        # A session, started from a first connection.
+        first = spawn([swift, "connect", "--dir", home, "--addr", daemon.addr], env)
+        first.stdin.write(f"/launch claude {project} hello\n")
+        first.stdin.flush()
+        bound = lambda m: m.get("kind") == "launch.updated" and m["state"] == "bound"
+        sid = json.loads(read_until(first, lambda l: l.startswith("{") and bound(json.loads(l)),
+                                    "the session"))["session"]
+        wait_for(log, lambda r: r.get("delivered") == "hello", "the session's first instruction")
+        first.stdin.write("/quit\n")
+        first.stdin.flush()
+        assert first.wait(timeout=10) == 0
 
         # An upload cut off mid-chunk: the connection drops after two chunks, with a third on
         # its way.
@@ -219,17 +215,10 @@ def main(work, swift):
         assert not r["ok"] and r["code"] == "bad_attachment", r
         print("a fake image, the same id twice and an unknown id are refused")
 
-        # Sent with an instruction: the Stop hook gets its path; the device sees it.
+        # Sent with an instruction: the session gets its path; the device sees it.
         send(f"/send --attach {upload_id} what is in this photo?")
-        with deadline(30, "the instruction at the Stop hook", stop):
-            out = json.loads(stop.stdout.read())
-        stop.wait()
-        stop = None
-        assert out["decision"] == "block", out
-        head, block = out["reason"].split("\n\n", 1)
-        assert head == "[denrei] what is in this photo?", out
-        path = block.splitlines()[1].removeprefix("- ")
-        assert os.path.basename(path).split(".")[0] == upload_id, out
+        [path] = attach.attached(log, "what is in this photo?")
+        assert os.path.basename(path).split(".")[0] == upload_id, path
         with open(path, "rb") as f:
             stored = f.read()
         assert LATITUDE not in stored and b"\x88\x25" not in stored, "the location went to the Mac"
@@ -249,10 +238,8 @@ def main(work, swift):
         print("the session got the photo without its location, and the device saw it and fetched it whole")
 
         # An image the session reads reaches the device, smaller.
-        shot = {"tool_name": "Read", "tool_input": {"file_path": "screen.png"}}
-        s.hook("PreToolUse", tool_use_id="t2", **shot)
-        s.hook("PostToolUse", tool_use_id="t2", tool_response={"type": "image"}, **shot)
-        ev = event("tool.finished", lambda m: m.get("image"), "the agent's image")
+        send("read: screen.png")
+        ev = event("tool.finished", lambda m: (m.get("image") or {}).get("mime") == "image/jpeg", "the agent's image")
         image = ev["image"]
         assert image["mime"] == "image/jpeg" and (image["width"], image["height"]) == (1024, 512), ev
         send(f"/get {image['id']} {fetched}")
@@ -278,13 +265,15 @@ def main(work, swift):
         client = None
         print("attach e2e (Swift): ok")
     except BaseException:
+        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in records(log)), file=sys.stderr)
         print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
         raise
     finally:
-        for p in (client, stop, cut):
+        for p in (client, cut):
             if p is not None:
                 p.kill()
         daemon.stop()
+        owned_gone()
 
 
 if __name__ == "__main__":

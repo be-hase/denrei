@@ -1,7 +1,7 @@
 //! Claude Code processes the daemon runs for sessions launched from a device
 //! (docs/spec/02-agent-adapters.md#claude-code-1): `claude -p` with stream-json on its
 //! pipes. One driver task per process turns what it writes into the hook calls the engine
-//! knows (`control::run_hook`, marked `owned`), and what the engine decides into what the
+//! knows (`control::run_hook`), and what the engine decides into what the
 //! process reads: instructions as user messages, approvals as `can_use_tool` answers, a stop
 //! as `interrupt`, new settings in place. The engine says when a process starts and when it
 //! goes (`OwnedAction`); a watcher tells it when a conversation is open at the Mac.
@@ -1396,15 +1396,7 @@ impl Driver {
     }
 
     async fn hook(&self, event: &str, input: Value) -> HookReply {
-        run_hook(
-            &self.engine,
-            Agent::Claude,
-            event.to_owned(),
-            input,
-            None,
-            true,
-        )
-        .await
+        run_hook(&self.engine, Agent::Claude, event.to_owned(), input).await
     }
 
     /// What the process does after a `Stop` (or at its start): wait, or take an

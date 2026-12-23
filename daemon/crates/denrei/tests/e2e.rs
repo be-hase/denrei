@@ -1,14 +1,12 @@
-//! End to end over the real control socket: `denrei daemon`, `denrei hook` processes and a
-//! client. The tests with a development client need the `dev-client` feature
-//! (`cargo test -p denrei --features dev-client`).
+//! End to end over the real control socket: `denrei daemon` and the CLI, and the hooks of
+//! the agents' plugins, which do nothing whether or not a daemon runs. Sessions are covered by
+//! scripts/launch-e2e.py.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-#[cfg(feature = "dev-client")]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -43,238 +41,167 @@ fn start(home: &Path) -> Daemon {
     Daemon(child)
 }
 
-fn input(extra: Value) -> Value {
-    let mut v = json!({"session_id": "e2e", "cwd": "/tmp", "prompt_id": "p0", "permission_mode": "default", "hook_event_name": "x"});
-    for (k, x) in extra.as_object().unwrap() {
-        v[k] = x.clone();
-    }
-    v
-}
-
-fn spawn_hook(home: &Path, event: &str, extra: Value) -> Child {
-    let mut child = Command::new(BIN)
-        .args(["hook", event])
-        .env("DENREI_HOME", home)
+/// A `denrei hook` process given `args` and `stdin`: its output. It exits with 0, says
+/// nothing on standard error, and is quick.
+fn hook(mut cmd: Command, args: &[&str], stdin: &[u8]) -> String {
+    let started = Instant::now();
+    let mut child = cmd
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input(extra).to_string().as_bytes())
-        .unwrap();
-    child
-}
-
-fn output(child: Child) -> Option<Value> {
+    // It reads all of its input, however much: this would fail on a closed pipe.
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    (!text.trim().is_empty()).then(|| serde_json::from_str(text.trim()).unwrap())
+    assert_eq!(out.status.code(), Some(0), "{args:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{args:?}");
+    String::from_utf8(out.stdout).unwrap()
 }
 
-fn run_hook(home: &Path, event: &str, extra: Value) -> Option<Value> {
-    output(spawn_hook(home, event, extra))
-}
-
-#[cfg(feature = "dev-client")]
-struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-}
-
-#[cfg(feature = "dev-client")]
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-}
-
-#[cfg(feature = "dev-client")]
-impl Client {
-    fn connect(home: &Path) -> Self {
-        let s = UnixStream::connect(home.join("control.sock")).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let mut c = Self {
-            reader: BufReader::new(s.try_clone().unwrap()),
-            writer: s,
-        };
-        c.send(json!({"type": "client", "device": "test-device"}));
-        c.send(json!({"t": "hello", "app": {"version": "test"}, "clock": now()}));
-        let w = c.recv();
-        assert_eq!(w["t"], "welcome");
-        c
-    }
-
-    fn send(&mut self, v: Value) {
-        self.writer.write_all(format!("{v}\n").as_bytes()).unwrap();
-    }
-
-    fn recv(&mut self) -> Value {
-        let mut line = String::new();
-        self.reader.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
-
-    /// Reads messages until one matches.
-    fn until(&mut self, f: impl Fn(&Value) -> bool) -> Value {
-        loop {
-            let v = self.recv();
-            if f(&v) {
-                return v;
-            }
-        }
-    }
-
-    fn cmd(&mut self, op: Value) -> Value {
-        let id = format!("c{}", now());
-        let mut v = json!({"t": "cmd", "id": id, "command_id": format!("{id}-{}", rand()), "sent_at": now()});
-        for (k, x) in op.as_object().unwrap() {
-            v[k] = x.clone();
-        }
-        self.send(v);
-        self.until(|m| m["t"] == "result" && m["id"] == id)
-    }
-}
-
-#[cfg(feature = "dev-client")]
-fn rand() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-}
-
-#[cfg(feature = "dev-client")]
-fn kind(k: &'static str) -> impl Fn(&Value) -> bool {
-    move |m| m["t"] == "event" && m["kind"] == k
-}
-
-#[cfg(feature = "dev-client")]
-#[test]
-fn rc_on_instruct_approve_stop() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path();
-    let _d = start(home);
-    let mut client = Client::connect(home);
-
-    // rc on at the PC.
-    let out = run_hook(
-        home,
-        "UserPromptExpansion",
-        json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-    )
-    .unwrap();
-    assert!(
-        out["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("1 device is connected")
-    );
-    client.until(kind("session.connected"));
-
-    // The one-line turn ends; the Stop hook waits for the device.
-    let stop = spawn_hook(
-        home,
-        "Stop",
-        json!({"last_assistant_message": "Remote control is on."}),
-    );
-    client.until(|m| kind("turn.updated")(m) && m["state"] == "idle");
-    std::thread::sleep(Duration::from_millis(200));
-    let r = client.cmd(json!({"op": "prompt.send", "s": "claude:e2e", "text": "list the files"}));
-    assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(
-        output(stop).unwrap(),
-        json!({"decision": "block", "reason": "[denrei] list the files"})
-    );
-    client.until(|m| kind("prompt.state")(m) && m["state"] == "delivered");
-
-    // A tool call needs approval; the device allows it.
-    let tool =
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls -la"}, "tool_use_id": "t1"});
-    assert_eq!(run_hook(home, "PreToolUse", tool.clone()), None);
-    client.until(kind("tool.started"));
-    let perm = spawn_hook(
-        home,
-        "PermissionRequest",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}),
-    );
-    let req = client.until(kind("approval.requested"));
-    assert_eq!(req["command"], "ls -la");
-    let r = client.cmd(
-        json!({"op": "approval.decide", "s": "claude:e2e", "n": req["n"], "decision": "allow"}),
-    );
-    assert_eq!(r["ok"], true, "{r}");
-    let out = output(perm).unwrap();
-    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "allow");
-
-    // Stop from the device: later tools are denied until the turn ends.
-    let r = client.cmd(json!({"op": "turn.stop", "s": "claude:e2e"}));
-    assert_eq!(r["ok"], true);
-    let out = run_hook(
-        home,
-        "PreToolUse",
-        json!({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_use_id": "t2"}),
-    )
-    .unwrap();
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-    let stop = spawn_hook(home, "Stop", json!({"last_assistant_message": "Stopped."}));
-    client.until(|m| kind("notice")(m) && m["code"] == "turn.stopped");
-
-    // rc off from the device ends the new wait without output.
-    let r = client.cmd(json!({"op": "session.rc_off", "s": "claude:e2e"}));
-    assert_eq!(r["ok"], true);
-    assert_eq!(output(stop), None);
-
-    // denrei status still works.
-    let st = Command::new(BIN)
-        .arg("status")
+/// The hook launcher of `plugins/<agent>`, as the agent runs it, with `denrei` found by
+/// `DENREI_BIN`.
+fn launcher(home: &Path, agent: &str) -> Command {
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../plugins")
+        .join(agent);
+    let mut cmd = Command::new(plugin.join("bin/denrei-hook"));
+    cmd.env("DENREI_BIN", BIN)
         .env("DENREI_HOME", home)
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&st.stdout).contains("claude:e2e"));
+        .env("PLUGIN_ROOT", plugin);
+    cmd
 }
 
-#[cfg(feature = "dev-client")]
+/// The events `plugins/<agent>` registers.
+fn events(agent: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../plugins")
+        .join(agent)
+        .join("hooks/hooks.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["hooks"].as_object().unwrap().keys().cloned().collect()
+}
+
+/// Every hook an installed plugin runs prints nothing and exits with 0.
+fn hooks_do_nothing(home: &Path) {
+    for agent in ["claude", "codex"] {
+        let events = events(agent);
+        assert!(events.len() >= 7, "{agent}: {events:?}");
+        for event in &events {
+            let input = json!({
+                "session_id": "e2e", "cwd": "/tmp", "hook_event_name": event, "prompt_id": "p",
+                "turn_id": "t", "permission_mode": "default", "prompt": "list the files",
+                "transcript_path": "/tmp/none.jsonl", "tool_name": "Bash", "tool_use_id": "t1",
+                "tool_input": {"command": "ls"}, "tool_response": {"stdout": "x"},
+                "last_assistant_message": "done",
+            });
+            let out = hook(
+                launcher(home, agent),
+                &[event],
+                input.to_string().as_bytes(),
+            );
+            assert_eq!(out, "", "{agent} {event}");
+        }
+        // denrei's other commands are the plugin's own text, which says that nothing
+        // handled them.
+        for prompt in ["/denrei:off", "$denrei:status", "/denrei:on now"] {
+            let input = json!({"session_id": "e2e", "prompt": prompt}).to_string();
+            let out = hook(
+                launcher(home, agent),
+                &["UserPromptSubmit"],
+                input.as_bytes(),
+            );
+            assert_eq!(out, "", "{agent} {prompt}");
+        }
+    }
+    // Whatever else it is called with, too.
+    let large = vec![b'{'; 5 * 1024 * 1024];
+    for args in [
+        &["hook"][..],
+        &["hook", "--agent"],
+        &["hook", "--agent", "gemini", "Stop"],
+        &["hook", "--agent", "codex", "NoSuchEvent"],
+        &["hook", "Stop", "--unknown", "extra"],
+        &["hook", "--help"],
+        &["hook", "UserPromptSubmit"],
+    ] {
+        for stdin in [&b""[..], b"not json", b"\xff\xfe", b"[1]", &large] {
+            let mut cmd = Command::new(BIN);
+            cmd.env("DENREI_HOME", home);
+            assert_eq!(hook(cmd, args, stdin), "", "{args:?}");
+        }
+    }
+    // Its own `on` command is blocked, with how to go on.
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../plugins/codex/skills/on/SKILL.md")
+        .canonicalize()
+        .unwrap();
+    for (agent, event, input) in [
+        (
+            "claude",
+            "UserPromptExpansion",
+            json!({"command_name": "denrei:on", "command_args": "", "prompt": "/denrei:on"}),
+        ),
+        (
+            "claude",
+            "UserPromptSubmit",
+            json!({"prompt": "/denrei:on"}),
+        ),
+        ("codex", "UserPromptSubmit", json!({"prompt": "$denrei:on"})),
+        (
+            "codex",
+            "UserPromptSubmit",
+            json!({"prompt": format!("[$denrei:on]({})", skill.display())}),
+        ),
+    ] {
+        let out = hook(
+            launcher(home, agent),
+            &[event],
+            input.to_string().as_bytes(),
+        );
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out["decision"], "block", "{agent} {event}");
+        assert_eq!(out.as_object().unwrap().len(), 2, "{out}");
+        let reason = out["reason"].as_str().unwrap();
+        assert!(reason.contains("resume it in the denrei app"), "{reason}");
+    }
+}
+
 #[test]
-fn esc_during_wait_keeps_the_instruction() {
+fn an_installed_plugins_hooks_do_nothing_without_a_daemon() {
+    let home = tempfile::tempdir().unwrap();
+    hooks_do_nothing(home.path());
+    // Not even denrei's own directory.
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_installed_plugins_hooks_do_nothing_with_a_daemon() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let _d = start(home);
-    let mut client = Client::connect(home);
-    run_hook(
-        home,
-        "UserPromptExpansion",
-        json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-    );
-    let mut stop = spawn_hook(home, "Stop", json!({}));
-    client.until(|m| kind("turn.updated")(m) && m["state"] == "idle");
-    // Esc at the PC kills the hook.
-    stop.kill().unwrap();
-    let _ = stop.wait();
-    std::thread::sleep(Duration::from_millis(200));
-    let r = client.cmd(json!({"op": "prompt.send", "s": "claude:e2e", "text": "later"}));
-    assert_eq!(r["ok"], true);
-    assert_eq!(r["data"]["position"], 1);
-    // The next Stop hook delivers it.
-    let out = run_hook(home, "Stop", json!({})).unwrap();
-    assert_eq!(out["reason"], "[denrei] later");
+    hooks_do_nothing(home);
+    let status = request(home, json!({"type": "cli", "cmd": "status"})).unwrap();
+    assert_eq!(status["output"]["sessions"], json!([]), "{status}");
 }
 
+/// A `denrei hook` up to 0.1.4 asks the daemon, and prints what a result's `output` holds:
+/// it gets none.
 #[test]
-fn daemon_down_is_silent_except_for_denrei_commands() {
+fn an_older_hook_client_gets_no_output() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
-    assert_eq!(
-        run_hook(home, "PreToolUse", json!({"tool_name": "Bash"})),
-        None
-    );
-    let out = run_hook(home, "UserPromptSubmit", json!({"prompt": "/denrei:on"})).unwrap();
-    assert_eq!(out["decision"], "block");
-    assert!(out["reason"].as_str().unwrap().contains("not running"));
+    let _d = start(home);
+    for (agent, event) in [("claude", "Stop"), ("codex", "PermissionRequest")] {
+        let reply = request(
+            home,
+            json!({"type": "hook", "agent": agent, "event": event, "plugin": "0.2.0",
+                   "input": {"session_id": "e2e", "tool_name": "Bash"}}),
+        );
+        assert_eq!(reply, Some(json!({"type": "result"})), "{agent} {event}");
+    }
 }
 
 #[test]

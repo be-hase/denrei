@@ -1,6 +1,6 @@
 # ADR-0003: Rust for the daemon and the hook client
 
-- Status: Accepted, amended by [ADR-0010](0010-mac-app-runs-the-daemon.md) and [ADR-0012](0012-webrtc-with-str0m.md)
+- Status: Accepted, amended by [ADR-0010](0010-mac-app-runs-the-daemon.md) and [ADR-0012](0012-webrtc-with-str0m.md), and by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: the hook client does nothing
 - Date: 2026-12-14
 
 ## Context

@@ -1,535 +1,205 @@
-//! `denrei hook`: the hook client run by the agent plugins.
+//! `denrei hook`: what denrei's agent plugins run for each of the agents' hooks
+//! (docs/spec/02-agent-adapters.md#the-agent-plugins).
 //!
-//! It reads the hook input from stdin, sends it to the daemon and prints the daemon's answer
-//! as the hook's JSON output. It is synchronous and small, so hooks of sessions that are not
-//! connected stay cheap. If the daemon can't be reached it prints nothing and exits 0, so
-//! the agent behaves as if denrei weren't installed.
+//! denrei doesn't need the plugins, and a Mac may still have them. The hooks they run must
+//! never get in the agent's way, and an exit status of 2 would block every tool call and
+//! prompt. So this reads its input, contacts nothing, prints nothing and exits with 0,
+//! whatever its arguments and input are. The one exception is a prompt that is denrei's own
+//! `on` command: it is blocked, with how to go on from the phone.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::Path;
 
-use denrei_daemon::config::Config;
-use denrei_daemon::control::{LocalReply, LocalRequest, my_uid, peer_uid};
-use denrei_daemon::engine::is_denrei_command;
-use denrei_daemon::paths::Paths;
-use denrei_daemon::redact::Redactor;
-use denrei_daemon::util::tail;
 use denrei_proto::Agent;
 use serde_json::{Value, json};
 
-const MAX_STDIN: u64 = 64 * 1024 * 1024;
-const MAX_FIELD: usize = 64 * 1024;
-const MAX_REQUEST: usize = 1024 * 1024;
-/// Read timeout for events the daemon answers at once. `Stop` and `PermissionRequest`
-/// wait for the phone, bounded by the daemon's own deadlines.
-const QUICK_READ_TIMEOUT: Duration = Duration::from_secs(25);
+/// How much of the input is looked at: far more than the `on` command's. The rest is read
+/// and dropped, so that the agent never writes to a closed pipe.
+const MAX_LOOKED_AT: u64 = 1024 * 1024;
 
-pub fn run(agent: Agent, event: &str) -> i32 {
-    let mut raw = Vec::new();
-    if std::io::stdin()
-        .take(MAX_STDIN)
-        .read_to_end(&mut raw)
-        .is_err()
-    {
-        return 0;
-    }
-    let Ok(mut input) = serde_json::from_slice::<Value>(&raw) else {
-        // A prompt too large to read whole may be marked: it can't be confirmed.
-        if event == "UserPromptSubmit" && raw.len() as u64 >= MAX_STDIN {
-            print_output(&json!({
-                "decision": "block",
-                "reason": "denrei: this prompt is too large for denrei to check, so it was not run."
-            }));
-        }
-        return 0;
-    };
-    mark_skill_link(agent, event, &mut input);
-    let paths = Paths::from_env();
-    let denrei_command = is_denrei_command(agent, event, &input);
-    // A launch's first prompt or a wake: never let it run unattended.
-    let marked = event == "UserPromptSubmit"
-        && input
-            .get("prompt")
-            .and_then(Value::as_str)
-            .is_some_and(denrei_daemon::launch::is_marked);
-    let block = |reason: &str| {
-        if denrei_command {
-            print_output(&json!({"decision": "block", "reason": format!("denrei: {reason}")}));
-        } else if marked {
-            print_output(&json!({
-                "decision": "block",
-                "reason": format!("denrei: this launch from your device can't be confirmed, so it was not run: {reason}")
-            }));
-        }
-    };
-    let stream = match UnixStream::connect(&paths.socket) {
-        Ok(s) if peer_uid(&s) == Some(my_uid()) => s,
-        Ok(_) => {
-            block("the control socket is served by another user; refusing to use it.");
-            return 0;
-        }
-        Err(_) => {
-            block(
-                "the denrei daemon is not running. Start it with `denrei daemon`, then try again.",
-            );
-            return 0;
-        }
-    };
-    // An image in a tool's result goes over whole, beside the cut-down input.
-    let image = (event == "PostToolUse")
-        .then(|| input.get("tool_response"))
-        .flatten()
-        .and_then(denrei_daemon::attach::image_block_data)
-        .map(str::to_owned);
-    let mut input = if event == "PostToolUse" {
-        // Mask before cutting output down, so a cut never splits a secret.
-        let mask = Config::load_redact_patterns(&paths.config_file)
-            .ok()
-            .and_then(|p| Redactor::new(&p).ok());
-        match mask {
-            Some(r) => slim(event, input, &|s| r.text(s)),
-            None => slim(event, without_response(input), &|s| s.to_owned()),
-        }
-    } else {
-        slim(event, input, &|s| s.to_owned())
-    };
-    if let (Some(data), Some(obj)) = (image, input.as_object_mut()) {
-        obj.insert("denrei_image".into(), Value::String(data));
-    }
-    match exchange(stream, agent, event, input) {
-        Ok(Some(output)) if marked => match confirmed(output) {
-            Ok(Some(rest)) => print_output(&rest),
-            Ok(None) => {}
-            Err(Some(refusal)) => print_output(&refusal),
-            Err(None) => block("the denrei daemon didn't confirm it."),
-        },
-        Ok(Some(Some(output))) => print_output(&output),
-        Ok(Some(None)) => {}
-        Ok(None) | Err(_) => {
-            block("no answer from the denrei daemon. Check `denrei doctor`, then try again.")
-        }
-    }
-    0
-}
+const HOW_TO_GO_ON: &str = "denrei: remote control isn't turned on inside a session. To go on \
+    from your phone, close this conversation here, then resume it in the denrei app; or start a \
+    session in the app. denrei doesn't need its plugin: `denrei doctor` shows how to remove it.";
 
-/// The daemon's output for a marked prompt: `Ok` with what is left to print when it
-/// confirmed the launch or wake; otherwise `Err` with its refusal, if it gave one.
-fn confirmed(output: Option<Value>) -> Result<Option<Value>, Option<Value>> {
-    let Some(Value::Object(mut obj)) = output else {
-        return Err(None);
-    };
-    if obj.remove(denrei_daemon::engine::LAUNCH_CONFIRMED) == Some(Value::Bool(true)) {
-        return Ok((!obj.is_empty()).then_some(Value::Object(obj)));
-    }
-    if obj.get("decision").and_then(Value::as_str) == Some("block") {
-        return Err(Some(Value::Object(obj)));
-    }
-    Err(None)
-}
-
-/// Drops the tool output when it can't be masked, keeping the outcome flags.
-/// Codex's desktop app sends a skill as a Markdown link to its SKILL.md. When the prompt is
-/// such a link to one of this plugin's own skills (`PLUGIN_ROOT`, which Codex sets for the
-/// plugin's hooks), names the denrei command in the input for the daemon.
-fn mark_skill_link(agent: Agent, event: &str, input: &mut Value) {
-    if agent != Agent::Codex || event != "UserPromptSubmit" {
-        return;
-    }
-    let Some(root) = std::env::var_os("PLUGIN_ROOT").filter(|r| !r.is_empty()) else {
-        return;
-    };
-    let Some(prompt) = input.get("prompt").and_then(Value::as_str) else {
-        return;
-    };
-    if let (Some(name), Some(obj)) = (
-        denrei_daemon::codex::denrei_skill(prompt, std::path::Path::new(&root)),
-        input.as_object_mut(),
-    ) {
-        obj.insert(denrei_daemon::engine::DENREI_SKILL.into(), json!(name));
+/// `args`: what follows `denrei hook`.
+pub fn run(args: impl Iterator<Item = OsString>) {
+    let mut stdin = std::io::stdin().lock();
+    let mut input = Vec::new();
+    let _ = (&mut stdin).take(MAX_LOOKED_AT).read_to_end(&mut input);
+    let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    let root = std::env::var_os("PLUGIN_ROOT").filter(|r| !r.is_empty());
+    if let Some(out) = answer(&args, &input, root.as_deref().map(Path::new)) {
+        // Nobody may be reading: nothing to do about it.
+        let _ = writeln!(std::io::stdout(), "{out}");
     }
 }
 
-fn without_response(mut input: Value) -> Value {
-    if let Some(resp) = input.get_mut("tool_response") {
-        let flags: serde_json::Map<String, Value> = resp
-            .as_object()
-            .map(|m| {
-                m.iter()
-                    .filter(|(_, v)| v.is_boolean())
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        *resp = Value::Object(flags);
-    }
-    input
-}
-
-/// Runs the exchange; `Ok(Some(output))` once the daemon gave a result.
-fn exchange(
-    stream: UnixStream,
-    agent: Agent,
-    event: &str,
-    input: Value,
-) -> std::io::Result<Option<Option<Value>>> {
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    if !matches!(event, "Stop" | "PermissionRequest") {
-        stream.set_read_timeout(Some(QUICK_READ_TIMEOUT))?;
-    }
-    let mut writer = stream.try_clone()?;
-    let request = LocalRequest::Hook {
-        agent,
-        event: event.to_owned(),
-        input,
-        plugin: plugin_version().map(Value::String),
-    };
-    send(&mut writer, &request)?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        match serde_json::from_str::<LocalReply>(line.trim_end()) {
-            Ok(LocalReply::Deliver { prompt_id, .. }) => {
-                send(&mut writer, &LocalRequest::Ack { prompt_id })?;
-            }
-            Ok(LocalReply::Result { output, .. }) => return Ok(Some(output)),
-            Ok(_) | Err(_) => return Ok(None),
+/// The output for a hook called with `args` (`[--agent <agent>] <event>`) and `input`, if
+/// it has any. `plugin_root`: the plugin Codex runs the hook of (`PLUGIN_ROOT`).
+fn answer(args: &[String], input: &[u8], plugin_root: Option<&Path>) -> Option<Value> {
+    let mut agent = Agent::Claude;
+    let mut event = None;
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let named = match a.strip_prefix("--agent=") {
+            Some(name) => Some(name),
+            None if a == "--agent" => Some(args.next()?.as_str()),
+            None => None,
+        };
+        match named {
+            Some("claude") => agent = Agent::Claude,
+            Some("codex") => agent = Agent::Codex,
+            Some(_) => return None,
+            None => event = event.or(Some(a.as_str())),
         }
     }
-}
-
-/// The version of the plugin whose launcher ran this hook, when it gave one
-/// (docs/spec/02-agent-adapters.md#plugin-versions). The daemon reads it; a long one isn't
-/// sent.
-fn plugin_version() -> Option<String> {
-    let v = std::env::var(denrei_daemon::plugins::VERSION_VAR).ok()?;
-    let v = v.trim();
-    (!v.is_empty() && v.len() <= 64).then(|| v.to_owned())
-}
-
-fn send(w: &mut UnixStream, msg: &LocalRequest) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
-    line.push(b'\n');
-    w.write_all(&line)?;
-    w.flush()
-}
-
-fn print_output(v: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{v}");
-    let _ = out.flush();
-}
-
-/// Drops what the daemon doesn't need and omits oversized fields, recording their JSON
-/// pointers in `denrei_omitted`. Fields are omitted whole, never truncated, so the daemon's
-/// masking never sees half a secret.
-/// `mask` is applied to tool output before it is cut down.
-pub fn slim(event: &str, mut input: Value, mask: &dyn Fn(&str) -> String) -> Value {
-    if event == "PostToolUse" {
-        let tool = input
-            .get("tool_name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        if let Some(resp) = input.get_mut("tool_response") {
-            *resp = slim_response(&tool, resp, mask);
-        }
+    let event = event?;
+    if !matches!(event, "UserPromptExpansion" | "UserPromptSubmit") {
+        return None;
     }
-    let mut omitted = Vec::new();
-    omit_large(&mut input, String::new(), &mut omitted);
-    // Still too large as a whole: drop the biggest known payloads.
-    for key in ["tool_response", "tool_input", "last_assistant_message"] {
-        if serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(0) < MAX_REQUEST - 4096 {
-            break;
-        }
-        if let Some(obj) = input.as_object_mut()
-            && obj.remove(key).is_some()
-        {
-            omitted.push(format!("/{key}"));
-        }
-    }
-    if !omitted.is_empty()
-        && let Some(obj) = input.as_object_mut()
-    {
-        obj.insert("denrei_omitted".into(), json!(omitted));
-    }
-    input
+    let input: Value = serde_json::from_slice(input).ok()?;
+    is_on_command(agent, event, &input, plugin_root)
+        .then(|| json!({"decision": "block", "reason": HOW_TO_GO_ON}))
 }
 
-fn slim_response(tool: &str, resp: &Value, mask: &dyn Fn(&str) -> String) -> Value {
-    match resp {
-        Value::Object(m) if m.contains_key("stdout") || m.contains_key("stderr") => {
-            let mut out = serde_json::Map::new();
-            for k in ["stdout", "stderr"] {
-                if let Some(s) = m.get(k).and_then(Value::as_str) {
-                    out.insert(k.into(), Value::String(tail(&mask(s), 40, 8 * 1024)));
-                }
-            }
-            for k in ["interrupted", "is_error", "isImage"] {
-                if let Some(v) = m.get(k) {
-                    out.insert(k.into(), v.clone());
-                }
-            }
-            Value::Object(out)
+/// Whether a prompt is denrei's `on` command and nothing else, as each agent gives it: Claude
+/// Code expands `/denrei:on` before it submits it, Codex's terminal has `$denrei:on` as typed,
+/// and Codex's desktop app a link to the skill's file in the plugin.
+fn is_on_command(agent: Agent, event: &str, input: &Value, plugin_root: Option<&Path>) -> bool {
+    let text = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim);
+    let prompt = text("prompt");
+    match (agent, event) {
+        (Agent::Claude, "UserPromptExpansion") => {
+            text("command_name") == Some("denrei:on")
+                && prompt.is_none_or(|p| p == "/denrei:on")
+                && text("command_args").is_none_or(str::is_empty)
         }
-        // Codex reports results as text. A command's output gets the room of Claude's `Bash`
-        // output. An `apply_patch` result's leading `Exit code: N` line, which says whether it
-        // failed, is kept.
-        Value::String(s) => {
-            let (lines, bytes) = if tool == "Bash" {
-                (40, 8 * 1024)
-            } else {
-                (10, 2 * 1024)
-            };
-            let masked = mask(s);
-            match masked.split_once('\n') {
-                Some((first, rest))
-                    if tool == "apply_patch" && first.starts_with("Exit code: ") =>
-                {
-                    Value::String(format!("{first}\n{}", tail(rest, lines, bytes)))
-                }
-                _ => Value::String(tail(&masked, lines, bytes)),
-            }
+        (Agent::Claude, _) => prompt == Some("/denrei:on"),
+        (Agent::Codex, "UserPromptSubmit") => {
+            prompt == Some("$denrei:on")
+                || prompt.zip(plugin_root).is_some_and(|(p, root)| {
+                    denrei_daemon::codex::denrei_skill(p, root).as_deref() == Some("denrei:on")
+                })
         }
-        Value::Object(m) => {
-            // Keep small flags; drop file contents and the like.
-            let mut out = serde_json::Map::new();
-            for (k, v) in m {
-                if matches!(v, Value::Bool(_) | Value::Number(_)) {
-                    out.insert(k.clone(), v.clone());
-                }
-            }
-            Value::Object(out)
-        }
-        _ => Value::Null,
-    }
-}
-
-fn omit_large(v: &mut Value, path: String, omitted: &mut Vec<String>) {
-    match v {
-        Value::String(s) if s.len() > MAX_FIELD => {
-            *v = Value::Null;
-            omitted.push(path);
-        }
-        Value::Array(items) => {
-            for (i, item) in items.iter_mut().enumerate() {
-                omit_large(item, format!("{path}/{i}"), omitted);
-            }
-        }
-        Value::Object(map) => {
-            for (k, item) in map.iter_mut() {
-                let key = k.replace('~', "~0").replace('/', "~1");
-                omit_large(item, format!("{path}/{key}"), omitted);
-            }
-        }
-        _ => {}
+        (Agent::Codex, _) => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
-    #[test]
-    fn a_marked_prompt_runs_only_when_confirmed() {
-        let key = denrei_daemon::engine::LAUNCH_CONFIRMED;
-        assert_eq!(confirmed(Some(json!({ key: true }))), Ok(None));
-        assert_eq!(
-            confirmed(Some(json!({ key: true, "x": 1 }))),
-            Ok(Some(json!({"x": 1})))
-        );
-        let refusal = json!({"decision": "block", "reason": "no"});
-        assert_eq!(confirmed(Some(refusal.clone())), Err(Some(refusal)));
-        assert_eq!(confirmed(None), Err(None));
-        assert_eq!(confirmed(Some(json!({}))), Err(None));
-        assert_eq!(confirmed(Some(json!({ key: "yes" }))), Err(None));
+    fn blocked(args: &[&str], input: Value, root: Option<&Path>) -> bool {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        match answer(&args, input.to_string().as_bytes(), root) {
+            Some(out) => {
+                assert_eq!(out, json!({"decision": "block", "reason": HOW_TO_GO_ON}));
+                true
+            }
+            None => false,
+        }
     }
 
     #[test]
-    fn slims_bash_output_and_large_fields() {
-        let big = "x".repeat(MAX_FIELD + 1);
-        let input = json!({
-            "session_id": "s",
-            "tool_input": {"content": big},
-            "tool_response": {"stdout": (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"), "stderr": "", "interrupted": false},
-        });
-        let out = slim("PostToolUse", input, &|s| s.to_owned());
-        assert_eq!(out["denrei_omitted"], json!(["/tool_input/content"]));
-        assert!(out["tool_input"]["content"].is_null());
-        let stdout = out["tool_response"]["stdout"].as_str().unwrap();
-        assert!(stdout.starts_with("line 60"), "{stdout}");
-        assert_eq!(out["tool_response"]["interrupted"], json!(false));
+    fn only_the_on_command_is_answered() {
+        let claude = |event, input| blocked(&["--agent", "claude", event], input, None);
+        let codex = |event, input| blocked(&["--agent", "codex", event], input, None);
+        let on = json!({"command_name": "denrei:on", "command_args": "", "prompt": "/denrei:on"});
+        assert!(claude("UserPromptExpansion", on.clone()));
+        assert!(claude("UserPromptSubmit", on.clone()));
+        assert!(blocked(&["UserPromptSubmit"], on.clone(), None));
+        assert!(blocked(
+            &["--agent=claude", "UserPromptSubmit"],
+            on.clone(),
+            None
+        ));
+        assert!(codex(
+            "UserPromptSubmit",
+            json!({"prompt": " $denrei:on\n"})
+        ));
+        // Anything else passes: another prompt that names it, the other commands, another
+        // agent's spelling, another event.
+        for prompt in [
+            "/denrei:on now",
+            "run /denrei:on",
+            "/denrei:off",
+            "/denrei:status",
+            "$denrei:on",
+            "",
+        ] {
+            assert!(
+                !claude("UserPromptSubmit", json!({ "prompt": prompt })),
+                "{prompt}"
+            );
+        }
+        assert!(!claude(
+            "UserPromptExpansion",
+            json!({"command_name": "denrei:on", "command_args": "now", "prompt": "/denrei:on now"})
+        ));
+        assert!(!claude(
+            "UserPromptExpansion",
+            json!({"command_name": "review", "prompt": "/denrei:on"})
+        ));
+        assert!(!codex("UserPromptSubmit", json!({"prompt": "/denrei:on"})));
+        assert!(!codex("UserPromptExpansion", on.clone()));
+        assert!(!claude("PreToolUse", on.clone()));
+        assert!(!blocked(
+            &["--agent", "other", "UserPromptSubmit"],
+            on,
+            None
+        ));
     }
 
     #[test]
-    fn keeps_codex_exit_codes_and_command_output() {
-        let long = (0..100)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let input = json!({"tool_name": "apply_patch", "tool_response": format!("Exit code: 1\nWall time: 0 seconds\nOutput:\n{long}")});
-        let out = slim("PostToolUse", input, &|s| s.to_owned());
-        let text = out["tool_response"].as_str().unwrap();
-        assert!(text.starts_with("Exit code: 1\nline 90"), "{text}");
-        let input = json!({"tool_name": "Bash", "tool_response": long});
-        let out = slim("PostToolUse", input, &|s| s.to_owned());
-        assert!(
-            out["tool_response"]
-                .as_str()
-                .unwrap()
-                .starts_with("line 60")
-        );
-    }
-
-    #[test]
-    fn masks_output_before_cutting() {
-        let secret = "ghp_".to_owned() + &"a".repeat(36);
-        // The secret straddles the cut: masking afterwards would leave a fragment.
-        let stdout = format!("{secret} {}", "z".repeat(8 * 1024 - 20));
-        let input = json!({"tool_response": {"stdout": stdout}});
-        let r = Redactor::new(&[]).unwrap();
-        let out = slim("PostToolUse", input, &|s| r.text(s));
-        let stdout = out["tool_response"]["stdout"].as_str().unwrap();
-        assert!(!stdout.contains("aaaaaaaaaa"), "{stdout}");
-    }
-
-    /// Hook input of any shape, with long multi-byte text: slimming never panics, never
-    /// splits a character, and leaves no field over the limit (docs/spec/06-security.md#fuzzing).
-    mod fuzz {
-        use super::*;
-        use proptest::prelude::*;
-
-        fn text(max: usize) -> impl Strategy<Value = String> {
-            prop::collection::vec(
-                prop_oneof![
-                    Just('a'),
-                    Just('\n'),
-                    Just('é'),
-                    Just('😀'),
-                    Just('\u{2028}'),
-                    any::<char>(),
-                ],
-                0..max,
+    fn the_desktop_apps_link_to_the_skill_is_the_on_command() {
+        let dir = tempfile::tempdir().unwrap();
+        for skill in ["on", "off"] {
+            let d = dir.path().join("skills").join(skill);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), "x").unwrap();
+        }
+        let submit = |skill: &str, root| {
+            let link = format!(
+                "[$denrei:{skill}]({}/skills/{skill}/SKILL.md)",
+                dir.path().display()
+            );
+            blocked(
+                &["--agent", "codex", "UserPromptSubmit"],
+                json!({ "prompt": link }),
+                root,
             )
-            .prop_map(|c| c.into_iter().collect())
-        }
+        };
+        assert!(submit("on", Some(dir.path())));
+        assert!(!submit("off", Some(dir.path())));
+        // Not the plugin's own file, as far as is known.
+        assert!(!submit("on", None));
+        assert!(!submit("on", Some(Path::new("/nowhere"))));
+    }
 
-        fn value() -> impl Strategy<Value = Value> {
-            let leaf = prop_oneof![
-                3 => Just(Value::Null),
-                3 => any::<bool>().prop_map(Value::Bool),
-                3 => any::<i64>().prop_map(Value::from),
-                12 => text(64).prop_map(Value::String),
-                // About the field limit, now and then.
-                1 => (MAX_FIELD - 8..MAX_FIELD + 8).prop_map(|n| Value::String("é".repeat(n / 2))),
-            ];
-            leaf.prop_recursive(3, 24, 5, |inner| {
-                let key = prop_oneof![
-                    prop::sample::select(vec![
-                        "tool_name",
-                        "tool_response",
-                        "tool_input",
-                        "stdout",
-                        "stderr",
-                        "interrupted",
-                        "is_error",
-                        "last_assistant_message",
-                        "a/b",
-                        "~x",
-                    ])
-                    .prop_map(str::to_owned),
-                    "[a-z]{1,6}",
-                ];
-                prop_oneof![
-                    prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
-                    prop::collection::btree_map(key, inner, 0..5)
-                        .prop_map(|m| Value::Object(m.into_iter().collect())),
-                ]
-            })
-        }
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(128),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
 
-        fn no_long_field(v: &Value) -> bool {
-            match v {
-                Value::String(s) => s.len() <= MAX_FIELD,
-                Value::Array(a) => a.iter().all(no_long_field),
-                Value::Object(m) => m.values().all(no_long_field),
-                _ => true,
-            }
-        }
-
-        proptest! {
-            #![proptest_config(ProptestConfig {
-                cases: std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
-                failure_persistence: None,
-                ..ProptestConfig::default()
-            })]
-
-            #[test]
-            fn slimming_any_input(
-                event in prop::sample::select(vec!["PostToolUse", "PreToolUse", "Stop"]),
-                tool in prop::sample::select(vec!["Bash", "apply_patch", "Read", "x"]),
-                // Long output, cheaply: a random piece, repeated.
-                stdout in (text(300), 1usize..60).prop_map(|(t, n)| t.repeat(n)),
-                // Claude's object, Codex's text, or Codex's text with an exit code line.
-                shape in 0u8..3,
-                mut input in value(),
-            ) {
-                let response = match shape {
-                    0 => json!({"stdout": stdout.clone()}),
-                    1 => json!(stdout.clone()),
-                    _ => json!(format!("Exit code: 1\n{stdout}")),
-                };
-                if let Some(obj) = input.as_object_mut() {
-                    obj.insert("tool_name".into(), json!(tool));
-                    obj.insert("tool_response".into(), response);
-                }
-                // Unmasked, what is kept is the end of the output, whole characters, within
-                // the limits of its tool; Codex's exit code line stays.
-                if event == "PostToolUse" && input.is_object() {
-                    let out = slim(event, input.clone(), &|s| s.to_owned());
-                    let (kept, limit) = match shape {
-                        0 => (out["tool_response"]["stdout"].as_str(), 8 * 1024),
-                        _ if tool == "Bash" => (out["tool_response"].as_str(), 8 * 1024),
-                        _ => (out["tool_response"].as_str(), 2 * 1024),
-                    };
-                    if let Some(mut kept) = kept {
-                        if shape == 2 && tool == "apply_patch" {
-                            kept = kept.strip_prefix("Exit code: 1\n").expect("the exit code line");
-                        }
-                        let tail = kept.strip_prefix('…').unwrap_or(kept);
-                        prop_assert!(tail.len() <= limit);
-                        if !stdout.contains('\r') && !stdout.ends_with('\n') && shape == 0 {
-                            prop_assert!(stdout.ends_with(tail), "a suffix of the output");
-                            if stdout.lines().count() <= 40 && stdout.len() <= limit {
-                                prop_assert_eq!(kept, stdout.as_str());
-                            }
-                        }
-                    } else {
-                        // Left out only when the request as a whole is too large, and said so.
-                        prop_assert!(out["tool_response"].is_null());
-                        prop_assert!(
-                            out["denrei_omitted"].as_array().is_some_and(|o| o.contains(&json!("/tool_response"))),
-                            "{}", out["denrei_omitted"]
-                        );
-                    }
-                }
-                // Built once: compiling the patterns is the slow part in a debug build.
-                static MASK: std::sync::OnceLock<Redactor> = std::sync::OnceLock::new();
-                let r = MASK.get_or_init(|| Redactor::new(&[]).unwrap());
-                let out = slim(event, input.clone(), &|s| r.text(s));
-                prop_assert!(no_long_field(&out));
-                if event == "PostToolUse" && let Some(s) = out["tool_response"]["stdout"].as_str() {
-                    prop_assert!(s.len() <= 8 * 1024 + '…'.len_utf8());
-                }
-                let _ = slim(event, without_response(input.clone()), &|s| s.to_owned());
-                let mut marked = input;
-                mark_skill_link(Agent::Codex, "UserPromptSubmit", &mut marked);
-                let _ = is_denrei_command(Agent::Claude, event, &marked);
-            }
+        /// Any arguments and any input: no panic, and no output unless it is the command.
+        #[test]
+        fn any_arguments_and_input(
+            args in prop::collection::vec(prop_oneof![
+                prop::sample::select(vec!["--agent", "--agent=codex", "claude", "codex", "Stop",
+                    "UserPromptSubmit", "UserPromptExpansion", "--help"]).prop_map(str::to_owned),
+                ".{0,8}",
+            ], 0..5),
+            prompt in ".{0,32}",
+            raw in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            prop_assert_eq!(answer(&args, &raw, None), None);
+            let input = json!({"command_name": prompt, "prompt": prompt}).to_string();
+            prop_assert_eq!(answer(&args, input.as_bytes(), Some(Path::new("/x"))), None);
         }
     }
 }

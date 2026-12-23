@@ -1,6 +1,6 @@
 # ADR-0006: Images reach the agent as files referenced by path
 
-- Status: Accepted, amended on 2026-12-15 ([Q3](../open-questions.md#q3-codex-delivery-path)): Codex's native image input isn't used either
+- Status: Accepted, amended on 2026-12-15 ([Q3](../open-questions.md#q3-codex-delivery-path)): Codex's native image input isn't used either; and by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: only Claude Code's reads are checked
 - Date: 2026-12-14
 
 ## Context

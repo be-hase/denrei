@@ -25,7 +25,7 @@ carries the device's grant), then checks that the device's `rtc.offer`, sent thr
 relay, gets an `rtc.answer` back as the reply, that the data channel opens and carries the
 channel handshake to a `welcome`, and that the daemon's status and `denrei doctor` report the
 relay and the internet path's last attempt. It then moves a channel between the paths while
-events stream: from the internet path to the local one, and after a broken connection back
+events of a session (a fake `claude`, fake_agents.py) stream: from the internet path to the local one, and after a broken connection back
 to a new data channel, each time without a handshake, and checks that every event arrives
 once, in order. Last, it stops the daemon and checks that the relay answers that the Mac is
 offline.
@@ -44,7 +44,8 @@ import urllib.error
 import urllib.request
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, hook, read_until, spawn
+from e2e_support import Daemon, deadline, read_until, spawn
+from fake_agents import Feed, owned_gone, use_fakes
 
 parser = argparse.ArgumentParser(description="End-to-end check of the internet path.")
 parser.add_argument("denrei", help="a denrei binary built with --features e2e-unsignaled-classes")
@@ -83,7 +84,7 @@ def confirm_pairing(pair, dev, prefix):
     assert dev.wait(timeout=30) == 0, dev.stdout.read()
 
 
-def dev_client(work, daemon, gateway):
+def dev_client(work, daemon, gateway, feed):
     # Paired over the local path while the daemon has a gateway, so the answer carries the
     # device's grant for the relay.
     dev_env = dict(os.environ, DENREI_HOME=os.path.join(work, "dev"),
@@ -112,27 +113,24 @@ def dev_client(work, daemon, gateway):
     client = spawn([DENREI, "dev-client", "--internet", "--gateway", gateway, "--switch", "--addr", daemon.addr],
                    dev_env)
     read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome", seconds=40)
-    move_mid_stream(daemon, client, handshakes)
+    move_mid_stream(daemon, client, handshakes, feed)
     return dev_env
 
 
-def move_mid_stream(daemon, client, handshakes):
+def move_mid_stream(daemon, client, handshakes, feed):
     """Moves the channel of `client`, open on the internet path, to the local path and back
     while events stream."""
-    hook(daemon, "UserPromptExpansion", {"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"})
-    hook(daemon, "UserPromptSubmit", {"prompt": "/denrei:on", "prompt_id": "p0"})
+    feed = feed()
     seqs, finished = [], []
 
     def tools(names):
-        for n in names:
-            hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": f"/tmp/e2e-{n}"},
-                                         "tool_use_id": f"t{n}"})
+        feed.read(*(f"t{n}" for n in names))
 
     def collect(done):
         def pred(line):
             if line.startswith("{"):
                 msg = json.loads(line)
-                if msg.get("t") == "event" and msg.get("s") == "claude:e2e-session":
+                if msg.get("t") == "event" and msg.get("s") == feed.session:
                     seqs.append(msg["seq"])
                     if msg.get("kind") == "tool.finished":
                         finished.append(msg.get("tool_use_id"))
@@ -155,7 +153,7 @@ def move_mid_stream(daemon, client, handshakes):
                seconds=40)
     tools(range(25, 30))
     tools(["last"])
-    read_until(client, collect(lambda m: m.get("t") == "event" and m.get("tool_use_id") == "tlast"),
+    read_until(client, collect(lambda m: m.get("kind") == "tool.finished" and m.get("tool_use_id") == "tlast"),
                "the last event")
     assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs
     assert finished == [f"t{n}" for n in range(30)] + ["tlast"], finished
@@ -168,7 +166,7 @@ def move_mid_stream(daemon, client, handshakes):
           "each once, in order, with no new handshake")
 
 
-def swift_device(work, daemon, gateway):
+def swift_device(work, daemon, gateway, feed):
     env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
     d = os.path.join(work, "swift-device")
     pair = spawn([DENREI, "pair"], daemon.env)
@@ -201,18 +199,23 @@ def swift_device(work, daemon, gateway):
     client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway,
                     "--rtc-config", RTC_CONFIG, "--switch", "--addr", daemon.addr], env)
     read_until(client, lambda l: '"t":"welcome"' in l, "the welcome", seconds=40)
-    move_mid_stream(daemon, client, handshakes)
+    move_mid_stream(daemon, client, handshakes, feed)
     return None
 
 
 def main(work):
     from real_gateway import LocalWorker
+    work = os.path.realpath(work)
+    project = os.path.join(work, "project")
+    os.makedirs(project)
     worker = LocalWorker()
     gateway = worker.url
     daemon = None
     try:
+        launch, log = use_fakes(work, project, work)
         config = (f'[relay]\ngateway = "{gateway}"\n\n'
-                  '[transport]\nstun = []\ne2e_allow_unsignaled_classes = true\n')
+                  '[transport]\nstun = []\ne2e_allow_unsignaled_classes = true\n\n'
+                  + launch + "dev_local_clients = true\n")
         daemon = Daemon(DENREI, work, config=config)
         print(f"daemon listening on {daemon.addr}, gateway at {gateway}")
         with deadline(30, "the daemon's relay connection"):
@@ -224,7 +227,8 @@ def main(work):
         assert status["internet"]["enabled"] is True, status["internet"]
         print("the daemon proved its key to the gateway: the relay is connected, the internet path is on")
 
-        dev_env = swift_device(work, daemon, gateway) if SWIFT else dev_client(work, daemon, gateway)
+        device = swift_device if SWIFT else dev_client
+        dev_env = device(work, daemon, gateway, lambda: Feed(daemon, work, log, project))
 
         internet = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
         assert internet["last"]["result"] == "connected" and internet["last"]["mode"] == "device", internet
@@ -246,6 +250,7 @@ def main(work):
         worker.close()
         if daemon:
             daemon.stop()
+            owned_gone()
 
 
 with tempfile.TemporaryDirectory(prefix="denrei-net-") as work:

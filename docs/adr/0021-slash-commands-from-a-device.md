@@ -1,6 +1,6 @@
 # ADR-0021: Slash commands from a device: the model runs custom ones, the daemon runs built-ins
 
-- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them; and by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: Codex's `/compact` runs on the thread the daemon holds on the resident app-server, in turn with the instructions
+- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them; and by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: Codex's `/compact` runs on the thread the daemon holds on the resident app-server, in turn with the instructions; and by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: every session is one the daemon runs, and the plugin's commands do nothing
 - Date: 2026-12-21
 
 ## Context
@@ -42,7 +42,7 @@ Amended on 2026-12-21: more built-ins, Codex's among them ([02-agent-adapters](.
 
 - A command that goes through the model is the model's doing, not the agent's own handling of a typed command: it may decline or misread it, and a skill it invokes may ask for approval.
 - Built-ins that change a session (`/compact`, `/model`, `/effort`, `/clear`) work only in a session launched from a device. A session that runs at the Mac belongs to whoever is at its terminal, and the daemon can't restart it.
-- A `user_only` command is listed but can't be run from a device. `claude --bg --resume <id> "/command"` might run it in a launched session, but that prompt is the one that binds the session back, so it would need another way to bind ([Q19](../open-questions.md#q19-slash-commands-the-model-cant-run)).
+- A `user_only` command is listed but can't be run from a device. `claude --bg --resume <id> "/command"` might run it in a launched session, but that prompt is the one that binds the session back, so it would need another way to bind ([Q19](../open-questions.md#q19-slash-commands-the-model-cant-run-in-launched-sessions)).
 - The user's own `PreCompact` and `PostCompact` hooks don't run for a compaction from a device, as all hooks are off for its `claude -p`.
 - MCP servers' prompts aren't listed: listing them would start the project's MCP servers. `/context` runs without them too, so it doesn't count their tools.
 - Claude Code's bundled skills offered are the ones of the version the table was made from; a newer one is offered only once the table has it. Its list format and `initialize` request are Claude Code's SDK protocol; if they change, the list can't be read and only the device's own built-ins remain.

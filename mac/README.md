@@ -6,6 +6,7 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 - offers on its first start to open at login (`SMAppService`), which its menu's Settings can change later;
 - gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
+- says when denrei's agent plugins are still installed, which it doesn't need, with the commands that remove them;
 - lists the conversations devices started or resumed, and opens one in a Terminal window with `denrei resume` ([Opening a conversation in a terminal](#opening-a-conversation-in-a-terminal));
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
 - in an official build, updates itself with Sparkle ([Updates](#updates));

@@ -49,6 +49,7 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
 ## What it models
 
 - **Sessions** (`NoSession`, `Active` with `rc`, `Closed`), each with its epoch, sync state, turn (`Idle`, `Running`, `AwaitingApproval`, `Stopping`), turn generation, queue, whether its `Stop` hook waits, `stop_requested`, and its launch. A purge (`purge`) deletes a closed session but keeps its counters, so a session made again with its id starts above them.
+- The sessions of a terminal, which its hooks report. The daemon takes no hooks ([ADR-0025](../adr/0025-no-agent-plugins.md)), so none of these actions happens but on a Codex thread a terminal shares; the engine still has them, and the model covers them as long as it does. The step that ends a terminal's session as the daemon starts is left out.
 - **Hooks**, as actions that may come at any time the spec allows:
   - `rcOn` (also while rc is on: the previous epoch's queue is discarded), `rcOffPc`;
   - `localTurnStart` (input at the PC, which also shows a denial at the PC);

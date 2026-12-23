@@ -1,6 +1,6 @@
 # ADR-0016: Approvals of PC-started turns wait until the user is at the Mac
 
-- Status: Accepted
+- Status: Superseded by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: denrei holds no approval of a terminal's session
 - Date: 2026-12-20
 
 ## Context

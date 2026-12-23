@@ -73,11 +73,6 @@ class Daemon:
             config = config.replace("[transport]", "[transport]\nport_mapping = false", 1)
         else:
             config = "[transport]\nport_mapping = false\n" + config
-        # Input at the machine running the checks would hand approvals to the PC.
-        if "[attach]" in config:
-            config = config.replace("[attach]", "[attach]\nreturn_on_input = false", 1)
-        else:
-            config = "[attach]\nreturn_on_input = false\n" + config
         with open(os.path.join(work, "host", "config.toml"), "a") as f:
             f.write("\n" + config)
         self.log_path = os.path.join(work, "daemon.log")
@@ -267,48 +262,3 @@ def p256_sign(secret_b64, message):
         s = pow(k, -1, N) * (e + r * d) % N
         if r and s:
             return b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
-
-
-# ---------------------------------------------------------------- hooks
-
-
-class Hook:
-    """One hook call on the control socket, as the hook client makes it for Claude Code."""
-
-    def __init__(self, daemon, event, fields):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(daemon.socket)
-        hook_input = {"session_id": "e2e-session", "cwd": "/Users/u/project", "prompt_id": "p1",
-                      "permission_mode": "default", **fields}
-        line = {"type": "hook", "agent": "claude", "event": event, "input": hook_input}
-        self.sock.sendall((json.dumps(line) + "\n").encode())
-        self.data = b""
-
-    def reply(self, seconds=10):
-        """The next line from the daemon."""
-        self.sock.settimeout(seconds)
-        while b"\n" not in self.data:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise SystemExit("the daemon closed a hook connection without an answer")
-            self.data += chunk
-        line, self.data = self.data.split(b"\n", 1)
-        return json.loads(line)
-
-    def ack(self, prompt_id):
-        """Confirms a delivered instruction, as the hook client does."""
-        self.sock.sendall((json.dumps({"type": "ack", "promptId": prompt_id}) + "\n").encode())
-
-    def close(self):
-        self.sock.close()
-
-
-def hook(daemon, event, fields):
-    """A hook that is answered at once: its output."""
-    h = Hook(daemon, event, fields)
-    try:
-        r = h.reply()
-        assert r["type"] == "result", r
-        return r.get("output")
-    finally:
-        h.close()

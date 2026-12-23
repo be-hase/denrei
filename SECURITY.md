@@ -8,7 +8,7 @@ Please don't report security vulnerabilities in public issues. Report them priva
 
 Include:
 
-- What is affected: the iOS app, denrei for Mac, the daemon, the plugins, the push gateway or the protocol.
+- What is affected: the iOS app, denrei for Mac, the daemon, the gateway or the protocol.
 - The version or commit.
 - The steps to reproduce it.
 - What an attacker could do with it.

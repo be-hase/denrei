@@ -353,7 +353,7 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 | `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once |
 | `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
 | `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
-| `wait_until` | When the daemon stops waiting for a device and hands the request back to the PC at the latest. In a turn started at the PC, input at the Mac hands it back earlier ([02-agent-adapters](02-agent-adapters.md#claude-code)) |
+| `wait_until` | When the daemon stops waiting for a device: the request is then denied, or, in a turn a terminal started on a Codex thread, left to the terminal |
 | `displayable` | False if the input was too large or omitted; the request must then be answered at the PC |
 | `digest` | Binds a decision to what was shown (below) |
 
@@ -374,10 +374,10 @@ Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as
 | --- | --- |
 | `allow`, `allow_session`, `deny` | Decided from a device; `by` names it |
 | `expired` | The request went away without a decision: the turn ended, the session closed, or the daemon restarted |
-| `pc` | Decided at the PC after it was handed back. For a Codex thread the daemon runs, also answered at the Mac first: while it waited for a device, or before a device's decision that a later `approval.resolved` corrects |
-| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, input at the Mac in a turn started there, rc off, a lost hook, or a Codex allow withheld by the last sandbox check |
+| `pc` | Decided at the PC: on a Codex thread, answered at the Mac first, while it waited for a device, or before a device's decision that a later `approval.resolved` corrects |
+| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, or rc off, in a turn a terminal started on a Codex thread; or a Codex allow withheld by the daemon's last check. From a daemon up to 0.1.4 also input at the Mac, and a lost hook |
 
-A Codex allow is resolved only after that sandbox check (for a thread the daemon runs, its final check of the session and the turn), so its `approval.decide` result can come before the `approval.resolved`. A request can be resolved twice: a decision is corrected to `expired` when it didn't reach the agent, or, for a thread the daemon runs, when it isn't known to be the answer that counted, and to `pc` when the Mac's answer counted.
+A Codex allow is resolved only after the daemon's final check of the session and the turn, so its `approval.decide` result can come before the `approval.resolved`. A request can be resolved twice: a decision is corrected to `expired` when it didn't reach the agent, or, for a thread the daemon runs, when it isn't known to be the answer that counted, and to `pc` when the Mac's answer counted.
 
 #### prompt.state
 
@@ -386,13 +386,13 @@ A Codex allow is resolved only after that sandbox check (for a thread the daemon
 | `state` | Meaning |
 | --- | --- |
 | `queued` | Accepted and waiting; `position` is its place in the queue |
-| `sent` | Codex: handed to its `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)). A Claude Code process the daemon runs: taken for it, still to be written to its input ([02](02-agent-adapters.md#claude-code-1)). `delivered` follows |
-| `delivered` | Handed to the `Stop` hook and acknowledged by the hook process (Codex: and Codex went on with it); for a process the daemon runs, written to its input |
+| `sent` | Codex: its `turn/start` sent, and not answered yet ([02](02-agent-adapters.md#codex-1)). Claude Code: taken for its process, still to be written to its input ([02](02-agent-adapters.md#claude-code-1)). `delivered` follows |
+| `delivered` | Codex: answered with the turn it runs in. Claude Code: written to its process's input |
 | `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
 | `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With the code `attachment_gone` ("an image of it is no longer kept"), an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
-| `unknown` | Handed to the hook, but there is no sign yet that the agent received it |
+| `unknown` | Handed over, but there is no sign that the agent received it |
 
-The instruction's `message.user` comes right after its `sent` (Codex, and a Claude Code process the daemon runs) or `delivered` (Claude Code's hooks), with the same `command_id`; later states of it (`delivered` after `sent`, `discarded`, `unknown`) name it too.
+The instruction's `message.user` comes right after its `sent` (from a daemon up to 0.1.4, `delivered` for Claude Code), with the same `command_id`; later states of it (`delivered` after `sent`, `discarded`, `unknown`) name it too.
 
 ### Commands (device → daemon)
 
@@ -419,10 +419,10 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?`, `command?` | An instruction for the session. Accepted or rejected as [03](03-session-lifecycle.md#ordering-and-freshness) describes; progress follows as `prompt.state`. See [prompt.send](#promptsend) |
 | `approval.decide` | `s`, `n`, `decision` (allow, allow_session, deny), `reason?`, `digest?` | Answers the session's latest open approval. See [approval.decide](#approvaldecide) |
 | `turn.stop` | `s`, `gen?` | Two-phase stop of the current turn. With `gen`: `old_turn` when that isn't the current turn; when it is but nothing is running, the result is ok ("nothing is running") and queued input is left alone. `gen` is required in sealed messages |
-| `session.rc_off` | `s` | Turns rc off for the session |
+| `session.rc_off` | `s` | Ends the session, as `session.end` does for one the daemon runs. Older apps send it (their Disconnect), and an app sends it for a session of a terminal, which a daemon up to 0.1.4 has |
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
-| `session.close` | `s` | Takes a disconnected session off the list: it closes, and nothing stops. See [session.close](#sessionclose) |
+| `session.close` | `s` | Takes an ended session off the list: it closes, and nothing stops. See [session.close](#sessionclose) |
 | `session.release` | `s`, `interrupt?` | Has the daemon let go of a launched Claude Code conversation it runs, to go on at the Mac. See [session.release](#sessionrelease) |
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
@@ -440,12 +440,12 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 
 #### session.close
 
-A disconnected session (rc off) stays on devices' lists until the agent ends it (`SessionEnd`), it is idle for `offSessionCloseAfter`, or a device closes it with `session.close`:
+An ended session (rc off) stays on devices' lists until it is idle for `offSessionCloseAfter`, or a device closes it with `session.close`:
 
-- It is taken while the session is rc off, whatever turn it still shows (a turn the daemon saw start and never saw end, its process gone). The session then closes as at its `SessionEnd`: the turn counts as ended, its approvals expire, and devices get its `session.updated` with `status: closed`. It stops nothing and changes nothing of the agent's conversation.
+- It is taken while the session is rc off, whatever turn it still shows (a turn the daemon saw start and never saw end, its process gone). The session then closes: the turn counts as ended, its approvals expire, and devices get its `session.updated` with `status: closed`. It stops nothing and changes nothing of the agent's conversation.
 - Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); a close sent before the session was last opened (rc on, a resume), as a retry from before it may be (`old_epoch`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
 - A session already closed answers ok ("already closed").
-- Later hooks of the session leave it closed; an rc on in it opens it again ([03](03-session-lifecycle.md#transitions)).
+- A launch that resumes its conversation opens it again ([03](03-session-lifecycle.md#transitions)).
 - Channel only. An older daemon answers `unsupported`.
 
 #### session.release
@@ -680,7 +680,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `may_not_have_arrived` | this instruction may not have arrived; resend it if needed |
 | `attachment_gone` | an image of it is no longer kept |
 
-**Why remote control went off.**
+**Why a session ended (went rc off).**
 
 | `code` | English |
 | --- | --- |
@@ -696,6 +696,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `conversation_cleared` | the conversation was cleared, and goes on as a new session |
 | `ran_in_background` | it ran as a background session, which denrei doesn't drive; resume the conversation to go on |
 | `ran_with_exec` | it ran with codex exec, which denrei doesn't drive; resume the conversation to go on |
+| `started_at_mac` | it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on |
+| `ended_at_mac` | ended at the Mac with denrei end |
 
 **Why a launch failed, or ended.**
 
@@ -1303,10 +1305,10 @@ Anything else is breaking: removing or renaming a field or a message, making a f
 - **Signaling messages** (`rtc.offer`, `pair.offer`, `unpaired` and the rest, in both directions) carry no revision, and change only additively. A reply the device can't open or read counts as no reply.
 - **Relay objects** (grants and relay requests) carry `v`, 1. The gateway refuses any other.
 
-### The plugins and the database
+### Terminal sessions, the plugins and the database
 
-- **Hooks.** The plugins' hooks run the `denrei` command inside denrei for Mac first ([02-agent-adapters](02-agent-adapters.md#plugins-and-the-hook-launcher)), which comes with the daemon, so a hook and the daemon are normally the same version. What Claude Code and Codex send a hook is read leniently: fields the daemon doesn't know are ignored, and a hook event it doesn't know gets an empty answer, as if no hook ran. An older plugin only leaves out events added later.
-- **Plugin versions.** Each plugin's launcher passes the plugin's version to `denrei hook`, which an older `denrei` ignores. The daemon keeps the latest one per agent, and `denrei status`, `denrei doctor` and the Mac app's menu say when it is below the oldest plugin the daemon serves in full. A hook is never refused or changed for its version ([02-agent-adapters](02-agent-adapters.md#plugin-versions)).
+- **Sessions of a terminal.** The sessions a daemon sends are the ones it runs for devices (`surface` `launched`), and those of terminals and desktop apps that its database holds, ended (`rc` false). A daemon up to 0.1.4 follows sessions of terminals: `surface` `terminal` or `desktop`, with `rc` true while connected, and codes and notices of their own (such as `turned_off_at_pc`, `approval_at_pc`). Apps keep reading all of these, and a daemon keeps sending `surface`, `rc`, `status` and `synced`, and taking `session.rc_off` and `session.close`, for the apps that use them.
+- **The agent plugins.** An installed plugin's `denrei hook` may be of another version than the daemon, in either direction, and does nothing in each ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)).
 - **The event log.** Schema migrations run in order when the daemon starts. A database whose schema is newer than any this daemon knows, left by a newer denrei for Mac, stops the start before anything is written: "the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac". denrei for Mac shows it as its reason. The database is left as it was, so the newer app reads it again.
 
 ### Not built yet

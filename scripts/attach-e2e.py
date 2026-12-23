@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """End-to-end check of images: a device's uploads and the agent's images.
 
-Runs a daemon and plays a Claude session through `denrei hook`, as the plugin does. A paired
-device client (`denrei dev-client`) uploads a PNG and sends it with an instruction; the
-session's Stop hook gets the instruction with the image's path, the session's Read of that
-path is allowed while another session's is refused, an image the session reads from its
-project reaches the device as a smaller JPEG, and the device fetches it and checks it; an
-image in a tool's result reaches it too. An upload not sent is discarded. Last, the device
-asks for the project's words for speech recognition.
+Runs a daemon with a fake `claude` (fake_agents.py). A paired device client (`denrei
+dev-client`) starts a session, uploads a PNG and sends it with an instruction; the session
+gets the instruction with the image's path, its Read of that path is allowed while another
+session's is refused, an image the session reads from its project reaches the device as a
+smaller JPEG, and the device fetches it and checks it; an image in a tool's result reaches it
+too. An upload not sent is discarded. Last, the device asks for the project's words for
+speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/attach-e2e.py daemon/target/debug/denrei
 
-No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
+No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
 import argparse
-import base64
 import json
 import os
 import re
@@ -29,11 +28,10 @@ import tempfile
 import zlib
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, pair_dev_client, read_until, spawn
+from e2e_support import Daemon, pair_dev_client, read_until, spawn
+from fake_agents import owned_gone, records, use_fakes, wait_for
 
 DENREI = None  # the denrei binary, set by the command line
-SESSION = "6f0c2c4e-1f4a-4d65-9a43-7c1d1e0e2b11"
-OTHER = "0b9f5d1a-7d55-4c3e-8a1e-3f6f8f0e4c22"
 
 
 def png(path, width, height):
@@ -56,35 +54,22 @@ def git(repo, *args):
                     *args], check=True, capture_output=True)
 
 
-class Session:
-    """A Claude session in `cwd`, played through `denrei hook`."""
+def pre_tool(log, path, sid):
+    """The daemon's latest answer to the PreToolUse of session `sid`'s Read of `path`."""
+    read = lambda r: "pre_tool_use" in r and r["input"].get("file_path") == path and r["sid"] == sid
+    wait_for(log, read, f"the Read of {path}")
+    return [r for r in records(log) if read(r)][-1]["pre_tool_use"].get("hookSpecificOutput", {})
 
-    def __init__(self, daemon, sid, cwd):
-        self.daemon, self.sid, self.cwd = daemon, sid, cwd
 
-    def input(self, fields):
-        return {"session_id": self.sid, "cwd": self.cwd, "permission_mode": "default",
-                "transcript_path": os.path.join(self.cwd, ".transcript.jsonl"), **fields}
-
-    def hook(self, event, **fields):
-        """A hook answered at once: its output, if any."""
-        r = subprocess.run([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
-                           input=json.dumps(self.input(fields)), capture_output=True, text=True,
-                           timeout=30)
-        assert r.returncode == 0, r.stderr
-        return json.loads(r.stdout) if r.stdout.strip() else None
-
-    def waiting(self, event, **fields):
-        """A hook that waits (Stop): the process, its input written."""
-        p = subprocess.Popen([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        p.stdin.write(json.dumps(self.input(fields)))
-        p.stdin.close()
-        return p
-
-    def decision(self, out):
-        assert out is not None, "no decision"
-        return out["hookSpecificOutput"]["permissionDecision"]
+def attached(log, prompt):
+    """The paths of the images that came with instruction `prompt`, as the session got it."""
+    got = wait_for(log, lambda r: (r.get("delivered") or "").startswith(prompt + "\n"),
+                   "the instruction with its images")["delivered"]
+    head, block = got.split("\n\n", 1)
+    assert head == prompt, got
+    lines = block.splitlines()
+    assert lines[0] == "[denrei] Attached images (view them before answering):", got
+    return [l.removeprefix("- ") for l in lines[1:]]
 
 
 def main(work):
@@ -101,23 +86,16 @@ def main(work):
     upload = os.path.join(work, "photo.png")
     png(upload, 64, 48)
 
-    daemon = Daemon(DENREI, work)
+    config, log = use_fakes(work, project, work)
+    daemon = Daemon(DENREI, work, config)
     client = None
-    stop = None
     try:
         print(f"daemon listening on {daemon.addr}")
         env = pair_dev_client(DENREI, daemon, work, "e2e-device")
         print("paired")
 
-        # A session at the PC turns rc on; its Stop waits for the device.
-        s = Session(daemon, SESSION, project)
-        out = s.hook("UserPromptExpansion", command_name="denrei:on", prompt="/denrei:on", prompt_id="p0")
-        assert "remote control is now ON" in json.dumps(out), out
-        s.hook("UserPromptSubmit", prompt="/denrei:on", prompt_id="p0")
-        stop = s.waiting("Stop", stop_hook_active=False, last_assistant_message="Remote control is on.")
-
         client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
-        read_until(client, lambda l: l.startswith("using "), "the session to be selected")
+        read_until(client, lambda l: "/help for commands" in l, "the welcome")
 
         def send(line):
             client.stdin.write(line + "\n")
@@ -125,6 +103,18 @@ def main(work):
 
         def until(pred, what, seconds=30):
             return read_until(client, pred, what, seconds)
+
+        def launch(prompt):
+            """Starts a session with `prompt`: its id."""
+            send(f"/launch claude {project} {prompt}")
+            line = until(lambda l: "] launch " in l and " bound:" in l, "the session")
+            return line.split("→ ", 1)[1].split(";")[0].strip()
+
+        session = launch("hello")
+        sid = session.split(":", 1)[1]
+        send(f"/use {session}")
+        until(lambda l: "done: hello" in l, "the first reply")
+        print("the device started a session")
 
         # Upload, then an instruction with the image.
         send(f"/attach {upload}")
@@ -134,18 +124,8 @@ def main(work):
         upload_id = m.group(1)
         print("the device uploaded a PNG")
         send("what is in this photo?")
-        with deadline(30, "the instruction at the Stop hook", stop):
-            out = json.loads(stop.stdout.read())
-        stop.wait()
-        stop = None
-        assert out["decision"] == "block", out
-        reason = out["reason"]
-        head, block = reason.split("\n\n", 1)
-        assert head == "[denrei] what is in this photo?", reason
-        lines = block.splitlines()
-        assert lines[0] == "[denrei] Attached images (view them before answering):", reason
-        path = lines[1].removeprefix("- ")
-        assert len(lines) == 2 and os.path.basename(path) == f"{upload_id}.png", reason
+        [path] = attached(log, "what is in this photo?")
+        assert os.path.basename(path) == f"{upload_id}.png", path
         with open(path, "rb") as f, open(upload, "rb") as g:
             assert f.read() == g.read()
         until(lambda l: l.startswith(f"  image {upload_id} "), "the instruction's image on the device")
@@ -155,27 +135,26 @@ def main(work):
         print("the session got the instruction with the image's path")
 
         # The session's Read of it is allowed; another session's isn't, nor a stray file.
-        read = {"tool_name": "Read", "tool_input": {"file_path": path}}
-        out = s.hook("PreToolUse", tool_use_id="t1", **read)
-        assert s.decision(out) == "allow", out
-        assert out["hookSpecificOutput"]["updatedInput"] == {"file_path": path}, out
-        s.hook("PostToolUse", tool_use_id="t1", tool_response={"type": "image"}, **read)
         until(lambda l: f"]   image {upload_id} " in l, "its own image on the tool's result")
-        other = Session(daemon, OTHER, project)
-        assert other.decision(other.hook("PreToolUse", tool_use_id="o1", **read)) == "deny"
+        out = pre_tool(log, path, sid)
+        assert out["permissionDecision"] == "allow" and out["updatedInput"] == {"file_path": path}, out
+        until(lambda l: f"◆ read {upload_id}.png" in l, "the reply")
+        other = launch(f"read: {path}").split(":", 1)[1]
+        assert other != sid
+        assert pre_tool(log, path, other)["permissionDecision"] == "deny"
         # Through another spelling of the directory, of a file denrei didn't store.
         with open(os.path.join(attachments, "stray.png"), "wb") as f:
             f.write(b"not an image")
         stray = os.path.join(attachments, "..", "attachments", "stray.png")
-        assert s.decision(s.hook("PreToolUse", tool_use_id="t9",
-                                 tool_name="Read", tool_input={"file_path": stray})) == "deny"
+        send(f"/use {session}")
+        send(f"read: {stray}")
+        assert pre_tool(log, stray, sid)["permissionDecision"] == "deny"
         print("the session's Read of its image is allowed, another session's is refused")
 
         # An image the session reads from its project reaches the device, smaller.
-        shot = {"tool_name": "Read", "tool_input": {"file_path": "screen.png"}}
-        assert s.hook("PreToolUse", tool_use_id="t2", **shot) is None
-        s.hook("PostToolUse", tool_use_id="t2", tool_response={"type": "image"}, **shot)
+        send("read: screen.png")
         line = until(lambda l: "]   image " in l and "image/jpeg" in l, "the agent's image")
+        assert "permissionDecision" not in pre_tool(log, "screen.png", sid)
         m = re.search(r"]   image ([a-z2-7]{16}) \(image/jpeg, 1024x512, (\d+) bytes\)", line)
         assert m, line
         agent_id = m.group(1)
@@ -187,17 +166,12 @@ def main(work):
             assert f.read(3) == b"\xff\xd8\xff"
         print("the agent's image reached the device as a 1024-pixel JPEG")
         # The same image again is the same one.
-        s.hook("PreToolUse", tool_use_id="t3", **shot)
-        s.hook("PostToolUse", tool_use_id="t3", tool_response={"type": "image"}, **shot)
+        send("read: screen.png")
         until(lambda l: f"]   image {agent_id} " in l, "the same image again")
         # An image in a tool's result (as MCP tools give it) too.
         small = os.path.join(work, "small.png")
         png(small, 300, 200)
-        with open(small, "rb") as f:
-            block = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(f.read()).decode()}
-        mcp = {"tool_name": "mcp__browser__screenshot", "tool_input": {}}
-        s.hook("PreToolUse", tool_use_id="t4", **mcp)
-        s.hook("PostToolUse", tool_use_id="t4", tool_response=[{"type": "text", "text": "taken"}, block], **mcp)
+        send(f"shot: {small}")
         until(lambda l: "]   image " in l and "image/jpeg, 300x200" in l, "the tool result's image")
         print("an image in a tool's result reached the device")
         send(f"/image zzzzzzzzzzzzzzzz {saved}")
@@ -230,22 +204,19 @@ def main(work):
             assert w in words, (w, line)
         print("the device got the project's words")
 
-        stop = s.waiting("Stop", stop_hook_active=True, last_assistant_message="A gradient.")
-        until(lambda l: "◆ A gradient." in l, "the reply")
-        stop.kill()
-        stop = None
         send("/quit")
         assert client.wait(timeout=10) == 0
         client = None
         print("attach e2e: ok")
     except BaseException:
+        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in records(log)), file=sys.stderr)
         print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
         raise
     finally:
-        for p in (client, stop):
-            if p is not None:
-                p.kill()
+        if client is not None:
+            client.kill()
         daemon.stop()
+        owned_gone()
 
 
 if __name__ == "__main__":

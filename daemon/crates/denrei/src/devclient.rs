@@ -55,7 +55,7 @@ commands:
   /allow-session      allow it for the rest of the session
   /deny [reason]      deny it
   /stop               stop the current turn
-  /off                turn rc off for the selected session
+  /off                turn rc off for the selected session (as older apps' Disconnect)
   /close              take the selected session, rc off and idle, off the list (closed)
   /release [interrupt]
                       have the daemon let go of the selected Claude conversation it runs,
@@ -123,7 +123,7 @@ impl State {
 
     fn list(&self) {
         if self.sessions.is_empty() {
-            println!("(no sessions; run /denrei:on in a Claude Code session)");
+            println!("(no sessions; start one with /launch)");
         }
         for (i, s) in self.sessions.values().enumerate() {
             let mark = if self.current.as_deref() == Some(&s.id) {

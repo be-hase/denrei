@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The status bar menu: one line of state, what needs the user, then the sessions, the
-/// devices, and the rest in submenus, so its height doesn't grow with the sessions.
+/// The status bar menu: one line of state, what needs the user, then the conversations from
+/// devices, the devices, and the rest in submenus, so its height doesn't grow with the
+/// conversations.
 struct MenuContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -23,19 +24,18 @@ struct MenuContent: View {
         if let version = model.updater.waitingVersion {
             Button("Update to denrei for Mac \(version)…") { model.updater.checkNow() }
         }
-        if let sessions = model.sessions {
-            Divider()
-            if sessions.isEmpty {
-                Text("No sessions with remote control on")
-            } else {
-                Menu(String(localized: "Sessions with remote control on: \(sessions.count)")) {
-                    SessionItems()
-                }
-            }
+        // Nothing to hurry for: they do no harm.
+        if !model.installedPlugins.isEmpty {
+            Button("denrei's Plugins Aren't Needed Anymore…") { InstalledPlugins.explain(model.installedPlugins) }
         }
-        if let conversations = model.conversations, !conversations.isEmpty {
-            Menu(String(localized: "Conversations from your iPhone: \(conversations.count)")) {
-                ConversationItems()
+        if let conversations = model.conversations {
+            Divider()
+            if conversations.isEmpty {
+                Text("No conversations from your iPhone")
+            } else {
+                Menu(String(localized: "Conversations from your iPhone: \(conversations.count)")) {
+                    ConversationItems()
+                }
             }
         }
         Divider()
@@ -62,7 +62,7 @@ struct MenuContent: View {
     }
 }
 
-/// What needs the user: devices, plugins or this app too old, and the Local Network permission.
+/// What needs the user: devices or this app too old, and the Local Network permission.
 struct AttentionItems: View {
     @Environment(AppModel.self) private var model
 
@@ -80,17 +80,6 @@ struct AttentionItems: View {
     }
 }
 
-/// The rc-on sessions, one per item.
-struct SessionItems: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        ForEach(model.sessionLines, id: \.id) { line in
-            Text(line.text)
-        }
-    }
-}
-
 /// The conversations devices started or resumed, each opening in a Terminal window.
 struct ConversationItems: View {
     @Environment(AppModel.self) private var model
@@ -99,6 +88,9 @@ struct ConversationItems: View {
         ForEach(model.conversationLines, id: \.conversation.id) { line in
             Button(line.text) { model.openInTerminal(line.conversation) }
                 .disabled(!line.conversation.canOpen)
+        }
+        if let more = model.moreConversations {
+            Text(more)
         }
     }
 }

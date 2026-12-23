@@ -1,0 +1,43 @@
+# denrei configuration (docs/spec/08-setup-and-operations.md#configuration).
+# Every item has a default, shown here; remove the leading "# " of a line to change it.
+
+[transport]
+local = true                    # the local path (Bonjour and TCP)
+internet = true                 # false: local network only; no internet path, STUN, port mapping or relay
+listen_port = 0                 # 0: a port the system chooses
+stun = ["stun:stun.cloudflare.com:3478"]   # an empty list turns STUN lookups off; host candidates and any router mapping remain
+port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
+hub = false                     # a hub: relay this Mac's devices to other Macs on its network (denrei for Mac sets it from its menu)
+
+[relay]
+gateway = "https://relay.example.com"         # the Mac app passes its own; set here, it takes precedence (https, or http to localhost)
+
+[attach]
+approval_wait = "7d"            # PC-started turns: how long devices can answer an approval (max 7d)
+return_on_input = true          # PC-started turns: input at the Mac hands an approval to the PC
+stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
+off_session_close_after = "7d"
+closed_session_retention = "7d"
+allow_unsafe_modes = false
+
+[limits]
+queue_limit = 5
+stale_threshold = "10m"
+max_launched = 5               # 1 to 50
+
+[launch]
+claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
+codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+dev_local_clients = false     # development only: lets local clients (not paired devices) launch
+claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
+#                               # app's picker, in place of the ones Claude Code lists
+
+[events]
+retain_per_session = 5000
+retain_days = 30
+
+[redact]
+extra_patterns = []
+
+[log]
+level = "info"
