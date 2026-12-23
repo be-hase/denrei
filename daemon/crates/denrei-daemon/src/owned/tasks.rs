@@ -58,6 +58,9 @@ impl Driver {
         self.tasks
             .outputs
             .retain(|_, (_, asked)| asked.as_ref().is_none_or(|a| !a.is_closed()));
+        if self.tasks.outputs.len() >= MAX_COMMANDS {
+            self.tasks.outputs.clear();
+        }
         self.tasks.outputs.insert(id, (task, answer));
     }
 
@@ -80,7 +83,8 @@ impl Driver {
 
     /// Cancels the wakeups if that is due and no turn runs: the request interrupts one too.
     pub(super) async fn cancel_wakeups(&mut self) {
-        if self.tasks.cancel_due && !self.turn && !self.closing {
+        // A turn of its own starts a command before it says so (`init`).
+        if self.tasks.cancel_due && !self.turn && self.commands.is_empty() && !self.closing {
             self.tasks.cancel_due = false;
             let ask = json!({"subtype": "interrupt", "cancel_loop_wakeups": true});
             self.tasks.listing = Some(self.control(ask, None).await);

@@ -210,6 +210,11 @@ private struct TaskPage: View {
         .onChange(of: tasks.tasks.first { $0.id == id }, initial: true) { _, now in
             // A schedule that was cancelled: nothing is left to show.
             if now == nil, last?.kind == .schedule { dismiss() }
+            // One the turn waited for leaves no trace as it ends.
+            if now == nil, last?.state == .running {
+                last?.state = .ended
+                last?.canStop = false
+            }
             if let now { last = now }
         }
         .task(id: Reading(running: task?.state == .running,
@@ -374,6 +379,9 @@ private struct TaskPage: View {
             } else {
                 // The page goes as the schedule does.
                 said = r.said?.userText
+                // Still there after a while: it can be tried again.
+                try? await Task.sleep(for: .seconds(10))
+                if r.said?.code != "schedule_after_turn" { said = nil }
             }
         }
     }

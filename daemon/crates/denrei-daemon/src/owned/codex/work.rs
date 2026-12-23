@@ -201,16 +201,14 @@ impl Rpc {
         }
     }
 
-    /// The subagents of thread `thread`, at any depth, that Codex has open: their threads.
+    /// The subagents of thread `thread`, at any depth: their threads, those Codex doesn't have
+    /// open included.
     async fn subagents(&self, thread: &str) -> Result<Vec<Value>, Fault> {
-        let mut all = self
-            .list(
-                "thread/list",
-                json!({"ancestorThreadId": thread, "limit": 100, "useStateDbOnly": true}),
-            )
-            .await?;
-        all.retain(|t| status(t) != Some("notLoaded"));
-        Ok(all)
+        self.list(
+            "thread/list",
+            json!({"ancestorThreadId": thread, "limit": 100, "useStateDbOnly": true}),
+        )
+        .await
     }
 
     /// The turn thread `thread` runs, if it runs one, with its first messages.
@@ -482,6 +480,10 @@ async fn busy_kids(rpc: &Rpc, thread: &str) -> Result<Vec<Kid>, Fault> {
         let Some(id) = str_of(kid, "id") else {
             continue;
         };
+        // One that isn't open runs nothing, but one under it may.
+        if status(kid) == Some("notLoaded") {
+            continue;
+        }
         let commands = rpc.terminals(id).await?;
         let runs = status(kid) == Some("active");
         if !runs && commands.is_empty() {

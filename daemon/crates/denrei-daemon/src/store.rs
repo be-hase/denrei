@@ -1296,24 +1296,22 @@ impl Store {
         tx.commit()
     }
 
-    /// The background tasks of session `sid` (of every session without one): those that run,
-    /// as last stored, and those that ended, the latest first. Without what they wrote (`task`).
-    pub fn tasks(&self, sid: Option<&str>) -> rusqlite::Result<Vec<TaskRec>> {
-        let columns =
-            "SELECT session_id, id, kind, state, title, command, agent_type, by, started_at,
-                         ended_at, exit, NULL, 0, 0 FROM tasks";
+    /// The background tasks of session `sid`: those that run, as last stored, and those that
+    /// ended, the latest first. Without what they wrote (`task`).
+    pub fn tasks(&self, sid: &str) -> rusqlite::Result<Vec<TaskRec>> {
         let order = "ORDER BY COALESCE(ended_at, updated_at) DESC, rowid DESC";
-        match sid {
-            Some(sid) => {
-                let sql = format!("{columns} WHERE session_id = ?1 {order}");
-                let mut stmt = self.conn.prepare(&sql)?;
-                stmt.query_map([sid], task_from_row)?.collect()
-            }
-            None => {
-                let mut stmt = self.conn.prepare(&format!("{columns} {order}"))?;
-                stmt.query_map([], task_from_row)?.collect()
-            }
-        }
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{TASK_COLUMNS} WHERE session_id = ?1 {order}"))?;
+        stmt.query_map([sid], task_from_row)?.collect()
+    }
+
+    /// The background tasks of every session stored as running.
+    pub fn running_tasks(&self) -> rusqlite::Result<Vec<TaskRec>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{TASK_COLUMNS} WHERE state = 'running'"))?;
+        stmt.query_map([], task_from_row)?.collect()
     }
 
     /// Background task `id` of session `sid`, with the end of what it wrote.
@@ -1359,6 +1357,11 @@ impl Store {
         Ok(n)
     }
 }
+
+/// A task without what it wrote, for `task_from_row`.
+const TASK_COLUMNS: &str =
+    "SELECT session_id, id, kind, state, title, command, agent_type, by, started_at,
+         ended_at, exit, NULL, 0, 0 FROM tasks";
 
 fn task_from_row(r: &Row<'_>) -> rusqlite::Result<TaskRec> {
     let state: String = r.get(3)?;

@@ -145,7 +145,7 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
             let asked = door
                 .send(TaskAsk::Stop {
                     ids,
-                    mac: *mac,
+                    mac: *mac && task.is_some(),
                     answer,
                 })
                 .is_ok();
@@ -162,16 +162,18 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
 }
 
 /// `tasks` in one record of the channel: past `LISTED` bytes, the older ones go without their
-/// command lines, and the longest titles are cut.
+/// command lines, and the longest titles are cut; past twice that, they are left out.
 fn fitted(mut tasks: Vec<TaskInfo>) -> Vec<TaskInfo> {
+    let len = |t: &TaskInfo| serde_json::to_string(t).map_or(0, |j| j.len());
     let mut size = 0;
-    for t in &mut tasks {
-        size += serde_json::to_string(t).map_or(0, |j| j.len());
-        if size > LISTED {
+    tasks.retain_mut(|t| {
+        if size + len(t) > LISTED {
             t.command = None;
             t.title = crate::util::truncate_chars(&t.title, 200);
         }
-    }
+        size += len(t);
+        size <= 2 * LISTED
+    });
     tasks
 }
 
@@ -227,7 +229,7 @@ fn without_key_start(text: String) -> String {
 fn without_key_end(text: &str) -> String {
     let body = |l: &str| {
         let b64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
-        l.len() >= 40 && l.bytes().all(b64)
+        l.len() >= 24 && l.bytes().all(b64)
     };
     let lines = text.split_inclusive('\n');
     let its: usize = lines.take_while(|l| body(l.trim_end())).map(str::len).sum();
@@ -507,7 +509,7 @@ mod tests {
             command: Some("い".repeat(4000)),
             ..TaskInfo::default()
         };
-        let tasks = fitted(vec![task.clone(); 80]);
+        let tasks = fitted(vec![task.clone(); 400]);
         assert_eq!(tasks[0], task);
         let size = serde_json::to_string(&TasksList { tasks }).unwrap().len();
         assert!(size < 200 * 1024, "{size}");

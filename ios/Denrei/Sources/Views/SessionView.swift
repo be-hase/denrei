@@ -181,15 +181,15 @@ struct SessionView: View {
                     Button("Side Chat", systemImage: "bubble.left.and.bubble.right") { showingSide = true }
                 }
             }
-            if session.commandAtMac(in: host) != nil {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
-                }
-            }
             ToolbarItem(placement: .secondaryAction) {
                 let running = BackgroundTasks.named(in: session.summary).count { $0.state == .running }
                 Button(running > 0 ? "Background Tasks (\(running))" : "Background Tasks", systemImage: "square.stack.3d.up") {
                     showingTasks = true
+                }
+            }
+            if session.commandAtMac(in: host) != nil {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
                 }
             }
             ToolbarItem(placement: .secondaryAction) {

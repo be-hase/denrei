@@ -41,7 +41,7 @@ fn the_latest_that_ended_are_kept_and_go_with_the_session() {
             .apply(&[rec("s", &format!("t{i}"), "done", Some(i))])
             .unwrap();
     }
-    let kept = store.tasks(Some("s")).unwrap();
+    let kept = store.tasks("s").unwrap();
     assert_eq!(kept.len() as i64, TASKS_KEPT + 1);
     assert!(kept.iter().any(|t| t.info.id == "server"));
     // The latest first, and whole.
@@ -56,7 +56,10 @@ fn the_latest_that_ended_are_kept_and_go_with_the_session() {
             .is_some_and(|o| o.text == "ready" && o.truncated)
     );
     assert!(!kept.iter().any(|t| t.info.id == "t5"));
+    let running = store.running_tasks().unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].info.id, "server");
     store.purge_session("s").unwrap();
-    assert!(store.tasks(Some("s")).unwrap().is_empty());
-    assert_eq!(store.tasks(None).unwrap().len(), 1);
+    assert!(store.tasks("s").unwrap().is_empty());
+    assert_eq!(store.tasks("other").unwrap().len(), 1);
 }

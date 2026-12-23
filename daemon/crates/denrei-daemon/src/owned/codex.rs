@@ -184,9 +184,8 @@ enum Event {
     Whose(oneshot::Sender<work::Whose>),
     /// The command a stopped turn waited for has ended, or not.
     Stopped(Result<(), Text>),
-    /// The background tasks a device stopped were ended (`Some`: which, and who asked), or tried
-    /// to.
-    TasksStopped(Option<(Vec<String>, oneshot::Sender<()>)>),
+    /// The background tasks a device stopped were ended (`Some`: who asked), or weren't.
+    TasksStopped(Vec<String>, Option<oneshot::Sender<()>>),
     /// What the thread ran of the session has ended (with what was left), or not.
     Ended(Result<work::Left, Text>),
     /// The `Stop` waiter's signal.
@@ -2439,7 +2438,7 @@ impl Thread {
                 }
                 self.ask_work(false);
             }
-            Event::TasksStopped(stop) => self.tasks_stopped(stop),
+            Event::TasksStopped(ids, answer) => self.tasks_stopped(ids, answer),
             Event::Ended(r) => self.ended(r).await,
             Event::Decided {
                 request,

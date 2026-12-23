@@ -1903,7 +1903,10 @@ impl Driver {
             ("system", "task_started") => self.task_started(&msg).await,
             ("system", "task_notification") => self.task_ended(&msg).await,
             ("system", "background_tasks_changed") => self.tasks_changed(&msg),
-            ("command_lifecycle", _) => self.command(&msg),
+            ("command_lifecycle", _) => {
+                self.command(&msg);
+                self.cancel_wakeups().await;
+            }
             ("conversation_reset", _) => {
                 lock(&self.engine).owned_reset(&self.sid);
             }

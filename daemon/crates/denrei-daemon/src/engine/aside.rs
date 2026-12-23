@@ -15,9 +15,11 @@ impl Engine {
         self.is_owned(sid)
             && self.sessions.get(sid).is_some_and(|s| {
                 s.rec.agent == Agent::Claude
-                    && s.background
+                    // The summary's list is cut short; the driver's isn't.
+                    && (s.background
                         .iter()
                         .any(|t| t.kind == "subagent" && t.id == agent)
+                        || self.tasks.get(sid).is_some_and(|t| t.runs_agent(agent)))
             })
     }
 

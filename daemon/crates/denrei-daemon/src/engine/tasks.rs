@@ -21,6 +21,12 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// Whether subagent `id` runs in the background.
+    pub fn runs_agent(&self, id: &str) -> bool {
+        let t = self.running.get(id);
+        t.is_some_and(|t| t.info.kind == "subagent")
+    }
+
     pub fn run(&self) -> u64 {
         self.run
     }
@@ -95,7 +101,7 @@ impl Engine {
             .iter()
             .any(|t| t.started_at.is_none() && !known(&t.id))
         {
-            let kept = self.store.tasks(Some(sid)).unwrap_or_default();
+            let kept = self.store.tasks(sid).unwrap_or_default();
             for t in tasks.iter_mut().filter(|t| t.started_at.is_none()) {
                 let was = kept.iter().find(|k| k.info.id == t.id);
                 t.started_at = was.and_then(|k| k.info.started_at);
@@ -213,11 +219,9 @@ impl Engine {
     /// At the daemon's start: what is stored as running ended while no daemon looked. (A Codex
     /// thread's that still runs is listed again as its thread is opened.)
     pub(super) fn recover_tasks(&mut self) -> anyhow::Result<()> {
-        for mut rec in self.store.tasks(None)? {
-            if rec.info.state == "running" {
-                rec.info.state = "ended".into();
-                self.ops.push(StoreOp::Task(Box::new(rec)));
-            }
+        for mut rec in self.store.running_tasks()? {
+            rec.info.state = "ended".into();
+            self.ops.push(StoreOp::Task(Box::new(rec)));
         }
         Ok(())
     }
@@ -253,7 +257,7 @@ impl Engine {
             .collect::<Vec<_>>();
         running.extend(waited_for);
         running.extend(live.map(|l| l.schedules.clone()).unwrap_or_default());
-        let ended = self.store.tasks(Some(sid)).unwrap_or_default();
+        let ended = self.store.tasks(sid).unwrap_or_default();
         running.extend(
             ended
                 .into_iter()
@@ -302,7 +306,7 @@ impl Engine {
     }
 
     /// Which tasks a `task.stop` of `task` ends (without one, all of the session's own that
-    /// run; asked again as `command_id`, no more than the first time), and the driver to ask. `mac`: the user knows that it is the Mac's, or may be.
+    /// run; asked again as `command_id`, it ends nothing more), and the driver to ask. `mac`: the user knows that it is the Mac's, or may be.
     #[allow(clippy::result_large_err)]
     pub fn task_stop_plan(
         &mut self,
@@ -320,47 +324,38 @@ impl Engine {
         }
         // Ended meanwhile: what was asked for is so.
         let over = || CommandResult::ok("", Some(Text::task_over()));
-        let live = self.live(sid).ok_or_else(over)?;
-        let ids: Vec<String> = match task {
-            Some(id) => {
-                let t = live.running.get(id).ok_or_else(over)?;
-                if t.info.by.is_some() && !mac {
-                    return Err(CommandResult::err("", "of_mac", Text::task_of_mac()));
-                }
-                vec![id.to_owned()]
+        let of_mac = || CommandResult::err("", "of_mac", Text::task_of_mac());
+        let live = self.live(sid);
+        if let Some(id) = task {
+            let live = live.ok_or_else(over)?;
+            let t = live.running.get(id).ok_or_else(over)?;
+            if t.info.by.is_some() && !mac {
+                return Err(of_mac());
             }
-            None => live
-                .running
-                .values()
-                .filter(|t| t.info.by.is_none())
-                .map(|t| t.info.id.clone())
-                .collect(),
-        };
-        let door = live.door.clone();
-        if task.is_none() {
-            let first = self.task_stops.iter().find(|(c, _)| c == command_id);
-            if let Some((_, first)) = first {
-                let again: Vec<String> = ids.into_iter().filter(|i| first.contains(i)).collect();
-                return if again.is_empty() {
-                    Err(over())
-                } else {
-                    Ok((door, again))
-                };
-            }
+            return Ok((live.door.clone(), vec![id.to_owned()]));
         }
-        if ids.is_empty() {
-            let left = !live.running.is_empty();
-            let of_mac = || CommandResult::err("", "of_mac", Text::task_of_mac());
-            return Err(if left { of_mac() } else { over() });
+        let door = live.map(|l| l.door.clone());
+        let running = || live.into_iter().flat_map(|l| l.running.values());
+        let the_macs = running().any(|t| t.info.by.is_some());
+        let ids: Vec<String> = running()
+            .filter(|t| t.info.by.is_none())
+            .map(|t| t.info.id.clone())
+            .collect();
+        // Asked again: those the first time ended are only waited for, however it went.
+        if let Some((_, first)) = self.task_stops.iter().find(|(c, _)| c == command_id) {
+            let runs = ids.iter().any(|i| first.contains(i));
+            let on = || CommandResult::err("", "still_runs", Text::task_runs_on());
+            return Err(if runs { on() } else { over() });
         }
-        if task.is_none() {
-            if self.task_stops.len() == 32 {
-                self.task_stops.pop_front();
-            }
-            self.task_stops
-                .push_back((command_id.to_owned(), ids.clone()));
+        if self.task_stops.len() == 32 {
+            self.task_stops.pop_front();
         }
-        Ok((door, ids))
+        self.task_stops
+            .push_back((command_id.to_owned(), ids.clone()));
+        match door {
+            Some(door) if !ids.is_empty() => Ok((door, ids)),
+            _ => Err(if the_macs { of_mac() } else { over() }),
+        }
     }
 
     /// `schedule.cancel` of schedule `schedule` in session `sid`: the wakeups Claude Code set

@@ -248,7 +248,8 @@ impl Thread {
                         tracing::debug!(sid, %why, "a stopped background task may still run");
                     }
                     // Else dropped unanswered.
-                    let _ = tx.send(Event::TasksStopped(r.is_ok().then_some((ids, answer))));
+                    let answer = r.is_ok().then_some(answer);
+                    let _ = tx.send(Event::TasksStopped(ids, answer));
                 });
             }
             // Codex has none.
@@ -256,10 +257,14 @@ impl Thread {
         }
     }
 
-    /// The stop of background tasks is over: with `stop`, nothing of them, or under them, was
-    /// left, and it is answered once the list says so too.
-    pub(super) fn tasks_stopped(&mut self, stop: Option<(Vec<String>, oneshot::Sender<()>)>) {
-        self.tasks.stops.extend(stop);
+    /// The stop of background tasks `ids` is over: with `answer`, nothing of them, or under them,
+    /// was left, and it is answered once the list says so too. Else what ends later does by
+    /// itself.
+    pub(super) fn tasks_stopped(&mut self, ids: Vec<String>, answer: Option<oneshot::Sender<()>>) {
+        match answer {
+            Some(answer) => self.tasks.stops.push((ids, answer)),
+            None => self.tasks.ending.retain(|id| !ids.contains(id)),
+        }
         self.ask_work(false);
     }
 
