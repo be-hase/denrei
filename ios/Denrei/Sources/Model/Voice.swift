@@ -34,8 +34,10 @@ final class VoiceInput {
     /// to put in the draft for review; taken with `takeLeftover()`.
     private(set) var leftover: String?
 
-    private var finalized = ""
-    private var volatile = ""
+    /// The words that won't change any more.
+    private(set) var finalized = ""
+    /// The latest words, which may still change as more is heard.
+    private(set) var volatile = ""
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var results: Task<Void, Never>?
@@ -74,7 +76,9 @@ final class VoiceInput {
     init() {
         guard Demo.current == .voice else { return }
         state = .listening
-        finalized = Demo.dictated
+        // The last words may still change.
+        finalized = String(Demo.dictated.dropLast(6))
+        volatile = String(Demo.dictated.suffix(6))
     }
     #endif
 
@@ -99,8 +103,11 @@ final class VoiceInput {
             guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
                 throw VoiceError.language(wanted.identifier)
             }
+            // `fastResults`: without it, Japanese comes only once the speech ends (measured on
+            // macOS 26 with 10 seconds of it: the first words after 10.5 s, and after 1 s with it).
             let transcriber = SpeechTranscriber(
-                locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+                locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+                attributeOptions: [])
             if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await install.downloadAndInstall()
             }

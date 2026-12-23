@@ -77,25 +77,17 @@ struct MicButton: View {
 /// What is being dictated, above the composer.
 struct VoiceDraftView: View {
     let voice: VoiceInput
-
-    /// In place of the words, before there are any.
-    private var waiting: String {
-        switch voice.state {
-        case .idle: ""
-        case .preparing: String(localized: "Getting ready")
-        case .listening: String(localized: "Listening…")
-        case .finishing: String(localized: "Finishing")
-        }
-    }
+    /// The words show elsewhere (`LiveDictation`): only what went wrong shows here.
+    var errorOnly = false
 
     var body: some View {
-        if voice.active || voice.error != nil {
+        if voice.active && !errorOnly || voice.error != nil {
             VStack(alignment: .leading, spacing: 2) {
                 if let error = voice.error {
                     Text(error).font(.caption).foregroundStyle(Color.badText)
                 }
-                if voice.active {
-                    let said = voice.draft.isEmpty ? waiting : voice.draft
+                if voice.active, !errorOnly {
+                    let said = voice.draft.isEmpty ? voice.waiting : voice.draft
                     Text(said)
                         .foregroundStyle(voice.draft.isEmpty ? .secondary : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,6 +98,47 @@ struct VoiceDraftView: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             }
+        }
+    }
+}
+
+/// What is being said, in the composer's field as it is heard: after what is written there, the
+/// words that may still change in the secondary colour. The end stays in view.
+struct LiveDictation: View {
+    let voice: VoiceInput
+    /// What the field has already.
+    let written: String
+
+    private var words: AttributedString {
+        let before = written.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changing = AttributedString(voice.draft.isEmpty ? voice.waiting : voice.volatile)
+        changing.foregroundColor = .secondary
+        return AttributedString((before.isEmpty ? "" : before + " ") + voice.finalized) + changing
+    }
+
+    var body: some View {
+        let text = Text(words).frame(maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .vertical) {
+            text
+            ScrollView { text }.defaultScrollAnchor(.bottom)
+        }
+        .frame(maxHeight: 180)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Dictation")
+        .accessibilityValue(voice.draft.isEmpty ? voice.waiting : voice.draft)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+extension VoiceInput {
+    /// In place of the words, before there are any.
+    var waiting: String {
+        switch state {
+        case .idle: ""
+        case .preparing: String(localized: "Getting ready")
+        case .listening: String(localized: "Listening…")
+        case .finishing: String(localized: "Finishing")
         }
     }
 }

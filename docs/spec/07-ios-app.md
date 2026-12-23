@@ -224,7 +224,7 @@ Besides the table, Settings covers these:
 
 On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 26) ([ADR-0007](../adr/0007-on-device-speech.md)):
 
-- The mic button starts recording. Text streams into a draft area above the composer. The user stops by tapping again, or by holding the button and releasing it.
+- The mic button starts recording. The words appear in the composer's field as they are said, after what is written there, the latest ones in the secondary colour while they may still change (`volatileResults` with `fastResults`: without the second, Japanese comes only once the speech ends). In New session they show in a box of their own. The user stops by tapping again, or by holding the button and releasing it.
 - **Review first** (default): the draft goes into the composer for editing.
 - **Send directly**: the draft is sent when recording stops, but only when all of these hold:
   - the composer was empty when dictation started;

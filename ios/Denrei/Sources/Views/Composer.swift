@@ -150,7 +150,7 @@ struct Composer: View {
                 ImageChipsView(draft: images, locked: sending)
                 PasteImageChip(draft: images).disabled(sending)
             }
-            VoiceDraftView(voice: voice)
+            VoiceDraftView(voice: voice, errorOnly: true)
             if let hint = argumentHint {
                 Text(verbatim: hint)
                     .font(.caption.monospaced())
@@ -159,13 +159,22 @@ struct Composer: View {
                     .padding(.top, 4)
                     .accessibilityLabel(Text("Arguments: \(hint)"))
             }
+            if voice.active {
+                LiveDictation(voice: voice, written: session.draft)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 6)
+            }
+            // Kept while dictating, without room, so that the keyboard stays as it was.
             TextField(placeholder, text: $session.draft, axis: .vertical)
                 // At the largest text sizes, an approval above it needs the room.
                 .lineLimit(1...(!large ? 8 : session.approval == nil ? 3 : 1))
                 .focused($focused)
                 .disabled(sending)
                 .padding(.horizontal, 4)
-                .padding(.vertical, 6)
+                .padding(.vertical, voice.active ? 0 : 6)
+                .frame(height: voice.active ? 0 : nil)
+                .opacity(voice.active ? 0 : 1)
+                .accessibilityHidden(voice.active)
             if large, session.hasSettings {
                 modelChip
             }
