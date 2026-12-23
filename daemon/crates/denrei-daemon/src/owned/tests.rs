@@ -1291,3 +1291,25 @@ async fn what_was_said_at_the_mac_is_caught_up_once_before_the_next_instruction(
     assert!(shown.iter().all(|l| !l.starts_with("pc: ")), "{shown:?}");
     rig.driver.abort();
 }
+
+#[test]
+fn a_process_is_known_to_run_under_the_one_that_asked_for_a_hand_off() {
+    let me = std::process::id();
+    let start = crate::launch::proc_start(me).unwrap();
+    // A child of this process, as a wrapper's Claude Code would be.
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .unwrap();
+    assert!(descends_from(child.id(), me, &start));
+    assert!(descends_from(me, me, &start));
+    // Another start time: another process with that pid.
+    assert!(!descends_from(child.id(), me, "1.000000"));
+    // A process this one doesn't run.
+    let parent = crate::launch::proc_parent(me).unwrap();
+    let parent_start = crate::launch::proc_start(parent).unwrap();
+    assert!(!descends_from(parent, me, &start));
+    assert!(descends_from(me, parent, &parent_start));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

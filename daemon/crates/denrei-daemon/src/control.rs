@@ -910,6 +910,35 @@ pub async fn follow_transcripts(engine: SharedEngine) {
     }
 }
 
+/// The most reads that catch up a conversation closed at the Mac (`drain_mac_tail`): each
+/// reads up to the tail's limit, so a long reply written since the last read is read in a
+/// few.
+const MAC_DRAIN_READS: usize = 4;
+
+/// Reads conversation `sid`'s transcript to its end once more as it is seen closed at the
+/// Mac, and mirrors what was written there since the last read, before what was queued
+/// meanwhile starts the daemon's process (docs/spec/02-agent-adapters.md#mirroring). Each
+/// read is off the engine lock and bounded as the tail's are.
+pub(crate) async fn drain_mac_tail(engine: &SharedEngine, sid: &str) {
+    for _ in 0..MAC_DRAIN_READS {
+        let Some(want) = lock(engine).mac_tail_wanted(sid) else {
+            return;
+        };
+        let key = format!("transcript:{}", want.path);
+        let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await else {
+            return;
+        };
+        let more = matches!(
+            tail.found,
+            crate::transcript::TailFound::Mac { whole: false, .. }
+        );
+        lock(engine).apply_tail(sid, tail, std::time::Instant::now());
+        if !more {
+            return;
+        }
+    }
+}
+
 async fn handle(
     stream: UnixStream,
     token: Option<AuditToken>,

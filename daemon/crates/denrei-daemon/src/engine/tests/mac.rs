@@ -184,6 +184,30 @@ fn a_hand_off_kept_for_a_process_outlasts_a_terminal_seen_open() {
 }
 
 #[test]
+fn a_hand_off_is_over_once_its_process_has_the_conversation_open() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    // A wrapper: it stays when Claude Code, its child, has the conversation open.
+    let holder = (std::process::id(), "1.000001".to_owned());
+    assert!(release(&mut e, LSID, turn, Some(holder.clone())).is_ok());
+    e.owned_exited(LSID, run, None);
+    assert!(lab_send(&mut e, LSID, "after the terminal").ok);
+    e.owned_mac(LSID, true);
+    // Another process's record changes nothing; the holder's (or its child's) ends it.
+    e.mac_handoff_taken(LSID, holder.0 + 1);
+    assert!(listed(&mut e, LSID).handoff);
+    e.mac_handoff_taken(LSID, holder.0);
+    assert!(!listed(&mut e, LSID).handoff);
+    assert!(e.mac_handoff_holders().is_empty());
+    // The Mac's now: what waited goes on once it is closed there, the wrapper alive or not.
+    assert_eq!(opens(&e.take_owned_actions()), 0);
+    e.owned_mac(LSID, false);
+    assert_eq!(opens(&e.take_owned_actions()), 1);
+}
+
+#[test]
 fn a_hand_off_kept_for_a_time_ends_when_a_terminal_is_seen_open() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());

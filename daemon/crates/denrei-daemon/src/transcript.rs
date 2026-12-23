@@ -246,7 +246,7 @@ enum Records {
     Gone,
     /// Its length is `offset`, or the file and length the caller already knows.
     Unchanged,
-    /// Shorter than `offset` (rewritten, as compaction does), or `offset` is no longer the
+    /// Shorter than `offset` (rewritten or replaced), or `offset` is no longer the
     /// place its mark names: its length, where reading goes on.
     Rewritten(u64),
     /// The complete lines after `offset`, the file as read, and whether all of what

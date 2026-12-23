@@ -1758,6 +1758,24 @@ module lifecycle_test {
       .then(handedStarts("s2"))
       .expect(ok and handedAlone)
 
+  // The hand-off's own agent seen with the conversation open: the hand-off
+  // is over, the conversation the Mac's; closed there, what waited starts the
+  // daemon's process (whatever runs the agent may stay).
+  run handoffTakenTest =
+    claudeIdleTest
+      .then(handOff("s2", true))
+      .then(ownedExited("s2"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .then(handedStarts("s2"))
+      .then(handedRegisters("s2"))
+      .then(macOpens("s2"))
+      .then(handoffTaken("s2"))
+      .expect(ok and L1.held == Mac and st.reserved.get("s2") == 0 and reachHandoffTaken and instrState(2) == Queued)
+      .then(handedExits("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and handedAlone)
+
   // Ended and resumed from a device while the terminal's agent runs without
   // its session record: the resume binds, but its process, checked right
   // before, doesn't start.

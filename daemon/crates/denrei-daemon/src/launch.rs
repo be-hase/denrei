@@ -1091,6 +1091,31 @@ fn proc_info(pid: i32) -> Option<ProcInfo> {
     })
 }
 
+/// The parent of process `pid`, when it can be read.
+#[cfg(target_os = "macos")]
+pub(crate) fn proc_parent(pid: u32) -> Option<u32> {
+    let pid = i32::try_from(pid).ok().filter(|p| *p > 1)?;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.pbi_ppid)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn proc_parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    fields.get(1)?.parse().ok()
+}
+
 /// When process `pid` started, as `proc_info` gives it: with the pid, it names one process.
 pub(crate) fn proc_start(pid: u32) -> Option<String> {
     let pid = i32::try_from(pid).ok().filter(|p| *p > 1)?;

@@ -398,14 +398,34 @@ impl Engine {
     }
 
     /// The hand-off of conversation `sid` is over: an instruction that waited for it starts
-    /// the process, as one sent now would.
+    /// the process, as one sent now would (unless the conversation is open at the Mac, or
+    /// goes there).
     pub(super) fn mac_handoff_ended(&mut self, sid: &str) {
         if self.mac_handoffs.remove(sid).is_none() {
             return;
         }
-        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
-        if queued && matches!(self.held(sid), Some(Held::Released | Held::Releasing)) {
-            self.owned_open(sid);
+        if self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+            self.owned_queued(sid);
+        }
+    }
+
+    /// The process hand-off `sid` was kept for (`pid`), or one it runs, has the conversation
+    /// open, as the watcher saw: held `mac`, it is the Mac's as any terminal's, and what
+    /// waited waits until it is closed there. A record of a process that is neither (another
+    /// terminal) doesn't end the hand-off (`mac_handoff_seen_open`).
+    pub fn mac_handoff_taken(&mut self, sid: &str, pid: u32) {
+        let ours = self
+            .mac_handoffs
+            .get(sid)
+            .is_some_and(|h| h.holder.as_ref().is_some_and(|(p, _)| *p == pid));
+        if ours && self.held(sid) == Some(Held::Mac) {
+            tracing::info!(
+                sid,
+                pid,
+                "the terminal a conversation was handed to has it open"
+            );
+            self.mac_handoff_ended(sid);
+            self.commit();
         }
     }
 

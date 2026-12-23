@@ -283,7 +283,7 @@ module lifecycle {
     // "startAfterLeftover", "claimFailed", "rewaited", "releaseUnscanned",
     // "scanned", "scanReleased", "unreadable", "foundOpen", "startUnreadable",
     // "claimAtMac", "deliveredAtMac", "handedOff", "handedRegistered",
-    // "queuedForHandoff", "handoffTakenUp", "startRefused")
+    // "queuedForHandoff", "handoffTakenUp", "startRefused", "handoffTaken")
     events: Set[str],
   }
 
@@ -1717,6 +1717,19 @@ module lifecycle {
     st' = { ...st, handTerm: st.handTerm.set(s, 0) },
   }
 
+  // The watcher sees the record of the hand-off's own agent (the process it
+  // is kept for, or one it runs: the configured command may be a wrapper
+  // that stays): the conversation is the Mac's as any terminal's, and the
+  // hand-off is over. What waited waits until it is closed there.
+  action handoffTaken(s: str): bool = {
+    val l = ownedOf(st, s)
+    all {
+      l > 0, st.reserved.get(s) == 1, st.handTerm.get(s) == 3,
+      st.launches.get(l).held == Mac,
+      st' = { ...st, reserved: st.reserved.set(s, 0), events: st.events.union(Set("handoffTaken")) },
+    }
+  }
+
   // The hand-off ends: the watcher found the process it was kept for gone,
   // or its time is up (the model takes it that an agent writes its session
   // record within that time). What waited for it is taken up as an
@@ -2301,7 +2314,7 @@ module lifecycle {
       },
       // handing a conversation to a terminal at the Mac
       any {
-        handOff(s, flag), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s),
+        handOff(s, flag), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s), handoffTaken(s),
       },
       // launch settings
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
@@ -2332,7 +2345,7 @@ module lifecycle {
         ownedObserves(l), ownedStarts(l, true), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s), ownedIdle(s),
         ownedOffer(s), ownedClaim(s), ownedRewait(s), leftoverDone(l, true),
       },
-      any { handOff(s, true), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s) },
+      any { handOff(s, true), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s), handoffTaken(s) },
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
       any { deviceSend(d, op, false), receiveChannel(d) },
       any { ownedSettingsTaken(l), finishTurn(s, false), deliver(s) },
@@ -2830,6 +2843,7 @@ module lifecycle {
   val reachQueuedForHandoff: bool = st.events.contains("queuedForHandoff")
   val reachHandoffTakenUp: bool = st.events.contains("handoffTakenUp")
   val reachStartRefused: bool = st.events.contains("startRefused")
+  val reachHandoffTaken: bool = st.events.contains("handoffTaken")
   val reachRewaited: bool = st.events.contains("rewaited")
   // A turn of the daemon's process interrupted by a daemon restart.
   val reachTurnInterrupted: bool = st.notices.exists(n => n._2 == "turn.stopped")

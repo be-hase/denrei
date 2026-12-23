@@ -2327,6 +2327,53 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
     assert!(e.tails_wanted().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_written_at_the_mac_right_before_it_closes_is_shown_then() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (_, _w) = idle_owned(&lab, &mut e);
+    write_transcript(&e);
+    let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_mac(LSID, true);
+    e.owned_exited(LSID, run, None);
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for v in [
+            json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
+            json!({"type": "assistant", "sessionId": UUID,
+                "message": {"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}}),
+        ] {
+            writeln!(f, "{v}").unwrap();
+        }
+    }
+    let mut events = e.subscribe();
+    let engine = std::sync::Arc::new(std::sync::Mutex::new(e));
+    // The terminal closed before the transcript's next read: the watcher reads it once more.
+    crate::control::drain_mac_tail(&engine, LSID).await;
+    let mut e = engine.lock().unwrap();
+    let shown: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageUser { text, .. } => Some(text),
+            EventBody::MessageAssistant { markdown, .. } => Some(markdown),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["at the Mac", "Done."]);
+    assert_eq!(
+        e.sessions[LSID].rec.transcript_offset,
+        std::fs::metadata(&path).unwrap().len()
+    );
+    e.owned_mac(LSID, false);
+    // Closed: nothing more is read for it.
+    assert!(e.mac_tail_wanted(LSID).is_none());
+}
+
 #[test]
 fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed() {
     let lab = Lab::new();

@@ -2053,9 +2053,9 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
         // process that asked for one is gone (or, if it can't be followed, its time is up).
         lock(&engine).mac_handoffs_expire();
         let holders = lock(&engine).mac_handoff_holders();
-        for (sid, pid, start) in holders {
-            if left_of(pid, &start) == Left::Gone {
-                lock(&engine).mac_handoff_gone(&sid, pid);
+        for (sid, pid, start) in &holders {
+            if left_of(*pid, start) == Left::Gone {
+                lock(&engine).mac_handoff_gone(sid, *pid);
             }
         }
         // Processes from before a restart that couldn't be ended: gone yet?
@@ -2089,8 +2089,30 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
             }
             // A record that can't be read now keeps a conversation known to be open there.
             let open = open || (unreadable && w.at_mac);
+            // The process a hand-off is kept for (or one it runs: a wrapper the configured
+            // command may be) has the conversation open: it is the Mac's as any terminal's,
+            // and the hand-off is over (`mac_handoff_taken`).
+            let taken = holders
+                .iter()
+                .find(|(sid, _, _)| *sid == w.sid)
+                .filter(|(_, pid, start)| {
+                    records.iter().any(|r| {
+                        Some(r.pid) != w.pid
+                            && r.conversation.as_deref() == Some(w.conversation.as_str())
+                            && descends_from(r.pid, *pid, start)
+                    })
+                })
+                .map(|(_, pid, _)| *pid);
             if open != w.at_mac {
+                // Closed there: what it wrote since the last read is shown first, before
+                // anything queued meanwhile starts the daemon's process.
+                if !open {
+                    crate::control::drain_mac_tail(&engine, &w.sid).await;
+                }
                 lock(&engine).owned_mac(&w.sid, open);
+            }
+            if let Some(pid) = taken {
+                lock(&engine).mac_handoff_taken(&w.sid, pid);
             }
             // Looked for once since a restart, and told: shown where it is from now on.
             if w.unscanned && (open || !unreadable) {
@@ -2098,6 +2120,25 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
             }
         }
     }
+}
+
+/// How far up from a process its ancestors are looked for (`descends_from`).
+const ANCESTRY_MAX: usize = 32;
+
+/// Whether process `pid` is process `ancestor` (by its pid and start time) or runs under it:
+/// a child of it, or of one of its children.
+fn descends_from(pid: u32, ancestor: u32, start: &str) -> bool {
+    let mut p = pid;
+    for _ in 0..ANCESTRY_MAX {
+        if p == ancestor {
+            return crate::launch::proc_start(ancestor).as_deref() == Some(start);
+        }
+        match crate::launch::proc_parent(p) {
+            Some(parent) if parent > 1 && parent != p => p = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// How often the records are read before a start when they can't be, and how far apart.

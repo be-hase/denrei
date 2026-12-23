@@ -1991,30 +1991,21 @@ impl Engine {
         let wanted: Vec<_> = (0..n.min(MAX_TAILS))
             .filter_map(|i| {
                 let (sid, s) = followed[(start + i) % n];
-                let path = s.rec.transcript_path.clone()?;
-                let offset = s.rec.transcript_offset;
-                let mac = !s.tail_followed();
-                let known = s
-                    .tail_hold
-                    .as_ref()
-                    .filter(|h| h.at == offset && !mac)
-                    .and_then(|h| h.file);
-                Some((
-                    sid.clone(),
-                    transcript::TailWant {
-                        path,
-                        offset,
-                        mark: s.rec.transcript_file.clone(),
-                        known,
-                        turn: (s.rec.turn_gen, s.rec.rc_epoch),
-                        mac,
-                        conversation: mac.then(|| s.rec.agent_session_id.clone()),
-                    },
-                ))
+                Some((sid.clone(), tail_want(s)?))
             })
             .collect();
         self.tails_next = start + n.min(MAX_TAILS);
         wanted
+    }
+
+    /// The read of conversation `sid`'s transcript, open at the Mac, that catches up what was
+    /// written there before the watcher saw it closed (`owned::watch_mac`): `None` when it
+    /// isn't followed there.
+    pub fn mac_tail_wanted(&self, sid: &str) -> Option<transcript::TailWant> {
+        if !self.mac_followed(sid) {
+            return None;
+        }
+        tail_want(self.sessions.get(sid)?)
     }
 
     /// Applies a read of `tails_wanted` made off the lock, if it still fits: the session's
@@ -5883,6 +5874,28 @@ pub use owned::set_next_conversation;
 pub use owned::{Held, Watched};
 pub use owned_codex::CodexStart;
 mod slash;
+
+/// What reading session `s`'s transcript between hooks asks for: of the turn that runs, or
+/// of its conversation open at the Mac. `None` with no transcript known.
+fn tail_want(s: &Session) -> Option<transcript::TailWant> {
+    let path = s.rec.transcript_path.clone()?;
+    let offset = s.rec.transcript_offset;
+    let mac = !s.tail_followed();
+    let known = s
+        .tail_hold
+        .as_ref()
+        .filter(|h| h.at == offset && !mac)
+        .and_then(|h| h.file);
+    Some(transcript::TailWant {
+        path,
+        offset,
+        mark: s.rec.transcript_file.clone(),
+        known,
+        turn: (s.rec.turn_gen, s.rec.rc_epoch),
+        mac,
+        conversation: mac.then(|| s.rec.agent_session_id.clone()),
+    })
+}
 
 #[cfg(test)]
 mod tests;

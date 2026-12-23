@@ -260,6 +260,7 @@ Should a Claude Code conversation handed to a terminal (`denrei resume`) stay ke
 - **Impact:** hand-offs are kept in memory ([02-agent-adapters](spec/02-agent-adapters.md#opening-them-at-the-mac)). A daemon that restarts while the terminal's agent has started but not yet written its session record (a fraction of a second as a rule) doesn't see it: an instruction from a device then starts the daemon's process too, and the two may write the conversation at once until the watcher sees the terminal. The model's `handedAlone` holds only for a hand-off asked for since the last restart.
 - **How to check:** whether storing the asking process's pid and start time with the launch, and keeping the hand-off at the next start while that process lives, closes it without keeping conversations from devices for a process that has nothing to do with them.
 - **Status: Open.** Raised on 2026-12-23.
+- **Note (2026-12-23):** a second way to the same two writers: for a launch that has ended, the app offers Claude Code's own `claude --resume <id>` (`denrei resume` lists only bound launches), which no hand-off keeps. Run at the Mac while a device's resume of that conversation is starting, the daemon's process may start before the terminal's agent has written its record. Closing it would take `denrei resume` accepting a conversation of an ended launch (listed, released through a path that doesn't need rc on, its looks not ending the hand-off for an ended launch) and a device's resume that waits for the hand-off; a user can always type `claude --resume` there anyway.
 
 ## Checked behavior
 
@@ -366,3 +367,7 @@ Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch direct
 - `SubagentStart` and `SubagentStop` (with a `matcher`) come in the parent's session (`session_id`) with the subagent's own `turn_id`, `agent_id` and `agent_type` (`default`). `SubagentStart`'s `transcript_path` is the subagent's rollout; `SubagentStop` has the parent's, and adds `agent_transcript_path`, `last_assistant_message` and `stop_hook_active`.
 - The subagent's tool hooks (`PreToolUse`, `PostToolUse`) come the same way: the parent's `session_id`, the subagent's `turn_id`, `agent_id` and rollout.
 - The parent spawns and waits for its subagents with tools of its own (`collaborationspawn_agent`, `collaborationwait_agent`) within its turn, and its `Stop` has no background tasks.
+
+### 2026-12-23, Claude Code 2.1.328 to 2.1.353: compaction appends
+
+- Read from existing transcripts only (71 under `~/.claude/projects` with a `compact_boundary` record: 9 of conversations, 62 of subagents; versions 2.1.328, 2.1.346 and 2.1.353): each keeps the records from before its first `compact_boundary`, and each record's `uuid` appears once. Compaction appends a boundary and a summary, and doesn't rewrite the file. No compacted transcript of 2.1.356 was there to read (9 transcripts of it, none compacted).
