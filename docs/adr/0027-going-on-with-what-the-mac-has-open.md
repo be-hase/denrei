@@ -1,4 +1,4 @@
-# ADR-0026: Going on from a device with a conversation the Mac has open
+# ADR-0027: Going on from a device with a conversation the Mac has open
 
 - Status: Accepted
 - Date: 2026-12-23

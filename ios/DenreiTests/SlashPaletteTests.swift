@@ -191,6 +191,12 @@ struct AppCommandsTests {
     @Test func btwWaitsForItsQuestion() {
         #expect(SlashPalette.takesArguments(SlashCommand(name: "btw", kind: "builtin", run: .daemon)))
         #expect(!SlashPalette.takesArguments(SlashCommand(name: "context", kind: "builtin", run: .daemon)))
+        // With side chats it is the app's own, listed once, and opens the side chat.
+        let listed = [SlashCommand(name: "btw", kind: "builtin", run: .daemon)]
+        let merged = SlashPalette.merged(listed, side: true)
+        #expect(merged.map(\.name) == ["btw", "copy", "export", "rename"])
+        #expect(SlashPalette.isLocal(merged[0]) && !SlashPalette.takesArguments(merged[0]))
+        #expect(SlashPalette.merged(listed).first.map(SlashPalette.isLocal) == false)
         #expect(SlashPalette.takesArguments(SlashCommand(name: "review-pr", run: .agent)))
     }
 

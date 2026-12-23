@@ -1042,6 +1042,88 @@
       "t": "cmd",
       "when_idle": true
     },
+    "side_answered": {
+      "answer": "`parses_dates` in `date.rs`.",
+      "at": 1765700001100,
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "kind": "side.updated",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "seq": 20,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "state": "answered",
+      "t": "event"
+    },
+    "side_ask": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "side.ask",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "t": "cmd",
+      "text": "which test covers this?"
+    },
+    "side_asking": {
+      "at": 1765700001100,
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "kind": "side.updated",
+      "question": "which test covers this?",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "seq": 19,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "state": "asking",
+      "t": "event"
+    },
+    "side_cancel": {
+      "asked": "0193b2c4-0000-7000-8000-000000000005",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "side.cancel",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "t": "cmd"
+    },
+    "side_clear": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "side.clear",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "t": "cmd"
+    },
+    "side_cleared": {
+      "at": 1765700001100,
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "kind": "side.updated",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "seq": 22,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "state": "cleared",
+      "t": "event"
+    },
+    "side_failed": {
+      "at": 1765700001100,
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "detail": {
+        "code": "command_slow"
+      },
+      "kind": "side.updated",
+      "reason": "it didn't finish in time",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "seq": 21,
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "state": "failed",
+      "t": "event"
+    },
+    "side_partial": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000005",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "side": "5f0c1a3e-0000-4000-8000-000000000001",
+      "t": "side.partial",
+      "text": "`parses_dates` in"
+    },
     "welcome_local_only": {
       "clock": 1765700000456,
       "host": {
@@ -1058,6 +1140,7 @@
       "clock": 1765700000456,
       "host": {
         "name": "my-mac",
+        "side_chat": true,
         "version": "0.1.0"
       },
       "min_rev": 1,
@@ -1915,6 +1998,12 @@
     },
     {
       "detail": {
+        "code": "side_asking"
+      },
+      "english": "asking beside the conversation"
+    },
+    {
+      "detail": {
         "code": "compacting"
       },
       "english": "compacting"
@@ -2128,6 +2217,12 @@
         "code": "session_ending"
       },
       "english": "denrei is ending this session"
+    },
+    {
+      "detail": {
+        "code": "codex_unsure_turn"
+      },
+      "english": "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too."
     },
     {
       "detail": {
@@ -2380,6 +2475,24 @@
         "code": "command_needs_args"
       },
       "english": "say what to ask after the command"
+    },
+    {
+      "detail": {
+        "code": "side_busy"
+      },
+      "english": "an earlier side question is still being answered"
+    },
+    {
+      "detail": {
+        "code": "side_length"
+      },
+      "english": "a side question has 1 to 8,000 characters"
+    },
+    {
+      "detail": {
+        "code": "side_not_limited"
+      },
+      "english": "this Codex can't be kept to reading files in a side chat, so it wasn't asked"
     },
     {
       "detail": {
@@ -3324,6 +3437,13 @@
         "reason": "no active turn"
       },
       "english": "Codex didn't stop the turn (no active turn); it goes on"
+    },
+    {
+      "detail": {
+        "code": "codex_unsure_work",
+        "what": "`npm run dev`"
+      },
+      "english": "Still running, and maybe started at the Mac, so denrei left it: `npm run dev`. End again to end it too."
     },
     {
       "detail": {

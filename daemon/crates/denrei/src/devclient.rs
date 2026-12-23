@@ -81,6 +81,9 @@ commands:
   /commands           list the selected session's slash commands, and how each runs
   /run <name> [args]  send slash command <name> for the agent to run (run: agent)
   /cmd <name> [args]  run built-in <name> the daemon carries out (run: daemon)
+  /side <text>        ask beside the conversation, in the selected session's side chat
+  /side-cancel        give the side question on its way up
+  /side-clear         forget the side chat; the next /side starts another
   /launches           list launches
   /end [launch id]    end the selected launched session, or a launch
   /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
@@ -109,6 +112,10 @@ struct State {
     /// What names the terminal at the Mac that has one of them.
     holds: HashMap<String, String>,
     launches: BTreeMap<String, denrei_proto::LaunchInfo>,
+    /// The side chat of each session `/side` was used in.
+    sides: HashMap<String, String>,
+    /// The question asked last in each side chat.
+    side_asked: HashMap<String, String>,
     /// Uploads that go with the next instruction or launch.
     staged: Vec<String>,
     raw: bool,
@@ -394,6 +401,22 @@ impl State {
                 p(text);
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
+            EventBody::SideUpdated {
+                side,
+                command_id,
+                state,
+                question,
+                answer,
+                reason,
+                ..
+            } => {
+                if *state == denrei_proto::SideState::Asking {
+                    self.side_asked.insert(side.clone(), command_id.clone());
+                }
+                let text = question.as_ref().or(answer.as_ref()).or(reason.as_ref());
+                let text = text.map(|t| format!(": {t}")).unwrap_or_default();
+                p(format!("side {state:?}{text}"));
+            }
             EventBody::CommandOutput {
                 name,
                 args,
@@ -598,6 +621,8 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             .iter()
             .map(|l| (l.launch.clone(), l.clone()))
             .collect(),
+        sides: HashMap::new(),
+        side_asked: HashMap::new(),
         staged: Vec::new(),
         raw: opts.raw,
         device,
@@ -717,6 +742,7 @@ fn handle_line(st: &mut State, line: &str) {
         }
         Ok(ServerMessage::Welcome(_)) | Ok(ServerMessage::CaughtUp) => {}
         Ok(ServerMessage::Host(_)) => println!("(the host's details changed)"),
+        Ok(ServerMessage::SidePartial(p)) => println!("(side so far: {})", p.text),
         Ok(ServerMessage::UnpairedAck { enrollment }) => {
             println!(
                 "{}",
@@ -1272,6 +1298,29 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             })
         }
         "/commands" => need_session(st).map(|s| Op::Cmd(CommandOp::CommandsList { s })),
+        "/side" if !rest.is_empty() => need_session(st).map(|s| {
+            let new = || uuid::Uuid::now_v7().to_string();
+            let side = st.sides.entry(s.clone()).or_insert_with(new).clone();
+            let text = rest.to_owned();
+            Op::Cmd(CommandOp::SideAsk { s, side, text })
+        }),
+        "/side-cancel" | "/side-clear" => need_session(st).and_then(|s| {
+            let side = if word == "/side-clear" {
+                st.sides.remove(&s)
+            } else {
+                st.sides.get(&s).cloned()
+            };
+            let Some(side) = side else {
+                println!("no side chat; ask with /side <text>");
+                return None;
+            };
+            Some(Op::Cmd(if word == "/side-clear" {
+                CommandOp::SideClear { s, side }
+            } else {
+                let asked = st.side_asked.get(&side).cloned().unwrap_or_default();
+                CommandOp::SideCancel { s, side, asked }
+            }))
+        }),
         "/run" | "/cmd" if !rest.is_empty() => {
             let (name, args) = rest.split_once(' ').unwrap_or((rest, ""));
             let (name, args) = (name.to_owned(), args.trim().to_owned());

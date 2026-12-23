@@ -415,6 +415,11 @@ public struct MacText: Hashable, Sendable {
         case "codex_interrupt_failed":
             guard let why = reason() else { return nil }
             return LocalizedStringResource("Codex didn't stop the turn (\(why)); it goes on", bundle: kit)
+        case "codex_unsure_work":
+            guard let what = string("what") else { return nil }
+            return LocalizedStringResource(
+                "Still running, and maybe started at the Mac, so denrei left it: \(what). End again to end it too.",
+                bundle: kit)
         case "codex_work_left":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
@@ -567,6 +572,10 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("Codex still runs what the session started", bundle: kit)
         case "session_ending":
             LocalizedStringResource("denrei is ending this session", bundle: kit)
+        case "codex_unsure_turn":
+            LocalizedStringResource(
+                "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.",
+                bundle: kit)
         case "codex_left_at_mac":
             LocalizedStringResource("What was started at the Mac in this conversation goes on there.", bundle: kit)
         case "queued_not_waiting":
@@ -581,6 +590,7 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("already closed", bundle: kit, comment: "A session taken off the list (session.close)")
         // What running a slash command does.
         case "command_running": LocalizedStringResource("running; what it says follows in the session", bundle: kit)
+        case "side_asking": LocalizedStringResource("asking beside the conversation", bundle: kit)
         case "compacting": LocalizedStringResource("compacting", bundle: kit, comment: "A launched session's conversation")
         case "queued_restarting":
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
@@ -637,6 +647,13 @@ public struct MacText: Hashable, Sendable {
         case "command_not_offered": LocalizedStringResource("this session doesn't offer this command", bundle: kit)
         case "command_needs_args":
             LocalizedStringResource("say what to ask after the command", bundle: kit)
+        case "side_busy":
+            LocalizedStringResource("an earlier side question is still being answered", bundle: kit)
+        case "side_length":
+            LocalizedStringResource("a side question has 1 to 8,000 characters", bundle: kit)
+        case "side_not_limited":
+            LocalizedStringResource(
+                "this Codex can't be kept to reading files in a side chat, so it wasn't asked", bundle: kit)
         case "bad_command_args":
             LocalizedStringResource(
                 "a command's arguments are at most 2,000 characters, without control characters", bundle: kit)

@@ -342,6 +342,60 @@ fn a_launch_still_running_is_ended_rather_than_closed() {
     assert!(e.take_launch_actions().is_empty());
 }
 
+/// An End that comes as its driver gives up, which the driver never hears of, goes on in a run
+/// of its own; that one failing, End can be asked again.
+#[test]
+fn an_end_the_driver_never_heard_of_goes_on() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let id = resident_codex(&lab, &mut e, &rollout);
+    let end = |e: &mut Engine| {
+        let c = cmd(CommandOp::SessionEnd {
+            s: Some(CSID.into()),
+            launch: None,
+        });
+        assert!(e.command("phone", &c).ok);
+    };
+    e.take_owned_actions();
+    end(&mut e);
+    let run = e.launches[&id].run;
+    e.take_owned_actions();
+    e.owned_exited(CSID, run, Some(Text::codex_connection_lost()));
+    let spawn = opened(&mut e);
+    assert!(spawn.ending && spawn.run > run && e.ending(CSID));
+    e.codex_end_failed(CSID, spawn.run, Text::codex_no_answer(), false);
+    e.owned_exited(CSID, spawn.run, None);
+    assert!(!e.ending(CSID) && e.session(CSID).unwrap().rc);
+    e.take_owned_actions();
+    end(&mut e);
+    assert!(opened(&mut e).ending);
+}
+
+/// A thread let go of by a daemon that didn't look at what it ran: End asks Codex first.
+#[test]
+fn end_of_a_thread_never_looked_at_asks_codex() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let id = resident_codex(&lab, &mut e, &rollout);
+    let run = e.launches[&id].run;
+    assert!(e.owned_idle(CSID, run));
+    e.owned_exited(CSID, run, None);
+    e.take_owned_actions();
+    e.launches.get_mut(&id).unwrap().rec.codex_check = true;
+    let c = cmd(CommandOp::SessionEnd {
+        s: Some(CSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &c).ok);
+    let spawn = opened(&mut e);
+    assert!(spawn.ending && e.session(CSID).unwrap().rc);
+    e.codex_ended(CSID, spawn.run, false);
+    let rec = &e.launches[&id].rec;
+    assert!(rec.state == LaunchState::Ended && !rec.codex_check);
+}
+
 /// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one): for a
 /// thread the daemon runs, one its driver makes of what Codex reports.
 pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {

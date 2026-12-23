@@ -2369,7 +2369,7 @@ pub async fn serve_client<I: ClientIo>(
     let mut host_rx;
     // The discovery key this channel has: only a change is sent.
     let mut sent_key: Option<DiscoveryKey>;
-    let (mut rx, welcome, bounds, mut cursors) = {
+    let (mut rx, mut partials, welcome, bounds, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
         // all (its connection is being ended).
@@ -2377,6 +2377,7 @@ pub async fn serve_client<I: ClientIo>(
             bail!("the device was revoked");
         }
         let rx = e.subscribe();
+        let partials = e.subscribe_side();
         host_rx = e.watch_host();
         host_rx.mark_unchanged();
         let (mut w, r, c) = e.welcome(&hello);
@@ -2399,7 +2400,7 @@ pub async fn serve_client<I: ClientIo>(
                 (sid, upto)
             })
             .collect();
-        (rx, w, bounds, c)
+        (rx, partials, w, bounds, c)
     };
     io.send(&ServerMessage::Welcome(welcome)).await?;
     for (sid, upto) in bounds {
@@ -2453,6 +2454,15 @@ pub async fn serve_client<I: ClientIo>(
                 if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
                     return Ok(());
                 }
+            }
+            // Answers to side questions as they are written: those missed don't matter, as
+            // each has all of the answer so far.
+            p = partials.recv() => {
+                let Ok(p) = p else { continue };
+                if !client.authorized(&lock(&engine)) {
+                    bail!("the device was revoked");
+                }
+                io.send(&ServerMessage::SidePartial(p)).await?;
             }
             line = io.recv() => {
                 let Some(line) = line? else { return Ok(()) };

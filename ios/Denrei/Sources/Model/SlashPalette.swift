@@ -94,17 +94,25 @@ enum SlashPalette {
         ]
     }
 
+    /// `/btw`, which opens the side chat, with the question that follows it.
+    static func sideCommand() -> SlashCommand {
+        SlashCommand(name: "btw", description: String(localized: "Ask beside the conversation, in Side Chat"),
+                     hint: String(localized: "[question]", comment: "The argument of /btw"), kind: "builtin",
+                     source: appSource, run: .daemon)
+    }
+
     /// The session's commands with the app's own: a name the app runs itself is listed once,
-    /// as the app's.
-    static func merged(_ listed: [SlashCommand]) -> [SlashCommand] {
-        let own = appCommands()
+    /// as the app's. `side`: the Mac answers side questions, so `/btw` is one of them.
+    static func merged(_ listed: [SlashCommand], side: Bool = false) -> [SlashCommand] {
+        let own = (side ? [sideCommand()] : []) + appCommands()
         return listed.filter { command in !own.contains { $0.name == command.name } } + own
     }
 
     /// Whether choosing `command` writes it into the field for its arguments rather than
-    /// running it: those the agent runs, and `/btw`, which needs its question.
+    /// running it: those the agent runs, and `/btw` of a Mac without side chats, which needs
+    /// its question.
     static func takesArguments(_ command: SlashCommand) -> Bool {
-        command.run == .agent || (command.run == .daemon && command.name == "btw")
+        command.run == .agent || (command.run == .daemon && command.name == "btw" && !isLocal(command))
     }
 
     /// Where a command comes from, in a word, for the tag at the right of its row.

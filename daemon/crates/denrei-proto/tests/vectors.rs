@@ -873,8 +873,8 @@ fn message_vectors() -> Value {
         CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
-        ServerMessage, SessionStatus, SessionSummary, SlashCommand, Subagent, Surface, TakeOver,
-        Text, TurnState, Want, Welcome,
+        ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState, SlashCommand,
+        Subagent, Surface, TakeOver, Text, TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -882,6 +882,28 @@ fn message_vectors() -> Value {
             command_id: "0193b2c4-0000-7000-8000-000000000001".into(),
             sent_at: 1_765_700_000_123,
             op,
+        }))
+        .unwrap()
+    };
+    let side = |seq: i64,
+                state: SideState,
+                question: Option<&str>,
+                answer: Option<&str>,
+                why: Option<Text>| {
+        let (reason, detail) = why.map(Text::into_parts).unzip();
+        serde_json::to_value(ServerMessage::Event(Event {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            seq,
+            at: 1_765_700_001_100,
+            body: EventBody::SideUpdated {
+                side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+                command_id: "0193b2c4-0000-7000-8000-000000000005".into(),
+                state,
+                question: question.map(str::to_owned),
+                answer: answer.map(str::to_owned),
+                reason,
+                detail: detail.flatten(),
+            },
         }))
         .unwrap()
     };
@@ -950,6 +972,7 @@ fn message_vectors() -> Value {
                 internet: None,
                 hub: None,
                 addrs: Vec::new(),
+                side_chat: Some(true),
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -970,6 +993,7 @@ fn message_vectors() -> Value {
                 internet: Some(false),
                 hub: None,
                 addrs: Vec::new(),
+                side_chat: None,
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -1427,6 +1451,32 @@ fn message_vectors() -> Value {
                 text: "`daemon/crates/denrei-daemon/src/config.rs`.".into(),
                 format: None,
             },
+        }))
+        .unwrap(),
+        // A side chat: asked, answered as it comes (Codex), answered, failed, cleared.
+        "side_ask": cmd(CommandOp::SideAsk {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+            text: "which test covers this?".into(),
+        }),
+        "side_cancel": cmd(CommandOp::SideCancel {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+            asked: "0193b2c4-0000-7000-8000-000000000005".into(),
+        }),
+        "side_clear": cmd(CommandOp::SideClear {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+        }),
+        "side_asking": side(19, SideState::Asking, Some("which test covers this?"), None, None),
+        "side_answered": side(20, SideState::Answered, None, Some("`parses_dates` in `date.rs`."), None),
+        "side_failed": side(21, SideState::Failed, None, None, Some(Text::command_slow())),
+        "side_cleared": side(22, SideState::Cleared, None, None, None),
+        "side_partial": serde_json::to_value(ServerMessage::SidePartial(SidePartial {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            side: "5f0c1a3e-0000-4000-8000-000000000001".into(),
+            command_id: "0193b2c4-0000-7000-8000-000000000005".into(),
+            text: "`parses_dates` in".into(),
         }))
         .unwrap(),
         "notice_compacted": serde_json::to_value(ServerMessage::Event(Event {

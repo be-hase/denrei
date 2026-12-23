@@ -194,6 +194,8 @@ final class SessionModel: Identifiable {
     private(set) var latestReply: Reply?
     /// The images of the instruction being written.
     let images = ImageDraft()
+    /// What was asked beside the conversation.
+    let side = SideChat()
     /// The running turn's generation: a new one means the last turn's tools aren't running.
     private var turnGen: Int64?
     /// The tools running (tool use id, name, summary), the latest last.
@@ -308,7 +310,7 @@ final class SessionModel: Identifiable {
     /// The palette's commands: the session's own, with the ones the app runs itself
     /// (`SlashPalette.merged`).
     var paletteCommands: [SlashCommand] {
-        SlashPalette.merged(commands)
+        SlashPalette.merged(commands, side: side.offered)
     }
 
     enum CommandsState: Equatable {
@@ -497,6 +499,7 @@ final class SessionModel: Identifiable {
             lastLine = nil
             lastPrompt = nil
             pending.removeAll()
+            side.reset()
             turnGen = nil
             turnSince = nil
             running = []
@@ -714,6 +717,8 @@ final class SessionModel: Identifiable {
             let title = output.name == "btw" ? output.args : nil
             append(TimelineItem(id: id, at: at, kind: .output(
                 name: output.name, markdown: output.text, title: title, format: output.format)))
+        case .sideUpdated(let update):
+            side.apply(update, live: live)
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break

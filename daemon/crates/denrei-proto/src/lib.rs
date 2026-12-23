@@ -113,6 +113,39 @@ pub enum ServerMessage {
     /// In place of `welcome`: the daemon doesn't serve this device, and says why (a
     /// revision it doesn't speak). The channel ends after it.
     Refused(Refused),
+    /// The answer to a side question so far (`side.ask`), masked: not logged, and each one
+    /// replaces the one before.
+    #[serde(rename = "side.partial")]
+    SidePartial(SidePartial),
+}
+
+/// The answer to a side question so far (docs/spec/05-protocol.md#side-chats).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidePartial {
+    pub s: String,
+    /// The side chat.
+    pub side: String,
+    /// The `command_id` of the `side.ask`.
+    pub command_id: String,
+    /// All of the answer so far, Markdown.
+    pub text: String,
+}
+
+/// The most characters of a side question (`side.ask`).
+pub const MAX_SIDE_QUESTION: usize = 8000;
+
+/// How a side question stands (`side.updated`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SideState {
+    /// Asked: the answer is on its way.
+    Asking,
+    Answered,
+    Failed,
+    /// A device gave it up.
+    Cancelled,
+    /// The side chat is over: its questions are forgotten.
+    Cleared,
 }
 
 /// Why the daemon doesn't serve a device channel (docs/spec/05-protocol.md#hello).
@@ -251,6 +284,10 @@ pub struct HostInfo {
     /// links it to a hub by (docs/spec/04-transport.md#through-a-hub). Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addrs: Vec<String>,
+    /// True: the Mac answers side questions (`side.ask`, docs/spec/05-protocol.md#side-chats).
+    /// Absent: false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -854,6 +891,27 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
     },
+    /// A question of a side chat (`side.ask`) was asked, answered or given up, or the side
+    /// chat was cleared (docs/spec/05-protocol.md#side-chats).
+    #[serde(rename = "side.updated")]
+    SideUpdated {
+        side: String,
+        /// The `command_id` of the `side.ask` (or, `cleared`, of the `side.clear`).
+        command_id: String,
+        state: SideState,
+        /// `asking`: what was asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
+        /// `answered`: the answer, Markdown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        /// `failed`: why.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// What `reason` says, by code (`text::Text`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
+    },
     /// Host-wide: a launch changed state.
     #[serde(rename = "launch.updated")]
     LaunchUpdated(LaunchInfo),
@@ -1140,6 +1198,25 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         args: Option<String>,
     },
+    /// Asks `text` in side chat `side` of session `s` (an id the device makes): answered
+    /// from the conversation, which never sees it. `side.updated` says how it stands.
+    #[serde(rename = "side.ask")]
+    SideAsk {
+        s: String,
+        side: String,
+        text: String,
+    },
+    /// Gives up question `asked` of side chat `side`, if it is still under way.
+    #[serde(rename = "side.cancel")]
+    SideCancel {
+        s: String,
+        side: String,
+        /// The `command_id` of its `side.ask`.
+        asked: String,
+    },
+    /// Forgets side chat `side`.
+    #[serde(rename = "side.clear")]
+    SideClear { s: String, side: String },
     /// Words for speech recognition, for a session or a launch candidate.
     #[serde(rename = "vocab.get")]
     VocabGet {
@@ -1175,6 +1252,9 @@ impl CommandOp {
         "attach.get",
         "commands.list",
         "session.command",
+        "side.ask",
+        "side.cancel",
+        "side.clear",
         "vocab.get",
     ];
 

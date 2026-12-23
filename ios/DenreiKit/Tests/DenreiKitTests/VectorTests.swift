@@ -482,6 +482,30 @@ import Testing
         #expect(btw == CommandOutput(
             commandID: "0193b2c4-0000-7000-8000-000000000004", name: "btw", args: "which file holds the config?",
             text: "`daemon/crates/denrei-daemon/src/config.rs`."))
+        let codex = "codex:019b2c4d-0000-7000-8000-000000000002", side = "5f0c1a3e-0000-4000-8000-000000000001"
+        let sideCommand = "0193b2c4-0000-7000-8000-000000000005"
+        try expectCommand(.sideAsk(session: codex, side: side, text: "which test covers this?"), "side_ask")
+        try expectCommand(.sideCancel(session: codex, side: side, asked: sideCommand), "side_cancel")
+        try expectCommand(.sideClear(session: codex, side: side), "side_clear")
+        func sideUpdate(_ name: String) throws -> SideUpdate? {
+            guard case .event(let e) = try ServerMessage(json: message(name)), case .sideUpdated(let u) = e.body,
+                  u.side == side, u.commandID == sideCommand else { return nil }
+            return u
+        }
+        let sideAsking = try sideUpdate("side_asking"), sideAnswered = try sideUpdate("side_answered")
+        #expect(sideAsking?.state == .asking && sideAsking?.question == "which test covers this?")
+        #expect(sideAnswered?.state == .answered && sideAnswered?.answer == "`parses_dates` in `date.rs`.")
+        let sideFailed = try sideUpdate("side_failed")
+        #expect(sideFailed?.state == .failed && sideFailed?.reason?.code == "command_slow")
+        #expect(try sideUpdate("side_cleared")?.state == .cleared)
+        guard case .sidePartial(let partial) = try ServerMessage(json: message("side_partial"))
+        else { Issue.record("side_partial isn't side.partial"); return }
+        #expect(partial.s == codex && partial.side == side && partial.commandID == sideCommand)
+        #expect(partial.text == "`parses_dates` in")
+        guard case .welcome(let answers) = try ServerMessage(json: message("welcome_revisions")),
+              case .welcome(let older) = try ServerMessage(json: message("welcome_local_only"))
+        else { Issue.record("no welcome"); return }
+        #expect(answers.host.sideChat && !older.host.sideChat)
         guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
               case let .notice(level, code, noticeText, launch) = compacted.body
         else { Issue.record("notice_compacted isn't a notice"); return }

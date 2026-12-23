@@ -3760,6 +3760,66 @@
           }
         }
       }
+    },
+    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "a side question has 1 to 8,000 characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの質問は1〜8,000文字です"
+          }
+        }
+      }
+    },
+    "an earlier side question is still being answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの前の質問にまだ回答中です"
+          }
+        }
+      }
+    },
+    "asking beside the conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで質問しています"
+          }
+        }
+      }
+    },
+    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

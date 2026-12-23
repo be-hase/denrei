@@ -227,6 +227,7 @@ fn what_a_session_offers_devices() {
             s("compact", "none", Some("launched_only")),
             s("review", "daemon", None),
             s("diff", "daemon", None),
+            s("btw", "daemon", None),
             s("new", "none", Some("launched_only")),
             s("cgreet", "agent", None),
         ]
