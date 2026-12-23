@@ -428,6 +428,16 @@
         }
       }
     },
+    "Default (%@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デフォルト（%@）"
+          }
+        }
+      }
+    },
     "Devices" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -940,6 +950,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "オン · 応答なし：%@"
+          }
+        }
+      }
+    },
+    "Open Conversations In" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を開くアプリ"
           }
         }
       }

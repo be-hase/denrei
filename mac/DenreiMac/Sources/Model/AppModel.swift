@@ -303,14 +303,19 @@ import os
             Alerts.show(String(localized: "The conversation couldn't be opened"), error.localizedDescription)
             return
         }
-        guard NSWorkspace.shared.open(file) else {
+        Task {
+            guard await !Terminals.open(file) else { return }
             try? FileManager.default.removeItem(at: file)
             log.error("cannot open \(file.path, privacy: .public)")
             Alerts.show(
                 String(localized: "The conversation couldn't be opened"),
                 String(localized: "No app opens shell scripts (.command files) on this Mac."))
-            return
         }
+    }
+
+    /// The terminal app conversations open in, by its bundle identifier; nil: macOS's choice.
+    var terminal: String? = Terminals.chosen {
+        didSet { Terminals.chosen = terminal }
     }
 
     static func agentName(_ agent: String) -> String {
