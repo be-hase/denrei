@@ -248,6 +248,9 @@ Can the daemon start a turn on a shared Codex thread so that Codex refuses it, r
   - A turn that names `cwd`, `runtimeWorkspaceRoots` and `environments` runs there whatever another client set before (`pwd` is the session's directory), and a write outside it is denied by the sandbox. Named none, the turn runs in the directory the other client moved the thread to.
   - A turn that names `sandboxPolicy` and `approvalPolicy` replaces a permission profile another client chose (`:danger-full-access` with `never`): the profile is cleared and the write outside is denied, while without them the same write succeeds.
   - A thread no turn has run in yet has no rollout, and another client can't resume it until one has.
+- **Note (2026-12-23):** two narrow cases are left as they are, both rooted in Codex not saying whose a turn is when it starts:
+  - Two devices on one session, one tapping Stop and the other Allow on an approval of a turn not verified yet: if the Allow is handled first, it meets the stop and is declined, though the stop itself is then not sent. The request is declined, never accepted against the user's choice.
+  - While a device's `/compact` sets its settings, a terminal starting a turn whose prompt begins like a background notice (`<task-notification>`) is shown under the compaction's generation, so a device's stop of the compaction can interrupt it.
 
 ## Checked behavior
 
