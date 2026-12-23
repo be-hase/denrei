@@ -65,6 +65,28 @@ struct SideChatTests {
         #expect(side.exchanges.isEmpty)
     }
 
+    @Test func whatAnswersInAnotherSideChatStaysUnreadUntilThatOneIsShown() throws {
+        let side = SideChat()
+        for (chat, id) in [("s1", "c1"), ("s2", "c2")] {
+            try side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
+        }
+        side.shown = true
+        #expect(side.exchanges.map(\.question) == ["In s2?"])
+        // The one shown is seen; the other isn't, though the sheet is open.
+        try side.apply(update("s2", "c2", "answered", #","answer":"2""#), live: true)
+        #expect(!side.unread)
+        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        #expect(side.unread)
+        side.shown = false
+        side.shown = true
+        #expect(side.unread, "the sheet shows the other one")
+        // The button opens the one that answered.
+        side.openUnread()
+        #expect(side.exchanges.map(\.question) == ["In s1?"] && !side.unread)
+        side.openUnread()
+        #expect(side.exchanges.map(\.question) == ["In s1?"])
+    }
+
     @Test func aClearedOneIsPast() throws {
         let side = SideChat()
         #expect(side.clear() == nil)

@@ -103,7 +103,10 @@ struct SessionView: View {
                     .padding(.top, 8)
                 }
                 if session.side.unread {
-                    SideAnswerButton { showingSide = true }
+                    SideAnswerButton {
+                        session.side.openUnread()
+                        showingSide = true
+                    }
                 }
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
                     showingRunning = true

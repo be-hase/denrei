@@ -139,7 +139,7 @@ A chat timeline, newest at the bottom, with what the session does now and the co
 - An answer can be copied. **Quote in Conversation** puts it into the session's composer as a quote and closes the sheet, for the conversation to know it.
 - The field takes text and dictation, as the composer does; dictation is never sent by itself there. What is written stays while the sheet is closed.
 - **New Side Chat** clears it (`side.clear`), and the next question begins another. The sheet shows the latest side chat that isn't cleared, whichever device began it; while it is open, it stays with the one it shows.
-- The sheet can be closed while an answer is on its way. **Answered in Side Chat**, above the composer, says when it has come and opens the sheet.
+- The sheet can be closed while an answer is on its way. **Answered in Side Chat**, above the composer, says when it has come, and opens the side chat that was answered. An answer in another side chat than the one shown is news too.
 - A question whose result was lost with the connection says so, and goes on if the replay has it.
 
 ### New session

@@ -39,12 +39,14 @@ final class SideChat {
     var offered = false
     /// The sheet's draft, kept while it is closed.
     var draft = ""
-    /// The sheet is on screen: what comes is seen.
+    /// The sheet is on screen: what comes in the side chat it shows is seen.
     var shown = false {
-        didSet { if shown { unread = false } }
+        didSet { if shown { seen() } }
     }
-    /// An answer came while the sheet was closed.
-    private(set) var unread = false
+    /// The side chats an answer came in that hasn't been seen, the latest last.
+    private var unseen: [String] = []
+    /// An answer came that hasn't been seen.
+    var unread: Bool { !unseen.isEmpty }
     /// The questions of all side chats not cleared, oldest first.
     private var all: [Exchange] = []
     /// The side chat shown and asked in; nil: none yet.
@@ -58,6 +60,17 @@ final class SideChat {
     var exchanges: [Exchange] { all.filter { $0.side == current } }
     /// The question whose answer is on its way.
     var asking: Exchange? { all.last { $0.side == current && !$0.state.over } }
+
+    /// Shows the side chat that was answered last and hasn't been seen, if there is one.
+    func openUnread() {
+        guard let side = unseen.last else { return }
+        current = side
+        if shown { seen() }
+    }
+
+    private func seen() {
+        unseen.removeAll { $0 == current }
+    }
 
     /// A question asked here: what `side.ask` names.
     func begin(_ question: String) -> Exchange {
@@ -92,14 +105,14 @@ final class SideChat {
         cleared.insert(side)
         all.removeAll { $0.side == side }
         if current == side { current = nil }
-        if exchanges.isEmpty { unread = false }
+        unseen.removeAll { $0 == side }
     }
 
     /// Another history (`SessionModel.noteGap`).
     func reset() {
         all = []
         current = nil
-        unread = false
+        unseen = []
     }
 
     /// What the Mac says of a question. `live`: not from the replay.
@@ -119,9 +132,10 @@ final class SideChat {
         case .answered:
             self.update(update.commandID) { $0 = .answered(update.answer ?? "") }
             // One asked here may have been answered while the Mac wasn't connected.
-            if !shown, live || own.contains(update.commandID), all.contains(where: { $0.id == update.commandID }) {
-                unread = true
-            }
+            guard live || own.contains(update.commandID), !(shown && update.side == current),
+                  all.contains(where: { $0.id == update.commandID }) else { return }
+            unseen.removeAll { $0 == update.side }
+            unseen.append(update.side)
         case .failed:
             let why = update.reason?.userText ?? ""
             self.update(update.commandID) { $0 = .failed(why) }
@@ -163,7 +177,7 @@ extension HostConnection {
     /// Gives up the question on its way in the session's side chat.
     func stopAsking(beside session: SessionModel) async throws {
         guard let asking = session.side.asking else { return }
-        try await send(.sideCancel(session: session.id, side: asking.side))
+        try await send(.sideCancel(session: session.id, side: asking.side, asked: asking.id))
     }
 
     /// Ends the session's side chat: the next question begins another. The Mac keeps an old
