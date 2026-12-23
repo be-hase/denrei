@@ -351,6 +351,7 @@ public struct MacText: Hashable, Sendable {
             }
             guard let why, let summary = string("summary") else { return nil }
             return LocalizedStringResource("Denied a request devices can't show (\(why)): \(summary)", bundle: kit)
+        // Sent by daemons that told devices when they let go of a conversation.
         case "let_go":
             return LocalizedStringResource("denrei let go of the conversation; you can continue it at the Mac", bundle: kit)
         case "released":
@@ -568,6 +569,8 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
         case "queued_compacting":
             LocalizedStringResource("queued; it will be delivered once the conversation is compacted", bundle: kit)
+        case "queued_at_mac":
+            LocalizedStringResource("queued; it will be delivered once the conversation is closed at the Mac", bundle: kit)
         case "queued_resuming_claude":
             LocalizedStringResource("queued; resuming the Claude session to deliver it if it is idle", bundle: kit)
         // Why a restart with new settings failed.
@@ -845,6 +848,11 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("An event was withheld because masking changed its structure.", bundle: kit)
         case "claude_settings_changed": LocalizedStringResource("Claude Code restarted with the new settings.", bundle: kit)
         case "claude_settings_taken": LocalizedStringResource("Claude Code runs with the new settings.", bundle: kit)
+        case "opened_at_mac_waits":
+            LocalizedStringResource(
+                "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.",
+                bundle: kit)
+        // Sent by daemons that refused instructions while a conversation was open at the Mac.
         case "opened_at_mac":
             LocalizedStringResource(
                 "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.",

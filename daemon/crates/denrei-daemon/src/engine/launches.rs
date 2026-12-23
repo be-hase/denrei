@@ -36,8 +36,6 @@ pub(super) struct Launch {
     /// While `held` is `Releasing`: where the conversation goes once the process is gone
     /// (`Released`, or `Mac` when it was opened there meanwhile).
     pub releasing_to: super::Held,
-    /// A device asked for the release (`session.release`): it is told when it is done.
-    pub release_asked: bool,
     /// The last run whose process started (answered `initialize`): a turn the session
     /// shows is that run's, so it is the current run's only when this is `run`.
     pub ready_run: u64,
@@ -73,6 +71,8 @@ pub(super) struct Launch {
     /// it opens reads the transcript from its start (in memory: after a restart, from where
     /// mirroring stopped, which is the file's end).
     pub catch_up_start: bool,
+    /// The run a catch-up was applied for: where reading goes on is where it stopped.
+    pub caught_up_run: u64,
     /// Opened at the Mac during a turn: the process goes when it ends.
     pub mac_open: bool,
 }
@@ -157,7 +157,6 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         run: 0,
         first_run: 0,
         releasing_to: super::Held::Released,
-        release_asked: false,
         ready_run: 0,
         pid: None,
         settings_seq: 0,
@@ -170,6 +169,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         unacked: Default::default(),
         release_after_turn: false,
         catch_up_start: false,
+        caught_up_run: 0,
         mac_open: false,
     }
 }

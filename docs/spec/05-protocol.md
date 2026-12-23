@@ -455,9 +455,9 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
 - The conversation is free only once the process has exited. Until then no answer gives the command for the Mac, and the session's `launch` has no `attach_hint`, so that no device has the user open it while the daemon's process still writes to it.
 - Idle: the process's input closes at once. The result is ok with "denrei is letting go of the conversation; continue it at the Mac once it says it has" (code `releasing`) and `data.held` `releasing`.
 - During a turn: the process goes when the turn ends ("denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has", `release_after_turn`, `data.held` `daemon`). Meanwhile instructions are refused (`busy`, `busy_releasing`). With `interrupt: true`, the turn is stopped and the process goes at once (`releasing`).
-- Being let go of already: ok (`releasing`), and what was queued for the next process is discarded (`busy_releasing`). Let go of: the daemon reads Claude Code's session records again first. Nobody else has it open: ok with "denrei let go of the conversation; continue it at the Mac with <hint>" (code `released`), `data.held` `released` and `data.attach_hint`. Another process has it open: as open at the Mac, below. The records can't be read: ok as being let go of (`releasing`), with no command, and the `session.released` notice once the watcher has read them. Open at the Mac: ok with `open_at_mac` and `data.held` `mac`, and no command: it is open there already. Held by a process from before a restart (`leftover`): ok with `leftover_running` and `data.held` `leftover`, and no command. Nothing changes.
-- Once the process has exited, and the session records, read again then, show no other process with the conversation open, the session's `launch.held` becomes `released` and its `attach_hint` is set, and devices get a `session.released` notice, "denrei let go of the conversation; you can continue it at the Mac" (code `let_go`), with no command: the notice stays in the timeline, and the command is only the session's, while its `launch.held` is `released`. After a restart of the daemon, a conversation shows `releasing` (and gets no `attach_hint`) until the daemon has looked for it in Claude Code's session records, and a `session.release` asked meanwhile is answered with the notice then. Opened at the Mac meanwhile, it becomes `mac` instead, with no notice.
-- A conversation the daemon lets go of on its own, after `release_after` idle, gets the same `session.released` notice once it is free.
+- Being let go of already: ok (`releasing`), and what was queued for the next process is discarded (`busy_releasing`). Let go of: the daemon reads Claude Code's session records again first. Nobody else has it open: ok with "denrei let go of the conversation; continue it at the Mac with <hint>" (code `released`), `data.held` `released` and `data.attach_hint`. Another process has it open: as open at the Mac, below. The records can't be read: ok as being let go of (`releasing`), with no command. Open at the Mac: ok with `open_at_mac` and `data.held` `mac`, and no command: it is open there already. Held by a process from before a restart (`leftover`): ok with `leftover_running` and `data.held` `leftover`, and no command. Nothing changes.
+- Once the process has exited, and the session records, read again then, show no other process with the conversation open, the session's `launch.held` becomes `released` and its `attach_hint` is set. No notice says so: the command is only the session's, while its `launch.held` is `released`. After a restart of the daemon, a conversation shows `releasing` (and gets no `attach_hint`) until the daemon has looked for it in Claude Code's session records. Opened at the Mac meanwhile, it becomes `mac` instead.
+- The daemon also lets go of a conversation on its own, after `release_after` idle, with no notice: the next instruction starts the process again. Devices don't offer `session.release`; the Mac's `denrei resume` lets go of a conversation the same way ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)).
 - What is queued is discarded (`busy_releasing`). The session stays rc on; an instruction sent before the process has exited is queued and starts a new process once it has, and one sent later starts the process again.
 - Refused: an unknown session (`no_session`); one that isn't a launched Claude session the daemon runs (`not_launched`); as any command on a session, one that is rc off, unsynced or a stale command.
 - Channel only. An older daemon answers `unsupported`.
@@ -521,7 +521,6 @@ Result codes:
 | `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
 | `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
 | `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
-| `at_mac` | An instruction or `/compact` for a launched Claude Code conversation that is open at the Mac (`open_at_mac`) |
 | `busy` | Also an instruction or `/compact` for a launched Claude Code conversation that a process from before a restart of the daemon may still run (`leftover_running`) |
 | `rc_on`, `old_epoch`, `launch_active`, `busy` | `session.close` ([session.close](#sessionclose)) |
 | `bad_command`, `not_launched`, `unavailable`, `busy` | Slash commands ([Slash commands](#slash-commands)) |
@@ -571,6 +570,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_restarting` | queued; it will be delivered once the session has restarted |
 | `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
 | `queued_compacting` | queued; it will be delivered once the conversation is compacted |
+| `queued_at_mac` | queued; it will be delivered once the conversation is closed at the Mac |
 | `restarting` | restarting |
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
@@ -637,7 +637,6 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_background` | a background task is running; try again when it has finished |
 | `busy_releasing` | denrei lets go of this conversation when its turn ends; send it again once the conversation is free |
 | `open_at_mac` | the conversation is open at the Mac; close it there, then send again |
-| `let_go` | denrei let go of the conversation; you can continue it at the Mac |
 | `mode_not_allowed` | this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again |
 | `commands_unavailable` | the agent's commands couldn't be read |
 | `not_an_agent_command` | the agent can't run this command from a device |
@@ -792,7 +791,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `event_withheld` | An event was withheld because masking changed its structure. |
 | `claude_settings_changed` | Claude Code restarted with the new settings. |
 | `claude_settings_taken` | Claude Code runs with the new settings. |
-| `opened_at_mac` | The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there. |
+| `opened_at_mac_waits` | The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there. |
 | `turn_interrupted` | The turn was interrupted: the denrei daemon restarted. |
 | `codex_settings_changed` | The new settings apply from Codex's next turn. |
 | `compacted_plain` | Compacted the conversation. |
@@ -1055,7 +1054,7 @@ A device offers a session's slash commands in its composer. How each one runs, a
 ```
 
 - `btw` needs a question (`bad_request`, "say what to ask after the command").
-- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; `at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
+- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; queued with `queued_at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it after a turn), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
 - Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` (Claude Code: the instructions for the summary), `btw` (the question) and `review` (what to review, in place of the uncommitted changes); the others ignore it.
 - `session.command` is stored and de-duplicated like other commands, and goes over a channel only.
 

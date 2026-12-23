@@ -140,7 +140,6 @@ module lifecycle {
     macOpen: bool,       // opened at the Mac during a turn: let go of when the turn ends
     releaseAfterTurn: bool, // session.release during a turn: let go of when the turn ends
     releasingTo: Holder, // while `releasing`: where the conversation goes once the process is gone
-    releaseAsked: bool,  // a device's session.release asked for it: devices are told when it is done
     latestRun: int,      // the number of its latest process (numbered across launches), 0 for none
     firstRun: int,       // the number of its first process: from it to `latestRun` they are its own
     starting: bool,      // its latest process is still to start (once the one before it has exited)
@@ -252,8 +251,7 @@ module lifecycle {
     // restart.
     looked: str -> bool,
     // ghost: each time devices were told the conversation is free for the
-    // Mac (a release's `released` result, the `session.released` notice;
-    // the command that continues it there is the session's attach hint,
+    // Mac (a release's `released` result; the command that continues it there is the session's attach hint,
     // shown while it is `released`): (session, whether it was free then, as
     // `toldFree` has it).
     freeTold: Set[(str, bool)],
@@ -291,7 +289,7 @@ module lifecycle {
     everBound: false, boundEpoch: 0, prompt: 0,
     claude: true, fresh: false, bindGen: 0, settings: 0, taken: 0,
     owned: false, held: Released, macOpen: false, releaseAfterTurn: false,
-    releasingTo: Released, releaseAsked: false, latestRun: 0, firstRun: 0, starting: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
+    releasingTo: Released, latestRun: 0, firstRun: 0, starting: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
     changes: List(), midTurn: false,
   }
 
@@ -580,13 +578,13 @@ module lifecycle {
   pure def gone(st: State, s: str, where: Holder): State = {
     val l = ownedOf(st, s)
     val st1 = setL(st, l, { ...st.launches.get(l), held: where, macOpen: false, releaseAfterTurn: false,
-                            releaseAsked: false, changes: List() })
+                            changes: List() })
     setS(st1, s, { ...sess(st1, s), stopWaiting: false })
   }
 
   // Right before launch l's conversation, held `released`, is shown so, the
   // daemon reads the session records (fail-closed): another process has it
-  // open, it is the Mac's (a release asked for is done, with no notice); they
+  // open, it is the Mac's; they
   // can't be read, it stays shown `releasing` (`unscanned`) until the
   // watcher's next look; else it is `released`, looked at.
   pure def readRecords(st: State, l: int): State = {
@@ -595,7 +593,7 @@ module lifecycle {
     if (st.unreadable.get(s))
       { ...setL(st, l, { ...L, unscanned: true }), events: st.events.union(Set("unreadable")) }
     else if (openElsewhere(st, s))
-      { ...setL(st, l, { ...L, held: Mac, releaseAsked: false }),
+      { ...setL(st, l, { ...L, held: Mac }),
         seenOpen: st.seenOpen.set(s, true), looked: st.looked.set(s, true),
         events: st.events.union(Set("foundOpen")) }
     else { ...setL(st, l, { ...L, unscanned: false }),
@@ -604,23 +602,24 @@ module lifecycle {
 
   // The process of launch l, `releasing`, is gone (or didn't start): the
   // conversation is where it was to go, `released` only after the records
-  // are read (`readRecords`). A release asked for by a device is done:
-  // devices get `session.released` if it is shown `released`; while it is
-  // `unscanned`, once the watcher has looked (`ownedScan`).
+  // are read (`readRecords`). Devices aren't told: the session shows where it
+  // is. What was queued while it went to the Mac waits there.
   pure def arrive(st: State, l: int, where: Holder): State = {
-    val L = st.launches.get(l)
-    val s = L.session
-    val st0 = setL(st, l, { ...L, held: where })
+    val st0 = setL(st, l, { ...st.launches.get(l), held: where })
     val st1 = if (where == Released) readRecords(st0, l) else st0
-    val L1 = st1.launches.get(l)
-    val tell = L.releaseAsked and L1.held == Released and not(L1.unscanned)
-    val st2 = { ...setL(st1, l, { ...L1, releaseAsked: L.releaseAsked and L1.held == Released and L1.unscanned }),
-                events: st1.events.union(Set(if (where == Mac) "releasedToMac" else "releasingExit")) }
-    if (tell)
-      { ...st2, notices: st2.notices.union(Set((s, "session.released"))),
-                freeTold: st2.freeTold.union(Set((s, toldFree(st2, s)))) }
-    else st2
+    { ...st1, events: st1.events.union(Set(if (where == Mac) "releasedToMac" else "releasingExit")) }
   }
+
+  // Instructions wait for session s's conversation, open at the Mac until
+  // now: closed there, they start the daemon's process, as an instruction for
+  // a conversation let go of does (`handlePrompt`), unless a process left
+  // from before a restart is still to be dealt with.
+  pure def takeUpQueued(st: State, s: str): State =
+    if (sess(st, s).queue.length() == 0 or ownedOf(st, s) == 0 or leftoverDueOf(st, s)) st
+    else {
+      val st1 = startProcess(st, s)
+      { ...st1, events: st1.events.union(Set("startAfterMac")) }
+    }
 
   // Session s's Claude process is gone with its turn: a turn under way is
   // over and its approvals close; an instruction it was given that nothing of
@@ -638,7 +637,7 @@ module lifecycle {
   pure def turnOver(st: State, s: str): State = {
     val l = ownedOf(st, s)
     if (l == 0 or not(daemonRuns(st, s))) st
-    else if (st.launches.get(l).macOpen) letGo(discardQueue(st, s), s, Mac, "macAfterTurn")
+    else if (st.launches.get(l).macOpen) letGo(st, s, Mac, "macAfterTurn")
     else if (st.launches.get(l).releaseAfterTurn) letGo(discardQueue(st, s), s, Released, "afterTurn")
     else st
   }
@@ -662,7 +661,7 @@ module lifecycle {
                        held: if (L1.held == Daemon) Releasing else L1.held,
                        releasingTo: if (L1.held == Daemon) (if (L1.macOpen) Mac else Released)
                                     else L1.releasingTo,
-                       macOpen: false, releaseAfterTurn: false, releaseAsked: false, changes: List() })
+                       macOpen: false, releaseAfterTurn: false, changes: List() })
       else st1
     setS(st2, s, { ...sess(st2, s), rc: false, stopWaiting: false })
   }
@@ -699,8 +698,7 @@ module lifecycle {
   // now on. It starts once no process of the conversation runs (one being let
   // go of is waited for), and the session records say the conversation isn't
   // open at the Mac (`ownedStarts`); it then waits for the next instruction,
-  // and takes what is queued (`deliver`). A release asked for before is done
-  // with.
+  // and takes what is queued (`deliver`).
   pure def startProcess(st: State, s: str): State = {
     val l = ownedOf(st, s)
     val L = st.launches.get(l)
@@ -709,7 +707,7 @@ module lifecycle {
     val st1 = setL({ ...st, lastRun: r, events: ev },
                    l, { ...L, held: Daemon, latestRun: r, firstRun: if (L.firstRun == 0) r else L.firstRun,
                         starting: true, runs: L.runs + 1, changes: List(),
-                        macOpen: false, releaseAfterTurn: false, releaseAsked: false })
+                        macOpen: false, releaseAfterTurn: false })
     setS(st1, s, { ...sess(st1, s), stopWaiting: false })
   }
 
@@ -730,14 +728,15 @@ module lifecycle {
     // stopped: sent before a stop the same device sent and the daemon took,
     // while that stop's window is open (checked after the other reasons)
     val stopped = st.stopWindows.get(c.session).exists(w => w._1 == c.device and c.devAt < w._2)
-    // A conversation the daemon runs: refused while it is open at the Mac
-    // (`at_mac`, also while a turn under way when it was opened there ends,
-    // and while it goes there once its process has exited), being let go of
-    // after its turn, or held by a leftover (`busy`).
+    // A conversation the daemon runs: refused while it is being let go of
+    // after its turn, or held by a leftover (`busy`). Open at the Mac (also
+    // while a turn under way when it was opened there ends, and while it goes
+    // there once its process has exited), it is queued and waits until it is
+    // closed there (`macCloses`).
     val l = ownedOf(st, c.session)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
-    val away = l > 0 and (L.held == Mac or L.held == Leftover or L.macOpen or L.releaseAfterTurn
-                          or (L.held == Releasing and L.releasingTo == Mac))
+    val away = l > 0 and (L.held == Leftover or L.releaseAfterTurn)
+    val atMac = l > 0 and (L.held == Mac or L.macOpen or (L.held == Releasing and L.releasingTo == Mac))
     if (otherwiseOk and stopped) { ...st, stoppedRefusals: st.stoppedRefusals + 1 }
     else if (not(otherwiseOk and not(away) and ss.queue.length() < QUEUE_LIMIT)) st
     else {
@@ -752,9 +751,10 @@ module lifecycle {
       // Let go of, or being let go of: the instruction starts its process
       // again (after the one being let go of has exited). While a process
       // left from before a restart is still to be dealt with, it only waits
-      // for that (`leftoverDone`); a release asked for before is done with.
-      if (l > 0 and (L.held == Released or L.held == Releasing) and leftoverDueOf(st, c.session))
-        { ...setL(st2, l, { ...L, releaseAsked: false }), events: st2.events.union(Set("queuedForLeftover")) }
+      // for that (`leftoverDone`).
+      if (atMac) { ...st2, events: st2.events.union(Set("queuedAtMac")) }
+      else if (l > 0 and (L.held == Released or L.held == Releasing) and leftoverDueOf(st, c.session))
+        { ...st2, events: st2.events.union(Set("queuedForLeftover")) }
       else if (l > 0 and (L.held == Released or L.held == Releasing)) startProcess(st2, c.session)
       else st2
     }
@@ -925,23 +925,23 @@ module lifecycle {
   // (the command for the Mac is in the session); not looked at since a
   // restart, `releasing`, as below. Open at the Mac, or held by a leftover:
   // `mac` or `leftover`, with no command. Being let go of:
-  // `releasing`, and devices are told once it is done. Held: what is queued
+  // `releasing`; the session shows `released` once it is done. Held: what is queued
   // is dropped, and the process goes at once when no turn of it is under way
   // (a turn of a process being let go of, with the next one still to start,
   // is not its turn); during a turn, when the turn ends (`releaseAfterTurn`:
   // instructions are refused meanwhile), or at once with `interrupt`, which
   // stops the turn first. Either way it is `releasing` until the process has
-  // exited, and devices get `session.released` then.
+  // exited; no notice says when it is done.
   pure def handleRelease(st: State, c: Cmd): State = {
     val s = c.session
     val ss = sess(st, s)
     val l = ownedOf(st, s)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     if (not(l > 0 and ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c))) st
-    // (not looked at since a restart: `releasing`, and devices are told once
-    // the watcher has looked)
+    // (not looked at since a restart: `releasing`, until the watcher has
+    // looked)
     else if (L.held == Released and L.unscanned)
-      recordEffect({ ...setL(st, l, { ...L, releaseAsked: true }), events: st.events.union(Set("releaseUnscanned")) }, c)
+      recordEffect({ ...st, events: st.events.union(Set("releaseUnscanned")) }, c)
     // (shown `released`: the records are read first; another process has it
     // open, `mac`; they can't be read, `releasing` until the watcher looks)
     else if (L.held == Released) {
@@ -949,14 +949,13 @@ module lifecycle {
       val L1 = st1.launches.get(l)
       if (L1.held == Released and not(L1.unscanned))
         recordEffect({ ...st1, freeTold: st1.freeTold.union(Set((s, toldFree(st1, s)))) }, c)
-      else if (L1.held == Released) recordEffect(setL(st1, l, { ...L1, releaseAsked: true }), c)
       else recordEffect(st1, c)
     }
     else if (L.held == Mac or L.held == Leftover) recordEffect(st, c)
     // (what is queued, while a leftover is dealt with, is dropped)
-    else if (L.held == Releasing) recordEffect(setL(discardQueue(st, s), l, { ...L, releaseAsked: true }), c)
+    else if (L.held == Releasing) recordEffect(discardQueue(st, s), c)
     else {
-      val st1 = setL(discardQueue(st, s), l, { ...L, releaseAsked: true })
+      val st1 = discardQueue(st, s)
       if (not(ownedBusy(st, s))) recordEffect(letGo(st1, s, Released, "release"), c)
       else if (not(c.interrupt)) recordEffect(setL(st1, l, { ...st1.launches.get(l), releaseAfterTurn: true }), c)
       // The turn is interrupted as a stop does (an approval open on devices
@@ -1645,10 +1644,10 @@ module lifecycle {
   // The daemon sees the conversation opened at the Mac (a Claude Code process
   // of the same id that isn't its own). The watcher follows the session's
   // launch while it is bound, or ended and still the session's current one. Its idle process is let go of at
-  // once, and what is queued is dropped. During a turn the turn goes on,
-  // devices get `session.at_mac`, and the process goes when the turn ends
-  // (`turnOver`). Being let go of, it goes to the Mac once the process has
-  // exited; let go of already, the session shows `mac`.
+  // once. During a turn the turn goes on, devices get `session.at_mac`, and
+  // the process goes when the turn ends (`turnOver`). Being let go of, it
+  // goes to the Mac once the process has exited; let go of already, the
+  // session shows `mac`. Instructions wait meanwhile (`handlePrompt`).
   action macOpens(s: str): bool = {
     val l = placeOf(st, s)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
@@ -1660,7 +1659,7 @@ module lifecycle {
         st' = { ...setL(seen, l, { ...L, macOpen: true }), notices: st.notices.union(Set((s, "session.at_mac"))) },
       } else if (L.held == Daemon) all {
         not(L.macOpen),
-        st' = letGo(discardQueue(seen, s), s, Mac, "mac"),
+        st' = letGo(seen, s, Mac, "mac"),
       } else if (L.held == Releasing) all {
         L.releasingTo == Released,
         st' = setL(seen, l, { ...L, releasingTo: Mac }),
@@ -1671,18 +1670,23 @@ module lifecycle {
     }
   }
 
-  // Its record at the Mac is gone: the session shows `released`, and the next
-  // instruction resumes it. Closed there before the daemon's turn ended, the
-  // daemon keeps it; while the process is being let go of, it goes to
-  // `released` once it has exited.
+  // Its record at the Mac is gone: the session shows `released`, and what was
+  // queued meanwhile starts the daemon's process (`takeUpQueued`), as the next
+  // instruction does otherwise. Closed there before the daemon's turn ended,
+  // the daemon keeps it; while the process is being let go of, it goes to
+  // `released` once it has exited, and what was queued starts the next one
+  // after it.
   action macCloses(s: str): bool = {
     val l = placeOf(st, s)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val seen = { ...st, seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true) }
     all {
       l > 0, not(openElsewhere(st, s)), watched(st, l), not(L.unscanned), not(st.unreadable.get(s)),
-      if (L.held == Mac) st' = setL(seen, l, { ...L, held: Released })
-      else if (L.held == Releasing) all { L.releasingTo == Mac, st' = setL(seen, l, { ...L, releasingTo: Released }) }
+      if (L.held == Mac) st' = takeUpQueued(setL(seen, l, { ...L, held: Released }), s)
+      else if (L.held == Releasing) all {
+        L.releasingTo == Mac,
+        st' = takeUpQueued(setL(seen, l, { ...L, releasingTo: Released }), s),
+      }
       else all { L.held == Daemon, L.macOpen, st' = setL(seen, l, { ...L, macOpen: false }) },
     }
   }
@@ -1691,26 +1695,20 @@ module lifecycle {
   // first time since a restart (`unscanned`): what it sees applies as in
   // macOpens and macCloses (let go of, or being let go of, it is the Mac's if
   // open there; the Mac's, it is let go of if closed), and the launch is
-  // scanned. A release a device asked for meanwhile is done: let go of,
-  // devices get `session.released`; at the Mac, it is done with no notice;
-  // being let go of, they are told once the process has exited.
+  // scanned. Shown `released` then, it is so for devices from then on; what
+  // waited for the Mac is taken up (`takeUpQueued`).
   action ownedScan(s: str): bool = {
     val l = placeOf(st, s)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val open = openElsewhere(st, s)
     val held = if (L.held == Released and open) Mac else if (L.held == Mac and not(open)) Released else L.held
-    val tell = L.releaseAsked and held == Released
     val st1 = { ...setL(st, l, { ...L, unscanned: false, held: held,
-                                 releasingTo: if (L.held == Releasing) (if (open) Mac else Released) else L.releasingTo,
-                                 releaseAsked: L.releaseAsked and held == Releasing }),
+                                 releasingTo: if (L.held == Releasing) (if (open) Mac else Released) else L.releasingTo }),
                 seenOpen: st.seenOpen.set(s, open), looked: st.looked.set(s, true),
-                events: st.events.union(Set("scanned")) }
+                events: st.events.union(if (held == Released) Set("scanned", "scanReleased") else Set("scanned")) }
     all {
       l > 0, L.unscanned, watched(st, l), not(st.unreadable.get(s)),
-      st' = if (not(tell)) st1
-            else { ...st1, notices: st1.notices.union(Set((s, "session.released"))),
-                           freeTold: st1.freeTold.union(Set((s, toldFree(st1, s)))),
-                           events: st1.events.union(Set("scanReleased")) },
+      st' = if (L.held == Mac and held == Released) takeUpQueued(st1, s) else st1,
     }
   }
 
@@ -1718,13 +1716,15 @@ module lifecycle {
   // start) while the daemon holds it: a turn under way is over, its approvals
   // close, what is queued is dropped, and devices get `session.exited`. rc
   // stays on; the next instruction starts it again, unless the conversation
-  // was opened at the Mac during the turn, which then has it. `released` only
+  // was opened at the Mac during the turn, which then has it, and what is
+  // queued waits for it to be closed there. `released` only
   // after the records are read (`readRecords`): open elsewhere, it is the
   // Mac's; unreadable, it is shown `releasing` until the watcher looks.
   pure def ownGone(st: State, s: str): State = {
     val l = ownedOf(st, s)
     val where = if (st.launches.get(l).macOpen) Mac else Released
-    val st1 = { ...gone(processGone(discardQueue(st, s), s), s, where),
+    val kept = if (where == Mac) st else discardQueue(st, s)
+    val st1 = { ...gone(processGone(kept, s), s, where),
                 notices: st.notices.union(Set((s, "session.exited"))), letGoBy: st.letGoBy.union(Set("exit")) }
     if (where == Released) readRecords(st1, l) else st1
   }
@@ -1784,7 +1784,7 @@ module lifecycle {
       else started
     }
     else if (not(blind) and openElsewhere(st, s)) {
-      val st1 = if (L.held == Daemon) gone(discardQueue(st0, s), s, Mac) else arrive(st0, l, Mac)
+      val st1 = if (L.held == Daemon) gone(st0, s, Mac) else arrive(st0, l, Mac)
       { ...st1, events: st1.events.union(Set("openElsewhere")) }
     }
     else if (fails) (if (L.held == Daemon) ownGone(st0b, s) else arrive(st0b, l, L.releasingTo))
@@ -1941,7 +1941,7 @@ module lifecycle {
       else if (L.state == Bound and L.owned) {
         val a1 = setL(acc, l, { ...L, held: if (leftIn.contains(s)) Releasing else Released,
                                 macOpen: false, releaseAfterTurn: false, changes: List(),
-                                releasingTo: Released, releaseAsked: false })
+                                releasingTo: Released })
         val a2 = setS(a1, s, { ...sess(a1, s), synced: true, turn: Idle, stopRequested: false })
         val a3 = if (L.held == Releasing) { ...a2, events: a2.events.union(Set("restartReleasing")) } else a2
         if (sess(st, s).turn != Idle)
@@ -2013,7 +2013,8 @@ module lifecycle {
   // check (the watcher's) that finds it gone (`gone`) frees them, as it frees
   // those `releasing` with no process asked for. An instruction queued
   // meanwhile (it asked for no process) then starts one if the conversation
-  // is let go of, and is dropped if the leftover holds it, or the Mac.
+  // is let go of, is dropped if the leftover holds it, and waits for the Mac
+  // while it is open there.
   action leftoverDone(l: int, gone: bool): bool = {
     val L = st.launches.get(l)
     val s = L.session
@@ -2025,13 +2026,13 @@ module lifecycle {
       val waiting = K.session == s and K.owned and K.latestRun == 0
                       and (K.held == Releasing or K.held == Leftover)
       if (not(waiting)) acc
-      else if (not(gone)) setL(acc, k, { ...K, held: Leftover, releaseAsked: false })
+      else if (not(gone)) setL(acc, k, { ...K, held: Leftover })
       else if (K.state == Bound) arrive(acc, k, K.releasingTo)
       else if (K.releasingTo == Released) readRecords(setL(acc, k, { ...K, held: Released }), k)
       else setL(acc, k, { ...K, held: K.releasingTo })
     })
     // What was queued meanwhile: let go of, it starts a process; held by the
-    // leftover, or at the Mac, it is dropped.
+    // leftover, it is dropped; at the Mac, it waits.
     val b = ownedOf(st1, s)
     val held = getOr(st1.launches, b, UNUSED_LAUNCH).held
     val queued = b > 0 and sess(st1, s).queue.length() > 0
@@ -2043,7 +2044,7 @@ module lifecycle {
               val st2 = startProcess(st1, s)
               { ...st2, events: st2.events.union(Set("startAfterLeftover")) }
             }
-            else if (held == Leftover or held == Mac) discardQueue(st1, s)
+            else if (held == Leftover) discardQueue(st1, s)
             else st1,
     }
   }
@@ -2384,15 +2385,16 @@ module lifecycle {
     })
 
   // A conversation the daemon let go of, or that is open at the Mac, runs
-  // nothing in denrei: no turn, approval or stop, nothing queued, no process
-  // waiting for an instruction, no settings change waiting for an answer.
+  // nothing in denrei: no turn, approval or stop, no process waiting for an
+  // instruction, no settings change waiting for an answer, and nothing queued
+  // but what waits for the Mac.
   val releasedInert: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
       val ss = sess(st, L.session)
       (L.state == Bound and L.owned and (L.held == Released or L.held == Mac or L.held == Leftover)) implies and {
         ss.turn == Idle, not(pendingAppr(st, L.session)), not(ss.stopRequested),
-        ss.queue.length() == 0, not(ss.stopWaiting),
+        ss.queue.length() == 0 or L.held == Mac, not(ss.stopWaiting),
         not(L.macOpen), not(L.releaseAfterTurn), L.changes.length() == 0,
       }
     })
@@ -2469,7 +2471,7 @@ module lifecycle {
     })
 
   // Devices are told a conversation is free for the Mac (a release's
-  // `released` result, the `session.released` notice), and see the command
+  // `released` result), and see the command
   // that continues it there (the session's attach hint, while it is shown
   // `released`), only while it is let go of, no process of the daemon's runs
   // it, is still to start, or is left from before a restart, and the daemon
@@ -2490,9 +2492,10 @@ module lifecycle {
 
   // A conversation being let go of waits for a process that will end it: its
   // latest one runs, or is still to start (it starts only to go, or doesn't
-  // start). Meanwhile it takes nothing: nothing queued or waiting, nothing to
-  // let go of after a turn, no settings change waiting for an answer, no
-  // approval; a turn the process was interrupted in may still be stopping.
+  // start). Meanwhile it takes nothing: nothing queued but what waits for
+  // the Mac, or for a leftover, nothing waiting, nothing to let go of after
+  // a turn, no settings change waiting for an answer, no approval; a turn the
+  // process was interrupted in may still be stopping.
   val releasingEnds: bool =
     LAUNCHES.forall(l => {
       val L = st.launches.get(l)
@@ -2504,7 +2507,8 @@ module lifecycle {
         (L.state == Bound and L.owned and L.held == Releasing) implies and {
           L.releasingTo == Released or L.releasingTo == Mac,
           ss.turn == Idle or ss.turn == Stopping, not(pendingAppr(st, L.session)), not(ss.stopRequested),
-          ss.queue.length() == 0 or (L.latestRun == 0 and leftoverDueOf(st, L.session)), not(ss.stopWaiting),
+          ss.queue.length() == 0 or L.releasingTo == Mac or (L.latestRun == 0 and leftoverDueOf(st, L.session)),
+          not(ss.stopWaiting),
           not(L.macOpen), not(L.releaseAfterTurn), L.changes.length() == 0,
         },
       }
@@ -2625,16 +2629,18 @@ module lifecycle {
   val reachOwnedExit: bool = st.letGoBy.contains("exit")
   // The daemon's processes: an instruction while one was being let go of; a
   // conversation let go of once its process exited, and one that went to the
-  // Mac meanwhile; devices told it is free (`session.released`); an older
+  // Mac meanwhile; instructions queued while it was open at the Mac, and the
+  // process they started once it was closed there; an older
   // run's exit while the next one waited; a start refused as the conversation
   // was open at the Mac; the process of a launch that ended exiting; a daemon
   // restart while one was being let go of.
   val reachStartWhileReleasing: bool = st.events.contains("startWhileReleasing")
   val reachReleasingExit: bool = st.events.contains("releasingExit")
   val reachReleasedToMac: bool = st.events.contains("releasedToMac")
-  val reachReleasedNotice: bool = st.notices.exists(n => n._2 == "session.released")
+  val reachQueuedAtMac: bool = st.events.contains("queuedAtMac")
+  val reachStartAfterMac: bool = st.events.contains("startAfterMac")
   // After a restart: a release before the watcher looked (`releasing`), the
-  // watcher's first look, and the notice it then sends.
+  // watcher's first look, and one that showed the conversation `released`.
   val reachReleaseUnscanned: bool = st.events.contains("releaseUnscanned")
   val reachScanned: bool = st.events.contains("scanned")
   val reachScanReleased: bool = st.events.contains("scanReleased")

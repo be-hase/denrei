@@ -43,6 +43,8 @@ const MAX_RUNNING_TEXT: usize = 200;
 /// How long text a running turn's transcript ends with is held back between hooks, as it
 /// may be the final reply that `Stop` brings (`apply_tail`).
 pub const TAIL_GRACE: Duration = Duration::from_secs(4);
+/// Most instructions a session remembers as delivered and not yet passed by its cursor.
+const MAX_ECHOES: usize = 32;
 /// Sessions whose transcripts are read between hooks at once (`tails_wanted`).
 const MAX_TAILS: usize = 8;
 const MAX_CONTEXT_TEXT: usize = 2000;
@@ -396,6 +398,10 @@ pub struct Session {
     /// denies are denied only once the interrupt is sent (`codex_interrupt_sent`), so a stop
     /// that isn't sent leaves them open.
     stop_denies: Option<(String, i64)>,
+    /// An owned conversation open at the Mac, followed there (`Engine::apply_mac_tail`):
+    /// the exchange read is one whose prompt was a device's, shown already, so its replies
+    /// are too (in memory).
+    mac_echo: bool,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -407,6 +413,8 @@ struct TailHold {
     end: u64,
     /// The file and its length as read, when the read ended at its end.
     file: Option<transcript::Known>,
+    /// The mark of `end`.
+    end_mark: Option<String>,
     texts: Vec<String>,
     /// When it was first seen there.
     since: Instant,
@@ -445,6 +453,7 @@ impl Session {
             idle_since: 0,
             prompts_before: None,
             stop_denies: None,
+            mac_echo: false,
         }
     }
 
@@ -615,6 +624,9 @@ pub struct Engine {
     /// The last process number given (`crate::owned::Spawn::run`): unique among all the
     /// daemon's processes while it runs, which is as long as any of them is driven.
     owned_last_run: u64,
+    /// Claude Code conversations being handed to a terminal at the Mac (`denrei resume`),
+    /// by session: no process starts for one meanwhile (`mac.rs`).
+    mac_handoffs: HashMap<String, mac::Handoff>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -1018,6 +1030,7 @@ impl Engine {
             owned_actions: Vec::new(),
             owned_tx: None,
             owned_last_run: 0,
+            mac_handoffs: HashMap::new(),
             launch_reads: None,
             launch_bins: None,
             command_clock: None,
@@ -1342,8 +1355,8 @@ impl Engine {
         for ev in self.pending_events.drain(..) {
             let _ = self.events.send(ev);
         }
-        if !self.tails_followed && self.sessions.values().any(Session::tail_followed) {
-            // The reader of transcripts sleeps while no turn runs: wake it.
+        if !self.tails_followed && self.any_tail_followed() {
+            // The reader of transcripts sleeps while none is followed: wake it.
             self.tails_followed = true;
             self.tail_changes.send_modify(|v| *v = v.wrapping_add(1));
         }
@@ -1724,12 +1737,14 @@ impl Engine {
                 offset,
                 lines,
                 end,
+                mark,
             }) if s.rec.transcript_path.as_ref() == Some(&path) => {
                 let now = s.rec.transcript_offset;
                 if now == offset {
                     Some((
                         lines.into_iter().flat_map(|(_, t)| t).collect::<Vec<_>>(),
                         end,
+                        mark,
                     ))
                 } else if offset < now && now <= end && lines.iter().any(|(at, _)| *at == now) {
                     let after = lines
@@ -1737,21 +1752,26 @@ impl Engine {
                         .filter(|(at, _)| *at > now)
                         .flat_map(|(_, t)| t)
                         .collect();
-                    Some((after, end))
+                    Some((after, end, mark))
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        let Some((mut texts, offset)) = read else {
+        let Some((mut texts, offset, mark)) = read else {
             return;
         };
-        // Cut back (rewritten): which file the offset is in isn't known.
-        if offset < s.rec.transcript_offset {
-            s.rec.transcript_file = None;
+        // Where reading stopped, by its mark: not known after a rewrite.
+        if offset != s.rec.transcript_offset {
+            s.rec.transcript_file = mark;
         }
         s.rec.transcript_offset = offset;
+        // The instructions given before this turn's end were written before it: the cursor
+        // has passed them.
+        if final_text.is_some() {
+            s.rec.transcript_echoes.clear();
+        }
         // Text held back between hooks was read again here.
         s.tail_hold = None;
         s.tail_gone = false;
@@ -1788,6 +1808,131 @@ impl Engine {
         }
     }
 
+    /// Whether owned session `sid`'s conversation is open at the Mac, in a Claude Code
+    /// process that isn't the daemon's, with no turn shown: its transcript is followed
+    /// between hooks, and what is said there mirrored as turns of the PC
+    /// (docs/spec/02-agent-adapters.md#mirroring).
+    fn mac_followed(&self, sid: &str) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        s.rec.rc
+            && s.rec.synced
+            && s.rec.status == SessionStatus::Active
+            && s.rec.agent == Agent::Claude
+            && !s.turn_active()
+            && s.rec.turn != TurnState::Stopping
+            && s.rec.transcript_path.is_some()
+            && self
+                .owned_launch(sid)
+                .is_some_and(|l| l.held == owned::Held::Mac)
+    }
+
+    /// Whether a transcript is to be read between hooks: of a turn that runs, or of a
+    /// conversation open at the Mac.
+    fn any_tail_followed(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
+    }
+
+    /// Applies a read of a conversation open at the Mac made off the lock, if it still fits
+    /// (it is still open there, and nothing moved the offset): each prompt typed there is
+    /// mirrored as the PC's, and the replies after it, the one that ends the turn as final.
+    /// A prompt that is an instruction the daemon delivered (`transcript_echoes`) was shown
+    /// as the device's: neither it nor its replies are shown again. The turn the session
+    /// shows doesn't change: the daemon doesn't run that process.
+    fn apply_mac_tail(&mut self, sid: &str, tail: transcript::Tail) {
+        if !self.mac_followed(sid) {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if tail.turn != (s.rec.turn_gen, s.rec.rc_epoch)
+            || s.rec.transcript_path.as_deref() != Some(tail.path.as_str())
+            || s.rec.transcript_offset != tail.offset
+        {
+            return;
+        }
+        let (items, end, mark, whole) = match tail.found {
+            transcript::TailFound::Mac {
+                items,
+                end,
+                mark,
+                whole,
+            } => (items, end, mark, whole),
+            transcript::TailFound::Rewritten(len) => {
+                s.mac_echo = false;
+                (Vec::new(), len, None, false)
+            }
+            _ => return,
+        };
+        if end != s.rec.transcript_offset {
+            s.rec.transcript_offset = end;
+            s.rec.transcript_file = mark;
+            self.dirty.insert(sid.to_owned());
+        }
+        for item in items {
+            match item {
+                transcript::MacItem::Prompt(p) => {
+                    let Some(s) = self.sessions.get_mut(sid) else {
+                        return;
+                    };
+                    let key = transcript::prompt_key(&p);
+                    if let Some(i) = s.rec.transcript_echoes.iter().position(|k| *k == key) {
+                        s.rec.transcript_echoes.remove(i);
+                        s.mac_echo = true;
+                        self.dirty.insert(sid.to_owned());
+                        continue;
+                    }
+                    s.mac_echo = crate::launch::is_marked(p.trim_start());
+                    if s.mac_echo {
+                        continue;
+                    }
+                    let text = self.clip(&p, MAX_EVENT_TEXT);
+                    self.emit(
+                        sid,
+                        EventBody::MessageUser {
+                            origin: Origin::Pc,
+                            device: None,
+                            command_id: None,
+                            text,
+                            attachments: Vec::new(),
+                            command: None,
+                        },
+                    );
+                }
+                transcript::MacItem::Text { text, last } => {
+                    if self.sessions.get(sid).is_none_or(|s| s.mac_echo) {
+                        continue;
+                    }
+                    let markdown = self.clip(&text, MAX_EVENT_TEXT);
+                    self.emit(
+                        sid,
+                        EventBody::MessageAssistant {
+                            is_final: last,
+                            markdown,
+                        },
+                    );
+                    if last && let Some(s) = self.sessions.get_mut(sid) {
+                        s.last_final = Some(text);
+                    }
+                }
+            }
+        }
+        // Read to the end: an instruction not met was passed before (it was written before
+        // the conversation was opened at the Mac).
+        if whole
+            && let Some(s) = self.sessions.get_mut(sid)
+            && !s.rec.transcript_echoes.is_empty()
+        {
+            s.rec.transcript_echoes.clear();
+            self.dirty.insert(sid.to_owned());
+        }
+        self.commit();
+    }
+
     /// Changes when a turn whose transcript is read between hooks starts while none was.
     pub fn watch_tails(&self) -> tokio::sync::watch::Receiver<u64> {
         self.tail_changes.subscribe()
@@ -1799,7 +1944,7 @@ impl Engine {
         let mut followed: Vec<(&String, &Session)> = self
             .sessions
             .iter()
-            .filter(|(_, s)| s.tail_followed())
+            .filter(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
             .collect();
         self.tails_followed = !followed.is_empty();
         followed.sort_by(|a, b| a.0.cmp(b.0));
@@ -1810,18 +1955,21 @@ impl Engine {
                 let (sid, s) = followed[(start + i) % n];
                 let path = s.rec.transcript_path.clone()?;
                 let offset = s.rec.transcript_offset;
+                let mac = !s.tail_followed();
                 let known = s
                     .tail_hold
                     .as_ref()
-                    .filter(|h| h.at == offset)
+                    .filter(|h| h.at == offset && !mac)
                     .and_then(|h| h.file);
                 Some((
                     sid.clone(),
                     transcript::TailWant {
                         path,
                         offset,
+                        mark: s.rec.transcript_file.clone(),
                         known,
                         turn: (s.rec.turn_gen, s.rec.rc_epoch),
+                        mac,
                     },
                 ))
             })
@@ -1839,6 +1987,10 @@ impl Engine {
         if self.stopped {
             return;
         }
+        if let transcript::TailFound::Mac { .. } = tail.found {
+            self.apply_mac_tail(sid, tail);
+            return;
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -1850,7 +2002,8 @@ impl Engine {
             return;
         }
         let held_long = |since: Instant| now.saturating_duration_since(since) >= TAIL_GRACE;
-        let (texts, offset) = match tail.found {
+        // The texts to mirror, where reading goes on, and its mark (`None`: as it was).
+        let (texts, offset, mark) = match tail.found {
             transcript::TailFound::Gone => {
                 s.tail_gone = true;
                 s.tail_hold = None;
@@ -1858,11 +2011,13 @@ impl Engine {
             }
             transcript::TailFound::Rewritten(len) => {
                 s.tail_hold = None;
-                s.rec.transcript_file = None;
-                (Vec::new(), len)
+                (Vec::new(), len, Some(None))
             }
+            transcript::TailFound::Mac { .. } => return,
             transcript::TailFound::Unchanged => match s.tail_hold.take() {
-                Some(h) if h.at == tail.offset && held_long(h.since) => (h.texts, h.end),
+                Some(h) if h.at == tail.offset && held_long(h.since) => {
+                    (h.texts, h.end, Some(h.end_mark))
+                }
                 h => {
                     s.tail_hold = h;
                     return;
@@ -1871,40 +2026,41 @@ impl Engine {
             transcript::TailFound::New {
                 mut texts,
                 settled,
+                settled_mark,
                 held,
                 end,
+                end_mark,
                 file,
             } => {
-                if let Some(id) = file.map(|k| k.id())
-                    && s.rec.transcript_file.as_ref() != Some(&id)
-                {
-                    s.rec.transcript_file = Some(id);
-                    self.dirty.insert(sid.to_owned());
-                }
                 let since = s
                     .tail_hold
                     .take()
                     .filter(|h| h.at == settled)
                     .map_or(now, |h| h.since);
                 if held.is_empty() {
-                    (texts, end)
+                    (texts, end, Some(end_mark))
                 } else if held_long(since) {
                     texts.extend(held);
-                    (texts, end)
+                    (texts, end, Some(end_mark))
                 } else {
                     s.tail_hold = Some(TailHold {
                         at: settled,
                         end,
                         file,
+                        end_mark,
                         texts: held,
                         since,
                     });
-                    (texts, settled)
+                    let mark = (settled != tail.offset).then_some(settled_mark);
+                    (texts, settled, mark)
                 }
             }
         };
         if offset != s.rec.transcript_offset {
             s.rec.transcript_offset = offset;
+            if let Some(mark) = mark {
+                s.rec.transcript_file = mark;
+            }
             self.dirty.insert(sid.to_owned());
         }
         self.mirror_texts(sid, texts);
@@ -2293,6 +2449,7 @@ impl Engine {
         Some(transcript::Want::New {
             path: s.rec.transcript_path.clone()?,
             offset: s.rec.transcript_offset,
+            mark: s.rec.transcript_file.clone(),
         })
     }
 
@@ -3104,6 +3261,7 @@ impl Engine {
                 transcript_path: None,
                 transcript_offset: 0,
                 transcript_file: None,
+                transcript_echoes: Vec::new(),
                 check_turn: false,
                 title: None,
             };
@@ -3144,7 +3302,7 @@ impl Engine {
         };
         // A launch's check isn't context to show.
         let (last_prompt, last_reply) = match last_prompt {
-            Some(p) if crate::launch::is_marked(&p) => (None, None),
+            Some(p) if crate::launch::is_marked(p.trim_start()) => (None, None),
             p => (p, last_reply),
         };
         let s = self.sessions.get_mut(sid).expect("checked");
@@ -3804,8 +3962,9 @@ impl Engine {
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
-        // An owned conversation opened at the Mac, or being let go, takes nothing more.
-        if self.owned_refusal("", sid).is_some() {
+        // An owned conversation being let go takes nothing more; one open at the Mac takes
+        // what was queued once it is closed there.
+        if self.owned_refusal("", sid).is_some() || self.owned_queued_for_mac(sid) {
             return None;
         }
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
@@ -3931,6 +4090,16 @@ impl Engine {
         let p = s.queue.pop_front().expect("checked");
         s.bound.remove(&p.command_id);
         s.rec.delivery_command_id = Some(p.command_id.clone());
+        // The agent writes it to its transcript as a prompt, which a catch-up or the
+        // reading of a conversation open at the Mac shouldn't take for the PC's (kept until
+        // the turn's end has passed it, `pull_transcript`).
+        if owned {
+            s.rec
+                .transcript_echoes
+                .push(transcript::prompt_key(&p.text));
+            let over = s.rec.transcript_echoes.len().saturating_sub(MAX_ECHOES);
+            s.rec.transcript_echoes.drain(..over);
+        }
         // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
         // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
         let state = if owned {
@@ -4857,7 +5026,8 @@ impl Engine {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
-                // A conversation the daemon runs, open at the Mac or being let go.
+                // A conversation the daemon runs, being let go of, or whose process is left
+                // from before a restart.
                 if let Some(r) = self.owned_refusal(id, sid) {
                     self.reject_prompt(sid, id, &r);
                     return r;
@@ -4902,9 +5072,16 @@ impl Engine {
                 self.bind_attachments(attachments, Some(sid), None);
                 self.dirty.insert(sid.clone());
                 self.ops.push(StoreOp::Prompt(p));
+                // Open at the Mac: it waits until the conversation is closed there.
+                let at_mac = self.owned_queued_for_mac(sid);
                 self.emit(
                     sid,
-                    EventBody::prompt_state(id.clone(), PromptState::Queued, None, Some(position)),
+                    EventBody::prompt_state(
+                        id.clone(),
+                        PromptState::Queued,
+                        at_mac.then(Text::queued_at_mac),
+                        Some(position),
+                    ),
                 );
                 // A conversation the daemon runs whose process was let go: it starts again.
                 let started = !waiting && self.owned_queued(sid);
@@ -4912,7 +5089,9 @@ impl Engine {
                     .sessions
                     .get(sid)
                     .is_some_and(|s| s.rec.agent == Agent::Codex);
-                let message = if started && codex {
+                let message = if at_mac {
+                    Text::queued_at_mac()
+                } else if started && codex {
                     Text::queued_opening()
                 } else if started {
                     Text::queued_starting()
@@ -5644,6 +5823,8 @@ pub use devices::{TooOld, check_device_name};
 mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
+mod mac;
+pub use mac::{MacConversation, MacRelease};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

@@ -181,8 +181,10 @@ pub enum Access {
 }
 
 /// CLI commands any process of the user may run: they read state, take access away (rc off,
-/// revoking a device) or rename a device. None adds a device or grants access, and the
-/// command line of a signed build still needs them.
+/// revoking a device, letting go of a device's conversation so that a terminal opens it) or
+/// rename a device. None adds a device or grants access, and the command line of a signed
+/// build still needs them. A terminal of the user can open a device's conversation anyway,
+/// which the daemon then gives up (docs/spec/02-agent-adapters.md#opening-them-at-the-mac).
 const OPEN_CLI: &[&str] = &[
     "ping",
     "status",
@@ -192,6 +194,8 @@ const OPEN_CLI: &[&str] = &[
     "devices.list",
     "devices.revoke",
     "devices.rename",
+    "resume.list",
+    "resume.release",
 ];
 
 impl LocalRequest {
@@ -962,6 +966,8 @@ async fn handle(
         LocalRequest::Cli { cmd, args } => {
             let reply = if cmd.starts_with("devices.") {
                 devices_cli(&engine, &services, &cmd, &args)
+            } else if cmd.starts_with("resume.") {
+                resume_cli(&engine, &cmd, &args).await
             } else if cmd == "local" {
                 match &services.local {
                     Some(l) => LocalReply::Result {
@@ -1317,6 +1323,62 @@ fn failed(message: impl Into<String>) -> LocalReply {
     LocalReply::Result {
         output: Some(json!({"error": message})),
         message: Some(message),
+    }
+}
+
+/// How long `resume.release` waits for the daemon's process to be gone: it exits in a
+/// fraction of a second when idle, and the watcher looks again every 2 seconds after a
+/// restart. Shorter than the hand-off is kept while it ends (`engine::mac::HANDOFF_ENDING`).
+const RESUME_WAIT: Duration = Duration::from_secs(15);
+const RESUME_POLL: Duration = Duration::from_millis(100);
+
+/// `resume.list` and `resume.release`: the conversations devices started or resumed, and
+/// handing one to a terminal at the Mac (`denrei resume`, denrei for Mac's menu).
+async fn resume_cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
+    let reply = |r: crate::engine::MacRelease| LocalReply::Result {
+        message: r.message.clone(),
+        output: Some(serde_json::to_value(&r).unwrap_or_default()),
+    };
+    match cmd {
+        "resume.list" => match lock(engine).mac_conversations() {
+            Ok(list) => LocalReply::Result {
+                output: Some(json!({"conversations": list})),
+                message: None,
+            },
+            Err(e) => failed(e),
+        },
+        "resume.release" => {
+            let Some(key) = args.get("session").and_then(Value::as_str) else {
+                return failed("resume.release needs a session");
+            };
+            // An interrupt names the turn it was asked for, so it never stops another.
+            let interrupt = args.get("interrupt_turn").and_then(Value::as_i64);
+            let deadline = tokio::time::Instant::now() + RESUME_WAIT;
+            // Let go of once; then only looked at until the process is gone.
+            let r = match lock(engine).mac_release(key, interrupt) {
+                Ok(r) => r,
+                Err(e) => return failed(e),
+            };
+            let sid = r.session.clone();
+            if r.state != "releasing" {
+                return reply(r);
+            }
+            loop {
+                tokio::time::sleep(RESUME_POLL).await;
+                let r = match lock(engine).mac_handoff_poll(&sid) {
+                    Ok(r) => r,
+                    Err(e) => return failed(e),
+                };
+                if r.state != "releasing" {
+                    return reply(r);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    lock(engine).mac_handoff_cancel(&sid);
+                    return reply(r);
+                }
+            }
+        }
+        other => failed(format!("unknown command: {other}")),
     }
 }
 
@@ -2899,6 +2961,27 @@ mod tests {
         assert_eq!(req(json!({"type": "client"})), Access::App);
         #[cfg(not(feature = "dev-client"))]
         assert!(serde_json::from_value::<LocalRequest>(json!({"type": "client"})).is_err());
+    }
+
+    /// `denrei resume`'s requests: the list, and a release that names a conversation the
+    /// daemon runs (engine::tests::mac has the rest).
+    #[tokio::test]
+    async fn resume_requests_list_and_name_a_conversation() {
+        let fx = Fixture::new();
+        let LocalReply::Result { output, .. } =
+            resume_cli(&fx.engine, "resume.list", &json!({})).await
+        else {
+            panic!("expected a result")
+        };
+        assert_eq!(output, Some(json!({"conversations": []})));
+        for args in [json!({}), json!({"session": "claude:none"})] {
+            let LocalReply::Result { output, .. } =
+                resume_cli(&fx.engine, "resume.release", &args).await
+            else {
+                panic!("expected a result")
+            };
+            assert!(output.unwrap().get("error").is_some(), "{args}");
+        }
     }
 
     #[test]

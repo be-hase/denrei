@@ -1774,6 +1774,12 @@
     },
     {
       "detail": {
+        "code": "queued_at_mac"
+      },
+      "english": "queued; it will be delivered once the conversation is closed at the Mac"
+    },
+    {
+      "detail": {
         "code": "restarting"
       },
       "english": "restarting"
@@ -2896,9 +2902,9 @@
     },
     {
       "detail": {
-        "code": "opened_at_mac"
+        "code": "opened_at_mac_waits"
       },
-      "english": "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there."
+      "english": "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there."
     },
     {
       "detail": {
@@ -3051,12 +3057,6 @@
         "hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
       },
       "english": "denrei let go of the conversation; continue it at the Mac with claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
-    },
-    {
-      "detail": {
-        "code": "let_go"
-      },
-      "english": "denrei let go of the conversation; you can continue it at the Mac"
     },
     {
       "detail": {

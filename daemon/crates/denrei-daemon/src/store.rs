@@ -43,6 +43,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_codex_turns.sql"),
     include_str!("../migrations/0032_codex_sent.sql"),
     include_str!("../migrations/0033_transcript_file.sql"),
+    include_str!("../migrations/0034_transcript_echoes.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -130,8 +131,12 @@ pub struct SessionRec {
     pub last_seq: i64,
     pub transcript_path: Option<String>,
     pub transcript_offset: u64,
-    /// The file `transcript_offset` is in, by identity (`dev:ino`), when known.
+    /// The place `transcript_offset` is, when known: the file by its identity and the bytes
+    /// before it (`dev:ino:fp`, or `dev:ino` as stored before).
     pub transcript_file: Option<String>,
+    /// The keys of the instructions delivered to the agent that the cursor may not have
+    /// passed yet (`transcript::prompt_key`), oldest first.
+    pub transcript_echoes: Vec<u64>,
     /// The current turn is a launch's check turn: not mirrored, no tools.
     pub check_turn: bool,
     /// The agent's own title for the session (Claude Code's session title, or the launch's
@@ -657,7 +662,8 @@ impl Store {
             "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
                     turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
-                    transcript_path, transcript_offset, check_turn, title, transcript_file
+                    transcript_path, transcript_offset, check_turn, title, transcript_file,
+                    transcript_echoes
              FROM sessions",
         )?;
         let rows = stmt.query_map([], session_from_row)?;
@@ -1251,8 +1257,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
-           check_turn, title, transcript_file)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+           check_turn, title, transcript_file, transcript_echoes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1262,7 +1268,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
            check_turn = excluded.check_turn, title = excluded.title,
-           transcript_file = excluded.transcript_file",
+           transcript_file = excluded.transcript_file, transcript_echoes = excluded.transcript_echoes",
         params![
             s.id,
             s.agent.as_str(),
@@ -1292,6 +1298,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             s.check_turn,
             s.title,
             s.transcript_file,
+            (!s.transcript_echoes.is_empty())
+                .then(|| serde_json::to_string(&s.transcript_echoes).unwrap_or_default()),
         ],
     )?;
     Ok(())
@@ -1328,6 +1336,10 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
         check_turn: r.get(25)?,
         title: r.get(26)?,
         transcript_file: r.get(27)?,
+        transcript_echoes: r
+            .get::<_, Option<String>>(28)?
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -1364,6 +1376,7 @@ mod tests {
             transcript_path: Some("/t".into()),
             transcript_offset: 99,
             transcript_file: Some("1:2".into()),
+            transcript_echoes: vec![7, u64::MAX],
             check_turn: true,
             title: Some("Fix the build".into()),
         }

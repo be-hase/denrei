@@ -14,6 +14,9 @@ module lifecycle_test {
   }
 
   val ok: bool = allInvariants
+  // Devices are never told a conversation was let go of: the session shows
+  // where it is.
+  val noReleasedNotice: bool = st.notices.forall(n => n._2 != "session.released")
 
   def instrState(id: int): InstrState = st.instrs.get(id).state
 
@@ -577,7 +580,7 @@ module lifecycle_test {
     claudeReleasingTest
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Released and st.live.get("s2") == 0 and reachReleasingExit
-              and not(reachReleasedNotice))
+              and noReleasedNotice)
 
   // A process let go of exits while a terminal at the Mac, unseen by the
   // watcher, has the conversation open: the read before `released` finds
@@ -588,8 +591,8 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(macTerminal("s2"))
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and reachFoundOpen
-              and not(reachReleasedNotice) and st.freeTold == Set())
+      .expect(ok and L1.held == Mac and reachFoundOpen
+              and noReleasedNotice and st.freeTold == Set())
 
   // A release of a conversation shown `released` reads the records first:
   // open elsewhere, `mac` with no command; unreadable, `releasing` until the
@@ -606,11 +609,11 @@ module lifecycle_test {
       .then(recordsReadable("s2"))
       .then(send("d1", Release, false, C))   // 2
       .then(receiveChannel("d1"))
-      .expect(ok and L1.held == Released and L1.unscanned and L1.releaseAsked and st.freeTold == Set()
+      .expect(ok and L1.held == Released and L1.unscanned and st.freeTold == Set()
               and not(shownReleased(st, "s2")))
       .then(recordsReadable("s2"))
       .then(ownedScan("s2"))
-      .expect(ok and shownReleased(st, "s2") and st.freeTold == Set(("s2", true)) and reachReleasedNotice)
+      .expect(ok and shownReleased(st, "s2") and st.freeTold == Set() and noReleasedNotice)
 
   // A process that ends by itself: the records are read before `released`.
   // Another process has the conversation open, it is the Mac's; they can't
@@ -696,14 +699,14 @@ module lifecycle_test {
       .then(send("d1", Prompt, false, C))    // 2: queued, not yet delivered
       .then(send("d1", Release, false, C))   // 3
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .expect(ok and L1.held == Releasing and L1.releaseAsked and instrState(2) == Discarded and reachRelease
+      .expect(ok and L1.held == Releasing and instrState(2) == Discarded and reachRelease
               and st.freeTold == Set())
       .then(send("d1", Release, false, C))   // 4
       .then(receiveChannel("d1"))
       .expect(ok and L1.held == Releasing and st.effects.get(4) == 1 and st.freeTold == Set())
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and not(L1.releaseAsked) and reachReleasedNotice
-              and st.freeTold == Set(("s2", true)))
+      .expect(ok and L1.held == Released and noReleasedNotice
+              and st.freeTold == Set())
       .then(send("d1", Release, false, C))   // 5
       .then(receiveChannel("d1"))
       .expect(ok and L1.held == Released and st.effects.get(5) == 1)
@@ -722,7 +725,7 @@ module lifecycle_test {
       .expect(ok and L1.held == Releasing and not(L1.releaseAfterTurn) and not(sess(st, "s2").stopWaiting)
               and reachReleaseAfterTurn)
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and reachReleasedNotice)
+      .expect(ok and L1.held == Released and noReleasedNotice)
 
   // With `interrupt`: the turn is stopped (its open approval denied) and the
   // process let go of at once. The interrupted turn's Stop still comes, and
@@ -737,7 +740,7 @@ module lifecycle_test {
       .then(stopConfirmed("s2", false, false))
       .expect(ok and sess(st, "s2").turn == Idle and not(sess(st, "s2").stopWaiting) and L1.held == Releasing)
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and reachReleasedNotice)
+      .expect(ok and L1.held == Released and noReleasedNotice)
 
   // A process that exits with its interrupted turn unreported: the turn is
   // over as it exits.
@@ -746,7 +749,7 @@ module lifecycle_test {
       .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
       .then(receiveChannel("d1"))
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and reachReleasedNotice)
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle and noReleasedNotice)
 
   // An instruction while the process is being let go of: queued, and the
   // next process is asked for at once (held `daemon` again; the release asked
@@ -758,7 +761,7 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(send("d1", Prompt, false, C))    // 3
       .then(receiveChannel("d1"))
-      .expect(ok and L1.held == Daemon and L1.starting and L1.latestRun == 2 and not(L1.releaseAsked)
+      .expect(ok and L1.held == Daemon and L1.starting and L1.latestRun == 2
               and st.live.get("s2") == 1 and sess(st, "s2").queue == List(3) and reachStartWhileReleasing)
 
   run releaseThenInstructionWaitsTest = releaseThenInstruction.then(ownedStarts(1, true).fail())
@@ -774,7 +777,7 @@ module lifecycle_test {
       .then(ownedExited("s2"))
       .expect(ok and reachStaleExit and st.live.get("s2") == 0)
       .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Mac and not(L1.starting) and instrState(3) == Discarded)
+      .expect(ok and L1.held == Mac and not(L1.starting) and instrState(3) == Queued)
       .then(send("d1", End, false, { ...C, launch: 1 }))   // 4
       .then(receiveChannel("d1"))
       .expect(ok and L1.state == Ended and L1.held == Mac)
@@ -788,7 +791,7 @@ module lifecycle_test {
     releaseThenInstruction
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Daemon and L1.starting and st.live.get("s2") == 0
-              and sess(st, "s2").queue == List(3) and reachStaleExit and not(reachReleasedNotice))
+              and sess(st, "s2").queue == List(3) and reachStaleExit and noReleasedNotice)
       .then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(3) == Delivered and st.instrs.get(3).process == 2 and st.live.get("s2") == 2)
@@ -813,7 +816,7 @@ module lifecycle_test {
       .then(ownedStarts(1, true))
       .expect(ok and L1.held == Releasing and st.live.get("s2") == 2 and not(sess(st, "s2").stopWaiting))
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and reachReleasedNotice and st.freeTold == Set(("s2", true)))
+      .expect(ok and L1.held == Released and noReleasedNotice and st.freeTold == Set())
 
   // Let go of before its process started (the instruction's process was
   // still to start): it starts only to go, or doesn't start.
@@ -824,35 +827,37 @@ module lifecycle_test {
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
       .expect(ok and L1.held == Releasing and L1.starting and st.live.get("s2") == 0)
       .then(ownedStarts(1, false))
-      .expect(ok and L1.held == Released and reachReleasedNotice and not(L1.starting))
+      .expect(ok and L1.held == Released and noReleasedNotice and not(L1.starting))
 
-  // Opened at the Mac while the process is idle: it goes at once, what is
-  // queued is dropped, and instructions are refused (at_mac), while the
-  // process is ending too. Once it has exited, the session shows `mac`.
+  // Opened at the Mac while the process is idle: it goes at once, and what
+  // is queued waits, as do instructions sent while the process is ending
+  // and once the session shows `mac`, up to the queue limit.
   run macOpenIdleTest =
     claudeIdleTest
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
       .then(macTerminal("s2"))
       .then(macOpens("s2"))
-      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and instrState(2) == Discarded and reachAtMac)
-      .then(send("d1", Prompt, false, C))   // 3: refused
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and instrState(2) == Queued and reachAtMac)
+      .then(send("d1", Prompt, false, C))   // 3: waits
       .then(receiveChannel("d1"))
-      .expect(ok and not(st.instrs.keys().contains(3)))
+      .expect(ok and instrState(3) == Queued and reachQueuedAtMac and not(L1.starting))
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Mac and reachReleasedToMac)
+      .expect(ok and L1.held == Mac and reachReleasedToMac and sess(st, "s2").queue == List(2, 3))
+      .then(send("d1", Prompt, false, C))   // 4: the queue is full
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").queue == List(2, 3) and not(st.instrs.keys().contains(4)) and not(L1.starting))
 
-  // Closed there: released, and the next instruction resumes it.
+  // Closed there: what waited starts the daemon's process, and is delivered
+  // in order.
   run macCloseTest =
     macOpenIdleTest
       .then(macTerminal("s2"))
       .then(macCloses("s2"))
-      .expect(ok and L1.held == Released)
-      .then(send("d1", Prompt, false, C))   // 4
-      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterMac)
       .then(ownedStarts(1, true))
       .then(deliver("s2"))
-      .expect(ok and instrState(4) == Delivered and L1.runs == 2)
+      .expect(ok and instrState(2) == Delivered and sess(st, "s2").queue == List(3) and L1.runs == 2)
 
   // The watcher sees only what the Mac has open.
   run macOpensOnlyWhenOpenTest = claudeIdleTest.then(macOpens("s2").fail())
@@ -863,10 +868,9 @@ module lifecycle_test {
     claudeReleasedTest.then(macTerminal("s2")).then(macOpens("s2")).expect(ok and L1.held == Mac)
 
   // Opened at the Mac while the process is being let go of: the conversation
-  // goes to the Mac once it has exited. A device that asked for the release
-  // isn't told it is free (it isn't); a release then answers with the
-  // command, as the session shows `mac`. Closed there again before the exit:
-  // released.
+  // goes to the Mac once it has exited, and an instruction meanwhile waits
+  // for it; a release then answers with no command, as the session shows
+  // `mac`. Closed there again before the exit: released.
   run macOpenWhileReleasingTest =
     claudeIdleTest
       .then(send("d1", Release, false, C))   // 2
@@ -874,14 +878,14 @@ module lifecycle_test {
       .then(macTerminal("s2"))
       .then(macOpens("s2"))
       .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
-      .then(send("d1", Prompt, false, C))    // 3: refused (at_mac)
+      .then(send("d1", Prompt, false, C))    // 3: waits
       .then(receiveChannel("d1"))
-      .expect(ok and not(st.instrs.keys().contains(3)))
+      .expect(ok and instrState(3) == Queued and not(L1.starting))
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and not(reachReleasedNotice))
+      .expect(ok and L1.held == Mac and noReleasedNotice and sess(st, "s2").queue == List(3))
       .then(send("d1", Release, false, C))   // 4: `mac`, with no command
       .then(receiveChannel("d1"))
-      .expect(ok and st.effects.get(4) == 1 and st.freeTold == Set())
+      .expect(ok and st.effects.get(4) == 1 and st.freeTold == Set() and sess(st, "s2").queue == List(3))
 
   run macCloseWhileReleasingTest =
     claudeIdleTest
@@ -896,8 +900,8 @@ module lifecycle_test {
 
   // An instruction for a conversation the Mac has open, which the daemon
   // hasn't seen yet: queued, but right before the process starts the daemon
-  // reads the session records, and nothing starts. The session shows `mac`
-  // and what is queued is dropped.
+  // reads the session records, and nothing starts. The session shows `mac`,
+  // and what is queued waits until it is closed there.
   run instructionWhileMacOpenTest =
     claudeReleasedTest
       .then(macTerminal("s2"))
@@ -905,8 +909,11 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
       .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Mac and instrState(2) == Discarded and st.live.get("s2") == 0
+      .expect(ok and L1.held == Mac and instrState(2) == Queued and st.live.get("s2") == 0
               and not(L1.starting) and reachOpenElsewhere)
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
 
   // The same for a process let go of before it started: the Mac has it.
   run releaseBeforeStartAtMacTest =
@@ -916,12 +923,13 @@ module lifecycle_test {
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
       .then(macTerminal("s2"))
       .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and not(reachReleasedNotice))
+      .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and noReleasedNotice)
 
   // Opened at the Mac while the next process waits for the one being let go
   // of: the watcher tells the daemon's process (it knows its pid) from the
   // terminal's, the next process, idle, goes at once, and it doesn't start:
-  // the session shows `mac`.
+  // the session shows `mac`, and the instruction waits until it is closed
+  // there.
   run macOpenWhileStartingTest =
     claudeIdleTest
       .then(ownedIdle("s2"))
@@ -929,14 +937,14 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(macTerminal("s2"))
       .then(macOpens("s2"))
-      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and L1.starting and instrState(2) == Discarded)
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and L1.starting and instrState(2) == Queued)
       .then(ownedExited("s2"))
       .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Mac and st.live.get("s2") == 0)
+      .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and instrState(2) == Queued)
 
   // Opened at the Mac during a turn: the turn goes on, devices are told, and
-  // instructions are refused (settings still change in place). A release
-  // asked for meanwhile waits for the turn too. When the turn ends, the
+  // instructions are queued (settings still change in place). A release
+  // asked for meanwhile drops them and waits for the turn too. When the turn ends, the
   // process goes, and the session shows `mac` once it has exited.
   run macOpenMidTurnTest =
     claudeLaunchTest
@@ -944,16 +952,16 @@ module lifecycle_test {
       .then(macOpens("s2"))
       .expect(ok and L1.macOpen and L1.held == Daemon and sess(st, "s2").turn == Running
               and st.notices.contains(("s2", "session.at_mac")))
-      .then(send("d1", Prompt, false, C))     // 2: refused
+      .then(send("d1", Prompt, false, C))     // 2: queued
       .then(send("d1", Settings, false, C))   // 3
       .then(send("d1", Release, false, C))    // 4
       .then(receiveChannel("d1")).then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .expect(ok and not(st.instrs.keys().contains(2)) and L1.settings == 1 and L1.releaseAfterTurn)
+      .expect(ok and instrState(2) == Discarded and L1.settings == 1 and L1.releaseAfterTurn)
       .then(finishTurn("s2", false))
       .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and not(L1.macOpen)
               and not(L1.releaseAfterTurn) and reachMacAfterTurn)
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Mac and not(reachReleasedNotice))
+      .expect(ok and L1.held == Mac and noReleasedNotice)
 
   // Opened at the Mac during a turn and closed there before it ended: the
   // daemon keeps the process, and it waits for the next instruction.
@@ -1052,7 +1060,7 @@ module lifecycle_test {
       .then(send("d1", Release, false, C))   // 2
       .then(receiveChannel("d1"))
       .then(restart)
-      .expect(ok and L1.held == Released and not(L1.releaseAsked) and st.live.get("s2") == 0
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0
               and reachRestartReleasing)
 
   // What the daemon saw of the terminal is gone with the restart: the
@@ -1091,12 +1099,12 @@ module lifecycle_test {
       .then(confirm("d1"))
       .then(send("d1", Release, false, C))   // 2
       .then(receiveChannel("d1"))
-      .expect(ok and L1.held == Released and L1.releaseAsked and st.freeTold == Set() and reachReleaseUnscanned)
+      .expect(ok and L1.held == Released and st.freeTold == Set() and reachReleaseUnscanned)
 
   run restartReleaseBeforeScanTest =
     restartReleaseBeforeScan
       .then(ownedScan("s2"))
-      .expect(ok and not(L1.releaseAsked) and reachScanReleased and st.freeTold == Set(("s2", true)))
+      .expect(ok and reachScanReleased and st.freeTold == Set())
 
   // The watcher finds it open at the Mac: the release is done, with no
   // notice.
@@ -1104,7 +1112,7 @@ module lifecycle_test {
     restartReleaseBeforeScan
       .then(macTerminal("s2"))
       .then(ownedScan("s2"))
-      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and not(reachReleasedNotice) and st.freeTold == Set())
+      .expect(ok and L1.held == Mac and noReleasedNotice and st.freeTold == Set())
 
   // A process that starts scans the conversation too: the check right
   // before it read the session records.
@@ -1119,7 +1127,8 @@ module lifecycle_test {
       .expect(ok and not(L1.unscanned) and st.looked.get("s2") and L1.held == Daemon)
 
   // Found open at the Mac right before a start: nothing starts, the session
-  // shows `mac`, and the watcher still has to look.
+  // shows `mac`, and the watcher still has to look. When it finds it closed
+  // there, what waited starts the daemon's process.
   run restartOpenAtStartTest =
     claudeIdleTest
       .then(restart)
@@ -1131,7 +1140,8 @@ module lifecycle_test {
       .expect(ok and L1.held == Mac and L1.unscanned and st.seenOpen.get("s2"))
       .then(macTerminal("s2"))
       .then(ownedScan("s2"))
-      .expect(ok and L1.held == Released and not(L1.unscanned) and shownReleased(st, "s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and not(L1.unscanned)
+              and instrState(2) == Queued and reachStartAfterMac)
 
   // A restart while the next process waits to start: it never starts, and
   // what was queued for it is dropped.
@@ -1247,7 +1257,7 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
       .then(ownedExited("s2"))
-      .expect(ok and L1.held == Mac and not(reachReleasedNotice) and st.freeTold == Set())
+      .expect(ok and L1.held == Mac and noReleasedNotice and st.freeTold == Set())
 
   // End while the next process waits to start: `releasing` until that one
   // has started only to go and exited, or didn't start.
@@ -1331,14 +1341,14 @@ module lifecycle_test {
       .then(confirm("d1"))
       .then(send("d1", Release, false, C))   // 2
       .then(receiveChannel("d1"))
-      .expect(ok and L1.held == Releasing and L1.releaseAsked and st.freeTold == Set())
+      .expect(ok and L1.held == Releasing and st.freeTold == Set())
 
   // Settling reads the session records before it shows `released`.
   run killedRestartTest =
     killedRestartRelease
       .then(leftoverDone(1, true))
       .expect(ok and L1.held == Released and not(L1.leftover) and reachLeftoverGone and not(L1.unscanned)
-              and not(L1.releaseAsked) and reachReleasedNotice and st.freeTold == Set(("s2", true)))
+              and noReleasedNotice and st.freeTold == Set())
       .then(ownedScan("s2").fail())
 
   // The records can't be read: `releasing` until the watcher's next look,
@@ -1347,8 +1357,8 @@ module lifecycle_test {
     killedRestartRelease
       .then(recordsReadable("s2"))
       .then(leftoverDone(1, true))
-      .expect(ok and L1.held == Released and L1.unscanned and L1.releaseAsked and reachUnreadable
-              and not(reachReleasedNotice) and st.freeTold == Set() and not(shownReleased(st, "s2")))
+      .expect(ok and L1.held == Released and L1.unscanned and reachUnreadable
+              and noReleasedNotice and st.freeTold == Set() and not(shownReleased(st, "s2")))
 
   run killedRestartUnreadableWaitsTest = killedRestartUnreadable.then(ownedScan("s2").fail())
 
@@ -1356,7 +1366,7 @@ module lifecycle_test {
     killedRestartUnreadable
       .then(recordsReadable("s2"))
       .then(ownedScan("s2"))
-      .expect(ok and reachScanReleased and not(L1.releaseAsked) and st.freeTold == Set(("s2", true)))
+      .expect(ok and reachScanReleased and st.freeTold == Set())
 
   // Another process has the conversation open when it settles: the Mac's,
   // with no notice.
@@ -1364,8 +1374,8 @@ module lifecycle_test {
     killedRestartRelease
       .then(macTerminal("s2"))
       .then(leftoverDone(1, true))
-      .expect(ok and L1.held == Mac and not(L1.releaseAsked) and reachFoundOpen
-              and not(reachReleasedNotice) and st.freeTold == Set())
+      .expect(ok and L1.held == Mac and reachFoundOpen
+              and noReleasedNotice and st.freeTold == Set())
 
   // One the driver couldn't end isn't the daemon's any more: the
   // conversation is the Mac's.
@@ -1435,7 +1445,7 @@ module lifecycle_test {
   run killedRestartInstructionTest =
     killedRestartInstruction
       .then(leftoverDone(1, true))
-      .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterLeftover and not(reachReleasedNotice))
+      .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterLeftover and noReleasedNotice)
       .then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered)
@@ -1455,7 +1465,7 @@ module lifecycle_test {
       .then(ownedScan("s2"))
       .expect(ok and L1.releasingTo == Mac and not(L1.unscanned))
       .then(leftoverDone(1, true))
-      .expect(ok and L1.held == Mac and instrState(2) == Discarded and not(L1.starting))
+      .expect(ok and L1.held == Mac and instrState(2) == Queued and not(L1.starting))
 
   // A release meanwhile drops what is queued; an instruction after it is
   // the one that counts (the release is done with).
@@ -1465,16 +1475,17 @@ module lifecycle_test {
       .then(send("d1", Prompt, false, C))    // 2
       .then(send("d1", Release, false, C))   // 3
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
-      .expect(ok and instrState(2) == Discarded and L1.releaseAsked)
+      .expect(ok and instrState(2) == Discarded)
       .then(send("d1", Prompt, false, C))    // 4
       .then(receiveChannel("d1"))
-      .expect(ok and not(L1.releaseAsked) and sess(st, "s2").queue == List(4))
+      .expect(ok and sess(st, "s2").queue == List(4))
       .then(leftoverDone(1, true))
-      .expect(ok and L1.held == Daemon and not(reachReleasedNotice) and st.freeTold == Set())
+      .expect(ok and L1.held == Daemon and noReleasedNotice and st.freeTold == Set())
 
   // Killed, with a process whose start time isn't known: it isn't signalled.
   // The conversation is `released`, and the process runs on as one that
-  // isn't the daemon's; right before the next start it is found open there.
+  // isn't the daemon's; right before the next start it is found open there,
+  // and the instruction waits.
   run killedRestartUnknownTest =
     claudeIdleTest
       .then(restartKilled(false))
@@ -1483,7 +1494,7 @@ module lifecycle_test {
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
       .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Mac and instrState(2) == Discarded)
+      .expect(ok and L1.held == Mac and instrState(2) == Queued)
 
   // A leftover of a launch that ended (the daemon was killed after End,
   // before the process exited): `releasing` until it is dealt with.

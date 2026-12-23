@@ -297,6 +297,67 @@ import Testing
         #expect(sessions.first?.agent == "claude")
     }
 
+    @Test func deviceConversationsFromResumeList() async throws {
+        let daemon = try FakeDaemon { conn in
+            #expect(conn.readJSON()?["cmd"] == "resume.list")
+            conn.result(output: [
+                "conversations": [
+                    ["session": "claude:u1", "agent": "claude", "id": "u1", "title": "Fix the build",
+                     "cwd": "/work/app", "device": "My iPhone", "held": "daemon", "busy": true,
+                     "last_active_at": 5],
+                    ["session": "claude:u2", "agent": "claude", "id": "u2", "cwd": "/work/lib",
+                     "device": "My iPhone", "held": "mac", "busy": false],
+                    ["session": "codex:t", "agent": "codex", "id": "t", "cwd": "/work/web",
+                     "device": "My iPad", "held": "shared", "busy": false],
+                    ["session": "claude:u3", "agent": "claude", "id": "u3", "cwd": "/work/doc",
+                     "held": "released", "handoff": true],
+                    ["agent": "claude"],
+                ]
+            ])
+        }
+        let list = try await daemon.client.deviceConversations()
+        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t", "claude:u3"])
+        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc"])
+        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released])
+        #expect(list.map(\.canOpen) == [true, false, true, false])
+        #expect(list.first?.busy == true)
+    }
+
+    @Test func noDeviceConversationsFromAnOlderDaemon() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            conn.result(output: nil, message: "unknown command: resume.list")
+        }
+        #expect(try await daemon.client.deviceConversations() == [])
+    }
+
+    @Test func theResumeScriptQuotesWhatItRuns() {
+        let text = ResumeScript.text(
+            denrei: "/Applications/denrei for Mac.app/Contents/Helpers/denrei", session: "claude:u1",
+            directory: "/Users/me/it's here", socket: "/Users/me/Library/Application Support/denrei/control.sock")
+        #expect(
+            text == """
+                #!/bin/sh
+                rm -f "$0"
+                cd '/Users/me/it'\\''s here' 2>/dev/null
+                DENREI_CONTROL_SOCK='/Users/me/Library/Application Support/denrei/control.sock' \
+                exec '/Applications/denrei for Mac.app/Contents/Helpers/denrei' resume 'claude:u1'
+
+                """)
+    }
+
+    @Test func theResumeScriptIsCreatedTheUsersAloneAndOnce() throws {
+        let dir = URL(filePath: NSTemporaryDirectory()).appending(path: "denrei-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try ResumeScript.create("#!/bin/sh\n", named: "a.command", in: dir)
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(mode.map { $0 & 0o077 } == 0)
+        #expect(mode.map { $0 & 0o100 } == 0o100)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "#!/bin/sh\n")
+        #expect(throws: ControlError.self) { _ = try ResumeScript.create("x", named: "a.command", in: dir) }
+    }
+
     @Test func devicesAreListedWithoutRevokedOnes() async throws {
         let requests = Inbox<JSONValue>()
         let daemon = try FakeDaemon { conn in

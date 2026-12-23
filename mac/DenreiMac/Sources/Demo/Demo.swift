@@ -34,12 +34,27 @@ enum Demo {
                 SessionInfo(
                     id: $0, agent: $0 == "website" ? "codex" : "claude", cwd: "/Users/me/src/\($0)", label: nil, rc: true,
                     turn: "idle")
-            })
+            },
+            conversations: [
+                DeviceConversation(
+                    id: "claude:1", agent: "claude", title: "Fix the flaky login test", cwd: "/Users/me/src/my-app",
+                    device: "My iPhone", place: .daemon, busy: true),
+                DeviceConversation(
+                    id: "claude:2", agent: "claude", title: "Write the release notes", cwd: "/Users/me/src/my-app",
+                    device: "My iPhone", place: .released, busy: false),
+                DeviceConversation(
+                    id: "codex:3", agent: "codex", title: nil, cwd: "/Users/me/src/website", device: "My iPhone",
+                    place: .shared, busy: false),
+                DeviceConversation(
+                    id: "claude:4", agent: "claude", title: "Tidy the API docs", cwd: "/Users/me/src/api-server",
+                    device: "My iPad", place: .mac, busy: false),
+            ])
         let failed = AppModel(paths: nowhere)
         failed.demo(
             .failed(reason: DaemonText.shown("another denrei daemon is already running (lock /Users/me/denrei/daemon.lock)")))
         draw(MenuList { MenuContent() }.environment(running), "01-menu-items", in: directory)
         draw(MenuList { SessionItems() }.environment(running), "01b-menu-sessions", in: directory)
+        draw(MenuList { ConversationItems() }.environment(running), "01f-menu-conversations", in: directory)
         draw(MenuList { SettingsItems() }.environment(running), "01c-menu-settings", in: directory)
         draw(MenuList { AboutItems(open: { _ in }) }.environment(running), "01d-menu-about", in: directory)
         let localOnly = AppModel(paths: nowhere)

@@ -4583,21 +4583,22 @@ fn message(role: &str, text: &str) -> Value {
         "content": [{"type": kind, "text": text}]}})
 }
 
-/// A turn at the Mac as Codex writes it to the rollout: the context it adds, the prompt,
-/// a tool call between two texts, and the turn's end.
+/// A turn at the Mac as Codex writes it to the rollout: its start, the context it adds,
+/// the prompt, a tool call between two texts, and the turn's end.
 fn mac_turn(prompt: &str, texts: [&str; 2]) -> Vec<Value> {
+    let turn = format!("mac-{prompt}");
     vec![
+        json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}}),
         message(
             "user",
             "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>",
         ),
         message("user", prompt),
-        json!({"type": "event_msg", "payload": {"type": "task_started"}}),
         message("assistant", texts[0]),
         json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell"}}),
         json!({"type": "response_item", "payload": {"type": "function_call_output"}}),
         message("assistant", texts[1]),
-        json!({"type": "event_msg", "payload": {"type": "task_complete"}}),
+        json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}),
     ]
 }
 

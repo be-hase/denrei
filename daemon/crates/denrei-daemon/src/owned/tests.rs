@@ -552,7 +552,7 @@ async fn an_idle_process_is_let_go_and_started_again_with_resume() {
 }
 
 #[tokio::test]
-async fn a_conversation_opened_at_the_mac_is_let_go() {
+async fn a_conversation_open_at_the_mac_is_followed_there_and_takes_what_waited_once_closed() {
     let mut rig = Rig::new(Duration::from_secs(600));
     rig.launch("go");
     let mut p = rig.proc().await;
@@ -580,31 +580,51 @@ async fn a_conversation_opened_at_the_mac_is_let_go() {
         }])
     );
     let watcher = tokio::spawn(watch_mac(rig.engine.clone(), dir.clone()));
+    let tails = tokio::spawn(crate::control::follow_transcripts(rig.engine.clone()));
     assert!(p.read().await.is_none());
     p.exit(None);
     rig.until("it is at the Mac", |e| {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
     })
     .await;
-    assert_eq!(rig.send("hi").code.as_deref(), Some("at_mac"));
-    // What is said there is caught up once the daemon has the conversation again.
-    rig.append_transcript(&[
-        json!({"type": "user", "message": {"content": "at the Mac"}}),
-        said("assistant", "Here."),
-    ]);
-    std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
-    rig.until("it is back", |e| {
-        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
-    })
-    .await;
+    // What is said there is shown as it is said, a turn of the PC.
     let mut events = lock(&rig.engine).subscribe();
-    assert!(rig.send("hi").ok);
-    let mut p = rig.proc().await;
-    assert_eq!(user_text(&p.read().await.unwrap()), Some("hi"));
+    rig.append_transcript(&[
+        json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "On it."}, {"type": "tool_use", "id": "t1", "name": "Bash"}],
+            "stop_reason": "tool_use"}}),
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Here."}],
+            "stop_reason": "end_turn"}}),
+    ]);
     assert_eq!(
-        timeline(&mut events, "hi").await,
-        ["pc: at the Mac", "final: Here.", "device: hi"]
+        heard(&mut events, "final: Here.").await,
+        ["pc: at the Mac", "text: On it.", "final: Here."]
     );
+    assert_eq!(
+        lock(&rig.engine).session(SID).unwrap().turn,
+        TurnState::Idle
+    );
+    // An instruction meanwhile waits until it is closed there.
+    let r = rig.send("hi");
+    assert_eq!(
+        (r.ok, r.message.as_deref()),
+        (
+            true,
+            Some("queued; it will be delivered once the conversation is closed at the Mac")
+        ),
+        "{r:?}"
+    );
+    assert!(rig.procs.try_recv().is_err());
+    // Closed there: the daemon takes it up and delivers it, showing nothing twice.
+    std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("hi"));
+    assert_eq!(timeline(&mut events, "hi").await, ["device: hi"]);
+    tails.abort();
     watcher.abort();
     rig.driver.abort();
 }
@@ -817,7 +837,7 @@ async fn a_stop_interrupts_only_its_own_turn_and_a_refused_one_goes_on() {
 }
 
 #[tokio::test]
-async fn a_start_is_refused_while_the_conversation_is_open_elsewhere() {
+async fn a_start_waits_while_the_conversation_is_open_elsewhere() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let dir = rig
         ._dir
@@ -837,8 +857,13 @@ async fn a_start_is_refused_while_the_conversation_is_open_elsewhere() {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
     })
     .await;
-    assert_eq!(lock(&rig.engine).session(SID).unwrap().queue, 0);
+    assert_eq!(lock(&rig.engine).session(SID).unwrap().queue, 1);
     assert!(rig.procs.try_recv().is_err());
+    // Closed there: it starts, with the instruction.
+    std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
+    lock(&rig.engine).owned_mac(SID, false);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
     rig.driver.abort();
 }
 
@@ -1163,6 +1188,14 @@ async fn timeline(
     events: &mut tokio::sync::broadcast::Receiver<denrei_proto::Event>,
     until: &str,
 ) -> Vec<String> {
+    heard(events, &format!("device: {until}")).await
+}
+
+/// As [`timeline`], until line `until`.
+async fn heard(
+    events: &mut tokio::sync::broadcast::Receiver<denrei_proto::Event>,
+    until: &str,
+) -> Vec<String> {
     let mut out = Vec::new();
     let end = Instant::now() + WAIT;
     loop {
@@ -1183,7 +1216,7 @@ async fn timeline(
                     EventBody::Notice { code, text, .. } if code == "session.caught_up" => text,
                     _ => continue,
                 };
-                let done = line == format!("device: {until}");
+                let done = line == until;
                 out.push(line);
                 if done {
                     return out;
@@ -1203,7 +1236,7 @@ async fn what_was_said_at_the_mac_is_caught_up_once_before_the_next_instruction(
     p.write(init(&rig.repo)).await;
     // The daemon's own turn, mirrored as it ran.
     rig.append_transcript(&[
-        json!({"type": "user", "message": {"content": "go"}}),
+        json!({"type": "user", "sessionId": UUID, "message": {"content": "go"}}),
         said("assistant", "done"),
     ]);
     p.write(result("done")).await;

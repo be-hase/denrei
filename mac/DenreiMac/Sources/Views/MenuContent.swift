@@ -33,6 +33,11 @@ struct MenuContent: View {
                 }
             }
         }
+        if let conversations = model.conversations, !conversations.isEmpty {
+            Menu(String(localized: "Conversations from your iPhone: \(conversations.count)")) {
+                ConversationItems()
+            }
+        }
         Divider()
         Button("Pair a New Device…") { open(WindowID.pair) }
             .disabled(!model.supervisor.isReachable)
@@ -82,6 +87,18 @@ struct SessionItems: View {
     var body: some View {
         ForEach(model.sessionLines, id: \.id) { line in
             Text(line.text)
+        }
+    }
+}
+
+/// The conversations devices started or resumed, each opening in a Terminal window.
+struct ConversationItems: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ForEach(model.conversationLines, id: \.conversation.id) { line in
+            Button(line.text) { model.openInTerminal(line.conversation) }
+                .disabled(!line.conversation.canOpen)
         }
     }
 }

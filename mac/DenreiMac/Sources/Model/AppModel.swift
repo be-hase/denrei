@@ -16,6 +16,8 @@ import os
     private(set) var status: DaemonStatus?
     /// The sessions that are rc on.
     private(set) var connectedSessions: [SessionInfo] = []
+    /// The conversations devices started or resumed that the daemon runs.
+    private(set) var deviceConversations: [DeviceConversation] = []
     /// Why the last status request failed.
     private(set) var statusError: String?
 
@@ -39,11 +41,13 @@ import os
     #if DEBUG
     /// Shows this state, with no daemon behind it (Demo.swift).
     func demo(
-        _ state: DaemonSupervisor.State, version: String? = nil, status: DaemonStatus? = nil, sessions: [SessionInfo] = []
+        _ state: DaemonSupervisor.State, version: String? = nil, status: DaemonStatus? = nil, sessions: [SessionInfo] = [],
+        conversations: [DeviceConversation] = []
     ) {
         supervisor.demo(state, version: version)
         self.status = status
         connectedSessions = sessions
+        deviceConversations = conversations
     }
     #endif
 
@@ -114,6 +118,7 @@ import os
         guard supervisor.isReachable else {
             status = nil
             connectedSessions = []
+            deviceConversations = []
             statusError = nil
             return
         }
@@ -123,15 +128,18 @@ import os
             supervisor.observed(pid: peer.pid, version: peer.version)
             let next = try await client.status()
             let sessions = try await client.sessions().filter(\.rc)
+            let conversations = try await client.deviceConversations()
             guard current == refreshes else { return }
             if next != status { log.debug("status: \(String(describing: next), privacy: .public)") }
             status = next
             connectedSessions = sessions
+            deviceConversations = conversations
             statusError = nil
         } catch .notRunning {
             guard current == refreshes else { return }
             status = nil
             connectedSessions = []
+            deviceConversations = []
             supervisor.lostDaemon()
         } catch {
             guard current == refreshes else { return }
@@ -247,6 +255,80 @@ import os
     }
 
     static let sessionsShown = 30
+
+    /// The conversations devices started or resumed, as the latest poll gave them; nil while
+    /// it can't be trusted.
+    var conversations: [DeviceConversation]? {
+        sessions == nil ? nil : deviceConversations
+    }
+
+    /// The conversations from devices, for their submenu: each opens in a terminal, but one
+    /// open at the Mac already or held by a process from before a restart, which says why.
+    var conversationLines: [(conversation: DeviceConversation, text: String)] {
+        guard let conversations else { return [] }
+        return conversations.prefix(Self.sessionsShown).map { c in
+            let name = Self.short(c.name, limit: 40)
+            let agent = Self.agentName(c.agent)
+            guard let place = Self.placeName(c) else {
+                return (c, String(localized: "\(name) — \(agent)"))
+            }
+            return (c, String(localized: "\(name) — \(agent) · \(place)"))
+        }
+    }
+
+    /// Where a device's conversation is, as its menu item says it.
+    static func placeName(_ c: DeviceConversation) -> String? {
+        if c.handoff, c.place == .releasing || c.place == .released {
+            return String(localized: "Being opened in a terminal")
+        }
+        switch c.place {
+        case .daemon:
+            return c.busy ? String(localized: "Running on your iPhone") : String(localized: "Can be opened at the Mac")
+        case .releasing, .released: return String(localized: "Can be opened at the Mac")
+        case .mac: return String(localized: "Open at the Mac")
+        case .leftover: return String(localized: "In use by a process from before denrei restarted")
+        case .shared: return c.busy ? String(localized: "Running a turn") : nil
+        case .other(let word): return word
+        }
+    }
+
+    /// Opens a Terminal window that runs `denrei resume` for `c` in its directory, with the
+    /// denrei the app bundles, on the control socket the app uses.
+    ///
+    /// The window comes from a `.command` file opened through Launch Services, not from an
+    /// AppleScript to Terminal: opening a file needs no permission to control another app
+    /// (Automation), which a script would ask for, and it goes to the app the user picked for
+    /// `.command` files. The file is created the user's alone, in the app's temporary
+    /// directory, and removes itself as it runs.
+    func openInTerminal(_ c: DeviceConversation) {
+        let helper = BuildInfo.helper
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            Alerts.show(
+                String(localized: "This build has no bundled denrei"),
+                String(localized: "Build the daemon and then the app again; see mac/README.md."))
+            return
+        }
+        let script = ResumeScript.text(
+            denrei: helper.path, session: c.id, directory: c.cwd, socket: paths.socket.path)
+        let file: URL
+        do throws(ControlError) {
+            file = try ResumeScript.create(
+                script, named: "denrei-resume-\(UUID().uuidString).command",
+                in: FileManager.default.temporaryDirectory)
+        } catch {
+            log.error("cannot write the script: \(error.description, privacy: .public)")
+            Alerts.show(String(localized: "The conversation couldn't be opened"), error.localizedDescription)
+            return
+        }
+        guard NSWorkspace.shared.open(file) else {
+            try? FileManager.default.removeItem(at: file)
+            log.error("cannot open \(file.path, privacy: .public)")
+            Alerts.show(
+                String(localized: "The conversation couldn't be opened"),
+                String(localized: "No app opens shell scripts (.command files) on this Mac."))
+            return
+        }
+    }
 
     static func agentName(_ agent: String) -> String {
         switch agent {

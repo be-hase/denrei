@@ -418,17 +418,16 @@ const CATCH_UP_WAIT: Duration = Duration::from_secs(2);
 
 /// Catches session `sid` up as run `run` opens its conversation again, with what its
 /// transcript (`path`, or the session's) has that the session didn't mirror
-/// (`Engine::catch_up_wanted`), read off the lock. `open_turn`: the agent runs a turn,
-/// which is followed as it goes.
+/// (`Engine::catch_up_wanted`), read off the lock. Returns the Codex turns it read that
+/// ended: what is still heard of them is past.
 pub(crate) async fn catch_up(
     engine: &SharedEngine,
     sid: &str,
     run: u64,
     path: Option<&str>,
-    open_turn: bool,
-) {
+) -> Vec<String> {
     let Some(want) = lock(engine).catch_up_wanted(sid, run, path) else {
-        return;
+        return Vec::new();
     };
     let read = want.clone();
     let read = tokio::time::timeout(
@@ -438,7 +437,29 @@ pub(crate) async fn catch_up(
     .await
     .ok()
     .and_then(Result::ok);
-    lock(engine).caught_up(sid, run, want, read, open_turn);
+    lock(engine).caught_up(sid, run, want, read)
+}
+
+/// Settles owned session `sid`'s cursor, for run `run`, at the end of its transcript as it
+/// is now, when it is to be read from there (`transcript::FROM_THE_END`), off the lock:
+/// what is written after this is read on, and caught up when the daemon opens the
+/// conversation again.
+pub(crate) async fn settle_end(engine: &SharedEngine, sid: &str, run: u64) {
+    let Some(path) = lock(engine).end_wanted(sid, run) else {
+        return;
+    };
+    let read = path.clone();
+    let found = tokio::time::timeout(
+        CATCH_UP_WAIT,
+        tokio::task::spawn_blocking(move || crate::transcript::end_of(&read)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    if let Some((end, mark)) = found {
+        lock(engine).end_found(sid, run, &path, end, mark);
+    }
 }
 
 /// What a driver hears from the engine.
@@ -864,7 +885,7 @@ async fn drive(
     // What was written while the daemon didn't run the conversation (at the Mac) comes
     // first, before anything of this process.
     if spec.resume {
-        catch_up(&engine, &spec.sid, spec.run, None, false).await;
+        catch_up(&engine, &spec.sid, spec.run, None).await;
     }
     let spawned = Instant::now();
     let proc = match spawner.spawn(&spec) {
@@ -2020,6 +2041,8 @@ fn decision_answer(tool: &str, input: &Value, decision: &Value) -> Value {
 pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
+        // Hand-offs to a terminal that no terminal took up: what waited goes on.
+        lock(&engine).mac_handoffs_expire();
         // Processes from before a restart that couldn't be ended: gone yet?
         let stuck = lock(&engine).owned_stuck();
         for (launch, pid, start) in stuck {

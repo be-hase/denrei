@@ -50,6 +50,22 @@
         }
       }
     },
+    "%@ — %@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@ · %3$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@ · %3$@"
+          }
+        }
+      }
+    },
     "%@/denrei links to the denrei inside this app." : {
       "localizations" : {
         "ja" : {
@@ -154,12 +170,32 @@
         }
       }
     },
+    "Being opened in a terminal" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルで開いています"
+          }
+        }
+      }
+    },
     "Build the daemon and then the app again; see mac/README.md." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "デーモンをビルドしてから、アプリをもう一度ビルドしてください。詳しくはmac/README.mdを参照してください。"
+          }
+        }
+      }
+    },
+    "Can be opened at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開けます"
           }
         }
       }
@@ -301,6 +337,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "確認"
+          }
+        }
+      }
+    },
+    "Conversations from your iPhone: %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneからの会話：%lld"
           }
         }
       }
@@ -463,6 +509,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiアプリで「＋」をタップして、このコードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "In use by a process from before denrei restarted" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiの再起動前のプロセスが使用中"
           }
         }
       }
@@ -697,6 +753,16 @@
         }
       }
     },
+    "No app opens shell scripts (.command files) on this Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacにはシェルスクリプト（.commandファイル）を開くアプリがありません。"
+          }
+        }
+      }
+    },
     "No paired devices" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -905,6 +971,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「ログイン時に開く」を変更できませんでした"
+          }
+        }
+      }
+    },
+    "Open at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで使用中"
           }
         }
       }
@@ -1134,6 +1210,26 @@
         }
       }
     },
+    "Running a turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターン実行中"
+          }
+        }
+      }
+    },
+    "Running on your iPhone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneで実行中"
+          }
+        }
+      }
+    },
     "Scan this with the denrei app" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1233,6 +1329,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コードの有効期限が切れました。"
+          }
+        }
+      }
+    },
+    "The conversation couldn't be opened" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を開けませんでした"
           }
         }
       }

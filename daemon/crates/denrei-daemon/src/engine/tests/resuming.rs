@@ -670,7 +670,7 @@ fn a_conversation_the_session_didnt_mirror_is_caught_up_from_its_start_once() {
     let want = e.catch_up_wanted(LSID, run, None).expect("a catch-up");
     assert_eq!(want.from, None);
     let read = want.read();
-    e.caught_up(LSID, run, want, Some(read), false);
+    e.caught_up(LSID, run, want, Some(read));
     let shown: Vec<String> = e
         .events_page(LSID, after)
         .into_iter()
@@ -732,11 +732,11 @@ fn last_seq(e: &Engine, sid: &str) -> i64 {
     e.events_page(sid, 0).last().map_or(0, |ev| ev.seq)
 }
 
-/// Catches run `run` of `sid` up, as the driver does (`open_turn` as it says).
-fn catch_up(e: &mut Engine, sid: &str, run: u64, open_turn: bool) {
+/// Catches run `run` of `sid` up, as the driver does.
+fn catch_up(e: &mut Engine, sid: &str, run: u64) {
     let want = e.catch_up_wanted(sid, run, None).expect("a catch-up");
     let read = want.read();
-    e.caught_up(sid, run, want, Some(read), open_turn);
+    e.caught_up(sid, run, want, Some(read));
 }
 
 #[test]
@@ -763,7 +763,7 @@ fn a_conversation_resumed_again_is_caught_up_from_where_its_session_stopped() {
     let id = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
     let run = opened(&mut e).run;
     let after = last_seq(&e, LSID);
-    catch_up(&mut e, LSID, run, false);
+    catch_up(&mut e, LSID, run);
     assert_eq!(messages_after(&e, LSID, after), ["pc: one", "final: a"]);
     e.command(
         "phone",
@@ -773,7 +773,7 @@ fn a_conversation_resumed_again_is_caught_up_from_where_its_session_stopped() {
         }),
     );
     e.owned_exited(LSID, run, None);
-    // At the Mac meanwhile: a turn, and one that still runs.
+    // At the Mac meanwhile: two turns.
     append(&[
         json!({"type": "user", "message": {"content": "two"}}),
         said("b"),
@@ -784,7 +784,223 @@ fn a_conversation_resumed_again_is_caught_up_from_where_its_session_stopped() {
     assert!(r.ok, "{r:?}");
     let run = opened(&mut e).run;
     let after = last_seq(&e, LSID);
-    catch_up(&mut e, LSID, run, true);
-    // The turn that runs is followed as it goes, not caught up.
-    assert_eq!(messages_after(&e, LSID, after), ["pc: two", "final: b"]);
+    catch_up(&mut e, LSID, run);
+    assert_eq!(
+        messages_after(&e, LSID, after),
+        ["pc: two", "final: b", "pc: three", "final: c"]
+    );
+}
+
+#[test]
+fn a_codex_thread_opened_again_is_followed_from_where_its_catch_up_stopped() {
+    use super::launching::{CSID, lab_send, resident_codex};
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout-catch-up.jsonl");
+    let line = |v: Value| format!("{v}\n");
+    std::fs::write(
+        &rollout,
+        line(json!({"type": "session_meta", "payload": {"id": THREAD, "cwd": lab.repo}})),
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = resident_codex(&lab, &mut e, &rollout);
+    let run = e.launches[&id].run;
+    // Read from its end on, as its driver settles that end once the thread is open.
+    assert_eq!(e.end_wanted(CSID, run).as_deref(), Some(rollout.as_str()));
+    let (end, mark) = crate::transcript::end_of(&rollout).unwrap();
+    e.end_found(CSID, run, &rollout, end, mark);
+    assert_eq!(e.sessions[CSID].rec.transcript_offset, end);
+    assert_eq!(e.end_wanted(CSID, run), None);
+    e.owned_idle(CSID, run);
+    e.owned_exited(CSID, run, None);
+    assert_eq!(e.launches[&id].held, Held::Released);
+    // At the Mac meanwhile: a turn that ended, and one that still runs.
+    let event = |kind: &str, turn: &str| {
+        line(json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn}}))
+    };
+    let message = |role: &str, kind: &str, text: &str| {
+        line(
+            json!({"type": "response_item", "payload": {"type": "message", "role": role,
+            "content": [{"type": kind, "text": text}]}}),
+        )
+    };
+    let ended = [
+        event("task_started", "m1"),
+        message("user", "input_text", "one"),
+        message("assistant", "output_text", "a"),
+        event("task_complete", "m1"),
+    ]
+    .concat();
+    let open = [
+        event("task_started", "m2"),
+        message("user", "input_text", "two"),
+        message("assistant", "output_text", "working"),
+    ]
+    .concat();
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        f.write_all(ended.as_bytes()).unwrap();
+        f.write_all(open.as_bytes()).unwrap();
+    }
+    let boundary = std::fs::metadata(&rollout).unwrap().len() - open.len() as u64;
+    assert!(lab_send(&mut e, CSID, "next").ok);
+    let spawn = opened(&mut e);
+    // As the driver opens the thread: the catch-up, then what Codex says of it.
+    let after = last_seq(&e, CSID);
+    let want = e
+        .catch_up_wanted(CSID, spawn.run, Some(&rollout))
+        .expect("a catch-up");
+    let read = want.read();
+    assert_eq!(
+        e.caught_up(CSID, spawn.run, want, Some(read)),
+        ["m1".to_owned()]
+    );
+    assert_eq!(messages_after(&e, CSID, after), ["pc: one", "final: a"]);
+    e.codex_started(CSID, spawn.run, Some(&rollout), true);
+    // The turn that runs is read on from its start, as it is followed.
+    let s = &e.sessions[CSID];
+    assert_eq!(s.rec.transcript_offset, boundary);
+    assert!(s.rec.transcript_file.is_some());
+}
+
+#[test]
+fn an_instruction_written_before_the_daemon_lost_track_isnt_caught_up_as_the_pcs() {
+    let lab = Lab::new();
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let append = |lines: &[Value]| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    };
+    let said = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+    append(&[
+        json!({"type": "user", "cwd": lab.repo, "sessionId": UUID, "message": {"content": "one"}}),
+        said("a"),
+    ]);
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&resume(&lab, &mut e, b"[]", "c1"));
+    let spawn = opened(&mut e);
+    catch_up(&mut e, LSID, spawn.run);
+    let at = e.sessions[LSID].rec.transcript_offset;
+    // The launch's instruction is written to the conversation; its process dies before
+    // anything reads the transcript on.
+    let HookReply::Deliver(d) = super::launching::started(&mut e, LSID, spawn.run) else {
+        panic!("expected the instruction")
+    };
+    assert!(e.confirm_delivery(&d).is_some());
+    append(&[
+        json!({"type": "user", "message": {"content": d.text}}),
+        said("going"),
+    ]);
+    e.owned_exited(LSID, spawn.run, Some(denrei_proto::Text::plain("killed")));
+    assert_eq!(e.sessions[LSID].rec.transcript_offset, at);
+    // Kept with the session: a restart doesn't lose it.
+    assert_eq!(
+        e.sessions[LSID].rec.transcript_echoes,
+        [crate::transcript::prompt_key(&d.text)]
+    );
+    // At the Mac after that.
+    append(&[
+        json!({"type": "user", "message": {"content": "later"}}),
+        said("ok"),
+    ]);
+    let _ = id;
+    assert!(super::launching::lab_send(&mut e, LSID, "next").ok);
+    let spawn = opened(&mut e);
+    let after = last_seq(&e, LSID);
+    catch_up(&mut e, LSID, spawn.run);
+    assert_eq!(messages_after(&e, LSID, after), ["pc: later", "final: ok"]);
+    assert!(e.sessions[LSID].rec.transcript_echoes.is_empty());
+}
+
+#[test]
+fn a_catch_up_that_doesnt_finish_or_isnt_the_conversations_leaves_the_cursor() {
+    let lab = Lab::new();
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type": "user", "cwd": lab.repo, "sessionId": UUID, "message": {"content": "one"}})
+        ),
+    )
+    .unwrap();
+    let mut e = lab.engine(Config::default());
+    resume(&lab, &mut e, b"[]", "c1");
+    let spawn = opened(&mut e);
+    let before = (
+        e.sessions[LSID].rec.transcript_offset,
+        e.sessions[LSID].rec.transcript_file.clone(),
+    );
+    assert_eq!(before.0, crate::transcript::FROM_THE_END);
+    // Timed out.
+    let want = e.catch_up_wanted(LSID, spawn.run, None).unwrap();
+    assert!(e.caught_up(LSID, spawn.run, want, None).is_empty());
+    let s = &e.sessions[LSID];
+    assert_eq!(
+        (s.rec.transcript_offset, s.rec.transcript_file.clone()),
+        before
+    );
+    // Another conversation's file at its path: refused.
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type": "user", "sessionId": "another", "message": {"content": "theirs"}})
+        ),
+    )
+    .unwrap();
+    let after = last_seq(&e, LSID);
+    let want = e.catch_up_wanted(LSID, spawn.run, None).unwrap();
+    let read = want.read();
+    assert_eq!(read, crate::transcript::CaughtUp::Refused);
+    e.caught_up(LSID, spawn.run, want, Some(read));
+    assert!(messages_after(&e, LSID, after).is_empty());
+    let s = &e.sessions[LSID];
+    assert_eq!(
+        (s.rec.transcript_offset, s.rec.transcript_file.clone()),
+        before
+    );
+}
+
+#[test]
+fn a_catch_up_masks_what_it_shows_as_it_was_written() {
+    let lab = Lab::new();
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let line = |v: Value| format!("{v}\n");
+    std::fs::write(
+        &path,
+        [
+            line(json!({"type": "user", "cwd": lab.repo, "sessionId": UUID,
+                "message": {"content": "\nTOKEN-1 is it?"}})),
+            line(json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "\nTOKEN-2"}]}})),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    // A mask that needs the space around what it masks.
+    let cfg = Config {
+        redact_extra_patterns: vec![r"\nTOKEN-[0-9]".to_owned()],
+        ..Config::default()
+    };
+    let mut e = lab.engine(cfg);
+    resume(&lab, &mut e, b"[]", "c1");
+    let spawn = opened(&mut e);
+    let after = last_seq(&e, LSID);
+    catch_up(&mut e, LSID, spawn.run);
+    let shown = messages_after(&e, LSID, after);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown.iter().all(|m| !m.contains("TOKEN")), "{shown:?}");
 }

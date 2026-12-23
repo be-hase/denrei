@@ -126,6 +126,7 @@ fixed! {
     queued_restarting = "queued; it will be delivered once the session has restarted";
     queued_resuming_claude = "queued; resuming the Claude session to deliver it if it is idle";
     queued_compacting = "queued; it will be delivered once the conversation is compacted";
+    queued_at_mac = "queued; it will be delivered once the conversation is closed at the Mac";
     restarting = "restarting";
     next_turn = "applies from the next turn";
     command_running = "running; what it says follows in the session";
@@ -328,7 +329,7 @@ fixed! {
     event_withheld = "An event was withheld because masking changed its structure.";
     claude_settings_changed = "Claude Code restarted with the new settings.";
     claude_settings_taken = "Claude Code runs with the new settings.";
-    opened_at_mac = "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.";
+    opened_at_mac_waits = "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.";
     turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
@@ -573,15 +574,6 @@ impl Text {
         )
         .with("why", why.code())
         .with("summary", summary)
-    }
-
-    /// The daemon let go of a conversation a device asked it to (`session.released`): no
-    /// command, which would go stale where it is shown; the session gives it while it holds.
-    pub fn let_go() -> Self {
-        Self::coded(
-            "let_go",
-            "denrei let go of the conversation; you can continue it at the Mac".to_owned(),
-        )
     }
 
     /// `session.release`: denrei let go of the conversation; `hint` continues it at the Mac.
@@ -972,7 +964,6 @@ impl Text {
             Text::approval_at_pc(AtPc::TooLarge, "Write: notes.md"),
             Text::approval_unshown(AtPc::TooLarge, "Write: notes.md"),
             Text::released("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"),
-            Text::let_go(),
             Text::claude_too_old("2.1.300", "2.1.354"),
             Text::dir_changed("/Users/u/app"),
             Text::claude_not_started(&Text::records_unreadable()),

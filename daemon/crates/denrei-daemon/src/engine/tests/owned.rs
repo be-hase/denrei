@@ -420,10 +420,8 @@ fn a_release_waits_for_the_turn_or_interrupts_it() {
     assert_eq!(r.data.as_ref().unwrap()["held"], "releasing");
     e.owned_exited(LSID, run, None);
     assert_eq!(held(&e).as_deref(), Some("released"));
-    assert_eq!(
-        notices(&drain(&mut events), "session.released"),
-        ["denrei let go of the conversation; you can continue it at the Mac"]
-    );
+    // The command's result said so; devices aren't told again.
+    assert!(notices(&drain(&mut events), "session.released").is_empty());
     // Let go already: said again, with the command.
     let r = release(&mut e, false);
     assert_eq!(
@@ -464,8 +462,18 @@ fn a_release_waits_for_the_turn_or_interrupts_it() {
     assert_eq!(held(&e).as_deref(), Some("released"));
 }
 
+/// The reason and position of each `prompt.state` among `evs`.
+fn prompt_states(evs: &[EventBody]) -> Vec<(PromptState, Option<String>)> {
+    evs.iter()
+        .filter_map(|b| match b {
+            EventBody::PromptState { state, reason, .. } => Some((*state, reason.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn a_conversation_opened_at_the_mac_is_given_up_and_refused_until_closed_there() {
+fn a_conversation_opened_at_the_mac_is_given_up_and_instructions_wait_until_it_is_closed_there() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let (_, _w) = idle_owned(&lab, &mut e);
@@ -489,20 +497,34 @@ fn a_conversation_opened_at_the_mac_is_given_up_and_refused_until_closed_there()
             interrupt: false
         }]
     );
-    // Refused while its process ends too; the Mac's once it is gone.
+    // Instructions wait while its process ends, and while it is open at the Mac once it
+    // is gone; they start nothing.
     assert_eq!(held(&e).as_deref(), Some("releasing"));
-    let r = lab_send(&mut e, LSID, "hello?");
-    assert_eq!(r.code.as_deref(), Some("at_mac"));
+    let mut events = e.subscribe();
+    let queued = "queued; it will be delivered once the conversation is closed at the Mac";
+    let r = lab_send(&mut e, LSID, "one");
+    assert_eq!((r.ok, r.message.as_deref()), (true, Some(queued)), "{r:?}");
     e.owned_exited(LSID, run, None);
     assert_eq!(held(&e).as_deref(), Some("mac"));
-    let r = lab_send(&mut e, LSID, "hello?");
-    assert_eq!(r.code.as_deref(), Some("at_mac"));
+    let r = lab_send(&mut e, LSID, "two");
+    assert_eq!((r.ok, r.message.as_deref()), (true, Some(queued)), "{r:?}");
     assert!(e.take_owned_actions().is_empty());
-    // Closed at the Mac: the next instruction starts the daemon's process again.
+    assert_eq!(
+        prompt_states(&drain(&mut events)),
+        [
+            (PromptState::Queued, Some(queued.to_owned())),
+            (PromptState::Queued, Some(queued.to_owned()))
+        ]
+    );
+    // Closed at the Mac: the daemon opens it again and delivers them, in order.
     e.owned_mac(LSID, false);
-    assert_eq!(held(&e).as_deref(), Some("released"));
-    assert!(lab_send(&mut e, LSID, "hello?").ok);
-    assert!(opened(&mut e).resume);
+    assert_eq!(held(&e).as_deref(), Some("daemon"));
+    let spawn = opened(&mut e);
+    assert!(spawn.resume);
+    let HookReply::Deliver(d) = started(&mut e, LSID, spawn.run) else {
+        panic!("expected the instruction")
+    };
+    assert_eq!(d.text, "one");
 }
 
 #[test]
@@ -519,8 +541,9 @@ fn a_conversation_opened_at_the_mac_during_a_turn_is_given_up_after_it() {
     // Told again (as the watcher does): once.
     e.owned_mac(LSID, true);
     assert!(notices(&drain(&mut events), "session.at_mac").is_empty());
+    // What is sent meanwhile isn't given to the daemon's process: it waits for the Mac.
     let r = lab_send(&mut e, LSID, "more");
-    assert_eq!(r.code.as_deref(), Some("at_mac"));
+    assert!(r.ok, "{r:?}");
     assert!(matches!(turn_ends(&mut e), HookReply::Done(None)));
     assert_eq!(
         e.take_owned_actions(),
@@ -532,6 +555,14 @@ fn a_conversation_opened_at_the_mac_during_a_turn_is_given_up_after_it() {
     );
     e.owned_exited(LSID, run, None);
     assert_eq!(held(&e).as_deref(), Some("mac"));
+    assert_eq!(e.sessions[LSID].queue.len(), 1);
+    assert!(e.take_owned_actions().is_empty());
+    e.owned_mac(LSID, false);
+    let spawn = opened(&mut e);
+    let HookReply::Deliver(d) = started(&mut e, LSID, spawn.run) else {
+        panic!("expected the instruction")
+    };
+    assert_eq!(d.text, "more");
 
     // Closed there again before the turn ended: the daemon keeps it.
     let lab = Lab::new();
@@ -1134,13 +1165,10 @@ fn a_process_that_ends_while_it_was_to_be_let_go_leaves_nothing_behind() {
     e.owned_mac(LSID, true);
     e.owned_exited(LSID, run, Some(Text::plain("it exited")));
     assert_eq!(held(&e).as_deref(), Some("mac"));
-    assert_eq!(
-        lab_send(&mut e, LSID, "again").code.as_deref(),
-        Some("at_mac")
-    );
-    e.owned_mac(LSID, false);
-    assert_eq!(held(&e).as_deref(), Some("released"));
     assert!(lab_send(&mut e, LSID, "again").ok);
+    assert!(e.take_owned_actions().is_empty());
+    e.owned_mac(LSID, false);
+    assert_eq!(opened(&mut e).run, run + 1);
 }
 
 #[test]
@@ -1280,11 +1308,17 @@ fn a_conversation_found_open_right_before_a_start_is_the_macs() {
     let spawn = opened(&mut e);
     e.owned_open_elsewhere(LSID, spawn.run);
     assert_eq!(held(&e).as_deref(), Some("mac"));
-    assert_eq!(e.session(LSID).unwrap().queue, 0);
-    assert_eq!(
-        lab_send(&mut e, LSID, "again").code.as_deref(),
-        Some("at_mac")
-    );
+    // What was sent waits for the Mac, with what is sent after it.
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+    assert!(lab_send(&mut e, LSID, "again").ok);
+    assert_eq!(e.session(LSID).unwrap().queue, 2);
+    e.take_owned_actions();
+    e.owned_mac(LSID, false);
+    let spawn = opened(&mut e);
+    let HookReply::Deliver(d) = started(&mut e, LSID, spawn.run) else {
+        panic!("expected the instruction")
+    };
+    assert_eq!(d.text, "go on");
 }
 
 #[test]
@@ -1377,7 +1411,7 @@ fn an_ended_launchs_late_exit_leaves_the_session_opened_again_alone() {
 }
 
 #[test]
-fn an_instruction_taken_back_before_the_release_isnt_told_as_one() {
+fn a_conversation_let_go_of_tells_devices_nothing() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let (_, _w) = idle_owned(&lab, &mut e);
@@ -1395,16 +1429,13 @@ fn an_instruction_taken_back_before_the_release_isnt_told_as_one() {
     let HookReply::StopWait(_w) = turn_ends(&mut e) else {
         panic!("expected a wait")
     };
-    // Let go of later when idle: devices are told that too, once it is free.
+    // Let go of later when idle, a release asked for before it or not: the session goes
+    // on as before for devices.
     let mut events = e.subscribe();
     e.owned_idle(LSID, next);
-    assert!(notices(&drain(&mut events), "session.released").is_empty());
     e.owned_exited(LSID, next, None);
     assert_eq!(held(&e).as_deref(), Some("released"));
-    assert_eq!(
-        notices(&drain(&mut events), "session.released"),
-        ["denrei let go of the conversation; you can continue it at the Mac"]
-    );
+    assert!(notices(&drain(&mut events), "session.released").is_empty());
 }
 
 #[test]
@@ -1520,7 +1551,7 @@ fn a_bound_launch_waits_for_a_leftover_of_an_ended_launch_of_its_conversation() 
     assert_eq!(e.launches[&ended].held, Held::Releasing);
     assert_eq!(e.launches[&bound].held, Held::Releasing);
     assert_eq!(e.session(LSID).unwrap().launch.unwrap().attach_hint, None);
-    // A release asked for meanwhile is told once the leftover is gone.
+    // A release asked for meanwhile: free once the leftover is gone.
     let r = release(&mut e, false);
     assert!(r.ok, "{r:?}");
     assert_eq!(
@@ -1539,7 +1570,7 @@ fn a_bound_launch_waits_for_a_leftover_of_an_ended_launch_of_its_conversation() 
             .attach_hint
             .is_some()
     );
-    assert_eq!(notices(&drain(&mut events), "session.released").len(), 1);
+    assert!(notices(&drain(&mut events), "session.released").is_empty());
 }
 
 #[test]
@@ -1843,7 +1874,7 @@ fn a_mode_reported_before_a_change_was_answered_doesnt_undo_it() {
 }
 
 #[test]
-fn what_waits_for_a_leftover_goes_with_a_release_or_the_mac() {
+fn what_waits_for_a_leftover_goes_with_a_release_and_waits_for_the_mac() {
     for mac in [false, true] {
         let lab = Lab::new();
         let dir = tempfile::tempdir().unwrap();
@@ -1872,14 +1903,21 @@ fn what_waits_for_a_leftover_goes_with_a_release_or_the_mac() {
                 .iter()
                 .all(|a| !matches!(a, OwnedAction::Open(_)))
         );
-        assert!(e.sessions[LSID].queue.is_empty());
+        assert_eq!(e.sessions[LSID].queue.len(), usize::from(mac));
         e.owned_scanned(LSID);
         let evs = drain(&mut events);
+        assert!(notices(&evs, "session.released").is_empty());
         if mac {
             assert_eq!(held(&e).as_deref(), Some("mac"));
+            // Closed there: what waited is delivered.
+            e.owned_mac(LSID, false);
+            let spawn = opened(&mut e);
+            let HookReply::Deliver(d) = started(&mut e, LSID, spawn.run) else {
+                panic!("expected the instruction")
+            };
+            assert_eq!(d.text, "go on");
         } else {
             assert_eq!(held(&e).as_deref(), Some("released"));
-            assert_eq!(notices(&evs, "session.released").len(), 1);
         }
     }
 }
@@ -1922,7 +1960,7 @@ fn a_read_the_daemons_process_asks_about_fails_closed_once_its_launch_ended() {
 }
 
 #[test]
-fn a_release_before_the_first_look_after_a_restart_is_answered_after_it() {
+fn a_release_before_the_first_look_after_a_restart_shows_free_after_it() {
     let lab = Lab::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");
@@ -1949,10 +1987,15 @@ fn a_release_before_the_first_look_after_a_restart_is_answered_after_it() {
     assert!(w.iter().any(|w| w.sid == LSID && w.unscanned));
     e.owned_scanned(LSID);
     assert_eq!(held(&e).as_deref(), Some("released"));
-    assert_eq!(
-        notices(&drain(&mut events), "session.released"),
-        ["denrei let go of the conversation; you can continue it at the Mac"]
+    assert!(
+        e.session(LSID)
+            .unwrap()
+            .launch
+            .unwrap()
+            .attach_hint
+            .is_some()
     );
+    assert!(notices(&drain(&mut events), "session.released").is_empty());
 }
 
 #[test]
@@ -2123,4 +2166,77 @@ fn a_process_that_ends_on_its_own_while_the_mac_has_the_conversation_leaves_it_t
     e.owned_exited(LSID, run, Some(Text::plain("killed")));
     assert_eq!(held(&e).as_deref(), Some("mac"));
     assert_eq!(e.session(LSID).unwrap().launch.unwrap().attach_hint, None);
+}
+
+#[test]
+fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (_, _w) = idle_owned(&lab, &mut e);
+    write_transcript(&e);
+    let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
+    let run = e.launches.values().next().unwrap().run;
+    // The daemon's own process runs it: its transcript is read only as its turns run.
+    assert!(e.tails_wanted().is_empty());
+    e.owned_mac(LSID, true);
+    e.owned_exited(LSID, run, None);
+    assert_eq!(held(&e).as_deref(), Some("mac"));
+    let wants = e.tails_wanted();
+    assert_eq!(wants.len(), 1);
+    assert!(wants[0].1.mac);
+    // An instruction the daemon wrote there before it lost track of the transcript was
+    // shown as the device's.
+    e.sessions
+        .get_mut(LSID)
+        .unwrap()
+        .rec
+        .transcript_echoes
+        .push(crate::transcript::prompt_key("from the phone"));
+    let said = |text: &str, stop: &str| {
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}],
+            "stop_reason": stop}})
+    };
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for v in [
+            json!({"type": "user", "message": {"content": "from the phone"}}),
+            said("replied", "end_turn"),
+            json!({"type": "user", "message": {"content": "at the Mac"}}),
+            said("Looking.", "tool_use"),
+            said("Here.", "end_turn"),
+        ] {
+            writeln!(f, "{v}").unwrap();
+        }
+    }
+    let mut events = e.subscribe();
+    for (sid, want) in e.tails_wanted() {
+        let tail = want.read();
+        e.apply_tail(&sid, tail, std::time::Instant::now());
+    }
+    let shown: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageUser { origin, text, .. } => Some(format!("{origin:?}: {text}")),
+            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+                "{}: {markdown}",
+                if is_final { "final" } else { "text" }
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["Pc: at the Mac", "text: Looking.", "final: Here."]);
+    let s = &e.sessions[LSID];
+    assert!(s.rec.transcript_echoes.is_empty());
+    assert_eq!(
+        s.rec.transcript_offset,
+        std::fs::metadata(&path).unwrap().len()
+    );
+    assert_eq!(turn_of(&e, LSID), TurnState::Idle);
+    // Closed there: no longer followed.
+    e.owned_mac(LSID, false);
+    assert!(e.tails_wanted().is_empty());
 }

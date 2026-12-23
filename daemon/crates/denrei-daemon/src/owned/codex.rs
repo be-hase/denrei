@@ -1618,13 +1618,21 @@ impl Thread {
         self.idle_since = Some(Instant::now());
         let path = self.path.clone();
         // What was written while the daemon wasn't connected comes first. A turn the thread
-        // runs is followed as it goes, from what Codex reports of it.
+        // runs, or starts meanwhile, is followed as it goes, from what Codex reports of it:
+        // the catch-up stops before it.
         if std::mem::take(&mut self.catch_up) && path.is_some() {
-            super::catch_up(&self.engine, &self.sid, self.run, path.as_deref(), active).await;
+            let ended = super::catch_up(&self.engine, &self.sid, self.run, path.as_deref()).await;
+            // Shown as caught up: what is still heard of them live isn't shown again.
+            for id in ended {
+                self.note_ended(&id);
+            }
         }
         let first = self
             .e()
             .codex_started(&self.sid, self.run, path.as_deref(), active);
+        // Read from its end on: that end is settled now, so what the Mac writes while the
+        // daemon doesn't follow the thread is caught up later.
+        super::settle_end(&self.engine, &self.sid, self.run).await;
         if !matches!(first, CodexStart::Gone) {
             // Opened: a connection made again in place resumes it at once, as the engine
             // stores (`owned_started`).

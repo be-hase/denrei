@@ -130,6 +130,24 @@ impl Engine {
         })
     }
 
+    /// Whether instructions to owned session `sid` wait for its conversation to be closed
+    /// at the Mac: it is open there, is opened there during the daemon's turn, or goes there
+    /// once the daemon's process is gone. They are delivered once the daemon opens it again
+    /// (`owned_mac`).
+    pub(super) fn owned_waits_for_mac(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| {
+            l.held == Held::Mac
+                || l.mac_open
+                || (l.held == Held::Releasing && l.releasing_to == Held::Mac)
+        })
+    }
+
+    /// Whether an instruction queued for owned session `sid` now waits for the Mac: until
+    /// the conversation is closed there, or a terminal's hand-off ends (`mac_handoff_holds`).
+    pub(super) fn owned_queued_for_mac(&self, sid: &str) -> bool {
+        self.owned_waits_for_mac(sid) || self.mac_handoff_holds(sid)
+    }
+
     /// Where owned session `sid`'s conversation is.
     pub(super) fn held(&self, sid: &str) -> Option<Held> {
         self.owned_launch(sid).map(|l| l.held)
@@ -172,18 +190,11 @@ impl Engine {
         // A resumed conversation is mirrored on from where the session's mirroring of it
         // stopped: what was written since is caught up as the process starts
         // (`catch_up_wanted`). One the session didn't mirror is caught up from its start, and
-        // until then mirrored from its end.
+        // until then mirrored from its end, wherever that is when it is next read.
         let (offset, file, from_start) = match (&rec.resume, &transcript) {
             (Some(_), Some(p)) => match mirrored {
                 Some((was, offset, file)) if was == *p => (offset, file, false),
-                _ => {
-                    let now = transcript::stat(p);
-                    (
-                        now.as_ref().map_or(0, |(len, _)| *len),
-                        now.map(|(_, id)| id),
-                        true,
-                    )
-                }
+                _ => (transcript::FROM_THE_END, None, true),
             },
             _ => (0, None, false),
         };
@@ -229,7 +240,7 @@ impl Engine {
         let Some(l) = self.owned_launch(sid) else {
             return;
         };
-        if !matches!(l.held, Held::Released | Held::Releasing) {
+        if !matches!(l.held, Held::Released | Held::Releasing) || self.mac_handoff_holds(sid) {
             return;
         }
         // Started in the mode the launch has, always named: never the one Claude Code's
@@ -259,8 +270,6 @@ impl Engine {
         if l.first_run == 0 {
             l.first_run = run;
         }
-        // Taken back before it was let go of: no device waits to hear it was.
-        l.release_asked = false;
         l.release_after_turn = false;
         l.mac_open = false;
         // A conversation Claude Code has begun is resumed, never started anew under its id:
@@ -362,7 +371,6 @@ impl Engine {
             Held::Releasing | Held::Leftover | Held::Released | Held::Mac => {}
         }
         l.release_after_turn = false;
-        l.release_asked = false;
         l.mac_open = false;
         // A new Codex thread's run has no session yet: it goes by its launch's key, whatever
         // state the launch was just given (a cancel sets it first).
@@ -403,6 +411,55 @@ impl Engine {
         reply
     }
 
+    /// The transcript of owned session `sid` whose cursor waits to be settled at its end
+    /// (`crate::owned::settle_end`), while run `run` is current.
+    pub fn end_wanted(&self, sid: &str, run: u64) -> Option<String> {
+        self.owned_launch(sid).filter(|l| l.run == run)?;
+        let s = self.sessions.get(sid)?;
+        (s.rec.transcript_offset == transcript::FROM_THE_END)
+            .then(|| s.rec.transcript_path.clone())
+            .flatten()
+    }
+
+    /// The end of owned session `sid`'s transcript `path` was read (`end_wanted`): the
+    /// cursor goes there, unless something else moved it meanwhile.
+    pub fn end_found(&mut self, sid: &str, run: u64, path: &str, end: u64, mark: String) {
+        if self.end_wanted(sid, run).as_deref() != Some(path) {
+            return;
+        }
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.rec.transcript_offset = end;
+            s.rec.transcript_file = Some(mark);
+            self.dirty.insert(sid.to_owned());
+        }
+        self.commit();
+    }
+
+    /// `exchanges` without those whose prompt is an instruction delivered to the agent that
+    /// the cursor hadn't passed (each met once, then forgotten).
+    fn drop_echoes(
+        &mut self,
+        sid: &str,
+        exchanges: Vec<transcript::Exchange>,
+    ) -> Vec<transcript::Exchange> {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return exchanges;
+        };
+        exchanges
+            .into_iter()
+            .filter(|x| {
+                let key = transcript::prompt_key(&x.prompt);
+                match s.rec.transcript_echoes.iter().position(|k| *k == key) {
+                    Some(i) => {
+                        s.rec.transcript_echoes.remove(i);
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect()
+    }
+
     /// The read that catches owned session `sid` up as run `run` opens its conversation
     /// again: what its transcript (`path`, or the session's) has that the session didn't
     /// mirror, from where mirroring stopped. None while the run isn't current, or the
@@ -423,10 +480,12 @@ impl Engine {
         let path = path
             .map(str::to_owned)
             .or_else(|| s.rec.transcript_path.clone())?;
+        // Another transcript than the session's is one it never mirrored.
         let from = (!l.catch_up_start && s.rec.transcript_path.as_deref() == Some(path.as_str()))
             .then(|| (s.rec.transcript_offset, s.rec.transcript_file.clone()));
         Some(transcript::CatchUpWant {
             path,
+            conversation: s.rec.agent_session_id.clone(),
             from,
             seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
         })
@@ -435,16 +494,17 @@ impl Engine {
     /// Applies the catch-up `want` of run `run` read off the lock (`None`: it didn't
     /// finish in time), if it still fits: the run is current, the session shows no turn, and
     /// nothing moved its offset meanwhile. Each exchange is mirrored as a turn of the PC, its
-    /// prompt then its text, the last text as the reply. `open_turn`: the last exchange is
-    /// that of a turn the agent runs, which is followed as it goes, not caught up.
+    /// prompt then its text, the last text as the reply; one whose prompt is an instruction
+    /// the daemon delivered (`transcript_echoes`) was shown as the device's already. A read
+    /// that didn't finish, or was refused, shows nothing and leaves the cursor where it was.
+    /// Returns the Codex turns it read that ended, once applied.
     pub fn caught_up(
         &mut self,
         sid: &str,
         run: u64,
         want: transcript::CatchUpWant,
         read: Option<transcript::CaughtUp>,
-        open_turn: bool,
-    ) {
+    ) -> Vec<String> {
         let fits = self
             .owned_launch(sid)
             .is_some_and(|l| l.run == run && l.held == Held::Daemon)
@@ -454,34 +514,49 @@ impl Engine {
                     && (s.rec.transcript_path.clone(), s.rec.transcript_offset) == want.seen
             });
         if !fits {
-            return;
+            return Vec::new();
         }
         if let Some(l) = self.owned_launch_mut(sid) {
             l.catch_up_start = false;
         }
-        let (exchanges, left_out, cut, end, file) = match read {
+        let (exchanges, left_out, cut, end, mark, ended) = match read {
             Some(transcript::CaughtUp::Read {
                 exchanges,
                 left_out,
                 cut,
+                lost,
+                ended,
                 end,
-                file,
-            }) => (exchanges, left_out, cut, end, Some(file)),
-            Some(transcript::CaughtUp::Gone) => return,
+                mark,
+            }) => {
+                // An offset past the file reads it from its end, as meant.
+                let from_the_end = want
+                    .from
+                    .as_ref()
+                    .is_some_and(|(o, _)| *o == transcript::FROM_THE_END);
+                if lost && !from_the_end {
+                    tracing::warn!(
+                        sid,
+                        "the transcript isn't as it was where mirroring stopped; going on from its end"
+                    );
+                }
+                (exchanges, left_out, cut, end, mark, ended)
+            }
+            Some(transcript::CaughtUp::Refused) => {
+                tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
+                return Vec::new();
+            }
             None => {
-                // Nothing of it is shown: mirroring goes on from the end.
                 tracing::warn!(
                     sid,
                     "reading what the transcript has that wasn't mirrored timed out"
                 );
-                let now = transcript::stat(&want.path);
-                let len = now.as_ref().map_or(0, |(len, _)| *len);
-                (Vec::new(), 0, false, len, now.map(|(_, id)| id))
+                return Vec::new();
             }
         };
-        let mut exchanges = exchanges;
-        if open_turn {
-            exchanges.pop();
+        let exchanges = self.drop_echoes(sid, exchanges);
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.caught_up_run = run;
         }
         if !exchanges.is_empty() || left_out > 0 || cut {
             tracing::info!(
@@ -539,12 +614,16 @@ impl Engine {
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
             s.rec.transcript_offset = end;
-            s.rec.transcript_file = file;
+            s.rec.transcript_file = Some(mark);
+            // Read to its end: what wasn't met there was passed before.
+            s.rec.transcript_echoes.clear();
             s.tail_hold = None;
             s.tail_gone = false;
+            s.mac_echo = false;
             self.dirty.insert(sid.to_owned());
         }
         self.commit();
+        ended
     }
 
     /// The driver started run `run` of session `sid`'s process as `pid`, started at `start`
@@ -593,14 +672,13 @@ impl Engine {
             return;
         }
         // Being let go of already (released before it started): it is the Mac's all the
-        // same, and nothing is left to wait for.
+        // same, and nothing is left to wait for. What was queued waits until it is closed
+        // there.
         l.held = Held::Mac;
         l.mac_open = false;
         l.release_after_turn = false;
-        l.release_asked = false;
         let lid = l.rec.id.clone();
         self.release_waiter(sid);
-        self.discard_queue(sid, Text::open_at_mac());
         self.launch_changed(&lid);
         self.commit();
     }
@@ -609,7 +687,7 @@ impl Engine {
     /// or stops, or an instruction is being given to it. A turn the session still shows of a
     /// process being let go of, while the next one is still to start, doesn't count: that
     /// one's end isn't waited for.
-    fn owned_busy(&self, sid: &str) -> bool {
+    pub(super) fn owned_busy(&self, sid: &str) -> bool {
         let current = self.owned_launch(sid).is_some_and(|l| l.ready_run == l.run);
         current
             && self.sessions.get(sid).is_some_and(|s| {
@@ -803,7 +881,7 @@ impl Engine {
             return true;
         }
         if l.mac_open {
-            self.discard_queue(sid, Text::open_at_mac());
+            // What was queued meanwhile waits until it is closed at the Mac.
             self.owned_close(sid, Held::Mac, false);
             return true;
         }
@@ -883,7 +961,7 @@ impl Engine {
         if !bound && l.held == Held::Releasing {
             // An ended launch's process is gone: the conversation is free.
             l.held = l.releasing_to;
-            self.owned_tell_released(&lid);
+            self.owned_check_free(&lid);
             self.launch_changed(&lid);
             self.commit();
         }
@@ -943,14 +1021,15 @@ impl Engine {
                 .sessions
                 .get(sid)
                 .is_some_and(|s| s.rec.agent == Agent::Codex);
-            let reason = if at_mac {
-                Text::open_at_mac()
-            } else if codex {
-                Text::codex_not_started(&why)
-            } else {
-                Text::claude_not_started(&why)
-            };
-            self.discard_queue(sid, reason);
+            // What was queued waits for a conversation open at the Mac to be closed there.
+            if !at_mac {
+                let reason = if codex {
+                    Text::codex_not_started(&why)
+                } else {
+                    Text::claude_not_started(&why)
+                };
+                self.discard_queue(sid, reason);
+            }
             let notice = if codex && !opened {
                 Text::codex_not_started(&why)
             } else if codex {
@@ -971,7 +1050,11 @@ impl Engine {
             let l = self.launches.get_mut(&lid).expect("found");
             l.held = l.releasing_to;
             tracing::info!(sid, held = l.held.as_str(), "the run let go of");
-            self.owned_tell_released(&lid);
+            self.owned_check_free(&lid);
+            // What waited for it to go starts the next process.
+            if self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+                self.owned_queued(sid);
+            }
         }
         self.launch_changed(&lid);
         if turn {
@@ -1064,15 +1147,9 @@ impl Engine {
         if busy {
             return;
         }
+        // Devices aren't told: the next instruction starts a process again, and the
+        // conversation can be opened at the Mac meanwhile, as when the daemon holds it.
         tracing::info!(sid, "the conversation was idle; letting it go");
-        // Devices are told once it is free, as when one asks: the conversation can go on at
-        // the Mac from then. A Codex thread is open to the terminal whether or not the
-        // daemon holds it, so nothing changes there for the user.
-        if let Some(l) = self.owned_launch_mut(sid)
-            && l.rec.agent == Agent::Claude
-        {
-            l.release_asked = true;
-        }
         self.owned_close(sid, Held::Released, false);
         self.commit();
     }
@@ -1144,13 +1221,12 @@ impl Engine {
                         EventBody::notice(
                             NoticeLevel::Warn,
                             "session.at_mac",
-                            Text::opened_at_mac(),
+                            Text::opened_at_mac_waits(),
                             None,
                         ),
                     );
                 } else {
                     tracing::info!(sid, "opened at the Mac");
-                    self.discard_queue(sid, Text::open_at_mac());
                     self.owned_close(sid, Held::Mac, false);
                 }
             }
@@ -1162,9 +1238,13 @@ impl Engine {
                 }
             }
             (Held::Releasing, open) => {
-                // Its process is still ending: the conversation goes where it now is.
+                // Its process is still ending: the conversation goes where it now is. What
+                // waited for the Mac starts the next process.
                 if let Some(l) = self.owned_place_mut(sid) {
                     l.releasing_to = if open { Held::Mac } else { Held::Released };
+                }
+                if !open && self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+                    self.owned_queued(sid);
                 }
             }
             (Held::Released, true) => {
@@ -1173,15 +1253,22 @@ impl Engine {
                     let lid = l.rec.id.clone();
                     self.launch_changed(&lid);
                 }
+                // What waited for a terminal's hand-off waits, as anything queued while it
+                // is open at the Mac, until it is closed there.
+                self.mac_handoff_ended(sid);
             }
             (Held::Mac, false) => {
-                // What was written at the Mac is caught up when the daemon opens the
-                // conversation again (`catch_up_wanted`).
+                // What was written at the Mac and not followed there is caught up when the
+                // daemon opens the conversation again (`catch_up_wanted`), which instructions
+                // queued meanwhile do now.
                 if let Some(l) = self.owned_place_mut(sid) {
                     l.held = Held::Released;
                     l.mac_open = false;
                     let lid = l.rec.id.clone();
                     self.launch_changed(&lid);
+                }
+                if self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+                    self.owned_queued(sid);
                 }
             }
             _ => {}
@@ -1506,9 +1593,6 @@ impl Engine {
             r.data = Some(json!({"held": held.as_str()}));
             r
         };
-        if let Some(l) = self.owned_launch_mut(sid) {
-            l.release_asked = true;
-        }
         if held == Held::Releasing {
             // What was queued for the next process goes, as it would from the process.
             self.discard_queue(sid, Text::busy_releasing());
@@ -1541,16 +1625,6 @@ impl Engine {
                 self.owned_leftover_text(sid),
             ));
         }
-        if l.held == Held::Mac
-            || l.mac_open
-            || (l.held == Held::Releasing && l.releasing_to == Held::Mac)
-        {
-            return Some(CommandResult::err(
-                command_id,
-                "at_mac",
-                Text::open_at_mac(),
-            ));
-        }
         if l.release_after_turn {
             return Some(CommandResult::err(
                 command_id,
@@ -1564,19 +1638,17 @@ impl Engine {
     /// An instruction was queued for owned session `sid`: a process that isn't running
     /// starts. Whether one was started.
     pub(super) fn owned_queued(&mut self, sid: &str) -> bool {
-        // One whose process is still ending starts again once it is gone.
-        if !matches!(self.held(sid), Some(Held::Released | Held::Releasing)) {
+        // One whose process is still ending starts again once it is gone. One open at the
+        // Mac, or being handed to a terminal, waits for that to end (`owned_mac`,
+        // `mac_handoff_ended`).
+        if !matches!(self.held(sid), Some(Held::Released | Held::Releasing))
+            || self.owned_queued_for_mac(sid)
+        {
             return false;
         }
         // A process left from before a restart is dealt with first: the instruction waits
         // for that, and starts a process only if it is gone (`owned_leftovers_settled`).
-        if self.owned_leftover_due(sid) {
-            // Taken back before it was let go of, as a start does: no device waits to hear it
-            // was.
-            if let Some(l) = self.owned_launch_mut(sid) {
-                l.release_asked = false;
-            }
-        } else {
+        if !self.owned_leftover_due(sid) {
             self.owned_open(sid);
         }
         true
@@ -1643,15 +1715,28 @@ impl Engine {
         }
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Prompt(p));
+        let at_mac = self.owned_queued_for_mac(sid);
         self.emit(
             sid,
-            EventBody::prompt_state(id.to_owned(), PromptState::Queued, None, Some(position)),
+            EventBody::prompt_state(
+                id.to_owned(),
+                PromptState::Queued,
+                at_mac.then(Text::queued_at_mac),
+                Some(position),
+            ),
         );
         if !waiting {
             self.owned_queued(sid);
         }
         tracing::info!(sid, "compacting an owned session");
-        CommandResult::ok(id, Some(Text::compacting()))
+        CommandResult::ok(
+            id,
+            Some(if at_mac {
+                Text::queued_at_mac()
+            } else {
+                Text::compacting()
+            }),
+        )
     }
 
     /// Daemon restart, for owned launch `lid` (bound or not): a process the previous daemon
@@ -1694,7 +1779,7 @@ impl Engine {
     /// trust the watcher's last look. Another process with it open: it is the Mac's. Records
     /// that can't be read: it isn't shown free until the watcher has read them
     /// (`owned_scanned`).
-    fn owned_check_free(&mut self, lid: &str) {
+    pub(super) fn owned_check_free(&mut self, lid: &str) {
         let Some(l) = self.launches.get(lid) else {
             return;
         };
@@ -1725,32 +1810,6 @@ impl Engine {
         }
     }
 
-    /// Launch `lid`'s conversation is free, if it is: a device that asked for it is told so,
-    /// once (`session.released`). Not while it isn't known to be (not looked for since a
-    /// restart): the watcher tells it then. The notice carries no command, which would go
-    /// stale in the timeline: the command is the session's, as it is now (`attach_hint`).
-    fn owned_tell_released(&mut self, lid: &str) {
-        self.owned_check_free(lid);
-        let Some(l) = self.launches.get_mut(lid) else {
-            return;
-        };
-        if l.held == Held::Released && l.unscanned {
-            return;
-        }
-        let asked = std::mem::take(&mut l.release_asked);
-        if !asked || l.held != Held::Released {
-            return;
-        }
-        let bound = l.rec.state == LaunchState::Bound;
-        let Some(sid) = l.rec.session_id.clone().filter(|_| bound) else {
-            return;
-        };
-        self.emit(
-            &sid,
-            EventBody::notice(NoticeLevel::Info, "session.released", Text::let_go(), None),
-        );
-    }
-
     /// The watcher looked for owned session `sid`'s conversation for the first time since a
     /// restart, and found no other process with it open: it is shown where it is.
     pub fn owned_scanned(&mut self, sid: &str) {
@@ -1762,7 +1821,7 @@ impl Engine {
         }
         l.unscanned = false;
         let lid = l.rec.id.clone();
-        self.owned_tell_released(&lid);
+        self.owned_check_free(&lid);
         self.launch_changed(&lid);
         self.commit();
     }
@@ -1831,7 +1890,7 @@ impl Engine {
             } else {
                 l.releasing_to
             };
-            self.owned_tell_released(&id);
+            self.owned_check_free(&id);
             self.launch_changed(&id);
         }
         // What was queued meanwhile waited for this: it starts a process once the leftover
@@ -1843,8 +1902,7 @@ impl Engine {
                     let why = self.owned_leftover_text(sid);
                     self.discard_queue(sid, why);
                 }
-                // Opened at the Mac meanwhile.
-                Some(Held::Mac) => self.discard_queue(sid, Text::open_at_mac()),
+                // Opened at the Mac meanwhile: it waits until it is closed there.
                 Some(Held::Released) => self.owned_open(sid),
                 _ => {}
             }

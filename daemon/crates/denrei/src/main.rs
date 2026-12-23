@@ -9,6 +9,7 @@ mod devdevice;
 mod devinternet;
 mod hook;
 mod logfile;
+mod resume;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -68,6 +69,15 @@ enum Cmd {
     Status,
     /// Turn rc off for a session (by its id, with or without the agent prefix), or for all connected sessions.
     Off { session: Option<String> },
+    /// List the conversations your devices started or resumed (in a terminal, choose one by
+    /// its number), or open one in this terminal by its id.
+    Resume {
+        conversation: Option<String>,
+        /// Claude Code: stop a turn that is running for the device, then open the
+        /// conversation here.
+        #[arg(long)]
+        interrupt: bool,
+    },
     /// Development builds with the dev-client feature only: a client that stands in for the
     /// phone, over the local socket.
     #[cfg(feature = "dev-client")]
@@ -218,6 +228,25 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             let (_, message) = cli_request(&paths, "off", json!({"session": session}))?;
             println!("{}", message.unwrap_or_default());
             Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Resume {
+            conversation,
+            interrupt,
+        } => {
+            let prompts = resume::Prompts {
+                choose: &resume::choose,
+                interrupt: &resume::ask_interrupt,
+                terminal: resume::in_terminal(),
+            };
+            match resume::run(
+                conversation.as_deref(),
+                interrupt,
+                &|cmd, args, timeout| cli_request_waiting(&paths, cmd, args, timeout),
+                &prompts,
+            )? {
+                Ok((c, opening)) => resume::open(&c, &opening),
+                Err(code) => Ok(code),
+            }
         }
         #[cfg(feature = "dev-client")]
         Cmd::DevClient {
@@ -511,8 +540,18 @@ fn cli_request(
     cmd: &str,
     args: Value,
 ) -> anyhow::Result<(Option<Value>, Option<String>)> {
+    cli_request_waiting(paths, cmd, args, Duration::from_secs(10))
+}
+
+/// A CLI request whose answer may take up to `timeout`.
+fn cli_request_waiting(
+    paths: &Paths,
+    cmd: &str,
+    args: Value,
+    timeout: Duration,
+) -> anyhow::Result<(Option<Value>, Option<String>)> {
     let stream = connect_daemon(paths)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(timeout))?;
     let mut w = stream.try_clone()?;
     let mut line = serde_json::to_vec(&LocalRequest::Cli {
         cmd: cmd.to_owned(),
@@ -701,5 +740,31 @@ fn doctor(paths: &Paths) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_takes_a_conversation_and_an_interrupt() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.command) {
+            Ok(Cmd::Resume {
+                conversation,
+                interrupt,
+            }) => Some((conversation, interrupt)),
+            _ => None,
+        };
+        assert_eq!(parse(&["denrei", "resume"]), Some((None, false)));
+        assert_eq!(
+            parse(&["denrei", "resume", "2"]),
+            Some((Some("2".into()), false))
+        );
+        assert_eq!(
+            parse(&["denrei", "resume", "--interrupt", "claude:u"]),
+            Some((Some("claude:u".into()), true))
+        );
+        assert_eq!(parse(&["denrei", "resume", "1", "2"]), None);
     }
 }

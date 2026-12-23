@@ -1,4 +1,5 @@
-//! Best-effort reading of agent transcripts for assistant text written between tool calls.
+//! Best-effort reading of agent transcripts: assistant text written between tool calls, and
+//! the turns a conversation has that the session didn't mirror.
 //!
 //! The formats are not stable contracts (docs/open-questions.md Q5): anything that doesn't
 //! parse is skipped, and the final reply still comes from the `Stop` hook.
@@ -13,12 +14,22 @@ const TAIL_WINDOW: u64 = 2 * 1024 * 1024;
 /// [`read_new_assistant_texts`]). Kept within `i64` for the store.
 pub const FROM_THE_END: u64 = i64::MAX as u64;
 
+/// How many bytes before an offset its mark covers.
+const MARK_BYTES: u64 = 64;
+
+/// Most of a file read at once after an offset.
+const READ_MAX: u64 = 16 * 1024 * 1024;
+
 /// A transcript read the engine wants for a hook, done outside its lock
 /// (docs/spec/02-agent-adapters.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    /// Assistant text appended after `offset`.
-    New { path: String, offset: u64 },
+    /// Assistant text appended after `offset`, which `mark` names when known.
+    New {
+        path: String,
+        offset: u64,
+        mark: Option<String>,
+    },
     /// What `denrei on` shows, and where mirroring starts.
     Start { path: String },
 }
@@ -26,12 +37,14 @@ pub enum Want {
 /// The result of a [`Want`], for `HookCall::transcript`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reading {
-    /// The complete lines after `offset`: where each ends, and its assistant texts.
+    /// The complete lines after `offset`: where each ends, and its assistant texts. `mark`:
+    /// the place `end` is, when a line was read.
     New {
         path: String,
         offset: u64,
         lines: Vec<(u64, Vec<String>)>,
         end: u64,
+        mark: Option<String>,
     },
     Start {
         path: String,
@@ -45,20 +58,23 @@ impl Want {
     /// Blocking file I/O: call it off the engine lock.
     pub fn read(self) -> Reading {
         match self {
-            Want::New { path, offset } => {
-                let (lines, end) = match read_records(&path, offset, None) {
-                    Records::Read(records, _) => {
+            Want::New { path, offset, mark } => {
+                let (lines, end, mark) = match read_records(&path, offset, mark.as_deref(), None) {
+                    Records::Read(records, _, _) => {
                         let end = records.last().map_or(offset, |r| r.end);
-                        (records.into_iter().map(|r| (r.end, r.texts)).collect(), end)
+                        let mark = records.last().map(|r| r.mark.clone());
+                        let lines = records.into_iter().map(|r| (r.end, r.texts)).collect();
+                        (lines, end, mark)
                     }
-                    Records::Rewritten(len) => (Vec::new(), len),
-                    Records::Gone | Records::Unchanged => (Vec::new(), offset),
+                    Records::Rewritten(len) => (Vec::new(), len, None),
+                    Records::Gone | Records::Unchanged => (Vec::new(), offset, None),
                 };
                 Reading::New {
                     path,
                     offset,
                     lines,
                     end,
+                    mark,
                 }
             }
             Want::Start { path } => {
@@ -75,9 +91,20 @@ impl Want {
     }
 }
 
+/// Opens a transcript to read: a regular file, the path's last part never a symbolic link.
+fn open(path: &str) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    f.metadata().ok()?.file_type().is_file().then_some(f)
+}
+
 /// Current length of the file, used as the starting offset when a session connects.
 pub fn len(path: &str) -> u64 {
-    crate::util::open_regular(path)
+    open(path)
         .and_then(|f| f.metadata().ok())
         .map_or(0, |m| m.len())
 }
@@ -85,8 +112,8 @@ pub fn len(path: &str) -> u64 {
 /// Reads complete lines appended after `offset`. Returns the assistant texts found and the
 /// new offset (just after the last complete line).
 pub fn read_new_assistant_texts(path: &str, offset: u64) -> (Vec<String>, u64) {
-    match read_records(path, offset, None) {
-        Records::Read(records, _) => {
+    match read_records(path, offset, None, None) {
+        Records::Read(records, _, _) => {
             let end = records.last().map_or(offset, |r| r.end);
             (records.into_iter().flat_map(|r| r.texts).collect(), end)
         }
@@ -95,17 +122,121 @@ pub fn read_new_assistant_texts(path: &str, offset: u64) -> (Vec<String>, u64) {
     }
 }
 
+/// 64-bit FNV-1a.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The key a prompt is recognised by: its text, without the space around it.
+pub fn prompt_key(text: &str) -> u64 {
+    fnv(text.trim().as_bytes())
+}
+
+/// The place an offset is in a transcript, `dev:ino:fp`: the file by its identity, and a
+/// fingerprint of the bytes right before the offset (`before`, the last of them).
+fn mark_of(meta: &std::fs::Metadata, before: &[u8]) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let n = before.len().min(MARK_BYTES as usize);
+    let fp = fnv(&before[before.len() - n..]);
+    format!("{}:{}:{fp:016x}", meta.dev(), meta.ino())
+}
+
+/// The bytes right before `offset` in `f` (at most `MARK_BYTES`), if `offset` is still the
+/// place `mark` names: the same file, the end of a line, and the same bytes before it. With
+/// no mark (or one that names only the file), the end of a line is enough.
+fn at_mark(
+    f: &mut std::fs::File,
+    meta: &std::fs::Metadata,
+    offset: u64,
+    mark: Option<&str>,
+) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    if offset > meta.len() {
+        return None;
+    }
+    let from = offset.saturating_sub(MARK_BYTES);
+    let mut before = Vec::new();
+    f.seek(SeekFrom::Start(from)).ok()?;
+    (&mut *f)
+        .take(offset - from)
+        .read_to_end(&mut before)
+        .ok()?;
+    if before.len() as u64 != offset - from || (offset > 0 && before.last() != Some(&b'\n')) {
+        return None;
+    }
+    if let Some(mark) = mark {
+        let mut parts = mark.split(':');
+        let file = format!("{}:{}", meta.dev(), meta.ino());
+        let named = format!("{}:{}", parts.next()?, parts.next()?);
+        if named != file {
+            return None;
+        }
+        if let Some(fp) = parts.next()
+            && fp != format!("{:016x}", fnv(&before))
+        {
+            return None;
+        }
+    }
+    Some(before)
+}
+
 /// One complete line of a transcript, as the readers see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Record {
-    /// The offset just after the line.
+    /// The offsets of the line's start, and just after it.
+    start: u64,
     end: u64,
+    /// The place `end` is.
+    mark: String,
     /// Its assistant texts (never thinking or reasoning).
     texts: Vec<String>,
     /// The agent's own output (a message, a tool call, thinking): the turn went on to it.
     model: bool,
     /// Its last content block is text: it may be the turn's final reply.
     ends_in_text: bool,
+    /// A part of the conversation as its user saw it (not a subagent's, nor what the agent
+    /// adds to a prompt).
+    shown: bool,
+    /// The prompt the user typed, if it is one.
+    prompt: Option<String>,
+    /// Claude Code: a part of the message that ends the turn (its `stop_reason` isn't a
+    /// tool call).
+    ends_turn: bool,
+    /// Codex: a turn starts (`task_started`), or ends (`task_complete`, `turn_aborted`),
+    /// and its id.
+    turn_starts: bool,
+    turn_ends: bool,
+    turn_id: Option<String>,
+}
+
+impl Record {
+    fn parse(line: &[u8], start: u64, end: u64, mark: String) -> Record {
+        let v = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
+        let event = (v.get("type").and_then(Value::as_str) == Some("event_msg"))
+            .then(|| v.pointer("/payload/type").and_then(Value::as_str))
+            .flatten();
+        let stop = v.pointer("/message/stop_reason").and_then(Value::as_str);
+        Record {
+            start,
+            end,
+            mark,
+            texts: assistant_texts(&v),
+            model: is_model_output(&v),
+            ends_in_text: ends_in_text(&v),
+            shown: shown_record(&v),
+            prompt: prompt_of(&v),
+            ends_turn: v.get("type").and_then(Value::as_str) == Some("assistant")
+                && stop.is_some_and(|s| s != "tool_use"),
+            turn_starts: event == Some("task_started"),
+            turn_ends: matches!(event, Some("task_complete" | "turn_aborted")),
+            turn_id: event
+                .and(v.pointer("/payload/turn_id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
 }
 
 enum Records {
@@ -113,24 +244,27 @@ enum Records {
     Gone,
     /// Its length is `offset`, or the file and length the caller already knows.
     Unchanged,
-    /// Shorter than `offset` (rewritten, as compaction does): its length.
+    /// Shorter than `offset` (rewritten, as compaction does), or `offset` is no longer the
+    /// place its mark names: its length, where reading goes on.
     Rewritten(u64),
-    /// The complete lines after `offset`, and the file as read.
-    Read(Vec<Record>, Option<Known>),
+    /// The complete lines after `offset`, the file as read, and whether all of what
+    /// followed `offset` was read (but for a line still being written).
+    Read(Vec<Record>, Option<Known>, bool),
 }
 
 /// The complete lines after `offset` (at most 16 MiB): a last line still being written waits
-/// for its newline. `known`: a file and length already read, which read as unchanged.
-fn read_records(path: &str, offset: u64, known: Option<Known>) -> Records {
-    let Some(mut f) = crate::util::open_regular(path) else {
+/// for its newline. `mark`: the place `offset` was, checked before reading on from it.
+/// `known`: a file and length already read, which read as unchanged.
+fn read_records(path: &str, offset: u64, mark: Option<&str>, known: Option<Known>) -> Records {
+    let Some(mut f) = open(path) else {
         return Records::Gone;
     };
     let Ok(meta) = f.metadata() else {
         return Records::Gone;
     };
     if meta.len() < offset {
-        // Rewritten (compaction): start over from the end.
-        return Records::Rewritten(meta.len());
+        // Rewritten (compaction), or to be read from its end: start over from there.
+        return Records::Rewritten(last_line_end(&mut f, meta.len()));
     }
     if known == Some(Known::of(&meta)) {
         return Records::Unchanged;
@@ -143,39 +277,63 @@ fn read_records(path: &str, offset: u64, known: Option<Known>) -> Records {
             None => Records::Unchanged,
         };
     }
-    if f.seek(SeekFrom::Start(offset)).is_err() {
-        return Records::Read(Vec::new(), None);
+    let Some(before) = at_mark(&mut f, &meta, offset, mark) else {
+        // Not where reading stopped: the file was rewritten.
+        return Records::Rewritten(last_line_end(&mut f, meta.len()));
+    };
+    let mut buf = before;
+    let lead = buf.len();
+    if (&mut f).take(READ_MAX).read_to_end(&mut buf).is_err() {
+        return Records::Read(Vec::new(), None, false);
     }
-    let mut buf = Vec::new();
-    if f.take(16 * 1024 * 1024).read_to_end(&mut buf).is_err() {
-        return Records::Read(Vec::new(), None);
-    }
+    let base = offset - lead as u64;
     let mut records = Vec::new();
-    let mut start = 0;
-    while let Some(nl) = buf[start..].iter().position(|b| *b == b'\n') {
-        let line = &buf[start..start + nl];
-        start += nl + 1;
-        let end = offset + start as u64;
-        let record = serde_json::from_slice::<Value>(line)
-            .ok()
-            .map(|v| Record {
-                end,
-                texts: assistant_texts(&v),
-                model: is_model_output(&v),
-                ends_in_text: ends_in_text(&v),
-            })
-            .unwrap_or(Record {
-                end,
-                texts: Vec::new(),
-                model: false,
-                ends_in_text: false,
-            });
-        records.push(record);
+    let mut at = lead;
+    while let Some(nl) = buf[at..].iter().position(|b| *b == b'\n') {
+        let line = &buf[at..at + nl];
+        let start = base + at as u64;
+        at += nl + 1;
+        let mark = mark_of(&meta, &buf[..at]);
+        records.push(Record::parse(line, start, base + at as u64, mark));
     }
     // Held text is known by the file and the length up to the last complete line read.
     let end = records.last().map_or(offset, |r| r.end);
     let file = (end == meta.len()).then(|| Known::of(&meta));
-    Records::Read(records, file)
+    let whole = meta.len() - offset <= READ_MAX;
+    Records::Read(records, file, whole)
+}
+
+/// Where the last complete line of transcript `path` ends now, and the mark of that place:
+/// where reading "from the end" (`FROM_THE_END`) goes on. Blocking file I/O.
+pub fn end_of(path: &str) -> Option<(u64, String)> {
+    let mut f = open(path)?;
+    let meta = f.metadata().ok()?;
+    let end = last_line_end(&mut f, meta.len());
+    let before = at_mark(&mut f, &meta, end, None)?;
+    Some((end, mark_of(&meta, &before)))
+}
+
+/// Where the last complete line of `f` (of length `len`) ends: reading goes on from there,
+/// never inside a line still being written. Looked for back from the end, at most
+/// `READ_MAX`; `len` when no line ends there.
+fn last_line_end(f: &mut std::fs::File, len: u64) -> u64 {
+    const CHUNK: u64 = 64 * 1024;
+    let mut to = len;
+    while to > 0 && len - to < READ_MAX {
+        let from = to.saturating_sub(CHUNK);
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(from)).is_err()
+            || (&mut *f).take(to - from).read_to_end(&mut buf).is_err()
+            || buf.len() as u64 != to - from
+        {
+            return len;
+        }
+        if let Some(i) = buf.iter().rposition(|b| *b == b'\n') {
+            return from + i as u64 + 1;
+        }
+        to = from;
+    }
+    if to == 0 { 0 } else { len }
 }
 
 /// A file and its length, as a read found them.
@@ -195,25 +353,26 @@ impl Known {
             len: meta.len(),
         }
     }
-
-    /// The file's identity, as [`stat`] gives it.
-    pub fn id(&self) -> String {
-        format!("{}:{}", self.dev, self.ino)
-    }
 }
 
-/// A read of the transcript of a turn that runs, made every so often between its hooks
-/// (docs/spec/02-agent-adapters.md, "Transcript tail").
+/// A read of a transcript made every so often between hooks
+/// (docs/spec/02-agent-adapters.md, "Transcript tail"): of a turn that runs, or of a
+/// conversation open at the Mac (`mac`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailWant {
     pub path: String,
     pub offset: u64,
+    /// The place `offset` is, when known.
+    pub mark: Option<String>,
     /// The file and length the last read found, when text at its end was held back: it
     /// reads as unchanged while it is still the same file of that length.
     pub known: Option<Known>,
     /// The turn the read is for (generation, rc epoch): a read that comes back in another
     /// is dropped.
     pub turn: (i64, i64),
+    /// The conversation is open at the Mac: its prompts and replies are read, as turns of
+    /// the PC.
+    pub mac: bool,
 }
 
 /// What a [`TailWant`] found.
@@ -225,34 +384,55 @@ pub struct Tail {
     pub found: TailFound,
 }
 
+/// What a conversation open at the Mac wrote, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MacItem {
+    /// A prompt the user typed there.
+    Prompt(String),
+    /// Assistant text; `last`: the turn ends with it.
+    Text { text: String, last: bool },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TailFound {
     /// Not there, or not a regular file.
     Gone,
     /// Nothing new since `offset` (or since the length known).
     Unchanged,
-    /// Shorter than the offset: mirroring goes on from its end, `len`.
+    /// Shorter than the offset, or rewritten: mirroring goes on from its end, `len`.
     Rewritten(u64),
     /// New complete lines. `texts`, up to `settled`, are followed by more of the turn: text
     /// between tool calls. `held`, up to `end`, is the text the transcript ends with, which
-    /// may be the final reply. `file`: the file and its length as read.
+    /// may be the final reply. `file`: the file and its length as read. The marks are the
+    /// places `settled` and `end` are, when a line ends there.
     New {
         texts: Vec<String>,
         settled: u64,
+        settled_mark: Option<String>,
         held: Vec<String>,
         end: u64,
+        end_mark: Option<String>,
         file: Option<Known>,
+    },
+    /// New complete lines of a conversation open at the Mac, up to `end` (at `mark`).
+    /// `whole`: read to the file's end (but for a line still being written).
+    Mac {
+        items: Vec<MacItem>,
+        end: u64,
+        mark: Option<String>,
+        whole: bool,
     },
 }
 
 impl TailWant {
     /// Blocking file I/O: call it off the engine lock.
     pub fn read(self) -> Tail {
-        let found = match read_records(&self.path, self.offset, self.known) {
+        let found = match read_records(&self.path, self.offset, self.mark.as_deref(), self.known) {
             Records::Gone => TailFound::Gone,
             Records::Unchanged => TailFound::Unchanged,
             Records::Rewritten(len) => TailFound::Rewritten(len),
-            Records::Read(records, file) => split_tail(self.offset, records, file),
+            Records::Read(records, _, whole) if self.mac => mac_items(self.offset, records, whole),
+            Records::Read(records, file, _) => split_tail(self.offset, records, file),
         };
         Tail {
             path: self.path,
@@ -263,10 +443,34 @@ impl TailWant {
     }
 }
 
+fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
+    let end = records.last().map_or(offset, |r| r.end);
+    let mark = records.last().map(|r| r.mark.clone());
+    let mut items = Vec::new();
+    for r in records.into_iter().filter(|r| r.shown) {
+        if let Some(p) = r.prompt {
+            items.push(MacItem::Prompt(p));
+            continue;
+        }
+        let n = r.texts.len();
+        for (i, text) in r.texts.into_iter().enumerate() {
+            let last = r.ends_turn && i + 1 == n;
+            items.push(MacItem::Text { text, last });
+        }
+    }
+    TailFound::Mac {
+        items,
+        end,
+        mark,
+        whole,
+    }
+}
+
 /// Splits new lines where the text the transcript ends with starts: the agent's last output,
 /// when it ends in text, may be the final reply, which comes from `Stop`.
 fn split_tail(offset: u64, records: Vec<Record>, file: Option<Known>) -> TailFound {
     let end = records.last().map_or(offset, |r| r.end);
+    let end_mark = records.last().map(|r| r.mark.clone());
     let last_model = records.iter().rposition(|r| r.model);
     let hold_from =
         last_model.filter(|i| records[*i].ends_in_text && !records[*i].texts.is_empty());
@@ -274,30 +478,20 @@ fn split_tail(offset: u64, records: Vec<Record>, file: Option<Known>) -> TailFou
         Some(i) => records.split_at(i),
         None => (records.as_slice(), &[][..]),
     };
-    let settled_end = match hold_from {
-        Some(0) => offset,
-        Some(i) => records[i - 1].end,
-        None => end,
+    let (settled_end, settled_mark) = match hold_from {
+        Some(0) => (offset, None),
+        Some(i) => (records[i - 1].end, Some(records[i - 1].mark.clone())),
+        None => (end, end_mark.clone()),
     };
     TailFound::New {
         texts: settled.iter().flat_map(|r| r.texts.clone()).collect(),
         settled: settled_end,
+        settled_mark,
         held: held.iter().flat_map(|r| r.texts.clone()).collect(),
         end,
+        end_mark,
         file,
     }
-}
-
-/// The identity of a file, kept beside an offset in it: its device and inode, `dev:ino`.
-fn file_id(meta: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("{}:{}", meta.dev(), meta.ino())
-}
-
-/// The length and identity of the regular file at `path`.
-pub fn stat(path: &str) -> Option<(u64, String)> {
-    let meta = crate::util::open_regular(path)?.metadata().ok()?;
-    Some((meta.len(), file_id(&meta)))
 }
 
 /// Most exchanges a catch-up shows: the ones before are left out, and a notice says so.
@@ -306,12 +500,17 @@ pub const CATCH_UP_EXCHANGES: usize = 20;
 /// Most of a transcript a catch-up reads, back from its end.
 const CATCH_UP_WINDOW: u64 = 4 * 1024 * 1024;
 
+/// How much of a transcript's start is looked at for whose conversation it is.
+const OWNER_WINDOW: u64 = 1024 * 1024;
+
 /// A read of what a conversation's transcript has that wasn't mirrored, made as the daemon
 /// opens the conversation again (docs/spec/02-agent-adapters.md#mirroring).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatchUpWant {
     pub path: String,
-    /// Where mirroring stopped, in the file of that identity (`None`: not known); `None` to
+    /// The agent's id of the conversation: the file must be its transcript.
+    pub conversation: String,
+    /// Where mirroring stopped, and the mark of that place (`None`: not known); `None` to
     /// read from the start.
     pub from: Option<(u64, Option<String>)>,
     /// The session's transcript and offset as the want was made: a read that comes back to
@@ -329,73 +528,100 @@ pub struct Exchange {
 /// What a [`CatchUpWant`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaughtUp {
-    /// Not there, or not a regular file.
-    Gone,
+    /// Not there, not a regular file, or not the conversation's transcript (as far as can
+    /// be told): nothing is shown, and the cursor stays.
+    Refused,
     /// The exchanges written since, the last [`CATCH_UP_EXCHANGES`] of them. `left_out`:
     /// how many before those were left out; `cut`: more before the window read was left out
-    /// too, uncounted. `end`: just after the last complete line, in file `file`.
+    /// too, uncounted. `end`: where mirroring goes on, the end of a complete line before
+    /// any turn still open (Codex), at `mark`. `lost`: the offset was no longer the place
+    /// mirroring stopped (the file rewritten), so nothing was shown and mirroring goes on
+    /// from the file's last complete line. `ended`: Codex, the last turns read that ended
+    /// (their ids): what is still heard of them live is past.
     Read {
         exchanges: Vec<Exchange>,
         left_out: usize,
         cut: bool,
+        lost: bool,
+        ended: Vec<String>,
         end: u64,
-        file: String,
+        mark: String,
     },
 }
 
 impl CatchUpWant {
     /// Blocking file I/O: call it off the engine lock.
     pub fn read(&self) -> CaughtUp {
-        catch_up(&self.path, self.from.as_ref()).unwrap_or(CaughtUp::Gone)
+        catch_up(self).unwrap_or(CaughtUp::Refused)
     }
 }
 
-fn catch_up(path: &str, from: Option<&(u64, Option<String>)>) -> Option<CaughtUp> {
-    let mut f = crate::util::open_regular(path)?;
+fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
+    let mut f = open(&want.path)?;
     let meta = f.metadata().ok()?;
-    let (len, id) = (meta.len(), file_id(&meta));
-    // From where mirroring stopped, if that is still a place in this file: the same file by
-    // its identity, or, when that isn't known, the end of a line.
-    let start = match from {
-        Some((offset, file)) if *offset <= len => {
-            let here = match file {
-                Some(file) => *file == id,
-                None => *offset == 0 || ends_a_line(&mut f, *offset),
-            };
-            if here { *offset } else { 0 }
-        }
-        _ => 0,
+    if !belongs(&mut f, &want.conversation) {
+        return None;
+    }
+    let len = meta.len();
+    // From where mirroring stopped, if that is still the place it was; from the start for
+    // a conversation the session never mirrored.
+    let (start, lost) = match &want.from {
+        None => (0, false),
+        Some((offset, mark)) => match at_mark(&mut f, &meta, *offset, mark.as_deref()) {
+            Some(_) => (*offset, false),
+            None => (0, true),
+        },
     };
     let cut = len - start > CATCH_UP_WINDOW;
     let begin = if cut { len - CATCH_UP_WINDOW } else { start };
-    f.seek(SeekFrom::Start(begin)).ok()?;
+    let from = begin.saturating_sub(MARK_BYTES);
+    f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
-    f.take(len - begin).read_to_end(&mut buf).ok()?;
+    (&mut f).take(len - from).read_to_end(&mut buf).ok()?;
+    let mut at = (begin - from) as usize;
     // A window that starts within a line starts after it.
-    let mut at = if cut {
-        buf.iter()
+    if cut || lost {
+        at = buf[at..]
+            .iter()
             .position(|b| *b == b'\n')
-            .map_or(buf.len(), |i| i + 1)
-    } else {
-        0
-    };
-    let mut end = begin + at as u64;
+            .map_or(buf.len(), |i| at + i + 1);
+    }
+    let mut end = from + at as u64;
+    let mut mark = mark_of(&meta, &buf[..at]);
     let mut exchanges: Vec<Exchange> = Vec::new();
     // What comes before the first prompt ends a turn shown already; a launch's check turn
     // (its prompt marked) isn't shown either.
     let mut skipping = true;
+    // Codex: a turn that started and hasn't ended, from where (its start, and the place
+    // and exchanges there). It is followed as it runs, not caught up.
+    let mut open_turn: Option<(u64, String, usize)> = None;
+    let mut ended: Vec<String> = Vec::new();
     while let Some(nl) = buf[at..].iter().position(|b| *b == b'\n') {
+        let line_start = from + at as u64;
+        let line_mark = mark_of(&meta, &buf[..at]);
         let line = &buf[at..at + nl];
         at += nl + 1;
-        end = begin + at as u64;
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        if !shown_record(&v) {
+        end = from + at as u64;
+        mark = mark_of(&meta, &buf[..at]);
+        let r = Record::parse(line, line_start, end, String::new());
+        if r.turn_starts {
+            open_turn = Some((line_start, line_mark, exchanges.len()));
+        }
+        if r.turn_ends {
+            open_turn = None;
+            if let Some(id) = r.turn_id.clone() {
+                if ended.len() == ENDED_KEPT {
+                    ended.remove(0);
+                }
+                ended.push(id);
+            }
+        }
+        // Lost: nothing is shown, but a turn still open is still followed as it runs.
+        if lost || !r.shown {
             continue;
         }
-        if let Some(prompt) = prompt_of(&v) {
-            skipping = crate::launch::is_marked(&prompt);
+        if let Some(prompt) = r.prompt {
+            skipping = crate::launch::is_marked(prompt.trim_start());
             if !skipping {
                 exchanges.push(Exchange {
                     prompt,
@@ -403,24 +629,55 @@ fn catch_up(path: &str, from: Option<&(u64, Option<String>)>) -> Option<CaughtUp
                 });
             }
         } else if !skipping && let Some(x) = exchanges.last_mut() {
-            x.texts.extend(assistant_texts(&v));
+            x.texts.extend(r.texts);
         }
+    }
+    if let Some((at, at_mark, before)) = open_turn {
+        exchanges.truncate(before);
+        end = at;
+        mark = at_mark;
     }
     let left_out = exchanges.len().saturating_sub(CATCH_UP_EXCHANGES);
     exchanges.drain(..left_out);
     Some(CaughtUp::Read {
         exchanges,
         left_out,
-        cut,
+        cut: cut && !lost,
+        lost,
+        ended,
         end,
-        file: id,
+        mark,
     })
 }
 
-/// Whether the byte before `offset` is a newline.
-fn ends_a_line(f: &mut std::fs::File, offset: u64) -> bool {
-    let mut b = [0u8];
-    f.seek(SeekFrom::Start(offset - 1)).is_ok() && f.read_exact(&mut b).is_ok() && b[0] == b'\n'
+/// How many of the turns a catch-up read that ended it names (`CaughtUp::Read::ended`).
+const ENDED_KEPT: usize = 8;
+
+/// Whether the transcript open as `f` is conversation `id`'s: Claude Code names it in its
+/// records (`sessionId`), Codex in the rollout's first line (`session_meta`). Neither found
+/// near the start: it can't be told, and it isn't taken to be.
+fn belongs(f: &mut std::fs::File, id: &str) -> bool {
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(0)).is_err()
+        || (&mut *f).take(OWNER_WINDOW).read_to_end(&mut buf).is_err()
+    {
+        return false;
+    }
+    // Only complete lines: one cut off by the window is left out.
+    let end = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for (i, line) in buf[..end].split(|b| *b == b'\n').enumerate() {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if i == 0 && v.get("type").and_then(Value::as_str) == Some("session_meta") {
+            return v.pointer("/payload/id").and_then(Value::as_str) == Some(id);
+        }
+        // Claude Code: the first record that names a session names the file's.
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
+            return sid == id;
+        }
+    }
+    false
 }
 
 /// Claude Code's records that aren't the conversation as its user saw it: what it adds to
@@ -432,7 +689,8 @@ fn shown_record(v: &Value) -> bool {
 }
 
 /// The prompt the user typed, if the record is one: not a tool's result, an interruption,
-/// or what the agent adds (Codex's `AGENTS.md` instructions; the context `user_text` skips).
+/// or what the agent adds (Codex's `AGENTS.md` instructions; the wrappers `user_text`
+/// skips).
 fn prompt_of(v: &Value) -> Option<String> {
     if let Some(Value::Array(blocks)) = content_of(v)
         && blocks
@@ -442,13 +700,14 @@ fn prompt_of(v: &Value) -> Option<String> {
         return None;
     }
     let t = user_text(v)?;
-    (!t.starts_with("[Request interrupted") && !t.starts_with("# AGENTS.md instructions"))
+    let s = t.trim_start();
+    (!s.starts_with("[Request interrupted") && !s.starts_with("# AGENTS.md instructions"))
         .then_some(t)
 }
 
 /// The last user prompt and the last assistant reply, for the "connected" event.
 pub fn last_exchange(path: &str) -> (Option<String>, Option<String>) {
-    let Some(mut f) = crate::util::open_regular(path) else {
+    let Some(mut f) = open(path) else {
         return (None, None);
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -466,10 +725,10 @@ pub fn last_exchange(path: &str) -> (Option<String>, Option<String>) {
             continue;
         };
         if let Some(t) = user_text(&v) {
-            prompt = Some(t);
+            prompt = Some(t.trim().to_owned());
         }
         if let Some(t) = assistant_texts(&v).pop() {
-            reply = Some(t);
+            reply = Some(t.trim().to_owned());
         }
     }
     (prompt, reply)
@@ -481,6 +740,7 @@ fn content_of(v: &Value) -> Option<&Value> {
 
 /// Claude: `{"type":"assistant","message":{"content":[{"type":"text","text":...}]}}`.
 /// Codex rollout: `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":...}]}}`.
+/// Each as written (masks see the text whole); only blank ones are left out.
 fn assistant_texts(v: &Value) -> Vec<String> {
     let blocks = if v.get("type").and_then(Value::as_str) == Some("assistant") {
         content_of(v)
@@ -503,8 +763,7 @@ fn assistant_texts(v: &Value) -> Vec<String> {
             )
         })
         .filter_map(|b| b.get("text").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.trim().is_empty())
         .map(str::to_owned)
         .collect()
 }
@@ -547,6 +806,41 @@ fn ends_in_text(v: &Value) -> bool {
     })
 }
 
+/// The tags of what the agents put in the user's place that the user didn't type: Claude
+/// Code's command wrappers, command output, notifications and reminders; Codex's context.
+const WRAPPERS: &[&str] = &[
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "task-notification",
+    "system-reminder",
+    "user-prompt-submit-hook",
+    "environment_context",
+    "user_instructions",
+    "user_shell_command",
+    "turn_aborted",
+];
+
+/// Whether `text` starts with one of [`WRAPPERS`].
+fn is_wrapper(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let tag = rest
+        .split(|c: char| c == '>' || c.is_whitespace())
+        .next()
+        .unwrap_or("");
+    WRAPPERS.contains(&tag)
+}
+
+/// The user's text of a record, as written: Claude's `user` record (its text, or its first
+/// text block), Codex's user message. Not a wrapper of the agent's own.
 fn user_text(v: &Value) -> Option<String> {
     let text = match v.get("type").and_then(Value::as_str) {
         Some("user") => match content_of(v)? {
@@ -570,14 +864,57 @@ fn user_text(v: &Value) -> Option<String> {
         _ => None,
     }?;
     let t = text.trim();
-    // Skip tool results, command wrappers and environment context.
-    (!t.is_empty() && !t.starts_with('<')).then(|| t.to_owned())
+    (!t.is_empty() && !is_wrapper(t)).then_some(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    const ID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+
+    fn user(text: &str) -> String {
+        json_line(serde_json::json!({
+            "type": "user", "sessionId": ID, "message": {"content": text}
+        }))
+    }
+
+    fn said(text: &str, stop: &str) -> String {
+        json_line(serde_json::json!({
+            "type": "assistant", "sessionId": ID,
+            "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop}
+        }))
+    }
+
+    fn json_line(v: Value) -> String {
+        format!("{v}\n")
+    }
+
+    fn write(p: &std::path::Path, lines: &[String]) {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .unwrap();
+        for l in lines {
+            f.write_all(l.as_bytes()).unwrap();
+        }
+    }
+
+    /// The mark of `offset` in `path`, as a read that stopped there gives it.
+    fn mark_at(path: &str, offset: u64) -> String {
+        let mut f = open(path).unwrap();
+        let meta = f.metadata().unwrap();
+        let mut before = Vec::new();
+        let from = offset.saturating_sub(MARK_BYTES);
+        f.seek(SeekFrom::Start(from)).unwrap();
+        (&mut f)
+            .take(offset - from)
+            .read_to_end(&mut before)
+            .unwrap();
+        mark_of(&meta, &before)
+    }
 
     #[test]
     fn reads_only_new_complete_lines() {
@@ -598,19 +935,68 @@ mod tests {
         assert_eq!(r.as_deref(), Some("Looking."));
     }
 
+    #[test]
+    fn a_read_from_a_place_that_is_no_longer_there_goes_on_from_the_last_complete_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(&p, &[user("one"), said("a", "end_turn")]);
+        let at = len(path);
+        let mark = mark_at(path, at);
+        write(&p, &[said("b", "end_turn")]);
+        let end = len(path);
+        // Read on from a place that is still there.
+        let want = |offset, mark: Option<String>| Want::New {
+            path: path.to_owned(),
+            offset,
+            mark,
+        };
+        let Reading::New { lines, end: e, .. } = want(at, Some(mark.clone())).read() else {
+            panic!()
+        };
+        assert_eq!((lines.len(), e), (1, end));
+        // Rewritten in place, to the same length and more, a line ending where one did: the
+        // bytes before the offset aren't those it followed.
+        let text = std::fs::read_to_string(&p)
+            .unwrap()
+            .replace(ID, "00000000-0000-0000-0000-000000000000");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        write!(
+            std::fs::OpenOptions::new().append(true).open(&p).unwrap(),
+            "{{\"type\":"
+        )
+        .unwrap();
+        let Reading::New { lines, end: e, .. } = want(at, Some(mark)).read() else {
+            panic!()
+        };
+        assert!(lines.is_empty());
+        assert_eq!(e, end, "the last complete line, not the line being written");
+        // Read from the end: there, never inside the line being written.
+        let Reading::New { lines, end: e, .. } = want(FROM_THE_END, None).read() else {
+            panic!()
+        };
+        assert_eq!((lines.len(), e), (0, end));
+    }
+
     fn exchanges(read: &CaughtUp) -> Vec<(String, Vec<String>)> {
         match read {
             CaughtUp::Read { exchanges, .. } => exchanges
                 .iter()
                 .map(|x| (x.prompt.clone(), x.texts.clone()))
                 .collect(),
-            CaughtUp::Gone => panic!("gone"),
+            CaughtUp::Refused => panic!("refused"),
         }
     }
 
     fn want(path: &str, from: Option<(u64, Option<String>)>) -> CatchUpWant {
         CatchUpWant {
             path: path.to_owned(),
+            conversation: ID.to_owned(),
             from,
             seen: (Some(path.to_owned()), 0),
         }
@@ -621,46 +1007,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("t.jsonl");
         let path = p.to_str().unwrap();
-        let mut f = std::fs::File::create(&p).unwrap();
-        writeln!(f, r#"{{"type":"user","message":{{"content":"before"}}}}"#).unwrap();
-        writeln!(
-            f,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"old"}}]}}}}"#
-        )
-        .unwrap();
-        let (at, id) = stat(path).unwrap();
+        write(&p, &[user("before"), said("old", "end_turn")]);
+        let at = len(path);
+        let mark = mark_at(path, at);
         // The end of the turn shown already, then two exchanges, a launch's check turn
         // between them, and a line still being written.
-        writeln!(
-            f,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"tail"}}]}}}}"#
-        )
-        .unwrap();
-        writeln!(f, r#"{{"type":"user","message":{{"content":"one"}}}}"#).unwrap();
-        writeln!(
-            f,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"a"}}]}}}}"#
-        )
-        .unwrap();
-        writeln!(
-            f,
-            r#"{{"type":"user","message":{{"content":"[denrei abcdefghijklmnopqrstuv] check"}}}}"#
-        )
-        .unwrap();
-        writeln!(
-            f,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"checked"}}]}}}}"#
-        )
-        .unwrap();
-        writeln!(f, r#"{{"type":"user","message":{{"content":"two"}}}}"#).unwrap();
-        writeln!(
-            f,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"b"}}]}}}}"#
-        )
-        .unwrap();
+        write(
+            &p,
+            &[
+                said("tail", "end_turn"),
+                user("one"),
+                said("a", "end_turn"),
+                user("[denrei abcdefghijklmnopqrstuv] check"),
+                said("checked", "end_turn"),
+                user("two"),
+                said("b", "end_turn"),
+            ],
+        );
         let end = len(path);
-        write!(f, r#"{{"type":"assistant","#).unwrap();
-        let read = want(path, Some((at, Some(id.clone())))).read();
+        write(&p, &["{\"type\":\"assistant\",".to_owned()]);
+        let read = want(path, Some((at, Some(mark.clone())))).read();
         assert_eq!(
             exchanges(&read),
             [
@@ -669,21 +1035,213 @@ mod tests {
             ]
         );
         assert!(
-            matches!(&read, CaughtUp::Read { end: e, file, left_out: 0, cut: false, .. } if *e == end && *file == id)
+            matches!(&read, CaughtUp::Read { end: e, mark: m, left_out: 0, cut: false, lost: false, .. }
+                if *e == end && *m == mark_at(path, end))
         );
-        // Not known to be that file, an offset that isn't the end of a line is no place in
-        // it, and another file's isn't either: read from the start.
+        // A place that isn't the one mirroring stopped at (not the end of a line, another
+        // file, other bytes before it, past the end): nothing is shown, and mirroring goes
+        // on from the last complete line.
+        let other = format!("{}:0000000000000000", mark.rsplit_once(':').unwrap().0);
         for from in [
             Some((at - 1, None)),
             Some((at, Some("1:1".to_owned()))),
+            Some((at, Some(other))),
             Some((end + 9, None)),
-            None,
         ] {
             let read = want(path, from.clone()).read();
-            assert_eq!(exchanges(&read)[0].0, "before", "{from:?}");
+            assert!(
+                matches!(&read, CaughtUp::Read { exchanges, lost: true, end: e, .. }
+                    if exchanges.is_empty() && *e == end),
+                "{from:?}: {read:?}"
+            );
         }
+        // Never mirrored: from the start.
+        assert_eq!(exchanges(&want(path, None).read())[0].0, "before");
+        // The end of a line, the file not known: from there.
         assert_eq!(exchanges(&want(path, Some((at, None))).read())[0].0, "one");
-        assert_eq!(want("/nonexistent/t.jsonl", None).read(), CaughtUp::Gone);
+        assert_eq!(want("/nonexistent/t.jsonl", None).read(), CaughtUp::Refused);
+    }
+
+    #[test]
+    fn a_catch_up_reads_only_the_conversations_own_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(&p, &[user("mine"), said("yes", "end_turn")]);
+        assert_eq!(exchanges(&want(path, None).read())[0].0, "mine");
+        // Named by the first record that names a session, however it is spaced, after
+        // records that name none.
+        let spaced = dir.path().join("spaced.jsonl");
+        std::fs::write(
+            &spaced,
+            format!(
+                "{{\"type\": \"file-history-snapshot\", \"snapshot\": {{}}}}\n{{\"type\": \"user\", \"sessionId\": \"{ID}\", \"message\": {{\"content\": \"spaced\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            exchanges(&want(spaced.to_str().unwrap(), None).read())[0].0,
+            "spaced"
+        );
+        // Another conversation's transcript, one that names none, a link to this one.
+        let other = dir.path().join("other.jsonl");
+        std::fs::write(&other, user("theirs").replace(ID, "another")).unwrap();
+        let unnamed = dir.path().join("unnamed.jsonl");
+        std::fs::write(
+            &unnamed,
+            "{\"type\":\"user\",\"message\":{\"content\":\"who\"}}\n",
+        )
+        .unwrap();
+        let link = dir.path().join("link.jsonl");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        for p in [&other, &unnamed, &link] {
+            assert_eq!(
+                want(p.to_str().unwrap(), None).read(),
+                CaughtUp::Refused,
+                "{p:?}"
+            );
+        }
+        // Codex names it in the rollout's first line.
+        let rollout = dir.path().join("rollout.jsonl");
+        let meta = |id: &str| {
+            json_line(serde_json::json!({"type": "session_meta", "payload": {"id": id}}))
+        };
+        let codex_user = json_line(serde_json::json!({"type": "response_item",
+            "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "hello"}]}}));
+        std::fs::write(&rollout, format!("{}{codex_user}", meta(ID))).unwrap();
+        let r = rollout.to_str().unwrap();
+        assert_eq!(exchanges(&want(r, None).read())[0].0, "hello");
+        std::fs::write(&rollout, format!("{}{codex_user}", meta("another"))).unwrap();
+        assert_eq!(want(r, None).read(), CaughtUp::Refused);
+    }
+
+    #[test]
+    fn a_catch_up_stops_before_a_codex_turn_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rollout.jsonl");
+        let path = p.to_str().unwrap();
+        let event = |kind: &str, turn: &str| {
+            json_line(
+                serde_json::json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn}}),
+            )
+        };
+        let message = |role: &str, kind: &str, text: &str| {
+            json_line(serde_json::json!({"type": "response_item",
+                "payload": {"type": "message", "role": role,
+                    "content": [{"type": kind, "text": text}]}}))
+        };
+        write(
+            &p,
+            &[
+                json_line(serde_json::json!({"type": "session_meta", "payload": {"id": ID}})),
+                event("task_started", "t1"),
+                message("user", "input_text", "first"),
+                message("assistant", "output_text", "done"),
+                event("task_complete", "t1"),
+            ],
+        );
+        let open_at = len(path);
+        write(
+            &p,
+            &[
+                event("task_started", "t2"),
+                message("user", "input_text", "second"),
+                message("assistant", "output_text", "working"),
+            ],
+        );
+        let read = want(path, None).read();
+        assert_eq!(
+            exchanges(&read),
+            [("first".to_owned(), vec!["done".to_owned()])]
+        );
+        // What the open turn wrote is left to be followed as it runs.
+        assert!(matches!(&read, CaughtUp::Read { end, mark, ended, .. }
+            if *end == open_at && *mark == mark_at(path, open_at) && *ended == ["t1"]));
+        // Once it has ended, it is caught up.
+        write(&p, &[event("task_complete", "t2")]);
+        let read = want(path, None).read();
+        assert_eq!(exchanges(&read).len(), 2);
+        assert!(matches!(&read, CaughtUp::Read { end, ended, .. }
+            if *end == len(path) && *ended == ["t1", "t2"]));
+    }
+
+    #[test]
+    fn prompts_are_kept_as_written_and_only_the_agents_own_wrappers_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(
+            &p,
+            &[
+                user("<task-notification>\n<task-id>x</task-id>\n</task-notification>"),
+                user("<system-reminder>be brief</system-reminder>"),
+                user("<command-name>/clear</command-name>"),
+                user("  <b>bold</b> is it?  "),
+                said("  yes  ", "end_turn"),
+            ],
+        );
+        assert_eq!(
+            exchanges(&want(path, None).read()),
+            [(
+                "  <b>bold</b> is it?  ".to_owned(),
+                vec!["  yes  ".to_owned()]
+            )]
+        );
+        let (prompt, reply) = last_exchange(path);
+        assert_eq!(
+            (prompt.as_deref(), reply.as_deref()),
+            (Some("<b>bold</b> is it?"), Some("yes"))
+        );
+    }
+
+    #[test]
+    fn a_conversation_open_at_the_mac_is_read_as_prompts_and_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(&p, &[user("before")]);
+        let at = len(path);
+        write(
+            &p,
+            &[
+                user("look"),
+                said("Looking.", "tool_use"),
+                json_line(serde_json::json!({"type": "user", "sessionId": ID,
+                    "message": {"content": [{"type": "tool_result", "content": "ok"}]}})),
+                said("Found it.", "end_turn"),
+            ],
+        );
+        let end = len(path);
+        write(&p, &["{\"type\":".to_owned()]);
+        let tail = TailWant {
+            path: path.to_owned(),
+            offset: at,
+            mark: Some(mark_at(path, at)),
+            known: None,
+            turn: (0, 0),
+            mac: true,
+        }
+        .read();
+        assert_eq!(
+            tail.found,
+            TailFound::Mac {
+                items: vec![
+                    MacItem::Prompt("look".to_owned()),
+                    MacItem::Text {
+                        text: "Looking.".to_owned(),
+                        last: false
+                    },
+                    MacItem::Text {
+                        text: "Found it.".to_owned(),
+                        last: true
+                    },
+                ],
+                end,
+                mark: Some(mark_at(path, end)),
+                whole: true,
+            }
+        );
     }
 
     #[test]
@@ -695,9 +1253,9 @@ mod tests {
         let pad = "x".repeat(1000);
         let (mut i, mut written) = (0, 0);
         while written < CATCH_UP_WINDOW as usize + 100_000 {
-            let line = format!(r#"{{"type":"user","message":{{"content":"q{i} {pad}"}}}}"#);
-            writeln!(f, "{line}").unwrap();
-            written += line.len() + 1;
+            let line = user(&format!("q{i} {pad}"));
+            f.write_all(line.as_bytes()).unwrap();
+            written += line.len();
             i += 1;
         }
         drop(f);
@@ -710,7 +1268,7 @@ mod tests {
             ..
         } = read
         else {
-            panic!("gone");
+            panic!("refused");
         };
         assert!(cut);
         assert_eq!(exchanges.len(), CATCH_UP_EXCHANGES);

@@ -242,14 +242,23 @@ impl Engine {
             .sessions
             .get(sid)
             .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
+        let caught_up = self.owned_launch(sid).is_some_and(|l| {
+            l.caught_up_run == run
+                && self
+                    .sessions
+                    .get(sid)
+                    .and_then(|s| s.rec.transcript_path.as_deref())
+                    == path
+        });
         if let Some(s) = self.sessions.get_mut(sid) {
-            // What was written while the daemon didn't follow the thread, and the catch-up
-            // didn't show (`catch_up_wanted`), isn't the next turn's to mirror.
+            // What was written while the daemon didn't follow the thread isn't the next
+            // turn's to mirror: reading goes on from the end, as it is when next read. After a
+            // catch-up for this run, from where it stopped: before a turn still open, which is
+            // followed as it runs.
             if let Some(p) = path {
-                if s.rec.transcript_path.as_deref() != Some(p) || !turn {
-                    let now = transcript::stat(p);
-                    s.rec.transcript_offset = now.as_ref().map_or(0, |(len, _)| *len);
-                    s.rec.transcript_file = now.map(|(_, id)| id);
+                if (s.rec.transcript_path.as_deref() != Some(p) || !turn) && !caught_up {
+                    s.rec.transcript_offset = transcript::FROM_THE_END;
+                    s.rec.transcript_file = None;
                     s.tail_hold = None;
                 }
                 s.rec.transcript_path = Some(p.to_owned());

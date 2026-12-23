@@ -863,6 +863,16 @@
         }
       }
     },
+    "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacで開かれました。このターンが終わるとMacで続きます。Macで閉じられるまで、デバイスからの指示は待機します。"
+          }
+        }
+      }
+    },
     "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
       "localizations" : {
         "ja" : {
@@ -2224,6 +2234,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キューに追加しましたが、エージェントはリモートからの指示を待っていません。次のターンが終わると届きます"
+          }
+        }
+      }
+    },
+    "queued; it will be delivered once the conversation is closed at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。Macで会話が閉じられると届けられます"
           }
         }
       }
