@@ -946,6 +946,16 @@
         }
       }
     },
+    "Another program has it open. What you send here is delivered once it's closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのプログラムが開いています。ここで送った指示は、そこで閉じられると届きます。"
+          }
+        }
+      }
+    },
     "Answered at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -3535,6 +3545,16 @@
         }
       }
     },
+    "Open in the Claude App" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリで使用中"
+          }
+        }
+      }
+    },
     "Open on Mac" : {
       "localizations" : {
         "ja" : {
@@ -4335,6 +4355,16 @@
         }
       }
     },
+    "Something still runs or is scheduled there. What you send here is delivered once that is over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリで動いているものか、予定された作業がまだあります。ここで送った指示は、それが終わると届きます。"
+          }
+        }
+      }
+    },
     "Speech is recognized on this iPhone. Automatic follows the keyboard's language." : {
       "localizations" : {
         "ja" : {
@@ -4609,6 +4639,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "そのターンはすでに終わっています。"
+          }
+        }
+      }
+    },
+    "The Claude app at the Mac works in this conversation. Resume it here once that is done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのClaudeアプリがこの会話で作業しています。終わってから、ここで再開してください。"
+          }
+        }
+      }
+    },
+    "The Claude app is answering. What you send here is delivered once it's done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリが応答しています。ここで送った指示は、応答が終わると届きます。"
           }
         }
       }
@@ -5915,6 +5965,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ディレクトリで直接作業せず、新しいGitワークツリーで作業します。"
+          }
+        }
+      }
+    },
+    "Working at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで作業中"
           }
         }
       }

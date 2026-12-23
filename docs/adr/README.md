@@ -27,5 +27,6 @@ Each record states a decision, its context and its consequences, with the date i
 | [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21, by [0024](0024-the-daemon-runs-device-sessions.md) and by [0025](0025-no-agent-plugins.md) |
 | [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) and [0025](0025-no-agent-plugins.md) |
 | [0023](0023-resuming-conversations-from-a-device.md) | Resuming conversations from a device, as launches of the same session | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) |
-| [0024](0024-the-daemon-runs-device-sessions.md) | The daemon runs the sessions a device starts or resumes | Accepted, amended by [0025](0025-no-agent-plugins.md) |
-| [0025](0025-no-agent-plugins.md) | No agent plugins: denrei follows only the conversations it runs | Accepted |
+| [0024](0024-the-daemon-runs-device-sessions.md) | The daemon runs the sessions a device starts or resumes | Accepted, amended by [0025](0025-no-agent-plugins.md) and [0026](0026-going-on-with-what-the-mac-has-open.md) |
+| [0025](0025-no-agent-plugins.md) | No agent plugins: denrei follows only the conversations it runs | Accepted, amended by [0026](0026-going-on-with-what-the-mac-has-open.md) |
+| [0026](0026-going-on-with-what-the-mac-has-open.md) | Going on from a device with a conversation the Mac has open | Accepted |

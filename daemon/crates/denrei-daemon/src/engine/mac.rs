@@ -52,6 +52,9 @@ pub struct MacConversation {
     /// `leftover`), `released` only once Claude Code's session records were read again for
     /// it; `shared` for a Codex thread, which a terminal opens beside the daemon at any time.
     pub held: &'static str,
+    /// While `held` is `mac`: what has it there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<denrei_proto::AtMac>,
     /// A turn runs or stops (an open approval is part of a turn).
     pub busy: bool,
     /// Being handed to a terminal already.
@@ -104,7 +107,7 @@ impl Untitled {
 #[derive(Debug, Clone, Default)]
 pub struct MacSeen {
     /// The live processes Claude Code lists; `None`: they couldn't be read.
-    pub(super) records: Option<Vec<crate::owned::Live>>,
+    pub(super) records: Option<Vec<crate::owned::mac::Live>>,
     pub(super) claude: Option<String>,
     pub(super) codex: Option<String>,
 }
@@ -117,7 +120,7 @@ impl MacScan {
                 .map(|p| p.to_string_lossy().into_owned())
         };
         MacSeen {
-            records: crate::owned::live_records(&self.sessions),
+            records: crate::owned::mac::live_records(&self.sessions),
             claude: bin(Agent::Claude, &self.claude),
             codex: bin(Agent::Codex, &self.codex),
         }
@@ -267,6 +270,7 @@ impl Engine {
             cwd: s.rec.cwd.clone(),
             device,
             held,
+            mac: self.launches[&lid].shown_ref().mac,
             busy,
             handoff: self.mac_handoff_holds(sid),
             program: self.mac_program(agent),

@@ -520,6 +520,15 @@ final class Screens: XCTestCase {
         sleep(2)
         try check(app, "33b-session-open-at-mac")
 
+        // The Claude app at the Mac answers in it, or has something of its own under way.
+        for (demo, name) in [("at-mac-app", "33f-session-claude-app-answers"),
+                             ("at-mac-app-background", "33g-session-claude-app-background")] {
+            app = launch(demo)
+            open(app, "shop")
+            sleep(1)
+            try check(app, name)
+        }
+
         app = launch("sessions")
         open(app, "shop")
         sleep(1)

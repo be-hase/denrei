@@ -588,6 +588,8 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("queued; it will be delivered once the conversation is compacted", bundle: kit)
         case "queued_at_mac":
             LocalizedStringResource("queued; it will be delivered once the conversation is closed at the Mac", bundle: kit)
+        case "queued_for_claude_app":
+            LocalizedStringResource("queued; it will be delivered once the Claude app at the Mac is done", bundle: kit)
         case "queued_resuming_claude":
             LocalizedStringResource("queued; resuming the Claude session to deliver it if it is idle", bundle: kit)
         // Why a restart with new settings failed.
@@ -868,6 +870,14 @@ public struct MacText: Hashable, Sendable {
         case "opened_at_mac_waits":
             LocalizedStringResource(
                 "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.",
+                bundle: kit)
+        case "claude_app_answers":
+            LocalizedStringResource(
+                "The Claude app at the Mac works in this conversation too. What you send waits until it is done.",
+                bundle: kit)
+        case "answered_twice":
+            LocalizedStringResource(
+                "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.",
                 bundle: kit)
         // Sent by daemons that refused instructions while a conversation was open at the Mac.
         case "opened_at_mac":

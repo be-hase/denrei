@@ -1,6 +1,6 @@
 # ADR-0025: No agent plugins: denrei follows only the conversations it runs
 
-- Status: Accepted
+- Status: Accepted. Amended by [ADR-0026](0026-going-on-with-what-the-mac-has-open.md) on 2026-12-23: a device can go on with a conversation the Mac has open
 - Date: 2026-12-23
 - Supersedes [ADR-0001](0001-attach-via-hooks.md) and [ADR-0016](0016-approvals-wait-until-the-user-is-at-the-mac.md); amends [ADR-0003](0003-rust-host.md), [ADR-0006](0006-attachments-as-files.md), [ADR-0021](0021-slash-commands-from-a-device.md), [ADR-0022](0022-codex-permission-modes.md) and [ADR-0024](0024-the-daemon-runs-device-sessions.md)
 

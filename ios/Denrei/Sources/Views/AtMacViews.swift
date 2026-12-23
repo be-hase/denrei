@@ -1,18 +1,39 @@
 import DenreiKit
 import SwiftUI
 
-/// Above the composer while a launched Claude Code conversation is open in a terminal at the
-/// Mac: what is sent here waits until it is closed there
+/// Above the composer while something at the Mac has a launched Claude Code conversation: what
+/// it does there, and what the instructions sent here wait for
 /// (docs/spec/07-ios-app.md#opening-it-at-the-mac).
 struct AtMacBanner: View {
+    /// Nil: an older Mac, which doesn't say.
+    let mac: AtMac?
+
+    private var text: LocalizedStringKey {
+        switch (mac?.place, mac?.state) {
+        case (.claudeApp, .background):
+            "Something still runs or is scheduled there. What you send here is delivered once that is over."
+        case (.claudeApp, _):
+            "The Claude app is answering. What you send here is delivered once it's done."
+        case (.other, _):
+            "Another program has it open. What you send here is delivered once it's closed there."
+        default:
+            "What you send here is delivered once it's closed there."
+        }
+    }
+
+    private var title: String {
+        mac?.place == .claudeApp && mac?.state == .background
+            ? String(localized: "Open in the Claude App") : AtMac.label(mac)
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "desktopcomputer")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Open at the Mac").font(.subheadline.weight(.semibold))
-                Text("What you send here is delivered once it's closed there.")
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(text)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

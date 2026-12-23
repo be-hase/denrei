@@ -237,7 +237,13 @@ impl State {
                     ));
                 }
                 // Where a Claude Code conversation the daemon runs is, as it changes.
-                let held = |l: Option<&denrei_proto::LaunchRef>| l.and_then(|l| l.held.clone());
+                let held = |l: Option<&denrei_proto::LaunchRef>| {
+                    let l = l?;
+                    Some(match &l.mac {
+                        Some(m) => format!("{} ({}, {})", l.held.as_ref()?, m.place, m.state),
+                        None => l.held.clone()?,
+                    })
+                };
                 let was = self
                     .sessions
                     .get(&s.id)
@@ -901,7 +907,11 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
                 notes.push("running".to_owned());
             }
             if c.get("at_mac").and_then(|r| r.as_bool()) == Some(true) {
-                notes.push("at the Mac".to_owned());
+                let mac = |k: &str| c.pointer(&format!("/mac/{k}")).and_then(|v| v.as_str());
+                notes.push(match (mac("place"), mac("state")) {
+                    (Some(place), Some(state)) => format!("at the Mac: {place}, {state}"),
+                    _ => "at the Mac".to_owned(),
+                });
             }
             if let Some(s) = c.get("session").and_then(|s| s.as_str()) {
                 notes.push(s.to_owned());

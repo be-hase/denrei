@@ -636,7 +636,7 @@ pub struct Engine {
     /// Claude Code's session records as a request of the Mac's read them off the lock
     /// (`mac::MacSeen`), while it is handled: looked at in place of reading them under the
     /// lock (`owned_check_free`). `Some(None)`: they couldn't be read.
-    records_seen: Option<Option<Vec<crate::owned::Live>>>,
+    records_seen: Option<Option<Vec<crate::owned::mac::Live>>>,
     /// The agents' commands (Claude Code, Codex) as that request found them.
     mac_programs: (Option<String>, Option<String>),
     /// What the current launch command read off the lock (`set_launch_reads`).
@@ -1966,11 +1966,40 @@ impl Engine {
             s.rec.transcript_file = mark;
             self.dirty.insert(sid.to_owned());
         }
+        let open_reply = self.mirror_mac_items(sid, items, open_reply);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            let reply_at = open_reply.then_some(end);
+            if s.rec.transcript_reply_at != reply_at {
+                s.rec.transcript_reply_at = reply_at;
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        // Read to the end: an instruction not met was passed before (it was written before
+        // the conversation was opened at the Mac).
+        if whole
+            && let Some(s) = self.sessions.get_mut(sid)
+            && !s.rec.transcript_echoes.is_empty()
+        {
+            s.rec.transcript_echoes.clear();
+            self.dirty.insert(sid.to_owned());
+        }
+        self.commit();
+    }
+
+    /// Mirrors what was said in owned session `sid`'s conversation at the Mac, in order.
+    /// `open_reply`: a reply whose prompt was mirrored goes on with it; returns whether one
+    /// still does after it.
+    pub(super) fn mirror_mac_items(
+        &mut self,
+        sid: &str,
+        items: Vec<transcript::MacItem>,
+        mut open_reply: bool,
+    ) -> bool {
         for item in items {
             match item {
                 transcript::MacItem::Prompt(p) => {
                     let Some(s) = self.sessions.get_mut(sid) else {
-                        return;
+                        return false;
                     };
                     let key = transcript::prompt_key(&p);
                     if let Some(i) = s.rec.transcript_echoes.iter().position(|k| *k == key) {
@@ -2006,23 +2035,7 @@ impl Engine {
                 }
             }
         }
-        if let Some(s) = self.sessions.get_mut(sid) {
-            let reply_at = open_reply.then_some(end);
-            if s.rec.transcript_reply_at != reply_at {
-                s.rec.transcript_reply_at = reply_at;
-                self.dirty.insert(sid.to_owned());
-            }
-        }
-        // Read to the end: an instruction not met was passed before (it was written before
-        // the conversation was opened at the Mac).
-        if whole
-            && let Some(s) = self.sessions.get_mut(sid)
-            && !s.rec.transcript_echoes.is_empty()
-        {
-            s.rec.transcript_echoes.clear();
-            self.dirty.insert(sid.to_owned());
-        }
-        self.commit();
+        open_reply
     }
 
     /// Changes when a turn whose transcript is read between hooks starts while none was.
@@ -5185,13 +5198,15 @@ impl Engine {
                 self.dirty.insert(sid.clone());
                 self.ops.push(StoreOp::Prompt(p));
                 // Open at the Mac: it waits until the conversation is closed there.
-                let at_mac = self.owned_queued_for_mac(sid);
+                let at_mac = self
+                    .owned_queued_for_mac(sid)
+                    .then(|| self.queued_for_mac_text(sid));
                 self.emit(
                     sid,
                     EventBody::prompt_state(
                         id.clone(),
                         PromptState::Queued,
-                        at_mac.then(Text::queued_at_mac),
+                        at_mac.clone(),
                         Some(position),
                     ),
                 );
@@ -5201,8 +5216,8 @@ impl Engine {
                     .sessions
                     .get(sid)
                     .is_some_and(|s| s.rec.agent == Agent::Codex);
-                let message = if at_mac {
-                    Text::queued_at_mac()
+                let message = if let Some(text) = at_mac {
+                    text
                 } else if started && codex {
                     Text::queued_opening()
                 } else if started {

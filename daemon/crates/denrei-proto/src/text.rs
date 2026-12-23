@@ -127,6 +127,7 @@ fixed! {
     queued_resuming_claude = "queued; resuming the Claude session to deliver it if it is idle";
     queued_compacting = "queued; it will be delivered once the conversation is compacted";
     queued_at_mac = "queued; it will be delivered once the conversation is closed at the Mac";
+    queued_for_claude_app = "queued; it will be delivered once the Claude app at the Mac is done";
     restarting = "restarting";
     next_turn = "applies from the next turn";
     command_running = "running; what it says follows in the session";
@@ -335,6 +336,8 @@ fixed! {
     claude_settings_changed = "Claude Code restarted with the new settings.";
     claude_settings_taken = "Claude Code runs with the new settings.";
     opened_at_mac_waits = "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.";
+    claude_app_answers = "The Claude app at the Mac works in this conversation too. What you send waits until it is done.";
+    answered_twice = "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.";
     turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";

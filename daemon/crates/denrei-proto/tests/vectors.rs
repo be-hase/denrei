@@ -869,7 +869,7 @@ fn relay_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, AgentModel, AppInfo, BackgroundTask, ClientMessage, Command, CommandOp,
+        Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
         CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
@@ -1036,6 +1036,7 @@ fn message_vectors() -> Value {
                         updated_at: 1_765_700_000_000,
                         running: false,
                         at_mac: false,
+                        mac: None,
                         session: Some("codex:019b2c4d-0000-7000-8000-000000000002".into()),
                     },
                     Conversation {
@@ -1044,6 +1045,10 @@ fn message_vectors() -> Value {
                         updated_at: 1_765_600_000_000,
                         running: true,
                         at_mac: true,
+                        mac: Some(AtMac {
+                            place: "claude_app".into(),
+                            state: "busy".into(),
+                        }),
                         session: None,
                     },
                 ],
@@ -1148,6 +1153,7 @@ fn message_vectors() -> Value {
             restarting: true,
             restart_reason: Some("settings".into()),
             held: Some("daemon".into()),
+            mac: None,
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1156,6 +1162,7 @@ fn message_vectors() -> Value {
             restarting: true,
             restart_reason: Some("compact".into()),
             held: Some("daemon".into()),
+            mac: None,
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1164,6 +1171,19 @@ fn message_vectors() -> Value {
             restarting: false,
             restart_reason: None,
             held: Some("released".into()),
+            mac: None,
+        }),
+        "session_at_mac": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: None,
+            settings: LaunchSettings::default(),
+            restarting: false,
+            restart_reason: None,
+            held: Some("mac".into()),
+            mac: Some(AtMac {
+                place: "terminal".into(),
+                state: "waiting".into(),
+            }),
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.

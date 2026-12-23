@@ -234,7 +234,8 @@ module lifecycle {
     notices: Set[(str, str)],         // ghost: notices to devices of the daemon's Claude processes (session, kind)
     // ghost: how the daemon let go of its Claude processes: "idle", "release",
     // "afterTurn" (release during a turn), "interrupt", "mac" (opened there
-    // while idle), "macAfterTurn", "exit" (it ended by itself), "restart" (a
+    // while idle), "macAfterTurn", "macAtWrite" (found there right before an
+    // instruction was written), "missed" (it missed what was said there), "exit" (it ended by itself), "restart" (a
     // turn under way at a daemon restart), "handoff" (handed to a terminal at
     // the Mac while idle)
     letGoBy: Set[str],
@@ -246,7 +247,14 @@ module lifecycle {
     // The world: the conversation is open in a terminal at the Mac (a Claude
     // Code process that isn't the daemon's). The daemon learns of it only by
     // looking (`macOpens`, `macCloses`, and right before a start).
+    // An idle process of the Claude desktop app isn't one: it holds nothing
+    // (02, Who has it at the Mac), and is left out but for the turns it takes
+    // (`macAnswers`).
     terminal: str -> bool,
+    // The world: something was said at the Mac that the daemon's process of the
+    // conversation doesn't know of, having started before. The daemon learns of
+    // it only by reading the transcript, right before it writes an instruction.
+    missed: str -> bool,
     // The world: Claude Code's session records for the conversation can't be
     // read right now. Every read of them fails closed.
     unreadable: str -> bool,
@@ -286,7 +294,7 @@ module lifecycle {
     // "startAfterLeftover", "claimFailed", "rewaited", "releaseUnscanned",
     // "scanned", "scanReleased", "unreadable", "foundOpen", "startUnreadable",
     // "claimAtMac", "deliveredAtMac", "handedOff", "handedRegistered",
-    // "queuedForHandoff", "handoffTakenUp", "startRefused", "handoffTaken")
+    // "deliveredMissing", "split", "queuedForHandoff", "handoffTakenUp", "startRefused", "handoffTaken")
     events: Set[str],
   }
 
@@ -1482,7 +1490,8 @@ module lifecycle {
     val st1 = setInstr(st0, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
                                       revokedBefore: st.revoked.contains(i.device),
                                       process: if (l > 0) L.runs else 0 })
-    val ev = if (l > 0 and L.macOpen) Set("deliveredAtMac") else Set()
+    val ev = (if (l > 0 and L.macOpen) Set("deliveredAtMac") else Set())
+      .union(if (l > 0 and st.missed.get(s)) Set("deliveredMissing") else Set())
     setS({ ...st1, deliverCount: inc(st1.deliverCount, id), events: st1.events.union(ev) }, s, { ...ss,
       turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail(), offered: 0, offerRun: 0 })
   }
@@ -1499,8 +1508,18 @@ module lifecycle {
     }
   }
 
+  // Right before an instruction is written to the daemon's process, the
+  // daemon reads the session records and the transcript: the process may take
+  // it only if nothing at the Mac has the conversation (as far as the records
+  // can be read), and nothing was said there that the process doesn't know.
+  pure def heldAtWrite(st: State, s: str): bool =
+    isOwned(st, s) and openElsewhere(st, s) and not(st.unreadable.get(s))
+  pure def takesWrite(st: State, s: str): bool =
+    not(isOwned(st, s)) or (not(heldAtWrite(st, s)) and not(st.missed.get(s)))
+
   action deliver(s: str): bool = all {
     canOffer(st, s),
+    takesWrite(st, s),
     st' = delivered(st, s),
   }
 
@@ -1520,13 +1539,24 @@ module lifecycle {
   // current process's, and the driver is to wait again (`ownedRewait`). So
   // it does with the conversation opened at the Mac since the offer
   // (`macOpen`): the instruction stays queued, for when it is closed there,
-  // and the process goes as at the end of a turn.
+  // and the process goes as at the end of a turn. Before the claim the driver
+  // looks at the Mac (`takesWrite`): something there has the conversation, the
+  // process goes and the instruction waits for that (devices are told so);
+  // something was said there that the process doesn't know, the process goes
+  // and the next one, which knows it, takes the instruction.
   action ownedClaim(s: str): bool = {
     val ss = sess(st, s)
     val atMac = getOr(st.launches, ownedOf(st, s), UNUSED_LAUNCH).macOpen
+    val st0 = setS(st, s, { ...ss, offered: 0, offerRun: 0 })
     all {
       ss.offered > 0,
-      if (offerOpen(st, s) and daemonRuns(st, s) and not(atMac)) st' = delivered(st, s)
+      if (offerOpen(st, s) and daemonRuns(st, s) and heldAtWrite(st, s))
+        st' = letGo({ ...st0, seenOpen: st.seenOpen.set(s, true), looked: st.looked.set(s, true) }, s, Mac, "macAtWrite")
+      else if (offerOpen(st, s) and daemonRuns(st, s) and st.missed.get(s))
+        // (opened there since the offer, and closed again unseen: it goes to the
+        // Mac until the watcher looks, `macCloses`)
+        st' = if (atMac) letGo(st0, s, Mac, "missed") else startProcess(letGo(st0, s, Released, "missed"), s)
+      else if (offerOpen(st, s) and daemonRuns(st, s) and not(atMac)) st' = delivered(st, s)
       else {
         val current = ss.offerRun == st.live.get(s) and daemonRuns(st, s)
         val ev = if (atMac and offerOpen(st, s)) Set("claimFailed", "claimAtMac") else Set("claimFailed")
@@ -1700,7 +1730,19 @@ module lifecycle {
   // launch is the daemon's, bound or since ended, the only time it is read).
   action macTerminal(s: str): bool = all {
     placeOf(st, s) > 0,
-    st' = { ...st, terminal: st.terminal.set(s, not(st.terminal.get(s))) },
+    // (closed, it may have said something the daemon's process missed)
+    st' = { ...st, terminal: st.terminal.set(s, not(st.terminal.get(s))),
+                   missed: st.missed.set(s, st.missed.get(s) or (st.terminal.get(s) and st.live.get(s) > 0)) },
+  }
+
+  // The Claude desktop app, which had the conversation idle, answers in it
+  // between two looks of the watcher: the daemon's process doesn't know of it.
+  // During a turn of the daemon's, the conversation splits, and devices are
+  // told once the turn is over (02, Both at once).
+  action macAnswers(s: str): bool = all {
+    placeOf(st, s) > 0, st.live.get(s) > 0, not(st.missed.get(s)),
+    st' = { ...st, missed: st.missed.set(s, true),
+                   events: st.events.union(if (sess(st, s).turn != Idle) Set("split") else Set()) },
   }
 
   // The Mac hands session s's conversation to a terminal there (`denrei
@@ -1975,7 +2017,7 @@ module lifecycle {
     // (a process that started clears `unscanned`: the check right before it
     // read the session records)
     val started = { ...setL(st0, l, { ...L, starting: false, taken: L.settings, changes: List(), unscanned: false }),
-                    live: st.live.set(s, L.latestRun) }
+                    live: st.live.set(s, L.latestRun), missed: st.missed.set(s, false) }
     val blind = st.unreadable.get(s)
     val fails = not(ok) or blind
     val st0b = if (blind) { ...st0, events: st0.events.union(Set("startUnreadable")) } else st0
@@ -2181,6 +2223,7 @@ module lifecycle {
                  }),
                  sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
                  live: SESSIONS.mapBy(s => 0),
+                 missed: SESSIONS.mapBy(s => false),
                  terminal: SESSIONS.mapBy(s => st2.terminal.get(s) or foreign.contains(s)),
                  looked: SESSIONS.mapBy(s => false),
                  reserved: SESSIONS.mapBy(s => 0),
@@ -2292,6 +2335,7 @@ module lifecycle {
     lastRun: 0,
     live: SESSIONS.mapBy(s => 0),
     terminal: SESSIONS.mapBy(s => false),
+    missed: SESSIONS.mapBy(s => false),
     unreadable: SESSIONS.mapBy(s => false),
     reserved: SESSIONS.mapBy(s => 0),
     handTerm: SESSIONS.mapBy(s => 0),
@@ -2371,7 +2415,7 @@ module lifecycle {
       // launches, and where a Claude conversation is
       any {
         launchBind(l, s), launchFail(l), codexEnds(l), codexEndFails(l),
-        ownedObserves(l), ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
+        ownedObserves(l), ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), macAnswers(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
         leftoverDone(l, flag),
       },
       // handing a conversation to a terminal at the Mac
@@ -2405,7 +2449,7 @@ module lifecycle {
       step,
       any {
         ownedObserves(l), ownedStarts(l, true), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s), ownedIdle(s),
-        ownedOffer(s), ownedClaim(s), ownedRewait(s), leftoverDone(l, true),
+        macAnswers(s), ownedOffer(s), ownedClaim(s), ownedRewait(s), leftoverDone(l, true),
       },
       any { handOff(s, true), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s), handoffTaken(s) },
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
@@ -2785,6 +2829,10 @@ module lifecycle {
   // when it was opened there isn't claimed.
   val noTurnAtMac: bool = not(st.events.contains("deliveredAtMac"))
 
+  // No instruction is given to a process of the daemon's that doesn't know
+  // what was said at the Mac before: the conversation would split.
+  val knowsWhatTheMacSaid: bool = not(st.events.contains("deliveredMissing"))
+
   // Every invariant 03 lists, and those of launched sessions.
   // A Codex launch being ended is still bound, its session connected, with
   // nothing queued: it isn't shown as ended while its agent may run on.
@@ -2805,7 +2853,8 @@ module lifecycle {
     ownedConnected, releasedInert, freeHasNoProcess, leftoverHeld, leftoverBeforeStart, macCommandOnlyWhenReleased,
     knownWriterNotReleased,
     releasingEnds,
-    lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, endingStaysBound,
+    lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, knowsWhatTheMacSaid,
+    endingStaysBound,
   }
 
   // ---------------------------------------------------------------------------
@@ -2912,6 +2961,12 @@ module lifecycle {
   val reachEndedAtMac: bool = LAUNCHES.exists(l => st.launches.get(l).state == Ended and st.launches.get(l).held == Mac)
   val reachClaimFailed: bool = st.events.contains("claimFailed")
   val reachClaimAtMac: bool = st.events.contains("claimAtMac")
+  // The Mac found with the conversation right before a write; a process
+  // replaced since it missed what was said there; answers on both sides at
+  // once.
+  val reachMacAtWrite: bool = st.letGoBy.contains("macAtWrite")
+  val reachMissed: bool = st.letGoBy.contains("missed")
+  val reachSplit: bool = st.events.contains("split")
   val reachHandedOff: bool = st.events.contains("handedOff")
   val reachHandedRegistered: bool = st.events.contains("handedRegistered")
   val reachQueuedForHandoff: bool = st.events.contains("queuedForHandoff")

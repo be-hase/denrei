@@ -14,6 +14,8 @@ struct ResumeSheet: View {
     @State private var attempts = ResumeAttempts()
     /// Its conversation is open at the Mac, as the directory's past conversations say.
     @State private var atMac = false
+    /// What has it open there, as they say.
+    @State private var listedMac: AtMac?
     /// Whether it is was asked, and the Mac said.
     @State private var atMacKnown = false
     @Environment(\.dismiss) private var dismiss
@@ -63,7 +65,9 @@ struct ResumeSheet: View {
                 }
                 if openAtMac {
                     Section {
-                        Label("This conversation is open at the Mac. Close it there to resume it here.",
+                        Label(mac?.place == .claudeApp
+                              ? "The Claude app at the Mac works in this conversation. Resume it here once that is done."
+                              : "This conversation is open at the Mac. Close it there to resume it here.",
                               systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
@@ -131,6 +135,8 @@ struct ResumeSheet: View {
         atMac || (session.held == .mac && session.maybeOpenAtMac)
     }
 
+    private var mac: AtMac? { atMac ? listedMac : session.atMac }
+
     /// Whether its conversation is open at the Mac: Claude Code's, in the first page of its
     /// directory's past conversations. Nothing is said when it can't be told.
     private func checkAtMac() async {
@@ -140,6 +146,7 @@ struct ResumeSheet: View {
               let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: nil) else { return }
         guard let conversation = page.conversations.first(where: { $0.id == id }) else { return }
         atMac = conversation.atMac
+        listedMac = conversation.mac
         atMacKnown = true
     }
 
@@ -292,7 +299,7 @@ struct PastConversationLabel: View {
                     Text(verbatim: "·").accessibilityHidden(true)
                 }
                 if conversation.atMac {
-                    Text("Open at the Mac")
+                    Text(AtMac.label(conversation.mac))
                 } else if conversation.running {
                     Text("In use")
                 }

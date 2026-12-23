@@ -105,7 +105,7 @@ struct SessionView: View {
                     showingRunning = true
                 }
                 if session.openAtMac, session.summary.rc {
-                    AtMacBanner()
+                    AtMacBanner(mac: session.atMac)
                 }
                 if session.resumable(in: host) {
                     // Ended: in place of the composer, what goes on with its conversation.

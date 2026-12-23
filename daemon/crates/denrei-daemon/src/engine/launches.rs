@@ -75,6 +75,8 @@ pub(super) struct Launch {
     pub caught_up_run: u64,
     /// Opened at the Mac during a turn: the process goes when it ends.
     pub mac_open: bool,
+    /// Claude Code, owned: who has the conversation at the Mac, while somebody does.
+    pub mac: Option<crate::owned::mac::MacHold>,
     /// Codex, being ended (`LaunchRec::stop_pending`): who asked.
     pub end_by: Origin,
     /// Codex: devices were told that ending it failed, or it was still to do at a restart:
@@ -105,6 +107,16 @@ fn attach_hint(rec: &LaunchRec, held: super::Held) -> Option<String> {
             format!("claude attach {short}")
         }
         Agent::Codex => format!("codex resume {id}"),
+    })
+}
+
+/// What a launched session's summary says of who has its conversation at the Mac, while it is
+/// held there.
+pub(super) fn at_mac(hold: Option<crate::owned::mac::MacHold>) -> Option<denrei_proto::AtMac> {
+    let h = hold?;
+    Some(denrei_proto::AtMac {
+        place: h.place.as_str().to_owned(),
+        state: h.doing.as_str().to_owned(),
     })
 }
 
@@ -140,6 +152,7 @@ pub(super) fn launch_ref(rec: &LaunchRec, held: super::Held) -> LaunchRef {
         restart_reason: rec.restart_reason.clone().filter(|_| rec.restarting),
         // Only a Claude Code conversation is in one place at a time.
         held: (rec.owned && rec.agent == Agent::Claude).then(|| held.as_str().to_owned()),
+        mac: None,
     }
 }
 
@@ -151,6 +164,15 @@ impl Launch {
             super::Held::Releasing
         } else {
             self.held
+        }
+    }
+
+    /// What its session's summary says of it.
+    pub(super) fn shown_ref(&self) -> LaunchRef {
+        let held = self.shown_held();
+        LaunchRef {
+            mac: at_mac(self.mac.filter(|_| held == super::Held::Mac)),
+            ..launch_ref(&self.rec, held)
         }
     }
 }
@@ -181,6 +203,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         catch_up_start: false,
         caught_up_run: 0,
         mac_open: false,
+        mac: None,
         end_by: Origin::Device,
         end_owed: false,
     }
@@ -342,7 +365,7 @@ impl Engine {
         }
         let rec = l.rec.clone();
         let held = l.shown_held();
-        let r = launch_ref(&rec, held);
+        let r = l.shown_ref();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         // Its session's summary says what it runs with.
         if let Some(sid) = rec.session_id.as_deref()
@@ -490,7 +513,7 @@ impl Engine {
                 }
                 // A conversation the daemon ran goes on at the next instruction.
                 LaunchState::Bound if rec.owned => {
-                    let r = launch_ref(&rec, self.launches[id].shown_held());
+                    let r = self.launches[id].shown_ref();
                     if let Some(sid) = &rec.session_id
                         && let Some(s) = self.sessions.get_mut(sid)
                     {
@@ -532,7 +555,7 @@ impl Engine {
                         && let Some(s) = self.sessions.get_mut(sid)
                         && s.launch.is_none()
                     {
-                        s.launch = Some(launch_ref(&rec, self.launches[id].shown_held()));
+                        s.launch = Some(self.launches[id].shown_ref());
                     }
                 }
                 _ => {}
@@ -952,6 +975,11 @@ impl Engine {
                         && elsewhere
                         && !matches!(self.held(&sid), Some(Held::Daemon | Held::Releasing)));
                 let running = held || elsewhere;
+                let hold = roster
+                    .as_ref()
+                    .and_then(|r| r.hold(&p.id))
+                    .or_else(|| self.owned_launch(&sid).and_then(|l| l.mac))
+                    .filter(|_| at_mac);
                 // Masked, as the session's summary is: a title may be made of a prompt.
                 let title = s
                     .and_then(|s| s.rec.label.as_deref())
@@ -968,6 +996,7 @@ impl Engine {
                     updated_at: p.updated_at,
                     running,
                     at_mac,
+                    mac: self::at_mac(hold),
                 }
             })
             .collect();

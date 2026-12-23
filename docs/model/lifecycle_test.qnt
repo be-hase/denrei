@@ -947,6 +947,36 @@ module lifecycle_test {
       .then(macCloses("s2"))
       .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
 
+  // The Claude desktop app took a turn between two looks of the watcher: the
+  // process that doesn't know of it takes no instruction. It is replaced, and
+  // the next one, which does, takes it.
+  run missedAtMacTest =
+    claudeIdleTest
+      .then(macAnswers("s2"))
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(receiveChannel("d1"))
+      .then(ownedOffer("s2")).then(ownedClaim("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued and reachMissed)
+      .then(ownedExited("s2"))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
+      .expect(ok and not(st.missed.get("s2")))
+      .then(ownedOffer("s2")).then(ownedClaim("s2"))
+      .expect(ok and instrState(2) == Delivered)
+
+  // Something at the Mac has it, which the watcher hasn't seen: found right
+  // before the instruction is written, which waits for it.
+  run macAtWriteTest =
+    claudeIdleTest
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(receiveChannel("d1"))
+      .then(macTerminal("s2"))
+      .then(ownedOffer("s2")).then(ownedClaim("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and instrState(2) == Queued and reachMacAtWrite)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac)
+      .then(macTerminal("s2")).then(macCloses("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
+
   // The same for a process let go of before it started: the Mac has it.
   run releaseBeforeStartAtMacTest =
     claudeReleasedTest
@@ -1625,10 +1655,12 @@ module lifecycle_test {
       .then(macTerminal("s2"))
       .then(macOpens("s2"))
       .expect(ok and L1.macOpen and L1.held == Daemon)
+      .then(recordsReadable("s2"))   // unreadable: the claim itself checks
       .then(ownedClaim("s2"))
       .expect(ok and instrState(2) == Queued and reachClaimAtMac and sess(st, "s2").turn == Idle)
       .then(ownedRewait("s2"))
       .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and sess(st, "s2").queue == List(2))
+      .then(recordsReadable("s2"))
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Mac and instrState(2) == Queued)
       .then(macTerminal("s2"))

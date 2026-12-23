@@ -124,13 +124,17 @@ struct AtMacTests {
     @Test func pastConversationsOpenAtTheMacCantBePicked() {
         let page = PastConversations(data: .object([
             "conversations": .array([
-                .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true)]),
+                .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
+                         "mac": .object(["place": .string("claude_app"), "state": .string("busy")])]),
                 .object(["id": .string("b"), "running": .bool(true)]),
                 .object(["id": .string("c")]),
             ]),
         ]))
         #expect(page.conversations.map(\.atMac) == [true, false, false])
         #expect(page.conversations.map(\.available) == [false, false, true])
+        #expect(page.conversations.map(\.mac) == [AtMac(place: .claudeApp, state: .busy), nil, nil])
+        #expect(AtMac.label(page.conversations[0].mac) == String(localized: "Working at the Mac"))
+        #expect(AtMac.label(nil) == String(localized: "Open at the Mac"))
     }
 
     @Test func claudeCodeInTheMacsDenreiTakesSettingsDuringATurn() throws {

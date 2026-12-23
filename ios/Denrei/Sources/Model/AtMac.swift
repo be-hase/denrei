@@ -2,8 +2,8 @@ import DenreiKit
 import Foundation
 
 // Where a launched Claude Code conversation is, and Open on Mac
-// (docs/spec/07-ios-app.md#opening-it-at-the-mac): the Mac's denrei runs it, or it is open in a
-// terminal at the Mac, where instructions wait for it to be closed.
+// (docs/spec/07-ios-app.md#opening-it-at-the-mac): the Mac's denrei runs it, or something at the
+// Mac has it, and instructions wait for that.
 
 /// Where a launched Claude Code conversation is, as the Mac says (`launch.held`).
 enum ConversationPlace: String {
@@ -13,11 +13,18 @@ enum ConversationPlace: String {
     case releasing
     /// Nothing runs it: the next instruction starts it again.
     case released
-    /// Open in a terminal at the Mac: instructions wait until it is closed there.
+    /// Something at the Mac has it, a terminal or the Claude app: instructions wait.
     case mac
     /// A Claude Code process the Mac's denrei ran before it restarted may still run it, and
     /// couldn't be ended: nothing runs it here until it is gone.
     case leftover
+}
+
+extension AtMac {
+    /// What a list says of a conversation it has.
+    static func label(_ mac: AtMac?) -> String {
+        mac?.working == true ? String(localized: "Working at the Mac") : String(localized: "Open at the Mac")
+    }
 }
 
 extension SessionModel {
@@ -25,9 +32,11 @@ extension SessionModel {
     /// and from a Mac that doesn't say (one that doesn't run device sessions itself).
     var held: ConversationPlace? { summary.launchHeld.flatMap(ConversationPlace.init) }
 
-    /// Open in a terminal at the Mac: the Mac queues instructions (`queued_at_mac`) until it
-    /// is closed there.
+    /// Something at the Mac has it: the Mac queues instructions (`queued_at_mac`) meanwhile.
     var openAtMac: Bool { held == .mac && summary.section != .ended }
+
+    /// What has it at the Mac; nil when nothing does, and from a Mac that doesn't say.
+    var atMac: AtMac? { held == .mac ? summary.launchMac : nil }
 
     /// The command that opens its conversation in a terminal at the Mac.
     ///

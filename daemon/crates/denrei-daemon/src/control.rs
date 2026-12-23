@@ -564,6 +564,7 @@ async fn launch_reads(
         (e.launch_locations(), e.launch_bins())
     };
     let (want_resume, want_history) = (resume.is_some(), history.clone());
+    let resumed = resume.clone();
     // Before the time runs out, so that what was read by then still answers.
     let until = std::time::Instant::now() + HISTORY_TIMEOUT.mul_f32(0.7);
     let mut reads = bounded_read(
@@ -590,7 +591,14 @@ async fn launch_reads(
     if let (Some(bins), Some(dir)) = (bins, dir) {
         match agent {
             Agent::Claude if want_resume || want_history.is_some() => {
-                reads.agents = Some(bins.claude_agents().await);
+                let mut ids: std::collections::HashSet<String> = resumed.into_iter().collect();
+                if let Some(Ok(Some((page, _)))) = &reads.conversations {
+                    ids.extend(page.iter().map(|p| p.id.clone()));
+                }
+                reads.agents = Some(match bins.claude_agents().await {
+                    Some(roster) => Some(who_has(engine, &bins, roster, ids).await),
+                    None => None,
+                });
             }
             Agent::Codex => {
                 if let Some(cursor) = want_history {
@@ -612,6 +620,26 @@ async fn launch_reads(
         }
     }
     Some(reads)
+}
+
+/// `roster` with what Claude Code's session records say of conversations `ids`
+/// (`Roster::with_records`), read off the engine lock. Not read in time, the roster stands
+/// alone: every process it lists counts.
+async fn who_has(
+    engine: &SharedEngine,
+    bins: &crate::launch::Bins,
+    roster: crate::launch::agents::Roster,
+    ids: std::collections::HashSet<String>,
+) -> crate::launch::agents::Roster {
+    let ours = lock(engine).owned_pids();
+    let dir = bins.claude_config.join("sessions");
+    let alone = roster.clone();
+    bounded_read("records".into(), HISTORY_TIMEOUT, move || {
+        let records = crate::owned::mac::live_records(&dir);
+        roster.with_records(records.as_deref(), &ids, &ours)
+    })
+    .await
+    .unwrap_or(alone)
 }
 
 /// Image work at once (decoding is heavy): uploads checked, agent images made.

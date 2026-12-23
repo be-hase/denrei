@@ -28,6 +28,9 @@ pub struct Conversation {
     #[serde(default)]
     pub device: String,
     pub held: String,
+    /// What has it at the Mac, while `held` is `mac`.
+    #[serde(default)]
+    pub mac: Option<denrei_proto::AtMac>,
     #[serde(default)]
     pub busy: bool,
     #[serde(default)]
@@ -76,7 +79,11 @@ impl Conversation {
             ("daemon", false) => format!("on {device}; opens here"),
             ("releasing", _) => "being handed over".into(),
             ("released", _) => "opens here".into(),
-            ("mac", _) => "open in a terminal at this Mac".into(),
+            ("mac", _) => match self.mac.as_ref().map(|m| m.place.as_str()) {
+                Some("claude_app") => "in use in the Claude app at this Mac".into(),
+                Some("other") => "open in another program at this Mac".into(),
+                _ => "open in a terminal at this Mac".into(),
+            },
             ("leftover", _) => "held by a Claude Code process from before denrei restarted".into(),
             ("shared", true) => "running a turn; opens here beside it".into(),
             ("shared", false) => "opens here at any time".into(),
@@ -369,8 +376,8 @@ fn refusal(state: &str, message: Option<&str>) -> String {
         "superseded" => {
             "a device took the conversation up again meanwhile; try again once it is idle.".into()
         }
-        "mac" => "this conversation is open in a terminal at this Mac already; continue it \
-                  there. Opening it a second time would fork it."
+        "mac" => "this conversation is in use at this Mac already, in a terminal or an app; \
+                  continue it there. Opening it a second time would fork it."
             .into(),
         _ => printable(message.unwrap_or(state)),
     }
@@ -467,6 +474,7 @@ mod tests {
             cwd: format!("/Users/me/src/p{n}"),
             device: "iPhone".into(),
             held: held.into(),
+            mac: None,
             busy,
             handoff: false,
             program: Some("/bin/echo".into()),

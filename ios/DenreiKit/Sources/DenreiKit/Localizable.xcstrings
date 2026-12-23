@@ -3640,6 +3640,36 @@
           }
         }
       }
+    },
+    "queued; it will be delivered once the Claude app at the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。MacのClaudeアプリの作業が終わると届けられます"
+          }
+        }
+      }
+    },
+    "The Claude app at the Mac works in this conversation too. What you send waits until it is done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのClaudeアプリもこの会話で作業しています。それが終わるまで、送った指示は待機します。"
+          }
+        }
+      }
+    },
+    "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話では、ここでの応答とMacでの応答が同時に行われました。Claudeはあとから届いたほうの応答から続け、もう一方は覚えていません。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -17,6 +17,8 @@ struct PastConversation: Identifiable, Equatable {
     /// Claude Code: open at the Mac (`at_mac`), so it can't be resumed until it is closed
     /// there.
     var atMac = false
+    /// With `atMac`: what has it there. Nil from a Mac that doesn't say.
+    var mac: AtMac?
 
     /// Whether it may be picked to resume.
     var available: Bool { !running && !atMac }
@@ -215,7 +217,7 @@ struct PastConversations: Equatable {
                 if case .integer(let ms)? = e["updated_at"], ms > 0 { updated = Date(timeIntervalSince1970: Double(ms) / 1000) }
                 list.append(PastConversation(
                     id: id, title: title, updated: updated, running: e["running"] == .bool(true),
-                    atMac: e["at_mac"] == .bool(true)))
+                    atMac: e["at_mac"] == .bool(true), mac: AtMac(e["mac"])))
             }
         }
         conversations = list

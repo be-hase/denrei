@@ -90,7 +90,7 @@ def owned(a):
     def transcript(*lines):
         with open(path, "a") as f:
             for line in lines:
-                f.write(json.dumps(line) + "\n")
+                f.write(json.dumps(dict(line, entrypoint="sdk-cli")) + "\n")
     hooks = []
     def control(m):
         nonlocal mode
@@ -279,9 +279,20 @@ elif AGENT == "claude" and a[:1] == ["--resume"]:
     time.sleep(5)
     os.remove(mine)
 elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
-    # No background session runs: the conversations listed are free to resume.
+    # The processes with a session record, as the real one lists them: it doesn't say what
+    # started each. No background session runs.
     record(argv=a, cwd=os.getcwd())
-    print("[]")
+    listed = []
+    sessions = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions")
+    for name in os.listdir(sessions) if os.path.isdir(sessions) else []:
+        try:
+            with open(os.path.join(sessions, name)) as f:
+                r = json.load(f)
+            os.kill(r["pid"], 0)
+        except (OSError, ValueError):
+            continue
+        listed.append({k: r[k] for k in ("pid", "sessionId", "cwd", "kind", "status") if k in r})
+    print(json.dumps(listed))
 elif AGENT == "codex" and a == ["debug", "models"]:
     # The catalog, shaped as Codex prints it: levels as objects, a hidden model.
     record(argv=a, cwd=os.getcwd())
@@ -725,14 +736,16 @@ def finish(work):
     open(os.path.join(work, "fake-state", "finish"), "w").close()
 
 
-def write_transcript(conversation, *records, end=True):
-    """Appends to the transcript of a Claude conversation, as Claude Code at the Mac does.
-    `end=False` leaves the last line without its line end, as one still being written."""
+def write_transcript(conversation, *records, end=True, entrypoint="cli"):
+    """Appends to the transcript of a Claude conversation, as Claude Code at the Mac does (as
+    the Claude desktop app's process with `entrypoint="claude-desktop"`). `end=False` leaves
+    the last line without its line end, as one still being written."""
     projects = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects")
     [path] = [p for d in os.listdir(projects)
               if os.path.exists(p := os.path.join(projects, d, f"{conversation}.jsonl"))]
     with open(path, "a") as f:
-        f.write("\n".join(json.dumps(dict(r, sessionId=conversation)) for r in records)
+        f.write("\n".join(json.dumps(dict(r, sessionId=conversation, entrypoint=entrypoint))
+                          for r in records)
                 + ("\n" if end else ""))
 
 
@@ -748,15 +761,21 @@ def said(text, end=False):
         "content": [{"type": "text", "text": text}]}}
 
 
-def open_at_mac(conversation, cwd):
-    """Has a terminal at the Mac open a Claude conversation, by its session record: what
-    closes it there, once however often it is called."""
+def open_at_mac(conversation, cwd, entrypoint="cli", status="idle"):
+    """Has Claude Code at the Mac open a conversation, in a terminal or (`entrypoint`) in the
+    Claude desktop app, by its session record. Returns what closes it there, once however
+    often it is called; its `status` sets what it does there."""
     holder = subprocess.Popen(["/bin/sleep", "600"])
     path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions", f"{holder.pid}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
-                   "entrypoint": "cli"}, f)
+    now = int(time.time() * 1000)
+
+    def set_status(status):
+        with open(path + ".new", "w") as f:
+            json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
+                       "entrypoint": entrypoint, "status": status, "startedAt": now,
+                       "statusUpdatedAt": int(time.time() * 1000)}, f)
+        os.rename(path + ".new", path)
 
     def close():
         if os.path.exists(path):
@@ -764,6 +783,8 @@ def open_at_mac(conversation, cwd):
         holder.kill()
         holder.wait()
 
+    close.status = set_status
+    set_status(status)
     return close
 
 

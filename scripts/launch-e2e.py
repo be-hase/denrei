@@ -25,7 +25,9 @@ an interrupt; the session shows it released, and a release then gives the comman
 Mac, only once the process has exited. A session record of another process (a terminal at
 the Mac) has the daemon show the turns written to the transcript meanwhile as the PC's, and
 keep instructions queued until it goes, then start its process and deliver them; it lets go
-of the process when a turn under way ends. `denrei resume`
+of the process when a turn under way ends. A record of the Claude desktop app's process, idle,
+keeps nothing from the device; while it answers, instructions wait, and a process that missed
+what was said there is replaced before the next one. `denrei resume`
 lists the conversation, hands it over during a turn only with `--interrupt`, and runs `claude
 --resume` in its directory once the process has exited. Codex launches a
 thread; instructions sent during a turn follow it in order; an approval is answered from the
@@ -127,9 +129,9 @@ def main(work):
             """The terminal at the Mac takes a turn."""
             write_transcript(uuid_, said_by_user(prompt), said(answer, end=True))
 
-        def at_mac(uuid_):
+        def at_mac(uuid_, **how):
             """A terminal at the Mac opens the conversation; what closes it."""
-            closers.append(open_at_mac(uuid_, repo))
+            closers.append(open_at_mac(uuid_, repo, **how))
             return closers[-1]
 
         # A. Start: the process runs in the directory with the settings and a name, under a
@@ -357,6 +359,46 @@ def main(work):
         got = delivered("not now", "the instruction after the Mac")
         pid = got["pid"]
         print("a conversation opened at the Mac during a turn was let go of when the turn ended")
+
+        # I. Shown in the Claude desktop app, whose process is there, idle: the phone's
+        # instructions run as if it weren't, and the history doesn't show the conversation as
+        # in use. While the app answers, they wait; done, its turn shows and they go on, in a
+        # process that knows of it.
+        close = at_mac(uuid_, entrypoint="claude-desktop")
+        time.sleep(2.5)  # a look of the watcher
+        send("beside the app")
+        assert delivered("beside the app", "the instruction beside the idle app")["pid"] == pid
+        until(lambda l: l.rstrip().endswith("◆ done: beside the app"), "its answer", 10)
+        send("/history claude 1")
+        line = until(lambda l: l.strip().startswith("1. "), "the Claude history")
+        assert uuid_ in line and "at the Mac" not in line, line
+        close.status("busy")
+        until(lambda l: "held: mac (claude_app, busy)" in l, "the app's turn seen", 10)
+        exited(pid, "the process that doesn't know of the app's turn")
+        send("after the app")
+        until(lambda l: l.strip() == "ok: queued; it will be delivered once the Claude app at the Mac is done",
+              "the instruction that waits for the app", 10)
+        send("/history claude 1")
+        line = until(lambda l: l.strip().startswith("1. "), "the Claude history")
+        assert uuid_ in line and "at the Mac: claude_app, busy" in line, line
+        write_transcript(uuid_, said_by_user("typed in the app"), said("Answered in the app.", end=True),
+                         entrypoint="claude-desktop")
+        close.status("idle")
+        until_all(["you (Pc): typed in the app", "◆ Answered in the app."], "the app's turn shown", 10)
+        pid = delivered("after the app", "the instruction after the app's turn")["pid"]
+        until(lambda l: l.rstrip().endswith("◆ done: after the app"), "its answer", 10)
+        # A turn there too short for the watcher: the process is found not to know of it as the
+        # next instruction is to be written.
+        write_transcript(uuid_, said_by_user("a quick one"), said("A quick answer.", end=True),
+                         entrypoint="claude-desktop")
+        send("and on")
+        got = delivered("and on", "the instruction after the quick turn")
+        assert got["pid"] != pid, got
+        until_all(["you (Pc): a quick one", "◆ A quick answer."], "the quick turn shown", 10)
+        exited(pid, "the process that missed the quick turn")
+        pid = got["pid"]
+        close()
+        print("an idle Claude app held nothing; its turns were waited for, shown, and known afterwards")
 
         # J. `denrei resume` at the Mac lists the conversation; during a turn it lets go of
         # nothing unless asked to interrupt, and then runs `claude --resume` in the

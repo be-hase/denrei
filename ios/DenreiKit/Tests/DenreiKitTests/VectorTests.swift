@@ -588,6 +588,16 @@ import Testing
         #expect(launch.commandID == "0193b2c4-0000-7000-8000-000000000001")
         #expect(launch.settings == set)
 
+        // What has a conversation at the Mac; an older Mac says nothing of it.
+        guard case .event(let event) = try ServerMessage(json: message("session_at_mac")),
+              case .sessionUpdated(let atMac) = event.body
+        else { Issue.record("session_at_mac isn't a session.updated event"); return }
+        #expect(atMac.launchHeld == "mac" && atMac.attachHint == nil)
+        #expect(atMac.launchMac == AtMac(place: .terminal, state: .waiting) && atMac.launchMac?.working == true)
+        #expect(AtMac(.object(["place": .string("tablet"), "state": .string("asleep")]))
+            == AtMac(place: .unknown, state: .unknown))
+        #expect(AtMac(nil) == nil)
+
         for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
             guard case .event(let event) = try ServerMessage(json: message(name)),
                   case .sessionUpdated(let summary) = event.body
@@ -599,6 +609,7 @@ import Testing
             #expect(summary.launchID == "k3v7q2xa")
             #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
             #expect(summary.launchHeld == (restarting ? "daemon" : "released"), "\(name)")
+            #expect(summary.launchMac == nil, "\(name)")
             #expect(summary.launchRestarting == restarting, "\(name)")
             #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")

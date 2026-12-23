@@ -403,6 +403,21 @@ pub struct LaunchRef {
     /// reads as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// While `held` is `mac`: what has the conversation there. An older daemon sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<AtMac>,
+}
+
+/// The process at the Mac that has a Claude Code conversation
+/// (docs/spec/05-protocol.md#who-has-it-at-the-mac). A value of `place` or `state` a receiver
+/// doesn't know reads as `unknown`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AtMac {
+    /// `terminal`, `claude_app` (the Claude desktop app), `other` or `unknown`.
+    pub place: String,
+    /// `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background`
+    /// (something it started runs, or is scheduled) or `unknown`.
+    pub state: String,
 }
 
 /// The settings a launched session runs with. Each one left out is the agent's own
@@ -480,6 +495,9 @@ pub struct Conversation {
     /// Claude Code: it is open at the Mac, in a terminal or an app (`running` is set too).
     #[serde(default, skip_serializing_if = "is_false")]
     pub at_mac: bool,
+    /// With `at_mac`: what has it there. An older daemon sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<AtMac>,
     /// denrei's session for it, when denrei has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,

@@ -857,6 +857,50 @@ struct Lenient<T: Decodable>: Decodable {
     init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
 }
 
+/// What has a Claude Code conversation at the Mac (`mac` of a session's `launch`, and of a
+/// conversation of `launch.history`).
+public struct AtMac: Sendable, Equatable {
+    public enum Place: String, Sendable {
+        case terminal
+        /// The Claude desktop app.
+        case claudeApp = "claude_app"
+        case other
+        case unknown
+    }
+
+    public enum State: String, Sendable {
+        case idle
+        /// A turn runs there.
+        case busy
+        /// A turn waits for the user there.
+        case waiting
+        /// Something it started runs there, or is scheduled.
+        case background
+        case unknown
+    }
+
+    public var place: Place
+    public var state: State
+
+    public init(place: Place, state: State) {
+        self.place = place
+        self.state = state
+    }
+
+    /// Values this app doesn't know read as `unknown`.
+    public init?(_ json: JSONValue?) {
+        guard case .object(let o)? = json else { return nil }
+        func text(_ key: String) -> String {
+            if case .string(let s)? = o[key] { s } else { "" }
+        }
+        place = Place(rawValue: text("place")) ?? .unknown
+        state = State(rawValue: text("state")) ?? .unknown
+    }
+
+    /// A turn is under way there.
+    public var working: Bool { state == .busy || state == .waiting }
+}
+
 /// A session's state, in `welcome` and in `session.updated` events.
 public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var id: String
@@ -880,9 +924,12 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var attachHint: String?
     /// For a launched Claude Code session: where its conversation is. `daemon` (the Mac's
     /// denrei runs it), `released` (nothing runs it; the next instruction starts it again)
-    /// or `mac` (it is open at the Mac, and instructions are refused). Nil for Codex, and
-    /// from a Mac that doesn't say.
+    /// or `mac` (it is open at the Mac, and instructions wait). Nil for Codex, and from a Mac
+    /// that doesn't say.
     public var launchHeld: String?
+    /// While `launchHeld` is `mac`: what has the conversation there. Nil from a Mac that doesn't
+    /// say.
+    public var launchMac: AtMac?
     /// For launched sessions: the launch id.
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
@@ -919,6 +966,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
         if case .string(let id) = launch?["id"] { launchID = id }
         if case .string(let held) = launch?["held"] { launchHeld = held }
+        launchMac = AtMac(launch?["mac"])
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }

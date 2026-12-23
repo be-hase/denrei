@@ -442,8 +442,8 @@ private struct SessionRow: View {
             // Running and stopping share a section: only the stop is said.
             parts.append(String(localized: "Stopping…"))
         } else if session.openAtMac {
-            // Instructions wait for it to be closed at the Mac.
-            parts.append(String(localized: "Open at the Mac"))
+            // Instructions wait for the Mac.
+            parts.append(AtMac.label(session.atMac))
         }
         return parts.joined(separator: " · ")
     }

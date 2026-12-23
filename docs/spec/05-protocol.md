@@ -318,7 +318,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (open at the Mac; instructions are refused) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (something at the Mac has it; instructions wait) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is); `mac?`, while `held` is `mac`: what has it there ([below](#who-has-it-at-the-mac)))), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -333,6 +333,19 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
+
+#### Who has it at the Mac
+
+`mac`, in a session's `launch` while `held` is `mac` and in a conversation of `launch.history` with `at_mac`, says what has a Claude Code conversation at the Mac ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). An older daemon doesn't send it.
+
+```json
+{"place": "claude_app", "state": "busy"}
+```
+
+- `place`: `terminal`, `claude_app` (the Claude desktop app), `other` (an editor, a program that uses the Agent SDK) or `unknown`.
+- `state`: `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background` (something it started runs there, or is scheduled) or `unknown`.
+
+A value a device doesn't know reads as `unknown`.
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)). What the daemon writes for the user comes with its code ([Text codes](#text-codes)).
 
@@ -571,6 +584,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
 | `queued_compacting` | queued; it will be delivered once the conversation is compacted |
 | `queued_at_mac` | queued; it will be delivered once the conversation is closed at the Mac |
+| `queued_for_claude_app` | queued; it will be delivered once the Claude app at the Mac is done |
 | `restarting` | restarting |
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
@@ -797,6 +811,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_settings_changed` | Claude Code restarted with the new settings. |
 | `claude_settings_taken` | Claude Code runs with the new settings. |
 | `opened_at_mac_waits` | The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there. |
+| `claude_app_answers` | The Claude app at the Mac works in this conversation too. What you send waits until it is done. |
+| `answered_twice` | This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one. |
 | `turn_interrupted` | The turn was interrupted: the denrei daemon restarted. |
 | `codex_settings_changed` | The new settings apply from Codex's next turn. |
 | `compacted_plain` | Compacted the conversation. |
@@ -937,7 +953,8 @@ A launch's `state`:
 - `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. A title that is only the directory's name counts as none. Absent when none is known; the app then says it is untitled.
 - `updated_at` is when it was last written, in ms since the Unix epoch.
 - `running: true` when it may be running: rc on in denrei, a launch of it starting, bound or still stopping what it started, or (Claude Code) something of it that `claude agents` lists as possibly running. Left out, it is `false`. Resuming one that runs is refused.
-- `at_mac: true` (Claude Code) when it is open at the Mac: a launched conversation the daemon let go of that a terminal has open (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has open. Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
+- `at_mac: true` (Claude Code) when it is open at the Mac: a launched conversation the daemon let go of that something at the Mac has (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has. An idle Claude desktop app has none ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
+- `mac?` with `at_mac`: what has it there ([Who has it at the Mac](#who-has-it-at-the-mac)).
 - `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can tell they are the same. The app doesn't show it.
 - A page holds at most 25, and may hold fewer, or none, with a `cursor`: the daemon looks at so many conversations a request. `cursor` is present when there may be more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
 - `path` must be a candidate of the agent, where it leads (`not_found`, `not_a_candidate`). When the agent's list can't be read, or for Claude Code whether its conversations run (`claude agents`), the answer is `unavailable` (`history_unreadable`, or `history_slow`).
