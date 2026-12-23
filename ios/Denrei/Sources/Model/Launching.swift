@@ -356,8 +356,6 @@ enum LaunchRefusal {
         case remove
         /// A launch that resumes a conversation; its refusals read as a start's otherwise.
         case resume
-        /// Continue at Mac (`session.release`).
-        case release
 
         init?(_ op: DenreiKit.Command.Op) {
             switch op {
@@ -366,7 +364,6 @@ enum LaunchRefusal {
             case .launchSettings: self = .settings
             case .sessionEnd: self = .end
             case .sessionClose: self = .remove
-            case .sessionRelease: self = .release
             default: return nil
             }
         }
@@ -378,12 +375,6 @@ enum LaunchRefusal {
         if kind == .remove {
             return failed.code == "unsupported"
                 ? String(localized: "Update denrei for Mac to remove sessions from the list on this device.")
-                : failed.userText
-        }
-        // Continue at Mac reads as any other command, but on an older Mac.
-        if kind == .release {
-            return failed.code == "unsupported"
-                ? String(localized: "Update denrei for Mac to continue sessions at the Mac from this device.")
                 : failed.userText
         }
         if kind == .resume {

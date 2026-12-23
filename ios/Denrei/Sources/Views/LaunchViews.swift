@@ -921,34 +921,6 @@ private final class Flag {
     var value = false
 }
 
-/// The command that continues a launched session at the Mac.
-struct OpenOnMacSheet: View {
-    let agent: Agent
-    let hint: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(agent == .codex
-                     ? "Codex can't run this session in two places. End it here first, then run this in a terminal on the Mac:"
-                     : "Run this in a terminal on the Mac to continue this session there:")
-                CommandToCopy(command: hint)
-                Spacer()
-            }
-            .padding()
-            .navigationTitle("Open on Mac")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-}
-
 /// The launched sessions still running, and launches still starting: to end several at once.
 struct LaunchedListView: View {
     let host: HostConnection

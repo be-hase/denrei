@@ -286,6 +286,9 @@ struct Composer: View {
             // row doesn't move when the turn starts or ends.
             Button("Add to Queue") { submit() }
                 .font(.subheadline.weight(.semibold))
+                // On one line: the model chip gives way first.
+                .lineLimit(1)
+                .fixedSize()
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.small)
@@ -354,10 +357,11 @@ struct Composer: View {
         session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty
     }
 
-    /// While a turn runs, what is sent waits for it to end; a command the app or the daemon
-    /// runs now doesn't (`/btw`, `/copy`).
+    /// While a turn runs, what is sent waits for it to end, and while the conversation is open
+    /// at the Mac, for it to be closed there; a command the app or the daemon runs now doesn't
+    /// (`/btw`, `/copy`).
     private var queues: Bool {
-        session.summary.turn != .idle && !runsNow
+        (session.summary.turn != .idle || session.openAtMac) && !runsNow
     }
 
     /// The field names a command that runs now rather than being sent to the agent.
@@ -371,7 +375,6 @@ struct Composer: View {
         if host.state != .online { return "Not Connected" }
         if session.summary.status == .closed { return "Closed" }
         if !session.summary.rc { return "Remote Control Off" }
-        if session.openAtMac { return "Open at the Mac" }
         if !online { return "Not Connected" }
         return queues ? "Instruction to queue" : "Type an instruction"
     }

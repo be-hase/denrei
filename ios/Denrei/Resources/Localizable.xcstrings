@@ -583,16 +583,6 @@
         }
       }
     },
-    "A Claude Code process from before denrei restarted may still run this conversation. End it at the Mac first." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiが再起動する前のClaude Codeのプロセスが、まだこの会話を実行しているかもしれません。先にMacで終了してください。"
-          }
-        }
-      }
-    },
     "A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel." : {
       "localizations" : {
         "ja" : {
@@ -693,16 +683,6 @@
         }
       }
     },
-    "A turn is running. denrei lets go of the conversation when it ends, or now if you stop it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンが実行中です。denreiはターンが終わると会話を手放します。ターンを停止すると、すぐに手放します。"
-          }
-        }
-      }
-    },
     "AI Model" : {
       "localizations" : {
         "ja" : {
@@ -781,16 +761,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理者"
-          }
-        }
-      }
-    },
-    "After This Turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このターンのあと"
           }
         }
       }
@@ -1411,16 +1381,6 @@
         }
       }
     },
-    "Close it there to continue here." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで閉じると、ここで続けられます。"
-          }
-        }
-      }
-    },
     "Closed" : {
       "localizations" : {
         "ja" : {
@@ -1725,26 +1685,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "続行"
-          }
-        }
-      }
-    },
-    "Continue at Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで続ける"
-          }
-        }
-      }
-    },
-    "Continue at the Mac?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで続けますか？"
           }
         }
       }
@@ -2117,16 +2057,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "確認しない"
-          }
-        }
-      }
-    },
-    "Don't open it at the Mac until then: denrei still runs it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "それまではMacで開かないでください。まだdenreiが実行しています。"
           }
         }
       }
@@ -2887,16 +2817,6 @@
         }
       }
     },
-    "Letting go of the conversation…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会話を手放しています…"
-          }
-        }
-      }
-    },
     "Line %lld" : {
       "localizations" : {
         "ja" : {
@@ -3550,6 +3470,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションの設定を開きます"
+          }
+        }
+      }
+    },
+    "Or choose it under Conversations from your iPhone in the denrei menu on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiメニューの「iPhoneからの会話」から選んで開くこともできます。"
           }
         }
       }
@@ -4343,16 +4273,6 @@
         }
       }
     },
-    "Stop the Turn and Continue" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンを停止して続ける"
-          }
-        }
-      }
-    },
     "Stop trying to tell %@?" : {
       "localizations" : {
         "ja" : {
@@ -4927,16 +4847,6 @@
         }
       }
     },
-    "The connection to the Mac was lost, so where the conversation is can't be confirmed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続が切れたため、会話がどこにあるか確認できません。"
-          }
-        }
-      }
-    },
     "The connection was refused. If this device was removed at the Mac, pair again." : {
       "localizations" : {
         "ja" : {
@@ -5365,16 +5275,6 @@
         }
       }
     },
-    "To continue here again, close it at the Mac, then send an instruction." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで再び続けるには、Macで閉じてから指示を送信してください。"
-          }
-        }
-      }
-    },
     "To do" : {
       "localizations" : {
         "ja" : {
@@ -5566,16 +5466,6 @@
         }
       }
     },
-    "Update denrei for Mac to continue sessions at the Mac from this device." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denrei for Macをアップデートすると、このデバイスからセッションをMacで続けられます。"
-          }
-        }
-      }
-    },
     "Update denrei for Mac to do this from this device." : {
       "localizations" : {
         "ja" : {
@@ -5733,6 +5623,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をしますか？"
+          }
+        }
+      }
+    },
+    "What you send here is delivered once it's closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで送信した指示は、Macで閉じたあとに配信されます。"
           }
         }
       }
@@ -5907,26 +5807,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この起動で開始したものを、Macで停止できませんでした。"
-          }
-        }
-      }
-    },
-    "denrei let go of this conversation. Run this in a terminal on the Mac to continue it there:" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiはこの会話を手放しました。Macで続けるには、ターミナルで次を実行してください："
-          }
-        }
-      }
-    },
-    "denrei lets go of this conversation when this turn ends. The command to continue it at the Mac shows here then." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このターンが終わると、denreiはこの会話を手放します。そのとき、Macで続けるためのコマンドがここに表示されます。"
           }
         }
       }

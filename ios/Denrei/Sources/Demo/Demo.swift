@@ -68,7 +68,7 @@ enum Demo: String {
         model.demo([studio, mini, office])
         switch demo {
         case .composer:
-            guard let session = studio.sessions["claude:shop"] else { return }
+            guard let session = studio.sessions[shop] else { return }
             session.draft = say("The button is cut off on small screens, as in this image. Can you fix it?",
                                 "小さい画面だと、この画像のようにボタンが切れます。直してください。")
             session.images.add(picture())
@@ -135,7 +135,25 @@ enum Demo: String {
                       "markdown": say("Done: `total()` now adds the tax rate of the invoice's region.",
                                       "対応しました。`total()` が請求書の地域の税率を加えるようにしました。")]),
             ])
-        case .pairing, .voice, .connections, .empty, .atMac:
+        case .atMac:
+            // A turn said in the terminal at the Mac, shown as the Mac's, then an instruction
+            // from here that waits for the conversation to be closed there.
+            guard let session = studio.sessions[shop] else { return }
+            let text = say("Then add a test for an expired coupon.", "期限切れのクーポンのテストも追加して。")
+            let queued = session.promptAttempt(text: text, attachments: [])
+            session.promptHanded(queued)
+            studio.demo([
+                json(["t": "event", "s": shop, "seq": 700, "at": now - 240_000, "kind": "message.user", "origin": "pc",
+                      "text": say("Does the discount apply before or after tax?", "割引は税の前と後のどちらに適用される？")]),
+                json(["t": "event", "s": shop, "seq": 701, "at": now - 200_000, "kind": "message.assistant", "final": true,
+                      "markdown": say("Before tax: `total()` subtracts the discount, and `tax()` works on what is left.",
+                                      "税の前です。`total()` が割引を引き、残りに `tax()` が税をかけます。")]),
+                json(["t": "event", "s": shop, "seq": 702, "at": now - 60_000, "kind": "prompt.state",
+                      "command_id": queued.commandID, "state": "queued", "position": 1,
+                      "reason": "queued; it will be delivered once the conversation is closed at the Mac",
+                      "detail": ["code": "queued_at_mac"]]),
+            ])
+        case .pairing, .voice, .connections, .empty:
             break
         }
     }
@@ -199,6 +217,9 @@ enum Demo: String {
 
     private static let now = Date.now.unixMilliseconds
 
+    /// The shop session, launched from the app: Claude Code's session id follows the agent.
+    private static let shop = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+
     private static func summary(
         _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "terminal",
         label: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
@@ -241,7 +262,7 @@ enum Demo: String {
                 "background": [["id": "b1", "kind": "shell", "description": "npm run dev"]],
                 "subagents": [["id": "s1", "agent_type": "Explore"]],
             ]),
-            summary("claude:shop", "claude", "shop", surface: "launched",
+            summary(shop, "claude", "shop", surface: "launched",
                     settings: ["model": "claude-opus-5-5", "effort": "high"], held: shopHeld),
             summary("claude:docs", "claude", "docs", surface: "launched"),
             summary("codex:notes", "codex", "notes", surface: "desktop"),
@@ -308,58 +329,58 @@ enum Demo: String {
         ]
         // Finished turns: Markdown, tool rows and a diff; the latest folds its tools.
         out += [
-            event("claude:shop", "prompt.state", minutes: 40, ["command_id": "demo-shop-0", "state": "delivered"]),
-            event("claude:shop", "message.user", minutes: 40, [
+            event(shop, "prompt.state", minutes: 40, ["command_id": "demo-shop-0", "state": "delivered"]),
+            event(shop, "message.user", minutes: 40, [
                 "origin": "device", "command_id": "demo-shop-0",
                 "text": say("What does the cart test cover?", "カートのテストは何を確認していますか？"),
             ]),
-            event("claude:shop", "tool.started", minutes: 39, [
+            event(shop, "tool.started", minutes: 39, [
                 "tool_use_id": "t0", "name": "Read", "summary": "Read /Users/me/src/shop/test/cart.test.ts",
                 "input": ["file_path": "/Users/me/src/shop/test/cart.test.ts"],
             ]),
-            event("claude:shop", "tool.finished", minutes: 39, ["tool_use_id": "t0", "ok": true]),
-            event("claude:shop", "message.assistant", minutes: 38, [
+            event(shop, "tool.finished", minutes: 39, ["tool_use_id": "t0", "ok": true]),
+            event(shop, "message.assistant", minutes: 38, [
                 "final": true,
                 "markdown": say("It checks adding and removing items, but not discounts.",
                                 "商品の追加と削除は確認していますが、割引は確認していません。"),
             ]),
-            event("claude:shop", "prompt.state", minutes: 20, ["command_id": "demo-shop-1", "state": "delivered"]),
-            event("claude:shop", "message.user", minutes: 20, [
+            event(shop, "prompt.state", minutes: 20, ["command_id": "demo-shop-1", "state": "delivered"]),
+            event(shop, "message.user", minutes: 20, [
                 "origin": "device", "command_id": "demo-shop-1",
                 "text": say("The total is wrong when the cart has a discount.", "割引があるとカートの合計がおかしいので直して。"),
                 "attachments": [["id": "aaaaaaaaaaaaaaaa", "mime": "image/jpeg", "bytes": 48_000, "width": 1170, "height": 2532,
                                  "thumb": picture().base64EncodedString()]],
             ]),
-            event("claude:shop", "tool.started", minutes: 19, [
+            event(shop, "tool.started", minutes: 19, [
                 "tool_use_id": "t3", "name": "Grep", "summary": "Grep discount", "input": ["pattern": "discount", "path": "src"],
             ]),
-            event("claude:shop", "tool.finished", minutes: 19, ["tool_use_id": "t3", "ok": true, "excerpt": "src/cart.ts:12\nsrc/cart.ts:31"]),
-            event("claude:shop", "tool.started", minutes: 19, [
+            event(shop, "tool.finished", minutes: 19, ["tool_use_id": "t3", "ok": true, "excerpt": "src/cart.ts:12\nsrc/cart.ts:31"]),
+            event(shop, "tool.started", minutes: 19, [
                 "tool_use_id": "t3b", "name": "Read", "summary": "Read /Users/me/src/shop/src/cart.ts",
                 "input": ["file_path": "/Users/me/src/shop/src/cart.ts"],
             ]),
-            event("claude:shop", "tool.finished", minutes: 19, ["tool_use_id": "t3b", "ok": true]),
-            event("claude:shop", "message.assistant", minutes: 18, [
+            event(shop, "tool.finished", minutes: 19, ["tool_use_id": "t3b", "ok": true]),
+            event(shop, "message.assistant", minutes: 18, [
                 "final": false, "markdown": say("The count isn't used. Fixing `total`.", "個数が使われていません。`total`を直します。"),
             ]),
-            event("claude:shop", "tool.started", minutes: 18, [
+            event(shop, "tool.started", minutes: 18, [
                 "tool_use_id": "t4", "name": "Edit", "summary": "Edit /Users/me/src/shop/src/cart.ts", "input": ["file_path": "/Users/me/src/shop/src/cart.ts"],
                 "diff": "@@ -10,6 +10,7 @@\n export function total(cart: Cart): number {\n-  return cart.items.reduce((sum, i) => sum + i.price, 0) - cart.discount;\n+  const items = cart.items.reduce((sum, i) => sum + i.price * i.count, 0);\n+  return Math.max(0, items - cart.discount);\n }",
             ]),
-            event("claude:shop", "tool.finished", minutes: 18, ["tool_use_id": "t4", "ok": true]),
-            event("claude:shop", "tool.started", minutes: 17, [
+            event(shop, "tool.finished", minutes: 18, ["tool_use_id": "t4", "ok": true]),
+            event(shop, "tool.started", minutes: 17, [
                 "tool_use_id": "t4b", "name": "Bash", "summary": "Bash: npm run lint", "input": ["command": "npm run lint"],
             ]),
-            event("claude:shop", "tool.finished", minutes: 17, [
+            event(shop, "tool.finished", minutes: 17, [
                 "tool_use_id": "t4b", "ok": false, "excerpt": "src/cart.ts:12:9  error  'items' is never reassigned",
             ]),
-            event("claude:shop", "tool.started", minutes: 17, [
+            event(shop, "tool.started", minutes: 17, [
                 "tool_use_id": "t5", "name": "Bash", "summary": "Bash: npm test -- cart", "input": ["command": "npm test -- cart"],
             ]),
-            event("claude:shop", "tool.finished", minutes: 16, [
+            event(shop, "tool.finished", minutes: 16, [
                 "tool_use_id": "t5", "ok": true, "excerpt": "Tests: 14 passed, 14 total",
             ]),
-            event("claude:shop", "message.assistant", minutes: 15, [
+            event(shop, "message.assistant", minutes: 15, [
                 "final": true,
                 "markdown": say(
                     """
@@ -446,7 +467,7 @@ enum Demo: String {
         func event(_ minutes: Double, _ kind: String, _ fields: [String: Any]) -> Data {
             seq += 1
             return json(fields.merging([
-                "t": "event", "s": "claude:shop", "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
+                "t": "event", "s": shop, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
             ]) { a, _ in a })
         }
         return [
@@ -508,10 +529,10 @@ enum Demo: String {
                     +});
                     """,
             ]),
-            json(summary("claude:shop", "claude", "shop", surface: "launched",
+            json(summary(shop, "claude", "shop", surface: "launched",
                          settings: ["model": "claude-opus-5-5", "effort": "high"],
                          restart: "compact").merging([
-                "t": "event", "s": "claude:shop", "seq": 610, "at": now - 20_000, "kind": "session.updated",
+                "t": "event", "s": shop, "seq": 610, "at": now - 20_000, "kind": "session.updated",
             ]) { a, _ in a }),
         ]
     }
@@ -569,15 +590,6 @@ enum Demo: String {
         if case .sessionCommand = op {
             data = [:]
         }
-        if case .sessionRelease = op {
-            // Let go of at once: nothing runs in the demo.
-            let command = hint("claude")
-            return try? JSONDecoder().decode(CommandResult.self, from: json([
-                "t": "result", "ok": true, "data": ["attach_hint": command],
-                "message": "denrei let go of the conversation; continue it at the Mac with \(command)",
-                "detail": ["code": "released", "hint": command],
-            ]))
-        }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))
     }
@@ -585,7 +597,7 @@ enum Demo: String {
     /// What `commands.list` lists: all of them in a session launched from the app; in a
     /// terminal one, the commands only a launched session runs are greyed out.
     private static func commands(_ session: String) -> [[String: Any]] {
-        let launched = ["claude:shop", "claude:docs", "codex:blog"].contains(session)
+        let launched = [shop, "claude:docs", "codex:blog"].contains(session)
         func command(_ name: String, _ description: String, kind: String = "custom", source: String? = nil,
                      hint: String? = nil, run: String = "agent", why: String? = nil) -> [String: Any] {
             var c: [String: Any] = ["name": name, "description": description, "kind": kind, "run": run]

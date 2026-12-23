@@ -23,7 +23,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Stop, interrupt (a turn) | 停止 | |
 | End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
 | Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's section Resume a Conversation: 続きから; its first row New Conversation: 新しい会話 |
-| Continue at Mac (a session) | Macで続ける | Has the Mac's denrei let go of a launched Claude Code conversation, to go on with it in a terminal at the Mac. Letting go: 手放す |
+| Open on Mac (a session) | Macで開く | Shows the command that opens its conversation in a terminal at the Mac. What older Macs say of letting go of a conversation: 手放す |
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
 | Remove from List (a session) | リストから削除 | Moves a disconnected session to Closed; unlike End (終了), it stops nothing on the Mac |
 | Launch | 起動 | A session the app started: アプリから起動 (not デバイスから起動) |

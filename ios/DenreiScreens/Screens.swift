@@ -345,9 +345,10 @@ final class Screens: XCTestCase {
         try check(app, "32e-new-session-resume")
     }
 
-    /// Continue at Mac: a launched Claude Code session open at the Mac, its row and its screen;
-    /// the session's menu, and the sheet with the command that opens it there.
-    @MainActor func test33ContinueAtMac() throws {
+    /// A launched Claude Code session open at the Mac: its row, and its screen with the Mac's
+    /// turn and an instruction that waits; the session's menu, and Open on Mac's sheet with
+    /// the command that opens it there.
+    @MainActor func test33OpenAtMac() throws {
         var app = launch("at-mac")
         XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
         app.staticTexts["Studio Mac"].tap()
@@ -365,11 +366,11 @@ final class Screens: XCTestCase {
         let bar = app.navigationBars.firstMatch.buttons
         bar.element(boundBy: bar.count - 1).tap()
         sleep(1)
-        try check(app, "33c-session-menu-continue-at-mac")
-        app.buttons[japanese ? "Macで続ける" : "Continue at Mac"].firstMatch.tap()
-        XCTAssert(app.navigationBars[japanese ? "Macで続ける" : "Continue at Mac"].waitForExistence(timeout: 5))
+        try check(app, "33c-session-menu-open-on-mac")
+        app.buttons[japanese ? "Macで開く" : "Open on Mac"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "Macで開く" : "Open on Mac"].waitForExistence(timeout: 5))
         sleep(1)
-        try check(app, "33d-continue-at-mac-sheet")
+        try check(app, "33d-open-on-mac-sheet")
 
         // New session's past conversations: one open at the Mac can't be picked.
         app = launch("sessions")
