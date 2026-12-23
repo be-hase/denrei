@@ -135,6 +135,60 @@ struct CopyTests {
         #expect(session.draft.isEmpty && session.items.count == 1)
     }
 
+    @Test func imagesComeBackToTheComposerWithTheirInstruction() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        func discarded(_ command: String, _ seq: Int) -> Data {
+            Data(#"{"t":"event","s":"\#(original)","seq":\#(seq),"at":\#(seq),"kind":"prompt.state","command_id":"\#(command)","state":"discarded","reason":"open","detail":{"code":"codex_open_in_app"}}"#.utf8)
+        }
+        // Its answer is in: the composer is empty.
+        let sent = session.promptAttempt(text: "like this", attachments: ["img1", "img2"])
+        session.promptHanded(sent)
+        session.promptSettled(sent)
+        host.demo([discarded(sent.commandID, 5)], path: .local)
+        #expect(session.draft == "like this" && session.images.chips.count == 2)
+        #expect(session.imagesBack(sent.commandID) && session.items.isEmpty && session.pending.isEmpty)
+        // They are uploaded anew: the Mac took those uploads with the instruction.
+        #expect(session.images.chips.allSatisfy { $0.uploadedID == nil })
+        // Before its answer: those in the composer stay, and aren't doubled.
+        session.draft = ""
+        session.images.removeAll()
+        session.images.keep(["img3"], from: host.host.id)
+        let early = session.promptAttempt(text: "", attachments: ["img3"])
+        session.promptHanded(early)
+        host.demo([discarded(early.commandID, 6)], path: .local)
+        #expect(session.images.chips.count == 1 && session.imagesBack(early.commandID) && session.draft.isEmpty)
+        // No room for them: its row stays, and says so.
+        session.images.removeAll()
+        let most = AttachmentTransfer.maxPerMessage
+        session.images.keep((0..<most).map { "other\($0)" }, from: host.host.id)
+        let full = session.promptAttempt(text: "and this", attachments: ["img4"])
+        session.promptHanded(full)
+        host.demo([discarded(full.commandID, 7)], path: .local)
+        #expect(session.images.chips.count == most && !session.imagesBack(full.commandID))
+        #expect(session.items.count == 1 && session.draft.isEmpty)
+    }
+
+    @Test func aCopyPickedStaysOneWhenTheOriginalIsFree() async throws {
+        let choice = ConversationChoice()
+        var open = PastConversation(id: "a", title: "Fix it", running: true, atMac: true)
+        open.mac = try #require(PastConversations(data: .object(["conversations": .array([
+            .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
+                     "mac": .object(["place": .string("codex_app"), "state": .string("idle"), "copy": .bool(true)])]),
+        ])])).conversations.first?.mac)
+        let free = PastConversation(id: "a", title: "Fix it all", running: false)
+        await choice.load { _ in PastConversations(conversations: [open], cursor: nil) }
+        choice.pick(choice.list.conversations[0])
+        // The connection lost and back, and the app has quit meanwhile.
+        await choice.load { _ in PastConversations(conversations: [free], cursor: nil) }
+        #expect(choice.picked?.mac?.copy == true && choice.picked?.title == "Fix it all")
+        #expect(choice.list.conversations[0].mac == nil)
+        // Picked again, it is the original.
+        choice.pick(choice.list.conversations[0])
+        #expect(choice.picked?.mac == nil)
+    }
+
     @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {
         let page = PastConversations(data: .object(["conversations": .array([
             .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),

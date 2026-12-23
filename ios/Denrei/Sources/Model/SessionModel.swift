@@ -194,6 +194,8 @@ final class SessionModel: Identifiable {
     private(set) var latestReply: Reply?
     /// The images of the instruction being written.
     let images = ImageDraft()
+    /// The Mac it is of, whose uploads this device keeps copies of.
+    var host: KeyID?
     /// What was asked beside the conversation.
     let side = SideChat()
     /// The running turn's generation: a new one means the last turn's tools aren't running.
@@ -273,25 +275,32 @@ final class SessionModel: Identifiable {
             if pending.count > 50 { pending.removeFirst(pending.count - 50) }
         }
         guard !handed.contains(where: { $0.id == attempt.commandID }) else { return }
-        handed.append((attempt.commandID, attempt.text))
+        handed.append((attempt.commandID, attempt.text, attempt.attachments))
         if handed.count > 32 { handed.removeFirst(handed.count - 32) }
     }
 
-    /// The words of the instruction a launch was sent with (`images`: how many went with it), which
+    /// The instruction a launch was sent with (`attachments`: the uploads that went with it), which
     /// wasn't delivered: kept as those sent from the composer are.
-    func handed(_ commandID: String, _ text: String, images: Int) {
-        guard !text.isEmpty || images > 0, !handed.contains(where: { $0.id == commandID }) else { return }
-        handed.append((commandID, text))
+    func handed(_ commandID: String, _ text: String, attachments: [String]) {
+        guard !text.isEmpty || !attachments.isEmpty, !handed.contains(where: { $0.id == commandID }) else { return }
+        handed.append((commandID, text, attachments))
         guard !pending.contains(where: { $0.commandID == commandID }) else { return }
-        pending.append(PendingPrompt(commandID: commandID, text: text, images: images, delivery: .sending))
+        pending.append(PendingPrompt(commandID: commandID, text: text, images: attachments.count, delivery: .sending))
     }
 
     /// Whether an instruction the Mac dropped for `reason` goes back into the composer, rather than
     /// staying as a row that wasn't delivered: an image of it was gone, or another app had just
-    /// opened the conversation, which the card above the composer says.
-    private func comesBack(_ state: PromptState, _ reason: MacText?, images: Int) -> Bool {
-        state == .rejected && reason?.code == "attachment_gone"
-            || state == .discarded && reason?.code == "codex_open_in_app" && images == 0
+    /// opened the conversation, which the card above the composer says. With the latter its images
+    /// come back too, and it stays as a row if the composer has no room for them.
+    private func comesBack(_ commandID: String, _ state: PromptState, _ reason: MacText?) -> Bool {
+        if state == .rejected { return reason?.code == "attachment_gone" }
+        guard state == .discarded, reason?.code == "codex_open_in_app",
+              let sent = handed.first(where: { $0.id == commandID })
+        else { return false }
+        guard !sent.attachments.isEmpty else { return true }
+        guard images.putBack(sent.attachments, from: host) else { return false }
+        imagesBackIDs = Array((imagesBackIDs + [commandID]).suffix(32))
+        return true
     }
 
     /// A copy of the conversation asked for (`HostConnection.continueInCopy`), from when the
@@ -439,8 +448,12 @@ final class SessionModel: Identifiable {
     /// The Mac dropped the instruction (its words went back into the composer).
     func dropped(_ commandID: String) -> Bool { droppedIDs.contains(commandID) }
 
-    private var handed: [(id: String, text: String)] = []
+    /// Its images are in the composer again, to be sent anew.
+    func imagesBack(_ commandID: String) -> Bool { imagesBackIDs.contains(commandID) }
+
+    private var handed: [(id: String, text: String, attachments: [String])] = []
     private var droppedIDs: [String] = []
+    private var imagesBackIDs: [String] = []
 
     /// The ids of the images its timeline shows.
     var imageIDs: [String] {
@@ -751,16 +764,14 @@ final class SessionModel: Identifiable {
                 }
             }
         case let .promptState(commandID, state, reason, position):
-            let images = pending.first { $0.commandID == commandID }?.images ?? 0
             // Another device's, or one from before the app started, is only told.
-            let back = comesBack(state, reason, images: images)
-                && (state == .rejected || handed.contains { $0.id == commandID })
+            let back = comesBack(commandID, state, reason)
             if back, let i = handed.firstIndex(where: { $0.id == commandID }) {
                 // Nothing reached the agent: the words go back into the composer, once (still
                 // there when this comes before the result).
                 let text = handed.remove(at: i).text
                 droppedIDs = Array((droppedIDs + [commandID]).suffix(32))
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) != text {
+                if !text.isEmpty, draft.trimmingCharacters(in: .whitespacesAndNewlines) != text {
                     draft = draft.appending(dictation: text)
                 }
             }

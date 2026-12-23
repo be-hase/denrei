@@ -117,7 +117,10 @@ final class ConversationChoice {
                 list.conversations += new
                 list.cursor = page.cursor
                 // As it is now: one kept has no title, and what has it at the Mac may have changed.
-                if let picked, let listed = new.first(where: { $0.id == picked.id }) {
+                if let picked, var listed = new.first(where: { $0.id == picked.id }) {
+                    // One picked to go on in a copy does so, also once the original is free: only
+                    // picking it again sends anything to the original.
+                    if let mac = picked.mac, mac.copy, listed.mac?.copy != true { listed.mac = mac }
                     self.picked = listed
                 }
                 if page.cursor == nil || page.cursor == cursor || new.contains(where: shows) { return }

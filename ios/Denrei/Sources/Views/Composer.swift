@@ -476,7 +476,7 @@ struct Composer: View {
                 // The field is locked while sending, so the draft is what was sent (unless the
                 // Mac dropped it meanwhile, which put its words back).
                 if session.draft == raw, !session.dropped(command.commandID) { session.draft = "" }
-                if let uploaded { images.clear(uploaded) }
+                if let uploaded, !session.imagesBack(command.commandID) { images.clear(uploaded) }
             } catch is HostConnection.NotSent {
                 if let attempt, fresh { session.promptSettled(attempt) }
                 note = String(localized: "Not sent by itself: look it over, then Send.")

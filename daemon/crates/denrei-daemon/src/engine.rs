@@ -1077,6 +1077,12 @@ impl Engine {
         Ok(engine)
     }
 
+    /// As with `attach.allow_unsafe_modes`.
+    #[cfg(test)]
+    pub fn allow_unsafe_modes(&mut self) {
+        self.cfg.allow_unsafe_modes = true;
+    }
+
     pub fn config(&self) -> &Config {
         &self.cfg
     }

@@ -303,6 +303,7 @@ final class HostConnection: Identifiable {
     private func newSession(_ summary: SessionSummary) -> SessionModel {
         let model = SessionModel(summary: summary)
         model.side.offered = sideChat
+        model.host = host.id
         // Of one the user named, it may be that name (`SessionModel.summary`).
         let title = conversationTitles.removeValue(forKey: summary.id)
         if summary.label?.isEmpty ?? true { model.conversationTitle = title }
@@ -987,7 +988,7 @@ final class HostConnection: Identifiable {
             if case let .promptState(command, state, _, _) = e.body, state == .discarded || state == .rejected, let sent = sentPrompts.first(where: { $0.commandID == command }) {
                 // What a launch was sent with, not delivered: its row says so, with the words, or they
                 // go back into the composer.
-                sessions[e.s]?.handed(sent.commandID, sent.request.prompt, images: sent.request.attachments.count)
+                sessions[e.s]?.handed(sent.commandID, sent.request.prompt, attachments: sent.request.attachments)
             }
             sessions[e.s]?.apply(e, live: !replaying)
             if !replaying, let model = sessions[e.s], (model.summary.section == .needsYou) != needed {

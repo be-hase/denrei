@@ -373,6 +373,8 @@ struct Source {
     /// The last turn the copy has, so that none begun meanwhile is in it. None when that one was
     /// left unfinished: Codex takes only one that ended.
     last: Option<String>,
+    /// The turn that runs in it, for the copy to stop before when there is no `last`.
+    before: Option<String>,
     /// The approval policy and sandbox of a new thread.
     defaults: (Value, Value),
 }
@@ -560,6 +562,7 @@ pub(super) async fn drive(
             earlier: false,
             running: false,
             last: None,
+            before: None,
             defaults: Default::default(),
         }),
         failed_copy: None,
@@ -1078,9 +1081,20 @@ impl Thread {
             .rev()
             .filter_map(exchange_of)
             .collect();
+        let before = turns
+            .first()
+            .filter(|_| running)
+            .and_then(|t| t.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if running && last.is_none() && before.is_none() {
+            // Nothing says where to stop: the copy would go on with the turn that runs.
+            return self.fail(Text::copy_nothing_yet());
+        }
         let s = self.source.as_mut().expect("there");
         s.running = running;
         s.last = last;
+        s.before = before;
         s.earlier = earlier;
         s.exchanges = exchanges;
         // A copy has the original's approval policy and sandbox unless it is given others:
@@ -1120,20 +1134,19 @@ impl Thread {
                 _ => return None,
             })
         });
-        if policy.sandbox.is_some() && sandbox.is_none() {
-            // One that can't be named: the copy would have the original's.
+        let Some(sandbox) = sandbox else {
+            // None, or one that can't be named: the copy would have the original's, also where
+            // `attach.allow_unsafe_modes` lets a new thread go without.
             return self.fail(Text::launch_sandbox_unverified());
-        }
+        };
         let mut p = json!({
             "threadId": s.thread,
             "cwd": self.cwd,
             "excludeTurns": true,
             "approvalPolicy": policy.approval,
             "approvalsReviewer": policy.reviewer,
+            "sandbox": sandbox,
         });
-        if let Some(s) = sandbox {
-            p["sandbox"] = json!(s);
-        }
         // The model isn't the original's unless it is named.
         if let Some(m) = self.settings.model.as_ref().or(s.model.as_ref()) {
             p["model"] = json!(m);
@@ -1148,6 +1161,8 @@ impl Thread {
         }
         if let Some(t) = &s.last {
             p["lastTurnId"] = json!(t);
+        } else if let Some(t) = &s.before {
+            p["beforeTurnId"] = json!(t);
         }
         self.call("thread/fork", p, Call::Start);
     }

@@ -255,6 +255,54 @@ async fn a_copy_leaves_out_the_turn_that_runs() {
 }
 
 #[tokio::test]
+async fn a_copy_stops_before_the_turn_that_runs_after_one_left_unfinished() {
+    let mut rig = Rig::with_original();
+    launch_of(rig.copy("", None));
+    let turns = [
+        turn("t3", "inProgress", &[("userMessage", "and the docs")]),
+        turn("t2", "interrupted", &[("userMessage", "and the tests")]),
+        said("t1", "fix the build", "Fixed."),
+    ];
+    let mut c = rig.source(&turns, "workspaceWrite").await;
+    let (rid, p) = c.call("thread/fork").await;
+    // Codex takes only a turn that ended as the last one.
+    assert!(p.get("lastTurnId").is_none(), "{p}");
+    assert_eq!(p["beforeTurnId"], "t3");
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    rig.until("the copy is open", |e| e.session(SID).is_some())
+        .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_copy_needs_a_sandbox_also_where_unsafe_modes_are_allowed() {
+    let mut rig = Rig::with_original();
+    lock(&rig.engine).allow_unsafe_modes();
+    let id = launch_of(rig.copy("go on", None));
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": ORIGINAL, "cwd": rig.repo, "status": {"type": "notLoaded"}}}),
+    );
+    let (rid, _) = c.call("thread/turns/list").await;
+    c.reply(
+        &rid,
+        json!({"data": [said("t1", "a", "b")], "nextCursor": null}),
+    );
+    // Codex doesn't say which sandbox a new thread has.
+    let (rid, _) = c.call("thread/start").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": "eph"}, "approvalPolicy": "on-request"}),
+    );
+    assert!(rig.failed(&id).await.contains("sandbox"));
+    assert!(!c.asked("thread/fork"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn an_unfinished_turn_nothing_runs_is_copied() {
     let mut rig = Rig::with_original();
     let mut events = lock(&rig.engine).subscribe();

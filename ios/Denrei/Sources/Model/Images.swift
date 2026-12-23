@@ -149,7 +149,23 @@ final class ImageDraft {
     /// Mac no longer takes one.
     func keep(_ ids: [String], from host: KeyID) {
         guard chips.isEmpty else { return }
-        for id in ids.prefix(AttachmentTransfer.maxPerMessage) {
+        add(ids, from: host)
+    }
+
+    /// The images of an instruction the Mac took and then dropped (`ids`, their uploads), back in
+    /// the draft: uploaded anew when it is sent again. False, with nothing changed, when there is
+    /// no room for them all.
+    func putBack(_ ids: [String], from host: KeyID?) -> Bool {
+        // Those still here, the answer to the instruction not being in yet, stay as they are.
+        let gone = ids.filter { id in !chips.contains { $0.uploadedID == id } }
+        guard gone.count <= remaining, gone.isEmpty || host != nil else { return false }
+        if let host { add(gone, from: host) }
+        forgetUploads(ids)
+        return true
+    }
+
+    private func add(_ ids: [String], from host: KeyID) {
+        for id in ids.prefix(remaining) {
             let chip = ImageChip()
             chip.kept(id)
             chips.append(chip)
