@@ -671,7 +671,9 @@ final class SessionModel: Identifiable {
         case let .sessionDisconnected(by, reason):
             append(TimelineItem(id: id, at: at, kind: .notice(text: Self.ended(by, reason), level: .info)))
             approval = nil
-        case let .messageUser(origin, _, commandID, text, attachments):
+        case let .messageUser(origin, _, commandID, written, attachments):
+            // The ChatGPT app ends some with a line break, which would show as an empty line.
+            let text = written.trimmingCharacters(in: .newlines)
             append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments),
                                 commandID: commandID, command: event.command))
             if let name = Self.name(of: text, command: event.command, agent: summary.agent) { lastPrompt = name }

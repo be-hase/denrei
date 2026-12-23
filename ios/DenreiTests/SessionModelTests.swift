@@ -5,6 +5,13 @@ import Testing
 
 @MainActor
 struct SessionModelTests {
+    @Test func lineBreaksAroundAPromptDontShow() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        model.apply(try event(1, at: 1, #""kind":"message.user","origin":"pc","text":"one\n\n  two\n""#), live: true)
+        guard case .user(let text, _, _)? = model.items.last?.kind else { Issue.record("message.user"); return }
+        #expect(text == "one\n\n  two")
+    }
+
     let sid = "claude:a"
 
     func summary(turn: String = "idle", status: String = "active", lastSeq: Int64, agent: String = "claude") throws -> SessionSummary {
