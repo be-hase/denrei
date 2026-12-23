@@ -5,6 +5,22 @@ import Testing
 
 @MainActor
 struct VoiceTests {
+    @Test func wordsAppearOneAfterTheOther() {
+        var r = Reveal()
+        r.show("こんにちは", at: 10)
+        #expect(r.opacity(0, at: 10) == 0 && r.opacity(0, at: 10.25) == 1 && r.opacity(4, at: 10.1) == 0)
+        #expect(r.settled(at: 10.3) == 2 && r.moves(at: 10.3) && !r.moves(at: 11))
+        // Corrected, what was seen stays as visible; what is new comes after it.
+        r.show("今日は。僕の", at: 11)
+        #expect(String(r.characters) == "今日は。僕の")
+        #expect(r.opacity(4, at: 11) == 1 && r.opacity(5, at: 11) == 0 && r.opacity(5, at: 11.3) == 1)
+        // Much at once doesn't fall behind.
+        r.show(String(repeating: "あ", count: 80), at: 12)
+        #expect(!r.moves(at: 12 + Reveal.most + Reveal.fade + 0.01))
+        r.show("", at: 13)
+        #expect(r.characters.isEmpty && !r.moves(at: 13))
+    }
+
     @Test func theWaveformShowsWhatIsAboveTheRoom() {
         #expect(VoiceActivity.height(-50, room: -50) == 0 && VoiceActivity.height(-44, room: -50) == 0)
         #expect(VoiceActivity.height(-29, room: -50) == 0.5)

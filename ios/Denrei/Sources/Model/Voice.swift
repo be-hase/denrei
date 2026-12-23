@@ -35,9 +35,9 @@ final class VoiceInput {
     private(set) var leftover: String?
 
     /// The words that won't change any more.
-    private(set) var finalized = ""
+    private var finalized = ""
     /// The latest words, which may still change as more is heard.
-    private(set) var volatile = ""
+    private var volatile = ""
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var results: Task<Void, Never>?
@@ -78,12 +78,37 @@ final class VoiceInput {
     init() {
         guard Demo.current == .voice else { return }
         state = .listening
-        // The last words may still change.
-        finalized = String(Demo.dictated.dropLast(6))
-        volatile = String(Demo.dictated.suffix(6))
+        if ProcessInfo.processInfo.environment["DENREI_DEMO_TALK"] != nil {
+            talk()
+            return
+        }
+        finalized = Demo.dictated
         for i in 0..<60 {
             let level = i % 23 < 14 ? 0.25 + 0.6 * abs(sin(Float(i) * 0.9)) : 0
             demoMeter.add(level, at: .now, length: .milliseconds(85))
+        }
+    }
+
+    /// Words in bursts, one of them corrected, as the recognizer gives them: to see how they
+    /// appear.
+    private func talk() {
+        let bursts: [(Double, String)] = [
+            (1.0, "ロ"), (0.02, "ログイン"), (0.1, "ログイン画面"), (0.8, "ログイン画面のテスト"), (0.5, "ログイン画面のテストが失敗"),
+            (0.4, "ログイン画面のテストが失敗している"), (0.6, "ログイン画面のテストが失敗しているので、"), (0.5, "ログイン画面のテストが失敗しているので、現金を"),
+            (0.4, "ログイン画面のテストが失敗しているので、原因を調べて"), (0.5, "ログイン画面のテストが失敗しているので、原因を調べて直してください。"),
+        ]
+        Task {
+            for (wait, text) in bursts {
+                try? await Task.sleep(for: .seconds(wait))
+                volatile = text
+            }
+        }
+        Task {
+            for i in 0..<400 {
+                let loud = i % 31 < 20 && i > 9
+                demoMeter.add(loud ? 0.2 + 0.7 * abs(sin(Float(i) * 1.3) * cos(Float(i) * 0.37)) : 0, at: .now, length: .milliseconds(85))
+                try? await Task.sleep(for: .milliseconds(85))
+            }
         }
     }
     #endif

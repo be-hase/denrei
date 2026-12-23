@@ -19,7 +19,10 @@ struct MicButton: View {
     var body: some View {
         let listening = voice.state == .listening
         Group {
-            if voice.state == .preparing || voice.state == .finishing {
+            if stops, voice.state == .preparing || voice.state == .finishing {
+                // Its place in the row, a moment before and after listening.
+                RoundAction(symbol: "stop.fill", active: false)
+            } else if voice.state == .preparing || voice.state == .finishing {
                 ProgressView()
             } else {
                 // The microphone is on: plain to see at any moment, not only by its color.
@@ -146,31 +149,57 @@ struct DictationWave: View {
     }
 }
 
-/// What is being said, in the composer's field as it is heard: after what is written there, the
-/// words that may still change in the secondary colour. The end stays in view.
+/// What is being said, in the composer's field as it is heard, after what is written there: its
+/// characters fade in one after the other (`Reveal`). The end stays in view.
 struct LiveDictation: View {
     let voice: VoiceInput
     /// What the field has already.
     let written: String
 
-    private var words: AttributedString {
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var reveal = Reveal()
+    @State private var moving = false
+
+    private func words(at now: Double) -> AttributedString {
         let before = written.trimmingCharacters(in: .whitespacesAndNewlines)
-        var changing = AttributedString(voice.draft.isEmpty ? voice.waiting : voice.volatile)
-        changing.foregroundColor = .secondary
-        return AttributedString((before.isEmpty ? "" : before + " ") + voice.finalized) + changing
+        let lead = before.isEmpty ? "" : before + " "
+        if voice.draft.isEmpty {
+            var waiting = AttributedString(voice.waiting)
+            waiting.foregroundColor = .secondary
+            return AttributedString(lead) + waiting
+        }
+        // All of it from the start, the rest unseen: lines break where they will.
+        let characters = reveal.characters
+        let settled = still ? characters.count : reveal.settled(at: now)
+        var text = AttributedString(lead + String(characters.prefix(settled)))
+        for i in settled..<characters.count {
+            var one = AttributedString(String(characters[i]))
+            one.foregroundColor = .primary.opacity(reveal.opacity(i, at: now))
+            text += one
+        }
+        return text
     }
 
     var body: some View {
-        let text = Text(words).frame(maxWidth: .infinity, alignment: .leading)
-        ViewThatFits(in: .vertical) {
-            text
-            ScrollView { text }.defaultScrollAnchor(.bottom)
+        TimelineView(.animation(paused: still || !moving)) { context in
+            let now = context.date.timeIntervalSinceReferenceDate
+            let text = Text(words(at: now)).frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) {
+                text
+                ScrollView { text }.defaultScrollAnchor(.bottom)
+            }
         }
         .frame(maxHeight: 180)
         .fixedSize(horizontal: false, vertical: true)
-        // New words fade in.
-        .contentTransition(.opacity)
-        .animation(.easeOut(duration: 0.2), value: voice.draft)
+        .onChange(of: voice.draft, initial: true) { _, draft in
+            reveal.show(draft, at: Date.now.timeIntervalSinceReferenceDate)
+            moving = true
+        }
+        .task(id: voice.draft) {
+            // Nothing is drawn again once all of it is there.
+            try? await Task.sleep(for: .seconds(Reveal.most + Reveal.fade + 0.1))
+            if !Task.isCancelled { moving = reveal.moves(at: Date.now.timeIntervalSinceReferenceDate) }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Dictation")
         .accessibilityValue(voice.draft.isEmpty ? voice.waiting : voice.draft)

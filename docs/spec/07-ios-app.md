@@ -224,7 +224,7 @@ Besides the table, Settings covers these:
 
 On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 26) ([ADR-0007](../adr/0007-on-device-speech.md)):
 
-- The mic button starts recording. The words appear in the composer's field as they are said, after what is written there, the latest ones in the secondary colour while they may still change (`volatileResults` with `fastResults`: without the second, Japanese comes only once the speech ends).
+- The mic button starts recording. The words appear in the composer's field as they are said, after what is written there, each character fading in shortly after the one before; one that is corrected changes in place (`volatileResults` with `fastResults`: without the second, Japanese comes only once the speech ends).
 - While dictating, the composer's bottom row is the dictation's: **✕** drops what was said; a waveform shows the voice, a bar for each buffer of the microphone (about 85 ms), coming in at the right, a dot where nothing louder than the room is heard; **■** stops and leaves the words in the field for editing; **↑** stops and sends them with what was written. With Reduce Motion the waveform moves in steps. In New session the words show in a box of their own, and the mic button, red meanwhile, stops.
 - Holding the mic button records until it is released. What happens then is the setting **After holding the mic**:
   - **Review first** (default): the words stay in the field for editing.
