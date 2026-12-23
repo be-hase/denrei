@@ -65,19 +65,95 @@ fn command(lab: &Lab, e: &mut Engine, c: &Command, by: Option<Elsewhere>) -> Com
 }
 
 #[test]
-fn a_thread_an_app_has_is_refused_before_anything_is_bound() {
+fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
     let lab = lab();
     let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
     let r = command(&lab, &mut e, &start(&lab, false), Some(app(true)));
-    assert_eq!(r.code.as_deref(), Some("busy"));
-    assert_eq!(r.detail.as_ref().unwrap()["code"], "codex_open_in_app");
+    launch_id(&r);
+    // Bound, but never opened: Codex isn't asked for it.
+    assert!(e.take_owned_actions().is_empty());
+    let mac = e.session(CSID).unwrap().launch.unwrap().mac.unwrap();
     assert_eq!(
-        r.data.unwrap()["mac"],
+        serde_json::to_value(&mac).unwrap(),
         json!({"place": "codex_app", "state": "busy", "app": "ChatGPT", "copy": true})
     );
-    assert!(e.session(CSID).is_none() && e.launches.is_empty());
-    // Free, it is resumed.
-    assert!(command(&lab, &mut e, &start(&lab, false), None).ok);
+    // What was sent with it goes back to the device.
+    let mut told = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::PromptState { state, detail, .. } = &ev.body {
+            told.push((
+                *state,
+                detail
+                    .as_ref()
+                    .and_then(|d| d["code"].as_str().map(str::to_owned)),
+            ));
+        }
+    }
+    assert!(
+        matches!(told.last(), Some((PromptState::Discarded, Some(c))) if c == "codex_open_in_app"),
+        "{told:?}"
+    );
+    // What the app writes is shown as it comes.
+    let rollout = lab.root.join(format!(
+        "codex/sessions/2026/12/15/rollout-2026-12-15T00-00-00-{THREAD}.jsonl"
+    ));
+    let write = |lines: &[Value]| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    };
+    let event =
+        |kind: &str| json!({"type": "event_msg", "payload": {"type": kind, "turn_id": "t"}});
+    let said = |role: &str, kind: &str, text: &str| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": role,
+            "content": [{"type": kind, "text": text}]}})
+    };
+    let mut look = |e: &mut Engine| {
+        if let Some((run, want)) = e.follow_wanted(CSID, rollout.to_str()) {
+            let read = want.read();
+            e.caught_up(CSID, run, want, Some(read));
+        }
+        let mut out = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            match ev.body {
+                EventBody::MessageUser { text, .. } => out.push(format!("> {text}")),
+                EventBody::MessageAssistant { markdown, is_final } => {
+                    out.push(format!("{markdown}{}", if is_final { "." } else { "" }));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    write(&[
+        event("task_started"),
+        said("user", "input_text", "fix the build"),
+        said("assistant", "output_text", "looking"),
+        said("assistant", "output_text", "fixed"),
+    ]);
+    assert_eq!(look(&mut e), ["> fix the build", "looking"]);
+    write(&[event("task_complete")]);
+    assert_eq!(look(&mut e), ["fixed."]);
+    assert!(look(&mut e).is_empty());
+    // Free: the next instruction opens it here.
+    e.codex_seen_elsewhere(CSID, None, None);
+    let c = cmd(CommandOp::PromptSend {
+        s: CSID.into(),
+        text: "and the docs".into(),
+        attachments: vec![],
+        command: None,
+        after_seq: None,
+        epoch: None,
+    });
+    assert!(e.command("phone", &c).ok);
+    assert!(e.follow_wanted(CSID, rollout.to_str()).is_none());
+    assert_eq!(opened(&mut e).conversation, THREAD);
 }
 
 #[test]

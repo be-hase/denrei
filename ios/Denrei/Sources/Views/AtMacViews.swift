@@ -113,6 +113,32 @@ struct AtMacBanner: View {
     }
 }
 
+/// Where a conversation that another Codex at the Mac has is about to be opened: it is only read here
+/// until it is free, or goes on in a copy (`ElsewhereBanner`).
+struct ReadNote: View {
+    let mac: AtMac
+    /// There is something written, which opening it doesn't send.
+    var written = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "desktopcomputer")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
+                Group {
+                    Text("It opens here to read, with what goes on at the Mac.")
+                    if written { Text("What you've written isn't sent. It waits in the composer.") }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Above the composer while another Codex at the Mac, an app's say, has the session's conversation:
 /// it can't be taken over, but it goes on here in a copy, with what is written in the composer
 /// (docs/spec/07-ios-app.md#going-on-in-a-copy).

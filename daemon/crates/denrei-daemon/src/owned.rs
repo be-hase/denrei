@@ -490,6 +490,18 @@ pub(crate) async fn catch_up(
     lock(engine).caught_up(sid, run, want, read)
 }
 
+/// Shows what another Codex wrote in the thread of session `sid` since the last look, from its
+/// rollout `path`.
+pub(crate) async fn follow(engine: &SharedEngine, sid: &str, path: &str) {
+    let Some((run, want)) = lock(engine).follow_wanted(sid, Some(path)) else {
+        return;
+    };
+    let read = want.clone();
+    if let Ok(read) = tokio::task::spawn_blocking(move || read.read()).await {
+        lock(engine).caught_up(sid, run, want, Some(read));
+    }
+}
+
 /// Settles owned session `sid`'s cursor, for run `run`, at the end of its transcript as it
 /// is now, when it is to be read from there (`transcript::FROM_THE_END`), off the lock:
 /// what is written after this is read on, and caught up when the daemon opens the

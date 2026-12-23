@@ -27,7 +27,7 @@ What a device sent to such a conversation came back undelivered.
 - **The original's session on the device ends** once the copy is there, and says where it went on. Nothing could be done with it here, and it would take one of the places for sessions. Its conversation can be resumed once it is free.
 - **Nothing is asked.** A copy changes nothing of the original and loses nothing, so one tap makes it.
 
-Not done: following the thread read-only while the app has it. The copy covers most of the need.
+- **It can be read meanwhile.** Opening such a conversation from a device binds its session without opening the thread, and the daemon shows what the app writes in the rollout. A copy is only made by the button that says so. At first New Session made one as the conversation was launched, and its user took it for something that happened by itself; the terminal and the app itself show such a thread to read, and offer the fork beside it.
 
 ## Consequences
 

@@ -538,6 +538,11 @@ pub fn claude_transcript(loc: &Locations, uuid: &str) -> Option<PathBuf> {
 /// The directory Codex thread `id` ran in: the `cwd` of its rollout's `session_meta`, for
 /// a rollout among the newest that `codex_history` reads. `None`: no rollout of it there.
 pub fn codex_conversation_cwd(loc: &Locations, id: &str) -> Option<Option<String>> {
+    Some(codex_cwd(&codex_rollout(loc, id)?))
+}
+
+/// The rollout of Codex thread `id`, a regular file among the newest.
+pub fn codex_rollout(loc: &Locations, id: &str) -> Option<PathBuf> {
     if !is_uuid(id) {
         return None;
     }
@@ -548,7 +553,7 @@ pub fn codex_conversation_cwd(loc: &Locations, id: &str) -> Option<Option<String
             .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
     })?;
     open_regular(&rollout)?;
-    Some(codex_cwd(&rollout))
+    Some(rollout)
 }
 
 /// Whether Codex thread `id` is archived: its rollout is among those Codex put away.

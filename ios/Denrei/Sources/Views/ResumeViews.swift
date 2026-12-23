@@ -63,19 +63,7 @@ struct ResumeSheet: View {
                 }
                 if let copied {
                     Section {
-                        Label {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if let app = copied.app {
-                                    Text("This conversation is open in the \(app) app. Here you can continue in a copy. To resume the original here, quit the app on the Mac.")
-                                } else {
-                                    Text("This conversation is open in another Codex. Here you can continue in a copy. To resume the original here, close it on the Mac.")
-                                }
-                                if copied.working { Text("The copy won't include the turn that is running.") }
-                            }
-                        } icon: {
-                            Image(systemName: "desktopcomputer")
-                        }
-                        .foregroundStyle(.secondary)
+                        ReadNote(mac: copied)
                     }
                 } else if openAtMac {
                     Section {
@@ -114,7 +102,7 @@ struct ResumeSheet: View {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
                     } else if copied != nil {
-                        Button("Continue in a Copy") { start(taking: nil) }
+                        Button("Open") { start(taking: nil) }
                             .buttonStyle(.glassProminent)
                     } else {
                         Button("Resume") { start() }
@@ -188,7 +176,7 @@ struct ResumeSheet: View {
     }
 
     private func start(taking takeOver: TakeOver?) {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver, copy: copied != nil) else { return }
+        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver) else { return }
         let commandID = attempts.commandID(for: request)
         if !keepsItsSettings { LaunchSettings.remember(settings, for: request.agent) }
         sending = true

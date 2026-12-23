@@ -108,20 +108,15 @@ struct NewSessionView: View {
                                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                             }
                         }
+                        // In the form itself, not under it: nothing is sent to the agent.
+                        if let mac = conversation.picked?.mac, mac.copy {
+                            ReadNote(mac: mac, written: !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     } footer: {
                         if let mac = conversation.picked?.mac, mac.hold != nil {
                             Text(mac.state == .idle
                                  ? "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost."
                                  : "It's working at the Mac. Launch asks whether to wait for that.")
-                        } else if let mac = conversation.picked?.mac, mac.copy {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if let app = mac.app {
-                                    Text("It's open in the \(app) app. Launch continues in a copy, and the original stays there.")
-                                } else {
-                                    Text("It's open in another Codex. Launch continues in a copy, and the original stays there.")
-                                }
-                                if mac.working { Text("The copy won't include the turn that is running.") }
-                            }
                         }
                     }
                     .disabled(locked)
@@ -218,10 +213,10 @@ struct NewSessionView: View {
                                 || !images.sendable
                                 || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
-                        Button("Launch") {}
+                        Button(launchTitle) {}
                             .disabled(true)
                     } else {
-                        Button("Launch") { launch() }
+                        Button(launchTitle) { launch() }
                             .buttonStyle(.glassProminent)
                             .takeOverQuestion($asking) { launch(taking: $0) }
                     }
@@ -459,6 +454,12 @@ struct NewSessionView: View {
         conversation.pickKept()
     }
 
+    /// Open, for a conversation another Codex has: it is only read here.
+    private var launchTitle: LocalizedStringKey {
+        let resending = host.unansweredLaunch != nil && !editing
+        return !resending && conversation.picked?.mac?.copy == true ? "Open" : "Launch"
+    }
+
     /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
     /// it), then sends it.
     private func launch() {
@@ -487,7 +488,7 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
-                resume: conversation.picked?.id, takeOver: takeOver, copy: conversation.picked?.mac?.copy == true,
+                resume: conversation.picked?.id, takeOver: takeOver,
                 resumeTitle: conversation.picked?.title)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)

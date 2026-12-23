@@ -2921,6 +2921,16 @@
         }
       }
     },
+    "It opens here to read, with what goes on at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読むだけで開きます。Macで進んだ内容も表示されます。"
+          }
+        }
+      }
+    },
     "It stops on the Mac. If its session has started meanwhile, that ends too." : {
       "localizations" : {
         "ja" : {
@@ -2978,26 +2988,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで使用中です。起動すると、Macのターミナルでは閉じます。入力途中の文章は失われます。"
-          }
-        }
-      }
-    },
-    "It's open in another Codex. Launch continues in a copy, and the original stays there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "別のCodexで開いています。起動すると、分岐して続けます。元の会話はそのまま残ります。"
-          }
-        }
-      }
-    },
-    "It's open in the %@ app. Launch continues in a copy, and the original stays there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@アプリで開いています。起動すると、分岐して続けます。元の会話はそのまま残ります。"
           }
         }
       }
@@ -3845,6 +3835,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "検索の対象は、読み込み済みの会話だけです。"
+          }
+        }
+      }
+    },
+    "Open" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開く"
           }
         }
       }
@@ -5011,16 +5011,6 @@
         }
       }
     },
-    "The copy won't include the turn that is running." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中のターンは、分岐先に含まれません。"
-          }
-        }
-      }
-    },
     "The Mac answered. Connecting directly…" : {
       "localizations" : {
         "ja" : {
@@ -5693,26 +5683,6 @@
         }
       }
     },
-    "This conversation is open in another Codex. Here you can continue in a copy. To resume the original here, close it on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話は別のCodexで開いています。ここで再開するには、Macで閉じてください。"
-          }
-        }
-      }
-    },
-    "This conversation is open in the %@ app. Here you can continue in a copy. To resume the original here, quit the app on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話は%@アプリで開いています。ここで再開するには、Macでアプリを終了してください。"
-          }
-        }
-      }
-    },
     "This Mac can't take images with a new session yet. Send them once it has started." : {
       "localizations" : {
         "ja" : {
@@ -6364,6 +6334,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "入力した指示は、分岐先に送信します。"
+          }
+        }
+      }
+    },
+    "What you've written isn't sent. It waits in the composer." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力した内容は送信されず、セッションの入力欄に入ります。"
           }
         }
       }

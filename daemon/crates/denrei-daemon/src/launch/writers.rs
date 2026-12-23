@@ -181,13 +181,18 @@ impl Writers {
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Watches for the threads of bound Codex sessions that another Codex opens or lets go of while
-/// the daemon hasn't them open, so that a device is told before it sends anything.
+/// the daemon hasn't them open, so that a device is told before it sends anything. What another
+/// Codex writes in one is shown as it comes.
 pub async fn watch(engine: crate::control::SharedEngine) {
     let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
-    let codex = lock().launch_locations().codex;
+    let locations = lock().launch_locations();
+    let codex = locations.codex.clone();
+    // The sessions followed: the rollout of each, and its length when it was last read.
+    let mut followed: HashMap<String, (String, u64)> = HashMap::new();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let watched = lock().codex_watch_list();
+        followed.retain(|sid, _| watched.iter().any(|(s, ..)| s == sid));
         if watched.is_empty() {
             continue;
         }
@@ -200,8 +205,35 @@ pub async fn watch(engine: crate::control::SharedEngine) {
         let Ok(mut seen) = looked else {
             continue;
         };
-        for (sid, thread, _) in watched {
+        for (sid, thread, path) in watched {
             lock().codex_seen_elsewhere(&sid, None, seen.remove(&thread));
+            let has = lock().codex_has_elsewhere(&sid);
+            if !has && !followed.contains_key(&sid) {
+                continue;
+            }
+            let known = followed.get(&sid).map(|(p, _)| p.clone()).or(path);
+            let locations = locations.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let path = match known {
+                    Some(p) => p,
+                    None => super::history::codex_rollout(&locations, &thread)?
+                        .to_str()?
+                        .to_owned(),
+                };
+                let len = std::fs::metadata(&path).ok()?.len();
+                Some((path, len))
+            })
+            .await;
+            if let Ok(Some((path, len))) = found
+                && followed.get(&sid).is_none_or(|(_, read)| *read != len)
+            {
+                crate::owned::follow(&engine, &sid, &path).await;
+                followed.insert(sid.clone(), (path, len));
+            }
+            if !has {
+                // Let go of: that was the last of it.
+                followed.remove(&sid);
+            }
         }
     }
 }

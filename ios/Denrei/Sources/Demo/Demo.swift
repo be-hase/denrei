@@ -919,7 +919,7 @@ enum Demo: String {
         if case .launchHistory(let agent, _, let cursor) = op {
             typealias Past = (title: String?, hours: Double, more: [String: Any])
             let first: [Past] = agent == .codex ? [
-                // Open in the ChatGPT app, or in another Codex: these go on in a copy.
+                // Open in the ChatGPT app, or in another Codex: these open to be read.
                 (feedTitle, 0.4, ["id": String(feed.dropFirst(6)), "running": true, "at_mac": true,
                                   "mac": ["place": "codex_app", "state": "idle", "app": "ChatGPT", "copy": true]]),
                 (say("Move the images to a CDN", "画像をCDNに移す"), 0.5,

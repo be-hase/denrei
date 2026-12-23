@@ -20,7 +20,7 @@ struct PastConversation: Identifiable, Equatable {
     var mac: AtMac?
 
     /// Whether it may be picked: nothing has it, the Mac can close the terminal that does, or it
-    /// goes on in a copy.
+    /// can be read here.
     var available: Bool { !running && !atMac || mac?.hold != nil || mac?.copy == true }
 
     /// Whether its title has `query`, or there is none.
@@ -117,10 +117,7 @@ final class ConversationChoice {
                 list.conversations += new
                 list.cursor = page.cursor
                 // As it is now: one kept has no title, and what has it at the Mac may have changed.
-                if let picked, var listed = new.first(where: { $0.id == picked.id }) {
-                    // One picked to go on in a copy does so, also once the original is free: only
-                    // picking it again sends anything to the original.
-                    if let mac = picked.mac, mac.copy, listed.mac?.copy != true { listed.mac = mac }
+                if let picked, let listed = new.first(where: { $0.id == picked.id }) {
                     self.picked = listed
                 }
                 if page.cursor == nil || page.cursor == cursor || new.contains(where: shows) { return }

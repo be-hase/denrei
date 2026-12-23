@@ -841,13 +841,6 @@ impl Engine {
                     return not_taken_over(id, code, why, at_mac.as_deref());
                 }
             }
-            // Refused here, nothing of what was written is lost. Codex refuses one opened
-            // there since, as the daemon opens it.
-            if !copy && let Some(e) = reads.elsewhere.get(conv) {
-                let mut r = err(id, "busy", Text::codex_open_in_app());
-                r.data = Some(json!({"mac": codex_elsewhere(e)}));
-                return r;
-            }
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
         if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes, &catalog) {
@@ -955,7 +948,14 @@ impl Engine {
                 let take = hold.zip(take_over);
                 self.owned_launch_start(&launch_id, title, transcript, take);
             }
-            Agent::Codex => self.codex_launch_start(&launch_id, title),
+            Agent::Codex => {
+                // One another Codex has opens to be read. Codex refuses one opened there since,
+                // as the daemon opens it, which comes to the same.
+                let by = resume
+                    .filter(|_| !copy)
+                    .and_then(|conv| reads.elsewhere.get(conv).cloned());
+                self.codex_launch_start(&launch_id, title, by);
+            }
         }
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
         let mut r = CommandResult::ok(id, Some(Text::starting()));

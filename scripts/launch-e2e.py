@@ -769,8 +769,18 @@ def main(work):
             line = until(lambda l: l.strip().startswith("1. "), "the Codex history with the app's lock")
             # `codex_app` where this script's Python is an app's.
             assert "[running, at the Mac: codex" in line and ", unknown, " in line, line
+            # Without a copy it opens to be read: Codex isn't asked for it, and what was sent comes
+            # back.
+            resumes = len(codex_runs("resume"))
             send("/resume codex 1 1 not this one")
-            until(lambda l: "error (busy)" in l and "continue in a copy" in l, "the resume refused at once")
+            until(lambda l: "instruction: Discarded" in l and "continue in a copy" in l, "its instruction given back")
+            line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the launch that reads it")
+            read_id = line.split()[1]
+            assert len(codex_runs("resume")) == resumes, "a thread the app has was resumed"
+            send(f"/end {read_id}")
+            until(lambda l: f"] launch {read_id} " in l and " ended:" in l, "the end of the reading")
+            send("/history codex 1")
+            until(lambda l: l.strip().startswith("1. "), "the Codex history again")
             send("/resume codex 1 1 copy=yes on in the copy")
             line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the copy's launch")
             copy_id = line.split()[1]

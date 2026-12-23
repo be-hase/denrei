@@ -516,9 +516,32 @@ impl Engine {
         run: u64,
         path: Option<&str>,
     ) -> Option<transcript::CatchUpWant> {
+        self.owned_launch(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)?;
+        self.unmirrored_wanted(sid, path, false)
+    }
+
+    /// The read that follows Codex session `sid`, whose thread another Codex has or had until
+    /// now, by its rollout (`path`), and the launch's run as it is made. None while the daemon has
+    /// the thread itself.
+    pub fn follow_wanted(
+        &self,
+        sid: &str,
+        path: Option<&str>,
+    ) -> Option<(u64, transcript::CatchUpWant)> {
         let l = self
             .owned_launch(sid)
-            .filter(|l| l.run == run && l.held == Held::Daemon)?;
+            .filter(|l| l.held == Held::Released && l.rec.state == LaunchState::Bound)?;
+        Some((l.run, self.unmirrored_wanted(sid, path, true)?))
+    }
+
+    fn unmirrored_wanted(
+        &self,
+        sid: &str,
+        path: Option<&str>,
+        follow: bool,
+    ) -> Option<transcript::CatchUpWant> {
+        let l = self.owned_launch(sid)?;
         let s = self.sessions.get(sid)?;
         if s.turn_active() || s.rec.turn == TurnState::Stopping || !s.rec.rc {
             return None;
@@ -537,6 +560,7 @@ impl Engine {
             from,
             seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
             continues,
+            follow,
         })
     }
 
@@ -554,9 +578,14 @@ impl Engine {
         want: transcript::CatchUpWant,
         read: Option<transcript::CaughtUp>,
     ) -> Vec<String> {
+        let held = if want.follow {
+            Held::Released
+        } else {
+            Held::Daemon
+        };
         let fits = self
             .owned_launch(sid)
-            .is_some_and(|l| l.run == run && l.held == Held::Daemon)
+            .is_some_and(|l| l.run == run && l.held == held)
             && self.sessions.get(sid).is_some_and(|s| {
                 !s.turn_active()
                     && s.rec.turn != TurnState::Stopping
@@ -568,7 +597,7 @@ impl Engine {
         if let Some(l) = self.owned_launch_mut(sid) {
             l.catch_up_start = false;
         }
-        let (rest, exchanges, left_out, cut, end, mark, ended) = match read {
+        let (rest, exchanges, left_out, cut, end, mark, ended, open) = match read {
             Some(transcript::CaughtUp::Read {
                 rest,
                 exchanges,
@@ -578,6 +607,7 @@ impl Engine {
                 ended,
                 end,
                 mark,
+                open,
             }) => {
                 // An offset past the file reads it from its end, as meant.
                 let from_the_end = want
@@ -590,7 +620,7 @@ impl Engine {
                         "the transcript isn't as it was where mirroring stopped; going on from its end"
                     );
                 }
-                (rest, exchanges, left_out, cut, end, mark, ended)
+                (rest, exchanges, left_out, cut, end, mark, ended, open)
             }
             Some(transcript::CaughtUp::Refused) => {
                 tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
@@ -605,7 +635,7 @@ impl Engine {
             }
         };
         let exchanges = self.drop_echoes(sid, exchanges);
-        if let Some(l) = self.owned_launch_mut(sid) {
+        if let Some(l) = self.owned_launch_mut(sid).filter(|_| !want.follow) {
             l.caught_up_run = run;
         }
         if !exchanges.is_empty() || left_out > 0 || cut {
@@ -642,14 +672,15 @@ impl Engine {
         // the Mac, then the exchanges after it.
         let rest = (!rest.is_empty()).then_some((None, rest));
         let shown = exchanges.into_iter().map(|x| (Some(x.prompt), x.texts));
-        self.mirror_exchanges(sid, rest.into_iter().chain(shown));
+        self.mirror_exchanges(sid, rest.into_iter().chain(shown), open);
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
             s.rec.transcript_offset = end;
             s.rec.transcript_file = Some(mark);
             // Read to its end: what wasn't met there was passed before.
             s.rec.transcript_echoes.clear();
-            s.rec.transcript_reply_at = None;
+            // The rest of an open turn goes on from here.
+            s.rec.transcript_reply_at = open.then_some(end);
             s.tail_hold = None;
             s.tail_gone = false;
             s.mac_echo = false;
@@ -660,19 +691,22 @@ impl Engine {
     }
 
     /// Shows exchanges had elsewhere in session `sid`: each prompt as the PC's, then its text, the
-    /// last as the reply.
+    /// last as the reply. `open`: the turn of the last exchange goes on, so its texts aren't.
     pub(super) fn mirror_exchanges(
         &mut self,
         sid: &str,
         exchanges: impl Iterator<Item = (Option<String>, Vec<String>)>,
+        open: bool,
     ) {
-        for (prompt, texts) in exchanges {
+        let mut exchanges = exchanges.peekable();
+        while let Some((prompt, texts)) = exchanges.next() {
+            let over = !open || exchanges.peek().is_some();
             if let Some(p) = prompt {
                 self.mirror_pc_prompt(sid, &p);
             }
             let n = texts.len();
             for (i, t) in texts.into_iter().enumerate() {
-                let is_final = i + 1 == n;
+                let is_final = over && i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
                 self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
                 if is_final && let Some(s) = self.sessions.get_mut(sid) {

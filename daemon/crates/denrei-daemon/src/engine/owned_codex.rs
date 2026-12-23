@@ -75,8 +75,15 @@ impl LaunchRec {
 impl Engine {
     /// `launch.start` of Codex. A thread it resumes is bound at once, as a Claude Code
     /// conversation is, and opened. A new thread is started by the driver first, and the
-    /// launch binds once Codex has (`codex_bound`). `title`: the session's name.
-    pub(super) fn codex_launch_start(&mut self, lid: &str, title: Option<String>) {
+    /// launch binds once Codex has (`codex_bound`). `title`: the session's name. `by`: another
+    /// Codex that has the thread it resumes: the session is only read here then, as `writers::watch`
+    /// follows it, and what was sent with it goes back to the device.
+    pub(super) fn codex_launch_start(
+        &mut self,
+        lid: &str,
+        title: Option<String>,
+        by: Option<Elsewhere>,
+    ) {
         let rec = self.launches[lid].rec.clone();
         if let Some(thread) = &rec.resume {
             let sid = format!("codex:{thread}");
@@ -105,6 +112,14 @@ impl Engine {
                 s.rec.transcript_file = file;
             }
             self.codex_bind(lid, &sid, None, title);
+            if by.is_some() {
+                let l = self.launches.get_mut(lid).expect("stored");
+                l.held = Held::Released;
+                l.elsewhere = by;
+                self.launch_changed(lid);
+                self.discard_queue(&sid, Text::codex_open_in_app());
+                return;
+            }
             self.owned_open(&sid);
             if self
                 .launches
@@ -303,7 +318,7 @@ impl Engine {
                 EventBody::notice(NoticeLevel::Info, "session.caught_up", text, None),
             );
         }
-        self.mirror_exchanges(sid, c.exchanges.into_iter());
+        self.mirror_exchanges(sid, c.exchanges.into_iter(), false);
         if c.before_turn {
             let text = Text::copied_before_turn();
             self.emit(
@@ -323,6 +338,12 @@ impl Engine {
             self.rc_off(&original, Origin::Device, Text::continued_in_copy(&title));
         }
         self.commit();
+    }
+
+    /// Whether another Codex has the thread of bound session `sid`.
+    pub fn codex_has_elsewhere(&self, sid: &str) -> bool {
+        self.owned_launch(sid)
+            .is_some_and(|l| l.elsewhere().is_some())
     }
 
     /// The bound Codex sessions whose thread the daemon hasn't open, for a look at whether

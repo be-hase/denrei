@@ -170,25 +170,6 @@ struct CopyTests {
         #expect(session.items.count == 1 && session.draft.isEmpty)
     }
 
-    @Test func aCopyPickedStaysOneWhenTheOriginalIsFree() async throws {
-        let choice = ConversationChoice()
-        var open = PastConversation(id: "a", title: "Fix it", running: true, atMac: true)
-        open.mac = try #require(PastConversations(data: .object(["conversations": .array([
-            .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
-                     "mac": .object(["place": .string("codex_app"), "state": .string("idle"), "copy": .bool(true)])]),
-        ])])).conversations.first?.mac)
-        let free = PastConversation(id: "a", title: "Fix it all", running: false)
-        await choice.load { _ in PastConversations(conversations: [open], cursor: nil) }
-        choice.pick(choice.list.conversations[0])
-        // The connection lost and back, and the app has quit meanwhile.
-        await choice.load { _ in PastConversations(conversations: [free], cursor: nil) }
-        #expect(choice.picked?.mac?.copy == true && choice.picked?.title == "Fix it all")
-        #expect(choice.list.conversations[0].mac == nil)
-        // Picked again, it is the original.
-        choice.pick(choice.list.conversations[0])
-        #expect(choice.picked?.mac == nil)
-    }
-
     @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {
         let page = PastConversations(data: .object(["conversations": .array([
             .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),

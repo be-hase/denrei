@@ -1048,7 +1048,7 @@ A launch's `state`:
 
 - A device offers it only where the daemon says so (`mac.copy`), and sends it only to a Mac whose `launch.models` says `copy`, asked right before: one that doesn't know the field would resume the original.
 - The checks are a resume's, but that the original may be open. Once bound, the launch's `session` is the copy's.
-- A launch that resumes such a conversation without `copy` is refused (`busy`, `codex_open_in_app`), and so is an instruction to its session. Both carry `data.mac`.
+- A launch that resumes such a conversation without `copy` binds to its session, to be read: `launch.mac` says who has it, and what is said there comes as the PC's messages. Its `prompt` is `discarded` (`codex_open_in_app`). An instruction to the session is refused (`busy`, `codex_open_in_app`, with `data.mac`).
 - Failed while it is made, the launch is `failed` with why, and the original's session is as before. Bound, the original's session has ended (`continued_in_copy`), if another Codex had its thread.
 
 #### Models

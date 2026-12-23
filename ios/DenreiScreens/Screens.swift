@@ -743,7 +743,7 @@ final class Screens: XCTestCase {
         let copy = japanese ? "チャットを分岐" : "Continue in a Copy"
         func write(_ app: XCUIApplication) {
             let field = app.descendants(matching: .any).matching(
-                NSPredicate(format: "placeholderValue == %@", japanese ? "コピーへの指示" : "Instruction for the copy")).firstMatch
+                NSPredicate(format: "placeholderValue == %@", japanese ? "分岐先への指示" : "Instruction for the copy")).firstMatch
             XCTAssert(field.waitForExistence(timeout: 5))
             field.tap()
             field.typeText("Add the author to each entry")
@@ -805,7 +805,7 @@ final class Screens: XCTestCase {
         try check(app, "39j-conversations-in-app")
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", japanese ? "CDN" : "CDN")).firstMatch.tap()
         sleep(1)
-        try check(app, "39k-new-session-copy")
+        try check(app, "39k-new-session-read")
     }
 
     /// The row of a session in Ended, the section opened.
