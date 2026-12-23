@@ -530,7 +530,9 @@ struct NewSessionView: View {
     /// A new request, as the form has it (its images uploaded): the unanswered one sent
     /// again if it is the same, otherwise given up for this one.
     private func launch(_ request: LaunchRequest) {
-        if let unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
+        if var unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
+            // Only what stays on this device may have changed.
+            unanswered.request.draft = request.draft
             start(unanswered, resent: true)
         } else {
             start(UnansweredLaunch(request: request), resent: false)
