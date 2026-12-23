@@ -1145,34 +1145,53 @@ impl Engine {
         self.launch_changed(&lid);
     }
 
-    /// The driver's timer: owned session `sid` has been idle for `release_after`. Its
-    /// process goes if nothing waits in it.
-    pub fn owned_idle(&mut self, sid: &str, run: u64) {
-        let Some(l) = self.owned_launch(sid) else {
-            return;
-        };
-        if l.run != run || l.held != Held::Daemon {
+    /// What run `run` of owned session `sid` has besides its turn changed (`list`: its
+    /// `background_tasks`, as a `Stop` hook's): devices are shown it.
+    pub fn owned_background(&mut self, sid: &str, run: u64, list: &Value) {
+        let current = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon);
+        if !current || !self.rc_is_on(sid) {
             return;
         }
+        let list = self.running_background(list);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        if s.background != list {
+            s.background = list;
+            self.dirty.insert(sid.to_owned());
+            self.commit();
+        }
+    }
+
+    /// The driver's timer: owned session `sid` has been idle for `release_after`, with
+    /// nothing under way in its process, background tasks and schedules included (the driver
+    /// alone tells those). It goes if nothing waits for it here: whether it does. The driver
+    /// then closes its input at once.
+    pub fn owned_idle(&mut self, sid: &str, run: u64) -> bool {
+        let Some(l) = self.owned_launch(sid) else {
+            return false;
+        };
+        if l.run != run || l.held != Held::Daemon {
+            return false;
+        }
         let Some(s) = self.sessions.get(sid) else {
-            return;
+            return false;
         };
         let busy = s.turn_active()
             || s.rec.turn == TurnState::Stopping
             || s.rec.stop_requested
             || !s.approvals.is_empty()
             || !s.queue.is_empty()
-            || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
-            // The driver knows what is scheduled, and asks only once nothing is.
-            || s.background.iter().any(|t| t.kind != denrei_proto::SCHEDULE);
+            || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some());
         if busy {
-            return;
+            return false;
         }
         // Devices aren't told: the next instruction starts a process again, and the
         // conversation can be opened at the Mac meanwhile, as when the daemon holds it.
         tracing::info!(sid, "the conversation was idle; letting it go");
         self.owned_close(sid, Held::Released, false);
         self.commit();
+        true
     }
 
     /// The processes the daemon runs for its owned launches, as far as it knows them.
