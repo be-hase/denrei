@@ -268,7 +268,7 @@ Should a Claude Code conversation handed to a terminal (`denrei resume`) stay ke
 
 How does a Claude Code conversation move between a device and the Claude desktop app?
 
-- **Impact:** the desktop app keeps the conversation in the same transcripts as the terminal but has a session list of its own, so one a device started doesn't show there. It also keeps its Claude Code process while the conversation is idle (seen idle for 7 hours), which denrei reads as open at the Mac: a device can't resume the conversation meanwhile, and what it sends to one it launched waits on the queue.
+- **Impact:** the desktop app keeps the conversation in the same transcripts as the terminal but has a session list of its own, so one a device started doesn't show there. While its Claude Code process has the conversation, denrei reads it as open at the Mac. The app ends an idle one on its own after 15 to 30 minutes, as its log says ("Idle timeout reached", then "Pausing session … (idle_timeout)"), but not always: one was still there 10 hours after its timeout. Until then a device can't resume the conversation meanwhile, and what it sends to one it launched waits on the queue.
 - **How to check:** whether `claude --desktop --resume <id>` (documented by Claude Code) opens a conversation made with `-p`, so that the Mac app's menu could offer it; and what ends the desktop app's process for a conversation (archiving it, closing it, quitting the app), so that a device can say what to do.
 - **Status: Open.** Raised on 2026-12-23, from Claude Code's documentation and the records on one Mac; the moves themselves aren't tried yet.
 
