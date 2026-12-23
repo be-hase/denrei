@@ -29,8 +29,8 @@ final class HostConnection: Identifiable {
     /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
     /// `launch.models` said; none until it was asked, and none on an older Mac.
     var resumeAgents: Set<Agent> = []
-    /// The titles of past conversations as the Mac last listed them (`history`), by the id of
-    /// the session each would be.
+    /// The titles of past conversations as the Mac last listed them (`history`) on this
+    /// connection, by the id of the session each would be, for those that aren't sessions here.
     var conversationTitles: [String: String] = [:]
     /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
     private(set) var welcomes = 0
@@ -297,7 +297,9 @@ final class HostConnection: Identifiable {
 
     private func newSession(_ summary: SessionSummary) -> SessionModel {
         let model = SessionModel(summary: summary)
-        model.conversationTitle = conversationTitles[summary.id]
+        // Of one the user named, it may be that name (`SessionModel.summary`).
+        let title = conversationTitles.removeValue(forKey: summary.id)
+        if summary.label?.isEmpty ?? true { model.conversationTitle = title }
         return model
     }
 
@@ -902,6 +904,8 @@ final class HostConnection: Identifiable {
                 Log.shared.add("host \(id.prefix(6)): addresses \(host.addresses.joined(separator: " "))")
                 storeCache()
             }
+            // A session may have been named, and its name cleared, meanwhile.
+            conversationTitles = [:]
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? newSession(s)

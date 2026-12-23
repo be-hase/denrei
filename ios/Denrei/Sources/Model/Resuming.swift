@@ -233,12 +233,15 @@ extension HostConnection {
     func history(agent: Agent, path: String, cursor: String?) async throws -> PastConversations {
         let result = try await send(.launchHistory(agent: agent, path: path, cursor: cursor))
         let page = PastConversations(data: result.data)
-        // For the sessions of these conversations that have no title of their own.
+        // For the sessions of these conversations that have no title of their own. What the Mac
+        // lists for one the user named is that name, which is only the session's `label`.
         for c in page.conversations {
-            guard let title = c.title else { continue }
             let id = agent.rawValue + ":" + c.id
-            conversationTitles[id] = title
-            sessions[id]?.conversationTitle = title
+            guard let session = sessions[id] else {
+                conversationTitles[id] = c.title
+                continue
+            }
+            if session.summary.label?.isEmpty ?? true { session.conversationTitle = c.title }
         }
         return page
     }

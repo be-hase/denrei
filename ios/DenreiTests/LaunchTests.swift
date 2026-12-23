@@ -205,7 +205,7 @@ struct LaunchTests {
         try await host.end(launch: "k7")
         #expect(host.unseenFailures.isEmpty)
         try await host.end(session: "claude:n")
-        #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
+        #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"), "its launch isn't known")
         // No channel: never handed off, so never sent.
         await host.stop()?.value
         var handedOffline = false

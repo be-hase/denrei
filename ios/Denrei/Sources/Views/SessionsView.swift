@@ -19,7 +19,8 @@ struct SessionsView: View {
     @State private var watching: String?
     @State private var newSession = false
     @State private var endingSeveral = false
-    @State private var ending: SessionModel?
+    /// End for a session, while it is confirmed.
+    @State private var ending: EndRequest?
     @State private var endingLaunch: Launch?
     @State private var disconnecting: SessionModel?
     /// The session whose conversation the Resume sheet starts again.
@@ -206,9 +207,9 @@ struct SessionsView: View {
     private func confirmations(of s: SessionModel) -> RowConfirmations {
         RowConfirmations(
             session: s, host: host,
-            ending: Binding(get: { ending == s }, set: { if !$0, ending == s { ending = nil } }),
+            ending: Binding(get: { ending?.session == s ? ending : nil }, set: { if $0 == nil, ending?.session == s { ending = nil } }),
             disconnecting: Binding(get: { disconnecting == s }, set: { if !$0, disconnecting == s { disconnecting = nil } }),
-            end: { run(host.endCommand(session: s.id)) },
+            end: { run($0.command) },
             disconnect: { run(.sessionRcOff(session: s.id), quiet: true) })
     }
 
@@ -253,7 +254,7 @@ struct SessionsView: View {
             case .resume: Button("Resume") { resuming = s }.tint(.accentColor)
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
-            case .end: Button("End") { ending = s }.tint(.red)
+            case .end: Button("End") { ending = host.endRequest(s) }.tint(.red)
             case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.orange)
             case .rename: Button("Rename") { rename(s) }
             }
@@ -272,7 +273,7 @@ struct SessionsView: View {
             Button("Disconnect", systemImage: "bolt.horizontal.circle") { disconnecting = s }
         }
         if actions.contains(.end) {
-            Button("End", systemImage: "xmark.circle", role: .destructive) { ending = s }
+            Button("End", systemImage: "xmark.circle", role: .destructive) { ending = host.endRequest(s) }
         }
     }
 
@@ -363,16 +364,18 @@ private struct StartingSection: View {
 private struct RowConfirmations: ViewModifier {
     let session: SessionModel
     let host: HostConnection
-    @Binding var ending: Bool
+    @Binding var ending: EndRequest?
     @Binding var disconnecting: Bool
-    let end: () -> Void
+    let end: (EndRequest) -> Void
     let disconnect: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .confirmationDialog("End this session?", isPresented: $ending, titleVisibility: .visible) {
-                Button("End", role: .destructive, action: end)
-            } message: {
+            .confirmationDialog("End this session?",
+                                isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
+                                titleVisibility: .visible, presenting: ending) { request in
+                Button("End", role: .destructive) { end(request) }
+            } message: { _ in
                 Text(session.endMessage(in: host))
             }
             // Only a session attached at the Mac, whose agent keeps running there.

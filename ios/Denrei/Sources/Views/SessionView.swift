@@ -8,7 +8,8 @@ struct SessionView: View {
     @State private var error: String?
     @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
-    @State private var confirmingEnd = false
+    /// End, while it is confirmed.
+    @State private var ending: EndRequest?
     @State private var showingSettings = false
     /// The composer's mode button's sheet.
     @State private var showingModes = false
@@ -18,6 +19,8 @@ struct SessionView: View {
     @State private var compacting: String?
     /// `/clear` (or Codex's `/new`) chosen, until it is confirmed.
     @State private var renewing: SlashCommand?
+    /// The End that goes before the new session, as its confirmation came up.
+    @State private var renewingEnd: Command.Op?
     /// `/plan` chosen, until it is confirmed.
     @State private var planning = false
     /// `/rename` chosen without a name: the name being written.
@@ -182,7 +185,7 @@ struct SessionView: View {
             }
             if session.endable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { confirmingEnd = true }
+                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { ending = host.endRequest(session) }
                         .disabled(host.state != .online)
                 }
             }
@@ -223,7 +226,7 @@ struct SessionView: View {
                 showingRunning = false
                 resuming = false
                 openOnMac = false
-                confirmingEnd = false
+                ending = nil
                 quiet()
             }
         }
@@ -256,7 +259,7 @@ struct SessionView: View {
             reader.read(reply.markdown)
         }
         .modifier(CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime,
-                                 stays: SessionModel.conversationStays(resumable: !host.cannotResume(session.summary.agent)),
+                                 ends: session.endMessage(in: host),
                                  compacting: $compacting, renewing: $renewing,
                                  planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
                                  compact: { args in
@@ -264,9 +267,11 @@ struct SessionView: View {
                                      run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args))
                                  },
                                  renew: renew, plan: plan, rename: rename))
-        .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
-        } message: {
+        .confirmationDialog("End this session?",
+                            isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
+                            titleVisibility: .visible, presenting: ending) { end in
+            Button("End", role: .destructive) { run(end.command) }
+        } message: { _ in
             Text(session.endMessage(in: host))
         }
         .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -283,8 +288,8 @@ struct SessionView: View {
         let agent: Agent
         /// Claude Code takes settings and compacts in place (the Mac's denrei runs it).
         let inPlace: Bool
-        /// What becomes of the conversation of a session ended.
-        let stays: String
+        /// What becomes of the session and its conversation once it is ended.
+        let ends: String
         @Binding var compacting: String?
         @Binding var renewing: SlashCommand?
         @Binding var planning: Bool
@@ -316,8 +321,7 @@ struct SessionView: View {
                                     titleVisibility: .visible, presenting: renewing) { _ in
                     Button("End and Start New", role: .destructive, action: renew)
                 } message: { _ in
-                    Text(String(localized: "This session's agent stops on the Mac, and a new one starts in the same directory with the same settings.")
-                        + "\n" + stays)
+                    Text(ends + "\n" + String(localized: "A new session starts in the same directory with the same settings."))
                 }
                 .confirmationDialog("Switch to Plan mode?", isPresented: $planning, titleVisibility: .visible) {
                     Button("Switch to Plan Mode", action: plan)
@@ -388,6 +392,7 @@ struct SessionView: View {
             session.runningNotice(command.name)
             run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true)
         case .newSession:
+            renewingEnd = host.endCommand(session: session.id)
             renewing = command
         default:
             break
@@ -450,10 +455,11 @@ struct SessionView: View {
             agent: s.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: s.cwd).lastPathComponent, path: s.cwd, lastUsed: 0, git: false),
             worktree: false, prompt: "", settings: s.launchSettings)
+        let end = renewingEnd ?? host.endCommand(session: session.id)
         session.draft = ""
         Task {
             do {
-                try await host.send(host.endCommand(session: session.id))
+                try await host.send(end)
             } catch {
                 self.error = LaunchRefusal.text(error, for: .end)
                 return

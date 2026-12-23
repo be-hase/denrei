@@ -182,7 +182,13 @@ enum TurnActivity: Equatable {
 @Observable
 final class SessionModel: Identifiable {
     let id: String
-    var summary: SessionSummary
+    var summary: SessionSummary {
+        didSet {
+            // The title the Mac listed may have been the name the user gave: not to come back
+            // once that is cleared.
+            if summary.label != oldValue.label { conversationTitle = nil }
+        }
+    }
     private(set) var items: [TimelineItem] = []
     /// The latest final reply that came live (not from history): read aloud when that is on.
     private(set) var latestReply: Reply?

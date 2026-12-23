@@ -180,6 +180,13 @@ extension LaunchRequest: Codable {
     }
 }
 
+/// End for a session, while it is confirmed: what is sent, as it was when the confirmation came
+/// up.
+struct EndRequest {
+    var session: SessionModel
+    var command: Command.Op
+}
+
 extension HostConnection {
     /// One page of the directories `agent` was used in, newest first.
     func candidates(agent: Agent, query: String?, cursor: String?) async throws -> LaunchCandidates {
@@ -291,13 +298,19 @@ extension HostConnection {
         try await send(endCommand(session: session))
     }
 
-    /// End for a launched session: by its launch when what that started couldn't be stopped
-    /// (the session may have left the launch since), otherwise by the session.
+    /// End for a launched session, as it is now: it names the launch the session runs in, so
+    /// one that arrives after another device ended and resumed the conversation ends nothing of
+    /// the new launch. Taken as the confirmation shows, not as it is answered. By the session
+    /// only when its launch isn't known.
     func endCommand(session: String) -> Command.Op {
-        if let launch = sessions[session]?.summary.launchID ?? launch(of: session)?.id, stopFailures.contains(launch) {
-            return .sessionEnd(.launch(launch))
-        }
-        return .sessionEnd(.session(session))
+        let launch = sessions[session]?.summary.launchID
+            ?? launches.values.first { $0.session == session && ($0.active || stopFailures.contains($0.id)) }?.id
+        return .sessionEnd(launch.map { .launch($0) } ?? .session(session))
+    }
+
+    /// End for `session`, to confirm.
+    func endRequest(_ session: SessionModel) -> EndRequest {
+        EndRequest(session: session, command: endCommand(session: session.id))
     }
 
     /// Cancels a launch still starting, or ends the session of one that is bound.
@@ -343,8 +356,12 @@ extension SessionModel {
     var disconnectable: Bool { summary.surface != .launched && summary.section != .ended }
 
     /// What End says before it ends the session: that work under way is interrupted, and that
-    /// the conversation stays.
+    /// the conversation stays. One open at the Mac goes on there: the Mac's denrei doesn't run
+    /// its agent then, so End stops none.
     func endMessage(in host: HostConnection) -> String {
+        if openAtMac {
+            return String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
+        }
         let working = summary.turn != .idle || !summary.subagents.isEmpty
             || summary.background.contains { $0.kind != "schedule" }
         return Self.endMessage(working: working, resumable: !host.cannotResume(summary.agent))
@@ -383,10 +400,12 @@ extension SessionModel {
         return String(localized: "This session has ended.")
     }
 
-    /// Attached at the Mac, then disconnected: its agent may still have the conversation open
-    /// there, until the Mac says the session closed.
+    /// Ended here, and maybe still open at the Mac: a Claude Code conversation the Mac says is
+    /// (`launch.held`), until it is closed there; or a session attached at the Mac, then
+    /// disconnected, until the Mac says it closed.
     var maybeOpenAtMac: Bool {
-        summary.surface != .launched && summary.section == .ended && summary.status != .closed
+        guard summary.section == .ended, summary.status != .closed else { return false }
+        return held == .mac || summary.surface != .launched
     }
 
     /// A launched session still open: it has settings a device may change.

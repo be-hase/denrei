@@ -325,6 +325,56 @@ final class Screens: XCTestCase {
         try check(app, "31h-sessions-empty")
     }
 
+    /// Ending what is open at the Mac: a session's confirmation, the screen of one ended while
+    /// it is open there, and several at once, with two of one name told apart by their
+    /// directories.
+    @MainActor func test37EndOpenAtMac() throws {
+        var app = launch("at-mac")
+        openMac(app, "Studio Mac")
+        let row = sessionRow(app, "shop")
+        row.swipeLeft()
+        sleep(1)
+        app.buttons[japanese ? "終了" : "End"].firstMatch.tap()
+        sleep(1)
+        try check(app, "37-end-open-at-mac")
+
+        app = launch("at-mac")
+        openMac(app, "Studio Mac")
+        openEnded(app)
+        tapSession(app, "report")
+        sleep(1)
+        try check(app, "37b-ended-open-at-mac")
+        app.buttons[japanese ? "再開" : "Resume"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "再開" : "Resume"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "37c-resume-open-at-mac")
+
+        app = launch("at-mac")
+        openMac(app, "Studio Mac")
+        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
+        sleep(1)
+        app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch.tap()
+        XCTAssert(app.navigationBars[japanese ? "セッションを終了" : "End Sessions"].waitForExistence(timeout: 5))
+        // The sessions behind the sheet have rows of these names too.
+        let cell = { (text: String) in
+            app.cells.containing(NSPredicate(format: "label CONTAINS %@", text)).allElementsBoundByIndex.first { $0.isHittable }
+        }
+        let name = japanese ? "テストを直す" : "Fix the tests"
+        for place in ["work/api", "oss/api"] {
+            // Name and directory are read as one.
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, place)).firstMatch
+            XCTAssert(row.exists, place)
+        }
+        cell("oss/api")?.tap()
+        cell("shop")?.tap()
+        sleep(1)
+        try check(app, "37d-end-several-same-name")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "選択した項目を終了" : "End Selected")).firstMatch.tap()
+        sleep(1)
+        try check(app, "37e-end-several-open-at-mac")
+    }
+
     /// A Mac with denrei 0.1.4: a session attached there has Disconnect, one started from the
     /// app has End, and one disconnected is in Ended.
     @MainActor func test36OldMac() throws {
@@ -555,9 +605,9 @@ final class Screens: XCTestCase {
         app.buttons["Codex"].firstMatch.tap()
         app.staticTexts["my-app"].firstMatch.tap()
         let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
-        starting(japanese ? "モデルとエフォート" : "Model and Effort").tap()
+        openGroup(app, starting(japanese ? "モデルと権限" : "Model and Permissions"))
         let model = starting(japanese ? "AIモデル" : "AI Model")
-        XCTAssert(model.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !reachable(model, app) { app.swipeUp(velocity: .slow) }
         model.tap()
         sleep(1)
         try check(app, "10b-launch-codex-models")
@@ -580,9 +630,9 @@ final class Screens: XCTestCase {
         app.buttons["Claude Code"].firstMatch.tap()
         app.staticTexts["my-app"].firstMatch.tap()
         let starting = { (label: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
-        starting(japanese ? "モデルと権限" : "Model and Permissions").tap()
+        openGroup(app, starting(japanese ? "モデルと権限" : "Model and Permissions"))
         let model = starting(japanese ? "AIモデル" : "AI Model")
-        XCTAssert(model.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !reachable(model, app) { app.swipeUp(velocity: .slow) }
         model.tap()
         sleep(1)
         try check(app, "10d-launch-claude-models")
@@ -659,10 +709,20 @@ final class Screens: XCTestCase {
 
     // MARK: Steps
 
+    /// Opens a group of New session's form, below the directories.
+    @MainActor private func openGroup(_ app: XCUIApplication, _ group: XCUIElement) {
+        for _ in 0..<8 where !reachable(group, app) { app.swipeUp(velocity: .slow) }
+        sleep(1)
+        group.tap()
+        sleep(1)
+    }
+
     @MainActor private func openMac(_ app: XCUIApplication, _ mac: String) {
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        // One further down isn't there until the list is scrolled to it.
         let row = app.staticTexts[mac].firstMatch
-        XCTAssert(row.waitForExistence(timeout: 20))
-        for _ in 0..<6 where !row.isHittable { app.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        XCTAssert(row.exists)
         row.tap()
         XCTAssert(app.navigationBars[mac].waitForExistence(timeout: 10))
     }

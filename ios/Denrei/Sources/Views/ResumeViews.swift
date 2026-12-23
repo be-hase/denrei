@@ -61,7 +61,7 @@ struct ResumeSheet: View {
                     }
                     .disabled(sending)
                 }
-                if atMac {
+                if openAtMac {
                     Section {
                         Label("This conversation is open at the Mac. Close it there to resume it here.",
                               systemImage: "desktopcomputer")
@@ -89,7 +89,7 @@ struct ResumeSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if sending {
                         ProgressView()
-                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online || atMac {
+                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online || openAtMac {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
                     } else {
@@ -97,7 +97,7 @@ struct ResumeSheet: View {
                     }
                 }
             }
-            .task(id: host.state == .online) {
+            .task(id: AtMacAsked(online: host.state == .online, held: session.held)) {
                 await host.loadModels(s.agent)
                 await checkAtMac()
             }
@@ -118,6 +118,17 @@ struct ResumeSheet: View {
     /// ran, so no settings are offered. The Mac's denrei takes the settings given.
     private var keepsItsSettings: Bool {
         session.summary.agent == .claude && session.summary.surface == .launched && session.held == nil
+    }
+
+    private struct AtMacAsked: Equatable {
+        var online: Bool
+        var held: ConversationPlace?
+    }
+
+    /// Open at the Mac, as the session's summary says while the Mac lists it, or as the
+    /// directory's past conversations did.
+    private var openAtMac: Bool {
+        atMac || (session.held == .mac && session.maybeOpenAtMac)
     }
 
     /// Whether its conversation is open at the Mac: Claude Code's, in the first page of its

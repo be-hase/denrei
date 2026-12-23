@@ -121,6 +121,69 @@ struct SessionListTests {
         #expect(idle.endMessage(in: host).hasSuffix(String(localized: "The conversation stays, and you can continue it at the Mac.")))
     }
 
+    @Test func oneOpenAtTheMacStaysOpenThere() throws {
+        let host = FakeHosts().connection
+        host.models = [.claude: []]
+        host.resumeAgents = [.claude]
+        let on = #""surface":"launched","rc":true,"status":"active","turn":"idle""#
+        let atMac = try session(on, launch: #""held":"mac""#)
+        let stays = String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
+        #expect(atMac.endMessage(in: host) == stays)
+        // Ended: until the Mac says it was closed there.
+        let ended = try session(#""surface":"launched","rc":false,"status":"active","turn":"idle""#, launch: #""held":"mac""#)
+        #expect(ended.maybeOpenAtMac && ended.actions(in: host) == [.resume, .rename])
+        #expect(ended.endedText(in: host) == String(localized: "This session has ended here. It may still be open at the Mac."))
+        ended.summary.launchHeld = "released"
+        #expect(!ended.maybeOpenAtMac && ended.endedText(in: host) == String(localized: "This session has ended."))
+
+        func item(_ open: Bool) -> EndSessionsView.Item {
+            .init(target: .launch("k\(open)"), title: "a", agent: .claude, path: "/w/a", openAtMac: open)
+        }
+        let some = EndSessionsView.endMessage([item(true), item(false)], in: host)
+        #expect(some.hasPrefix(String(localized: "Their agents stop on the Mac, and work under way is interrupted.")))
+        #expect(some.hasSuffix(String(localized: "The ones open at the Mac stay open there.")))
+        #expect(EndSessionsView.endMessage([item(true)], in: host)
+            == String(localized: "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first."))
+        #expect(!EndSessionsView.endMessage([item(false)], in: host).contains(String(localized: "The ones open at the Mac stay open there.")))
+    }
+
+    @Test func endNamesTheLaunchItWasAskedFor() throws {
+        let host = FakeHosts().connection
+        func welcome(_ launch: String) -> Data {
+            Data(#"{"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},"sessions":[{"id":"claude:6f1e","agent":"claude","cwd":"/w/app","surface":"launched","rc":true,"status":"active","turn":"idle","last_seq":1\#(launch)}]}"#.utf8)
+        }
+        host.demo([welcome(#","launch":{"id":"k1","held":"daemon"}"#)])
+        let asked = host.endRequest(try #require(host.sessions["claude:6f1e"]))
+        // Another device ended it and resumed the conversation while the confirmation was up.
+        host.demo([welcome(#","launch":{"id":"k2","held":"daemon"}"#)])
+        guard case .sessionEnd(.launch("k1")) = asked.command else { Issue.record("\(asked.command)"); return }
+        guard case .sessionEnd(.launch("k2")) = host.endCommand(session: "claude:6f1e") else { Issue.record("not the new one"); return }
+        #expect(EndSessionsView.items(host).map(\.target) == [.launch("k2")])
+        // No launch known: by the session.
+        host.demo([welcome("")])
+        guard case .sessionEnd(.session("claude:6f1e")) = host.endCommand(session: "claude:6f1e") else { Issue.record("not by session"); return }
+    }
+
+    @Test func sessionsToEndAreToldApartByTheirDirectories() throws {
+        #expect(EndSessionsView.places(["/Users/me/work/api", "/Users/me/oss/api", "/Users/me/src/shop"]) == [
+            "/Users/me/work/api": "work/api", "/Users/me/oss/api": "oss/api", "/Users/me/src/shop": "shop",
+        ])
+        #expect(EndSessionsView.places(["/Users/me/a/x/api", "/Users/me/b/x/api"]) == [
+            "/Users/me/a/x/api": "a/x/api", "/Users/me/b/x/api": "b/x/api",
+        ])
+        // Nothing more to tell them by: the whole path. One directory twice is one place.
+        #expect(EndSessionsView.places(["/api", "/w/api", "/w/api"]) == ["/api": "/api", "/w/api": "/w/api"])
+
+        let host = FakeHosts().connection
+        func s(_ id: String, _ dir: String, _ held: String) -> String {
+            #"{"id":"claude:\#(id)","agent":"claude","cwd":"/Users/me/\#(dir)","title":"Fix the tests","surface":"launched","rc":true,"status":"active","turn":"idle","launch":{"id":"k\#(id)","held":"\#(held)"}}"#
+        }
+        host.demo([Data(#"{"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},"sessions":[\#(s("1", "work/api", "mac")),\#(s("2", "oss/api", "daemon"))]}"#.utf8)])
+        let items = EndSessionsView.items(host)
+        #expect(items.map(\.title) == ["Fix the tests", "Fix the tests"])
+        #expect(items.map(\.detail) == ["Claude Code · oss/api", "Claude Code · work/api · " + String(localized: "Open at the Mac")])
+    }
+
     @Test func theTimelineSaysStartedResumedAndEnded() throws {
         #expect(try notices([
             #""kind":"session.connected","by":"device""#,

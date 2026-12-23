@@ -62,6 +62,32 @@ struct ResumeTests {
         #expect(!git.worktree)
     }
 
+    @Test func aNameTheUserClearedDoesNotComeBackFromTheHistory() async throws {
+        let host = FakeHosts().connection
+        func list(_ title: String) async throws {
+            host.demoAnswer = { _ in
+                try? JSONDecoder().decode(CommandResult.self, from: Data(#"{"t":"result","ok":true,"data":{"conversations":[{"id":"6f1e","title":"\#(title)"}]}}"#.utf8))
+            }
+            _ = try await host.history(agent: .claude, path: "/w/app", cursor: nil)
+        }
+        func update(_ seq: Int, _ more: String) -> Data {
+            Data(#"{"t":"event","s":"claude:6f1e","seq":\#(seq),"at":1,"kind":"session.updated","id":"claude:6f1e","agent":"claude","cwd":"/w/app","surface":"launched","rc":true,"status":"active","turn":"idle"\#(more)}"#.utf8)
+        }
+        let welcome = Data(#"{"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},"sessions":[]}"#.utf8)
+        host.demo([welcome, Data(#"{"t":"caught_up"}"#.utf8)], path: .local)
+        // Listed by its name before it was a session here, and while it is one.
+        try await list("My name")
+        host.demo([update(1, #","label":"My name""#)])
+        let s = try #require(host.sessions["claude:6f1e"])
+        #expect(s.title == "My name" && s.conversationTitle == nil)
+        try await list("My name")
+        host.demo([update(2, "")])
+        #expect(s.title == "app")
+        // Without a name of the user's, the Mac's title is the conversation's.
+        try await list("Login redirect loop")
+        #expect(s.title == "Login redirect loop")
+    }
+
     @Test func aResumeGoesOnlyToAMacThatTakesIt() async throws {
         let hosts = FakeHosts()
         let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
@@ -171,6 +197,12 @@ struct ResumeTests {
         #expect(s.title == "Fix the redirect")
         s.summary.label = "app"
         #expect(s.title == "app")
+        // The title the Mac listed may have been a name the user gave: cleared, it doesn't
+        // come back.
+        s.summary.title = nil
+        #expect(s.conversationTitle == nil)
+        s.summary.label = nil
+        #expect(s.title == String(repeating: "a", count: 80) + "…")
         // A worktree's session named after the repository.
         let worktree = try named("app", cwd: "/w/app/.claude/worktrees/k3v9")
         #expect(worktree.title == "k3v9")

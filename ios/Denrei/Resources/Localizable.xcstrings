@@ -623,6 +623,16 @@
         }
       }
     },
+    "A new session starts in the same directory with the same settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じディレクトリと設定で、新しいセッションを開始します。"
+          }
+        }
+      }
+    },
     "A newer approval request has taken this one's place." : {
       "localizations" : {
         "ja" : {
@@ -4075,6 +4085,16 @@
         }
       }
     },
+    "Session ended: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを終了しました：%@"
+          }
+        }
+      }
+    },
     "Session resumed at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -5093,6 +5113,16 @@
         }
       }
     },
+    "The ones open at the Mac stay open there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで使用中の会話は、Macで開いたままになります。"
+          }
+        }
+      }
+    },
     "The request took too long to reach the Mac. Try again." : {
       "localizations" : {
         "ja" : {
@@ -5179,6 +5209,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "終了できるセッションはありません。"
+          }
+        }
+      }
+    },
+    "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これらのセッションはここでは終了しますが、会話はMacで開いたままになります。あとでこのデバイスで再開するには、先にMacで閉じてください。"
           }
         }
       }
@@ -5355,6 +5395,16 @@
         }
       }
     },
+    "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションはここでは終了しますが、会話はMacで開いたままになります。あとでこのデバイスで再開するには、先にMacで閉じてください。"
+          }
+        }
+      }
+    },
     "This session has ended here. It may still be open at the Mac." : {
       "localizations" : {
         "ja" : {
@@ -5401,16 +5451,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションは、そのあとに再開されています。もう一度お試しください。"
-          }
-        }
-      }
-    },
-    "This session's agent stops on the Mac, and a new one starts in the same directory with the same settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションのエージェントがMacで停止し、同じディレクトリで同じ設定の新しいエージェントが起動します。"
           }
         }
       }
@@ -6011,16 +6051,6 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
-    },
-    "Session ended: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションを終了しました：%@"
-          }
-        }
-      }
     }
   },
   "version" : "1.0"

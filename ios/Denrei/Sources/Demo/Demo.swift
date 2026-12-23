@@ -30,7 +30,8 @@ enum Demo: String {
     /// A closed session whose conversation can be resumed, besides the others, and a resume
     /// asked for in New Session that the Mac didn't answer.
     case resume
-    /// The shop session open at the Mac, so instructions wait for it to be closed there.
+    /// The shop session open at the Mac, so instructions wait for it to be closed there; one
+    /// ended while it is; and two sessions of one name.
     case atMac = "at-mac"
     /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
     /// one of them disconnected, and one started from the app.
@@ -155,7 +156,19 @@ enum Demo: String {
             let text = say("Then add a test for an expired coupon.", "期限切れのクーポンのテストも追加して。")
             let queued = session.promptAttempt(text: text, attachments: [])
             session.promptHanded(queued)
-            studio.demo([
+            let left = "claude:5f0c93be-report"
+            let more = [
+                summary("claude:fix-work", "claude", "work/api", title: say("Fix the tests", "テストを直す")),
+                summary("claude:fix-oss", "claude", "oss/api", title: say("Fix the tests", "テストを直す")),
+                summary(left, "claude", "report", title: say("Monthly report", "月次レポート"), rc: false, held: "mac"),
+            ]
+            studio.demo(more.map { s in
+                json(s.merging(["t": "event", "s": s["id"] ?? "", "seq": 1, "at": now - 5_400_000, "kind": "session.updated"]) { a, _ in a })
+            } + [
+                json(["t": "event", "s": left, "seq": 2, "at": now - 5_400_000, "kind": "message.assistant", "final": true,
+                      "markdown": say("The report is in `report.md`.", "レポートを `report.md` に書きました。")]),
+                json(["t": "event", "s": left, "seq": 3, "at": now - 5_300_000, "kind": "session.disconnected", "by": "device",
+                      "reason": "ended from iPhone", "detail": ["code": "ended_from", "device": "iPhone"]]),
                 json(["t": "event", "s": shop, "seq": 700, "at": now - 240_000, "kind": "message.user", "origin": "pc",
                       "text": say("Does the discount apply before or after tax?", "割引は税の前と後のどちらに適用される？")]),
                 json(["t": "event", "s": shop, "seq": 701, "at": now - 200_000, "kind": "message.assistant", "final": true,

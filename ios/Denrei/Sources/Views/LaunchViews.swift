@@ -902,8 +902,9 @@ struct EndSessionsView: View {
 
     private var ending: Bool { batch != nil }
 
-    /// What can be ended: by launch id, or by session for one whose launch this device
-    /// doesn't know.
+    /// What can be ended: by its launch, or by session for one whose launch this device
+    /// doesn't know. By its launch, so an End that arrives after another device ended and
+    /// resumed the conversation ends nothing of the new launch.
     struct Item: Identifiable, Hashable {
         enum Target: Hashable {
             case launch(String)
@@ -911,35 +912,73 @@ struct EndSessionsView: View {
         }
         var target: Target
         var title: String
-        var detail: String
+        var agent: Agent
+        var path: String
+        /// Its conversation is open at the Mac, where it stays (`SessionModel.openAtMac`).
+        var openAtMac = false
+        /// The agent, the directory, and what else is to know.
+        var detail = ""
         var id: Target { target }
     }
 
     static func items(_ host: HostConnection) -> [Item] {
-        var items: [Item] = []
-        var covered = Set<String>()
+        var items: [(item: Item, note: Note?)] = []
         for launch in host.launches.values where launch.active {
-            let place = URL(fileURLWithPath: launch.path).lastPathComponent
-            if let sid = launch.session {
-                covered.insert(sid)
-                // A bound launch whose session has ended has nothing left to end.
-                if let s = host.sessions[sid], s.summary.section == .ended, !s.endable(in: host) { continue }
-            }
-            let title = launch.session.flatMap { host.sessions[$0]?.title } ?? place
-            let detail = launch.state == .starting
-                ? String(localized: "\(launch.agent.displayName) · starting")
-                : launch.agent.displayName
-            items.append(Item(target: .launch(launch.id), title: title, detail: detail))
+            let session = launch.session.flatMap { host.sessions[$0] }
+            // Its session is another launch's now, or has ended: there is nothing of it to end.
+            if let session, session.summary.launchID.map({ $0 != launch.id }) == true || !session.endable(in: host) { continue }
+            let path = session?.summary.cwd ?? launch.path
+            items.append((
+                Item(target: .launch(launch.id), title: session?.title ?? URL(fileURLWithPath: path).lastPathComponent,
+                     agent: launch.agent, path: path, openAtMac: session?.openAtMac ?? false),
+                launch.state == .starting ? .starting : session?.openAtMac == true ? .openAtMac : nil))
         }
         // Sessions End is still offered for (a launch this device doesn't know, or one whose
         // stop failed).
-        for s in host.sessions.values where !covered.contains(s.id) && s.endable(in: host) {
-            let detail = s.stopFailed(in: host)
-                ? String(localized: "\(s.summary.agent.displayName) · couldn't be stopped")
-                : s.summary.agent.displayName
-            items.append(Item(target: .session(s.id), title: s.title, detail: detail))
+        let covered = Set(items.map(\.item.target))
+        for s in host.sessions.values where s.endable(in: host) {
+            guard case .sessionEnd(let end) = host.endCommand(session: s.id) else { continue }
+            let target: Item.Target = switch end {
+            case .launch(let id): .launch(id)
+            case .session(let id): .session(id)
+            }
+            if covered.contains(target) { continue }
+            items.append((
+                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, openAtMac: s.openAtMac),
+                s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
         }
-        return items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let places = places(items.map(\.item.path))
+        return items.map { item, note in
+            var item = item
+            let what = item.agent.displayName + " · " + (places[item.path] ?? item.path)
+            item.detail = switch note {
+            case nil: what
+            case .starting: String(localized: "\(what) · starting")
+            case .stopFailed: String(localized: "\(what) · couldn't be stopped")
+            case .openAtMac: what + " · " + String(localized: "Open at the Mac")
+            }
+            return item
+        }
+        .sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.detail < $1.detail : order == .orderedAscending
+        }
+    }
+
+    private enum Note { case starting, stopFailed, openAtMac }
+
+    /// How each of `paths` is named in the list: its directory's name, with as many of the
+    /// directories above it as tell it from the others.
+    static func places(_ paths: [String]) -> [String: String] {
+        let parts = Dictionary(Set(paths).map { ($0, $0.split(separator: "/")) }, uniquingKeysWith: { a, _ in a })
+        return parts.reduce(into: [:]) { names, entry in
+            let (path, mine) = entry
+            var count = 1
+            while count < mine.count, parts.contains(where: { $0.key != path && $0.value.suffix(count) == mine.suffix(count) }) {
+                count += 1
+            }
+            names[path] = count >= mine.count ? SessionHeader.short(path) : mine.suffix(count).joined(separator: "/")
+        }
     }
 
     var body: some View {
@@ -951,6 +990,7 @@ struct EndSessionsView: View {
                         Text(item.title)
                         Text(item.detail).font(.caption).foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .combine)
                     .tag(Self.key(item.target))
                 }
                 if items.isEmpty {
@@ -994,7 +1034,7 @@ struct EndSessionsView: View {
                     if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
                 }
             } message: {
-                Text(Self.endMessage(host))
+                Text(Self.endMessage(items.filter { selection.contains(Self.key($0.target)) }, in: host))
             }
             // Sent while the list is shown: closed, the rest aren't.
             .task(id: batch?.id) {
@@ -1012,12 +1052,21 @@ struct EndSessionsView: View {
         }
     }
 
-    private static func endMessage(_ host: HostConnection) -> String {
-        let resumable = !host.cannotResume(.claude) && !host.cannotResume(.codex)
-        return String(localized: "Their agents stop on the Mac, and work under way is interrupted.") + "\n"
-            + (resumable
-                ? String(localized: "The conversations stay, and you can resume them at any time.")
-                : String(localized: "The conversations stay, and you can continue them at the Mac."))
+    /// What ending `items` does. Those open at the Mac go on there.
+    static func endMessage(_ items: [Item], in host: HostConnection) -> String {
+        if !items.isEmpty, items.allSatisfy(\.openAtMac) {
+            return String(localized: "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first.")
+        }
+        var lines = [
+            String(localized: "Their agents stop on the Mac, and work under way is interrupted."),
+            items.contains { host.cannotResume($0.agent) }
+                ? String(localized: "The conversations stay, and you can continue them at the Mac.")
+                : String(localized: "The conversations stay, and you can resume them at any time."),
+        ]
+        if items.contains(where: \.openAtMac) {
+            lines.append(String(localized: "The ones open at the Mac stay open there."))
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func key(_ target: Item.Target) -> String {
