@@ -1199,6 +1199,16 @@ async fn drive(
     let mut kill_at: Option<Instant> = None;
     let mut termed = false;
     let why = loop {
+        while d.wakeups_due()
+            && out_open
+            && let Ok(line) = tokio::time::timeout(Duration::ZERO, lines.next_line()).await
+        {
+            match line {
+                Some(line) => d.line(&line).await,
+                None => out_open = false,
+            }
+        }
+        d.cancel_wakeups().await;
         if d.busy() || d.idle_since.is_some() {
             // Something began since it was to go, also when that is over already.
             d.leave_at = None;
@@ -2046,7 +2056,6 @@ impl Driver {
             ("system", "background_tasks_changed") => self.tasks_changed(&msg),
             ("command_lifecycle", _) => {
                 self.command(&msg);
-                self.cancel_wakeups().await;
             }
             ("conversation_reset", _) => {
                 lock(&self.engine).owned_reset(&self.sid);
@@ -2341,7 +2350,6 @@ impl Driver {
         }
         input["background_tasks"] = self.in_background();
         let reply = self.hook("Stop", input).await;
-        self.cancel_wakeups().await;
         if !self.busy() {
             self.idle_since = Some(Instant::now());
         }

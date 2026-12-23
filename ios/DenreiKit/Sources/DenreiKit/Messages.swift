@@ -1025,6 +1025,11 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var rc: Bool
     public var status: SessionStatus
     public var turn: TurnState
+    /// The turn's generation, which a stop of it names. Nil from a Mac that doesn't say.
+    public var turnGen: Int64?
+    /// `turn` only shows that a background subagent asks for something: no turn runs, and there
+    /// is none to stop.
+    public var aside = false
     public var synced: Bool
     /// Instructions waiting for delivery.
     public var queue: Int
@@ -1069,6 +1074,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         rc = c.get("rc", false)
         status = c.get("status", "")
         turn = c.get("turn", "")
+        turnGen = c.opt("turn_gen")
+        aside = c.get("aside", false)
         synced = c.get("synced", false)
         queue = c.get("queue", 0)
         lastSeq = c.get("last_seq", 0)

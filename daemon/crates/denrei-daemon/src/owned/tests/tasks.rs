@@ -327,12 +327,28 @@ async fn stop_leaves_a_background_subagent_at_work() {
         e.session(SID).unwrap().turn == TurnState::AwaitingApproval
     })
     .await;
-    // A Stop then denies it: nothing else is there to stop.
-    assert!(rig.command(stop).ok);
-    let m = p.read().await.unwrap();
-    assert_eq!(m["response"]["request_id"], "r2");
-    assert_eq!(m["response"]["response"]["behavior"], "deny");
-    assert_eq!(rig.turn(), TurnState::Idle);
+    // There is no turn to stop then: neither what is asked nor what is queued goes.
+    assert!(lock(&rig.engine).session(SID).unwrap().aside);
+    assert!(rig.send("later").ok);
+    let r = rig.command(stop);
+    assert!(r.ok && r.detail.unwrap()["code"] == "nothing_running");
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.queue == 1 && s.turn == TurnState::AwaitingApproval);
+    decide(&rig, 2, Decision::Deny);
+    let both = [p.read().await.unwrap(), p.read().await.unwrap()];
+    assert!(
+        both.iter()
+            .any(|m| m["response"]["response"]["behavior"] == "deny"),
+        "{both:?}"
+    );
+    assert!(both.iter().any(|m| user_text(m) == Some("later")));
+    assert!(!lock(&rig.engine).session(SID).unwrap().aside);
+    p.write(init(&rig.repo)).await;
+    p.write(result("")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
     assert_eq!(list(&rig).await[0].state, "running");
 
     // It ends, and Claude Code goes on with it in a turn of its own.
@@ -406,6 +422,99 @@ async fn a_background_subagents_request_never_holds_up_the_session_unseen() {
     assert_eq!(rig.turn(), TurnState::Idle);
     assert!(rig.send("next").ok);
     assert_eq!(user_text(&p.read().await.unwrap()), Some("next"));
+    rig.driver.abort();
+}
+
+/// What waits for the agent holds up nothing on the channel: a stop sent after it is taken at
+/// once, and one that names an earlier turn stops none.
+#[tokio::test]
+async fn a_stop_overtakes_what_waits_for_the_agent() {
+    use tokio::io::AsyncWriteExt;
+    let (rig, mut p) = begun_for_long().await;
+    p.serves("b1").await;
+    until_background(&rig, 1).await;
+    let turn_gen = lock(&rig.engine).session(SID).unwrap().turn_gen;
+    let (near, far) = tokio::net::UnixStream::pair().unwrap();
+    let (rd, wr) = near.into_split();
+    let lines = crate::control::Lines::new(rd);
+    let served = crate::control::client(rig.engine.clone(), "phone".into(), lines, wr);
+    let served = tokio::spawn(served);
+    let (rd, mut wr) = far.into_split();
+    let mut lines = crate::control::Lines::new(rd);
+    let now = crate::util::now_ms();
+    let cmd = |id: &str, more: Value| {
+        let mut m = json!({"t": "cmd", "id": id, "command_id": id, "sent_at": now, "s": SID});
+        for (k, v) in more.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        m
+    };
+    for m in [
+        json!({"t": "hello", "app": {"version": "0"}, "clock": 0}),
+        cmd("read", json!({"op": "task.output", "task": "b1"})),
+        cmd("old", json!({"op": "turn.stop", "gen": turn_gen - 1})),
+        cmd("stop", json!({"op": "turn.stop", "gen": turn_gen})),
+    ] {
+        wr.write_all(format!("{m}\n").as_bytes()).await.unwrap();
+    }
+    let mut results = Vec::new();
+    while results.len() < 2 {
+        let m: Value = serde_json::from_str(&lines.next().await.unwrap().unwrap()).unwrap();
+        if m["t"] == "result" {
+            results.push((m["id"].as_str().unwrap().to_owned(), m["ok"] == true));
+        }
+    }
+    assert_eq!(results, [("old".into(), false), ("stop".into(), true)]);
+    // The answer comes when the agent gives it, under its own id.
+    let mut asks = [p.read().await.unwrap(), p.read().await.unwrap()];
+    asks.sort_by_key(|m| m["request"]["subtype"] == "interrupt");
+    let [ask, interrupt] = asks;
+    assert_eq!(ask["request"]["subtype"], "get_task_output");
+    assert_eq!(interrupt["request"], json!({"subtype": "interrupt"}));
+    p.answers(&ask, json!({"output": "ready", "truncated": false}))
+        .await;
+    loop {
+        let m: Value = serde_json::from_str(&lines.next().await.unwrap().unwrap()).unwrap();
+        if m["t"] == "result" {
+            assert_eq!(
+                (&m["id"], &m["data"]["text"]),
+                (&json!("read"), &json!("ready"))
+            );
+            break;
+        }
+    }
+    drop((lines, wr));
+    let _ = served.await;
+    rig.driver.abort();
+}
+
+/// A turn Claude Code has begun by the time its wakeups are to be cancelled isn't interrupted
+/// for that: they are cancelled once it is over.
+#[tokio::test]
+async fn cancelling_wakeups_waits_for_a_turn_that_has_just_begun() {
+    let (rig, mut p) = begun_for_long().await;
+    let mut wakeup = cron("w1", false, "Go on");
+    wakeup["loop"] = json!(true);
+    p.stop(json!([wakeup])).await;
+    until_background(&rig, 1).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // Both at the driver at once.
+    let both = async {
+        p.write(init(&rig.repo)).await;
+        rig.command(CommandOp::ScheduleCancel {
+            s: SID.into(),
+            task: "w1".into(),
+        })
+    };
+    assert!(both.await.ok);
+    let early = tokio::time::timeout(Duration::from_millis(200), p.input.next_line()).await;
+    assert!(early.is_err(), "{early:?}");
+    p.write(result("")).await;
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["cancel_loop_wakeups"], true);
     rig.driver.abort();
 }
 

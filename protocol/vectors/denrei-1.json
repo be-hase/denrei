@@ -849,7 +849,8 @@
       "synced": true,
       "t": "event",
       "title": "write the release notes",
-      "turn": "idle"
+      "turn": "idle",
+      "turn_gen": 41
     },
     "session_close": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -918,7 +919,8 @@
       "synced": true,
       "t": "event",
       "title": "write the release notes",
-      "turn": "idle"
+      "turn": "idle",
+      "turn_gen": 41
     },
     "session_defaults": {
       "agent": "claude",
@@ -941,7 +943,8 @@
       "synced": true,
       "t": "event",
       "title": "write the release notes",
-      "turn": "idle"
+      "turn": "idle",
+      "turn_gen": 41
     },
     "session_disconnected": {
       "at": 1765700000600,
@@ -993,10 +996,12 @@
       "synced": true,
       "t": "event",
       "title": "write the release notes",
-      "turn": "idle"
+      "turn": "idle",
+      "turn_gen": 41
     },
     "session_running": {
       "agent": "claude",
+      "aside": true,
       "at": 1765700000456,
       "background": [
         {
@@ -1029,7 +1034,8 @@
       "surface": "terminal",
       "synced": true,
       "t": "event",
-      "turn": "idle"
+      "turn": "awaiting_approval",
+      "turn_gen": 42
     },
     "session_take_over": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",

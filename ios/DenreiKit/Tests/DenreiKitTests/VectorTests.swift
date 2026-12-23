@@ -670,6 +670,7 @@ import Testing
             #expect(event.seq == 12 && event.at == 1_765_700_000_456)
             #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
             #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
+            #expect(summary.turnGen == 41 && !summary.aside)
             #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
             #expect(summary.launchID == "k3v7q2xa")
             #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
@@ -686,7 +687,8 @@ import Testing
         guard case .event(let event) = try ServerMessage(json: message("session_running")),
               case .sessionUpdated(let running) = event.body
         else { Issue.record("session_running isn't a session.updated event"); return }
-        #expect(running.surface == .terminal && running.turn == .idle && running.launchID == nil)
+        #expect(running.surface == .terminal && running.turn == .awaitingApproval && running.launchID == nil)
+        #expect(running.turnGen == 42 && running.aside)
         #expect(running.title == nil)
         #expect(running.background == [
             BackgroundTask(

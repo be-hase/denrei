@@ -126,7 +126,7 @@ struct SessionView: View {
                              online: host.state == .online && session.summary.rc, voice: voice,
                              handsFree: handsFree, openSettings: { showingSettings = true },
                              openModes: { showingModes = true },
-                             stop: { run(.turnStop(session: session.id)) }, perform: perform)
+                             stop: { run(session.stop) }, perform: perform)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             }

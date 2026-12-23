@@ -214,10 +214,15 @@ def main(work):
 
         # What runs in the background goes on over a stop, is read, and ends when asked to.
         def task_of(state):
-            """The id of the background task listed as `state`."""
-            send("/tasks")
-            line = until(lambda l: f" shell {state}: " in l, f"a {state} task", 10)
-            return line.split()[0]
+            """The id of the background task listed first, once it is `state`: a stop is answered
+            when it is over, and holds up nothing meanwhile."""
+            for _ in range(50):
+                send("/tasks")
+                line = until(lambda l: " shell " in l, "a task", 10)
+                if f" shell {state}: " in line:
+                    return line.split()[0]
+                time.sleep(0.2)
+            raise SystemExit(f"no task is {state}: {line}")
         send("serve: npm run dev")
         until(lambda l: "serving" in l, "the reply of the turn that left a command running")
         send("slow: another long job")

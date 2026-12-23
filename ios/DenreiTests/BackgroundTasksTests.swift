@@ -75,4 +75,22 @@ struct BackgroundTasksTests {
         host.demo([event(3, #""kind":"turn.updated","state":"running","gen":2,"origin":"device""#)])
         #expect(!model.turnStopped)
     }
+
+    /// Stop names the turn on screen as it is tapped, and there is none while only a background
+    /// subagent asks for something.
+    @Test func stopIsForTheTurnShown() throws {
+        func updated(_ seq: Int, _ fields: String) -> Data {
+            Data(#"{"t":"event","s":"claude:a","seq":\#(seq),"at":1,"kind":"session.updated","id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":true,"status":"active","synced":true,\#(fields)}"#.utf8)
+        }
+        let (host, model) = try host(session) { _ in "{}" }
+        func gen() -> Int64? { if case .turnStop("claude:a", let gen) = model.stop { gen } else { nil } }
+        // An older Mac's summary has none, and its `turn.updated` does.
+        #expect(model.stoppable && gen() == nil)
+        host.demo([Data(#"{"t":"caught_up"}"#.utf8), updated(1, #""turn":"running","turn_gen":4"#)])
+        #expect(model.stoppable && gen() == 4)
+        host.demo([Data(#"{"t":"event","s":"claude:a","seq":2,"at":1,"kind":"turn.updated","state":"running","gen":5,"origin":"pc"}"#.utf8)])
+        #expect(model.stoppable && gen() == 5)
+        host.demo([updated(3, #""turn":"awaiting_approval","turn_gen":6,"aside":true"#)])
+        #expect(!model.stoppable && model.summary.turn == .awaitingApproval)
+    }
 }

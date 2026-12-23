@@ -298,7 +298,7 @@ struct Composer: View {
             ProgressView().frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Send")
                 .accessibilityValue(String(localized: "Sending"))
-        } else if online, pristine, !voice.active, turn == .running || turn == .awaitingApproval {
+        } else if online, pristine, !voice.active, session.stoppable {
             Button(action: stop) {
                 RoundAction(symbol: "stop.fill", active: true)
             }

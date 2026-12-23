@@ -487,6 +487,8 @@ impl Session {
             last_seq: self.rec.last_seq,
             launch: self.launch.clone(),
             background: self.background.clone(),
+            turn_gen: self.rec.turn_gen,
+            aside: self.aside,
             subagents: self.subagents.clone(),
         }
     }
@@ -5344,6 +5346,10 @@ impl Engine {
                 if generation.is_some() && self.sessions[sid].rec.turn == TurnState::Idle {
                     return CommandResult::ok(id, Some(Text::nothing_running()));
                 }
+                // Nor is there one to stop while only a background subagent asks for something.
+                if self.sessions[sid].aside {
+                    return CommandResult::ok(id, Some(Text::nothing_running()));
+                }
                 let owner = Self::owner_of(device, device_id);
                 self.note_stop(sid, &owner, cmd.sent_at);
                 self.stop_turn(device, sid, id)
@@ -5633,12 +5639,6 @@ impl Engine {
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
         self.discard_queue(sid, Text::turn_stopped());
-        if self.sessions[sid].aside {
-            // No turn runs: what the background subagents ask for is denied.
-            self.deny_for_stop(sid, device);
-            self.refresh_turn(sid);
-            return CommandResult::ok(id, None);
-        }
         if self.owned_codex_driven(sid) {
             // A Codex thread the daemon runs: its driver sends the interrupt only for a turn
             // whose owner is settled, so what the stop denies waits for that.
@@ -5670,9 +5670,8 @@ impl Engine {
         let mut resolved = Vec::new();
         let mut stop_denials = Vec::new();
         // Those of background subagents aren't the turn's.
-        let all = s.aside;
         s.approvals.retain_mut(|a| {
-            if !a.device_open || (a.aside && !all) {
+            if !a.device_open || a.aside {
                 return true;
             }
             if let Some(tx) = a.tx.take() {

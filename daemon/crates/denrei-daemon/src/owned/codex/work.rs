@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Conn, Connector, Event, initialize_params, rpc_error, user_client};
+use crate::redact::Redactor;
 use crate::store::{CodexWork, WorkOwner};
 use crate::tasks::Raw;
 
@@ -213,6 +214,12 @@ impl Rpc {
 
     /// The turn thread `thread` runs, if it runs one, with its first messages.
     async fn turn(&self, thread: &str) -> Result<Option<Value>, Fault> {
+        let latest = self.latest(thread).await?;
+        Ok(latest.filter(|t| str_of(t, "status") == Some("inProgress")))
+    }
+
+    /// The latest turn of thread `thread`, over or not, with its first messages.
+    async fn latest(&self, thread: &str) -> Result<Option<Value>, Fault> {
         let r = match self
             .call(
                 "thread/turns/list",
@@ -223,9 +230,7 @@ impl Rpc {
             Err(f) if f.gone() => return Ok(None),
             r => r?,
         };
-        Ok(r.pointer("/data/0")
-            .filter(|t| str_of(t, "status") == Some("inProgress"))
-            .cloned())
+        Ok(r.pointer("/data/0").cloned())
     }
 
     /// Interrupts turn `turn` of `thread`. One that ended meanwhile is no error.
@@ -630,13 +635,25 @@ pub(super) async fn after_stop(rpc: Rpc, thread: &str, items: &[String]) -> Resu
     }
 }
 
-/// Ends commands and subagents `ids` of `thread`, as the user asked, with what runs under each
-/// subagent. With `known`, only what is the session's as each is ended: work given to one at the
-/// Mac meanwhile makes it both's.
+/// What a device was shown of a subagent that runs: a stop ends that, and no work it is given
+/// later.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Shown {
+    /// Its latest turn, over or not.
+    pub turn: Option<String>,
+    /// Its commands, by their items.
+    pub items: Vec<String>,
+}
+
+/// Ends commands and subagents `ids` of `thread`, as the user asked: of each subagent, and of
+/// those under it, the turn and commands it was `shown` with, and what that turn started since.
+/// Asked again right before each is ended. With `known`, only what is the session's then: work
+/// given to one at the Mac meanwhile makes it both's.
 pub(super) async fn stop_tasks(
     rpc: &Rpc,
     thread: &str,
     ids: &[String],
+    mut shown: HashMap<String, Shown>,
     mut known: Option<&mut Known>,
 ) -> Result<(), Text> {
     async fn ours(known: &mut Option<&mut Known>, id: &str) -> bool {
@@ -652,18 +669,54 @@ pub(super) async fn stop_tasks(
             if !kid.line.iter().any(|k| ids.contains(k)) {
                 continue;
             }
+            // Read after its commands were listed: while its turn is the same one, they are of
+            // that turn or an earlier one.
+            let turn = rpc.latest(&kid.id).await?;
+            let id = |t: &Option<Value>| {
+                let id = t.as_ref().and_then(|t| str_of(t, "id"));
+                id.map(str::to_owned)
+            };
+            if !shown.contains_key(&kid.id) {
+                // Started since: it is of what is being ended while the one that started it does
+                // the work it was shown with.
+                let above = kid.line[1..].iter().find(|p| shown.contains_key(*p));
+                if let Some(above) = above {
+                    let still = id(&rpc.latest(above).await?) == shown[above].turn;
+                    if !still {
+                        continue;
+                    }
+                }
+                let its = Shown {
+                    turn: id(&turn),
+                    items: Vec::new(),
+                };
+                shown.insert(kid.id.clone(), its);
+            }
+            let its = shown.get_mut(&kid.id).expect("there");
+            let same = id(&turn) == its.turn;
+            let item = |c: &Value| str_of(c, "itemId").unwrap_or_default().to_owned();
+            if same {
+                its.items.extend(kid.commands.iter().map(item));
+            }
+            let runs = turn.filter(|t| same && str_of(t, "status") == Some("inProgress"));
+            let left: Vec<&Value> = kid
+                .commands
+                .iter()
+                .filter(|c| its.items.contains(&item(c)))
+                .collect();
+            if runs.is_none() && left.is_empty() {
+                continue;
+            }
             if !ours(&mut known, kid.top()).await {
                 return Err(Text::task_of_mac());
             }
             found = true;
-            if kid.runs
-                && let Some(turn) = rpc.turn(&kid.id).await?
-                && ours(&mut known, kid.top()).await
-            {
-                rpc.interrupt(&kid.id, str_of(&turn, "id").unwrap_or_default())
+            if let Some(t) = &runs {
+                // By its id: Codex ends no other.
+                rpc.interrupt(&kid.id, str_of(t, "id").unwrap_or_default())
                     .await?;
             }
-            for c in &kid.commands {
+            for c in left {
                 if ours(&mut known, kid.top()).await {
                     rpc.terminate(&kid.id, c).await?;
                 }
@@ -689,7 +742,7 @@ pub(super) async fn stop_tasks(
 }
 
 /// What subagent `kid` did and said in its last turn. `None`: Codex doesn't say.
-pub(super) async fn said(rpc: &Rpc, kid: &str) -> Option<Raw> {
+pub(super) async fn said(rpc: &Rpc, kid: &str, redactor: &Redactor) -> Option<Raw> {
     let r = rpc
         .call(
             "thread/turns/list",
@@ -697,18 +750,25 @@ pub(super) async fn said(rpc: &Rpc, kid: &str) -> Option<Raw> {
         )
         .await
         .ok()?;
+    Some(said_in(r.pointer("/data/0/items")?.as_array()?, redactor))
+}
+
+/// What a subagent did and said, by the items of its turn.
+pub(super) fn said_in(items: &[Value], redactor: &Redactor) -> Raw {
     let (mut calls, mut said) = (Vec::new(), None);
-    for item in r.pointer("/data/0/items")?.as_array()? {
-        if let Some((tool, input)) = super::tool_of(item) {
+    for item in items {
+        if let Some((tool, mut input)) = super::tool_of(item) {
+            // Whole: a cut would hide the start of a secret, or its end.
+            redactor.value(&mut input);
             calls.push(crate::diff::tool_summary(&tool, &input));
         } else if str_of(item, "type") == Some("agentMessage") {
             said = str_of(item, "text").filter(|t| !t.trim().is_empty());
         }
     }
-    Some(Raw {
+    Raw {
         text: crate::tasks::agent_page(&calls, said),
         cut: false,
-    })
+    }
 }
 
 /// What a subagent is called: the last part of its path (`/root/tests`) is the agent's name for
@@ -743,8 +803,13 @@ pub(super) async fn running(rpc: &Rpc, thread: &str) -> Result<Vec<Value>, Text>
         })
         .collect();
     for kid in busy_kids(rpc, thread).await? {
+        // What a stop of it is to end.
+        let turn = rpc.latest(&kid.id).await?;
+        let items: Vec<_> = kid.commands.iter().map(|c| c.get("itemId")).collect();
         out.push(json!({
             "id": kid.id,
+            "turn": turn.as_ref().and_then(|t| t.get("id")),
+            "items": items,
             // The one the thread started, which it is or is under (`Whose::work` knows that one).
             "top": kid.top(),
             "started_at": kid.started.map(|s| s * 1000),

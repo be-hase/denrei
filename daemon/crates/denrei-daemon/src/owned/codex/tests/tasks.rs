@@ -379,3 +379,63 @@ async fn what_ran_over_a_restart_is_known_again() {
     }
     rig.driver.abort();
 }
+
+/// A stop ends the work a subagent was shown with: not what it was given before the stop came to
+/// it, nor what it goes on with after.
+#[tokio::test]
+async fn a_stop_of_a_subagent_spares_its_later_work() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.subagent_runs("t1", "kid");
+    rig.work().kids[0].commands = 0;
+    c.completed("t1");
+    rig.until_background(1).await;
+    rig.work().next = Some("kid-next".into());
+    let r = stop_task(&rig, Some("kid"), false).await;
+    assert!(r.ok, "{r:?}");
+    // Longer than between two looks.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.work().ended, ["kid-turn"]);
+    assert_eq!(rig.work().kids[0].commands, 1);
+    assert_eq!(states(&rig).await, [("kid".into(), "running".into())]);
+    // Work it took up unheard of: only the command it was shown with goes.
+    rig.work().kids[0].turn = Some("kid-other".into());
+    let r = stop_task(&rig, Some("kid"), false).await;
+    assert_eq!(rig.work().kids[0].turn.as_deref(), Some("kid-other"));
+    assert!(r.ok && rig.work().ended == ["kid-turn", "kid"], "{r:?}");
+    rig.driver.abort();
+}
+
+/// A subagent idle but for a command is over as that ends, in the middle of the turn too.
+#[tokio::test]
+async fn a_subagent_is_over_as_its_last_command_ends_during_a_turn() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.subagent_runs("t1", "kid");
+    let idle = json!({"threadId": "kid", "status": {"type": "idle"}});
+    rig.work().kids[0].turn = None;
+    c.note("thread/status/changed", idle);
+    rig.until_background(1).await;
+    rig.work().kids[0].commands = 0;
+    c.note(
+        "item/completed",
+        json!({"threadId": "kid", "turnId": "kid-turn", "item": {"type": "commandExecution",
+            "id": "kid-0", "command": "make", "status": "completed", "exitCode": 0}}),
+    );
+    rig.until_background(0).await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    assert_eq!(states(&rig).await, [("kid".into(), "done".into())]);
+    rig.driver.abort();
+}
+
+/// A secret is masked before a tool call's summary is cut.
+#[test]
+fn a_subagents_calls_are_masked_whole() {
+    let token = format!("ghp_{}", "a".repeat(36));
+    let command = format!("echo {} {token}", "x".repeat(180));
+    let items = [json!({"type": "commandExecution", "id": "c", "command": command})];
+    let redactor = crate::redact::Redactor::new(&[]).unwrap();
+    let raw = super::super::work::said_in(&items, &redactor);
+    assert!(raw.text.starts_with("Bash: echo x"), "{}", raw.text);
+    assert!(!raw.text.contains("ghp_"), "{}", raw.text);
+}

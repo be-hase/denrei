@@ -19,7 +19,7 @@ pub const SHOWN: usize = 8 * 1024;
 pub const READ: usize = 64 * 1024;
 /// How long the agent has to say what a task wrote.
 const OUTPUT_WAIT: Duration = Duration::from_secs(3);
-/// How long the tasks a device stopped have to end. The device's next commands wait meanwhile.
+/// How long the tasks a device stopped have to end.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// How much of a subagent's transcript is read, from its end.
 const TRANSCRIPT: u64 = 512 * 1024;
@@ -86,6 +86,14 @@ pub fn is_command(op: &CommandOp) -> bool {
     matches!(
         op,
         CommandOp::TasksList { .. } | CommandOp::TaskOutput { .. } | CommandOp::TaskStop { .. }
+    )
+}
+
+/// Whether `op` waits for the agent.
+pub fn waits(op: &CommandOp) -> bool {
+    matches!(
+        op,
+        CommandOp::TaskOutput { .. } | CommandOp::TaskStop { .. }
     )
 }
 

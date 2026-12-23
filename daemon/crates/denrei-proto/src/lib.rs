@@ -373,6 +373,13 @@ pub struct SessionSummary {
     pub rc: bool,
     pub status: SessionStatus,
     pub turn: TurnState,
+    /// The turn's generation, as `turn.updated` names it: a stop of the turn shown names it.
+    #[serde(default)]
+    pub turn_gen: i64,
+    /// `turn` only shows that a background subagent asks for something: no turn runs, and
+    /// there is none to stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     pub synced: bool,
     /// Instructions waiting for delivery.
     pub queue: usize,

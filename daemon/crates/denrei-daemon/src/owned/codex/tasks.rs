@@ -12,6 +12,9 @@ use crate::tasks::{Ended, Raw, Tail, TaskAsk};
 /// How many ended commands are remembered.
 const OVER: usize = 64;
 
+/// Tasks being stopped, a subagent with the turn it was shown with.
+pub(super) type Stop = Vec<(String, Option<String>)>;
+
 /// What the driver keeps of the commands and subagents besides whose they are.
 #[derive(Default)]
 pub(super) struct Tasks {
@@ -30,10 +33,12 @@ pub(super) struct Tasks {
     waited: Vec<String>,
     /// The commands that ended last: a list read before one did names it still.
     over: VecDeque<String>,
+    /// The subagents that run, as devices were last shown them.
+    agents: HashMap<String, work::Shown>,
     /// How each subagent's last turn ended.
     turns: HashMap<String, &'static str>,
     /// The tasks a device stopped, until none of them runs.
-    stops: Vec<(Vec<String>, oneshot::Sender<()>)>,
+    stops: Vec<(Stop, oneshot::Sender<()>)>,
     /// What runs, as the engine was last told.
     pub shown: Value,
 }
@@ -166,6 +171,22 @@ impl Thread {
             .collect()
     }
 
+    /// Keeps what `list`, which devices are shown, says of each subagent.
+    pub(super) fn note_agents(&mut self, list: &[Value]) {
+        let s = |v: &Value| v.as_str().map(str::to_owned);
+        let agents = list.iter().filter(|t| t.get("top").is_some());
+        self.tasks.agents = agents
+            .filter_map(|t| {
+                let items = t.get("items").and_then(Value::as_array);
+                let shown = work::Shown {
+                    turn: t.get("turn").and_then(s),
+                    items: items.into_iter().flatten().filter_map(s).collect(),
+                };
+                Some((t.get("id").and_then(s)?, shown))
+            })
+            .collect();
+    }
+
     /// The engine is told that the subagents in what ran (`self.running`) and not in `list`
     /// have ended, and what each did is read.
     pub(super) fn subagents_over(&mut self, list: &[Value]) {
@@ -183,11 +204,11 @@ impl Thread {
             };
             self.e().task_ended(&self.sid, self.run, &id, &end);
             let (tx, engine, sid) = (self.ev_tx.clone(), self.engine.clone(), self.sid.clone());
+            let redactor = self.e().redactor().clone();
             tokio::spawn(async move {
-                if let Some(raw) = work::said(&work::Rpc::Driver(tx), &id).await {
-                    let mut e = super::lock(&engine);
-                    let output = crate::tasks::show(e.redactor(), &raw);
-                    e.task_wrote(&sid, &id, output);
+                if let Some(raw) = work::said(&work::Rpc::Driver(tx), &id, &redactor).await {
+                    let output = crate::tasks::show(&redactor, &raw);
+                    super::lock(&engine).task_wrote(&sid, &id, output);
                 }
             });
         }
@@ -197,7 +218,12 @@ impl Thread {
     /// is kept of commands that are gone goes.
     pub(super) fn tasks_settled(&mut self) {
         for (ids, answer) in std::mem::take(&mut self.tasks.stops) {
-            if !ids.iter().any(|id| self.running.contains_key(id)) {
+            // A subagent that does other work by now has ended what was stopped.
+            let runs = |(id, turn): &(String, Option<String>)| {
+                self.running.contains_key(id)
+                    && self.tasks.agents.get(id).is_none_or(|a| a.turn == *turn)
+            };
+            if !ids.iter().any(runs) {
                 let _ = answer.send(());
             } else if !answer.is_closed() {
                 self.tasks.stops.push((ids, answer));
@@ -228,8 +254,9 @@ impl Thread {
                         let _ = answer.send(Tail::from_middle().raw().clone());
                     }
                     Some(None) => {
+                        let redactor = self.e().redactor().clone();
                         tokio::spawn(async move {
-                            if let Some(raw) = work::said(&rpc, &id).await {
+                            if let Some(raw) = work::said(&rpc, &id, &redactor).await {
                                 let _ = answer.send(raw);
                             }
                         });
@@ -242,14 +269,19 @@ impl Thread {
                 let (tx, thread, sid) = (self.ev_tx.clone(), self.thread.clone(), self.sid.clone());
                 // Unless the user means the Mac's too: only while it is the session's.
                 let mut known = (!mac).then(|| work::Known::new(Some(tx.clone()), self.whose()));
+                let shown = self.tasks.agents.clone();
                 tokio::spawn(async move {
-                    let r = work::stop_tasks(&rpc, &thread, &ids, known.as_mut()).await;
+                    let stop: Stop = ids
+                        .iter()
+                        .map(|id| (id.clone(), shown.get(id).and_then(|a| a.turn.clone())))
+                        .collect();
+                    let r = work::stop_tasks(&rpc, &thread, &ids, shown, known.as_mut()).await;
                     if let Err(why) = &r {
                         tracing::debug!(sid, %why, "a stopped background task may still run");
                     }
                     // Else dropped unanswered.
                     let answer = r.is_ok().then_some(answer);
-                    let _ = tx.send(Event::TasksStopped(ids, answer));
+                    let _ = tx.send(Event::TasksStopped(stop, answer));
                 });
             }
             // Codex has none.
@@ -260,10 +292,13 @@ impl Thread {
     /// The stop of background tasks `ids` is over: with `answer`, nothing of them, or under them,
     /// was left, and it is answered once the list says so too. Else what ends later does by
     /// itself.
-    pub(super) fn tasks_stopped(&mut self, ids: Vec<String>, answer: Option<oneshot::Sender<()>>) {
+    pub(super) fn tasks_stopped(&mut self, stop: Stop, answer: Option<oneshot::Sender<()>>) {
         match answer {
-            Some(answer) => self.tasks.stops.push((ids, answer)),
-            None => self.tasks.ending.retain(|id| !ids.contains(id)),
+            Some(answer) => self.tasks.stops.push((stop, answer)),
+            None => {
+                let its = |id: &String| stop.iter().any(|(i, _)| i == id);
+                self.tasks.ending.retain(|id| !its(id));
+            }
         }
         self.ask_work(false);
     }

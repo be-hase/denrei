@@ -1771,7 +1771,7 @@ impl Drop for ClientGuard {
 }
 
 #[cfg(any(test, feature = "dev-client"))]
-async fn client(
+pub(crate) async fn client(
     engine: SharedEngine,
     device: String,
     lines: Lines,
@@ -2423,6 +2423,10 @@ pub async fn serve_client<I: ClientIo>(
     // Results of commands the device sent through the relay. Each is forgotten once the
     // device has it; one the channel loses goes to the next channel. Those stored while the
     // channel had no transport go out once it is resumed.
+    // What waits for an agent to say what a task wrote, or to end one, is answered when it has:
+    // the commands after it, a stop above all, don't wait behind it.
+    let (late, mut answered) = tokio::sync::mpsc::unbounded_channel::<CommandResult>();
+    let mut waiting = 0usize;
     let results = SealedResults::default();
     let mut more_results = results.acked.subscribe();
     let mut resumptions = io.resumptions();
@@ -2469,6 +2473,13 @@ pub async fn serve_client<I: ClientIo>(
                 }
                 io.send(&ServerMessage::SidePartial(p)).await?;
             }
+            Some(result) = answered.recv() => {
+                waiting -= 1;
+                if !client.authorized(&lock(&engine)) {
+                    bail!("the device was revoked");
+                }
+                io.send(&ServerMessage::Result(result)).await?;
+            }
             line = io.recv() => {
                 let Some(line) = line? else { return Ok(()) };
                 if line.trim().is_empty() {
@@ -2482,6 +2493,17 @@ pub async fn serve_client<I: ClientIo>(
                         }
                         let offlock = is_offlock_command(&cmd.op);
                         let slow = prepare(&engine, &client, &cmd, (received, clock_offset));
+                        if crate::tasks::waits(&cmd.op) && waiting < MAX_BESIDE {
+                            waiting += 1;
+                            let late = late.clone();
+                            tokio::spawn(async move {
+                                if let Prepared::Result(mut r) = slow.await {
+                                    r.id = cmd.id;
+                                    let _ = late.send(r);
+                                }
+                            });
+                            continue;
+                        }
                         tokio::pin!(slow);
                         // The channel goes on meanwhile: records are taken in and
                         // acknowledged, and a resumption is taken up. The next commands wait
@@ -2543,6 +2565,9 @@ pub async fn serve_client<I: ClientIo>(
         }
     }
 }
+
+/// How many commands about tasks a channel has under way beside its others; more wait in line.
+const MAX_BESIDE: usize = 8;
 
 /// How long the answer to a device's `unpaired` may take to be acknowledged before the
 /// device's connections end.

@@ -116,6 +116,8 @@ A chat timeline, newest at the bottom, with what the session does now and the co
 
 ### Background Tasks
 
+The composer's Stop is for the turn shown as it is tapped (`turn_gen`), and isn't there while only a background subagent asks for something (`aside`).
+
 What runs in the session besides its turn, and what did ([05-protocol](05-protocol.md#background-tasks)): a sheet, half the screen at first, opened from the session's menu, always there, and from the status line. An ended session's shows what has ended.
 
 - **Running**: the commands and subagents, each with an icon, what it does, what it is and for how long it runs ("Subagent (Explore) · 40 s"), and "Started at the Mac" or "May have been started at the Mac" on a Codex thread. With more than one of the session's own, **Stop All** under them asks first ("Stop 2 tasks?"), since the work in all of them is lost, and leaves the Mac's.

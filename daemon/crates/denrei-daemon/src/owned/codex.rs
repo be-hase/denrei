@@ -185,7 +185,7 @@ enum Event {
     /// The command a stopped turn waited for has ended, or not.
     Stopped(Result<(), Text>),
     /// The background tasks a device stopped were ended (`Some`: who asked), or weren't.
-    TasksStopped(Vec<String>, Option<oneshot::Sender<()>>),
+    TasksStopped(tasks::Stop, Option<oneshot::Sender<()>>),
     /// What the thread ran of the session has ended (with what was left), or not.
     Ended(Result<work::Left, Text>),
     /// The `Stop` waiter's signal.
@@ -2680,6 +2680,10 @@ impl Thread {
                 let id = s("id").unwrap_or_default();
                 self.patches.remove(id);
                 self.settle_answers(id, s("status"));
+                // Idle, it was still listed for this command.
+                if s("type") == Some("commandExecution") {
+                    self.ask_work(false);
+                }
             }
             ("serverRequest/resolved", _) => self.resolved(p),
             ("thread/status/changed", _) => self.ask_work(false),
@@ -3830,6 +3834,7 @@ impl Thread {
                 if !self.leaving() {
                     let list = self.beside_the_turn(&list);
                     self.subagents_over(&list);
+                    self.note_agents(&list);
                     self.running = list
                         .iter()
                         .filter_map(|t| {

@@ -8,6 +8,7 @@ use crate::store::Store;
 use denrei_proto::{
     Command, CommandOp, CommandResult, Decision, EventBody, LaunchState, PromptState, TurnState,
 };
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[path = "tests/side.rs"]
@@ -243,6 +244,10 @@ struct Work {
     mute: bool,
     /// Interrupts are answered, and end nothing.
     stuck: bool,
+    /// The latest turn of each subagent that was interrupted.
+    over: HashMap<String, String>,
+    /// The turn a subagent goes on with, and a command in it, once its turn is interrupted.
+    next: Option<String>,
     /// What was asked to end: the turn, item or subagent, in order.
     ended: Vec<String>,
     /// Where each connection hears of what happens, while the test keeps it.
@@ -339,6 +344,8 @@ impl Work {
                 );
                 if let Some(t) = r.pointer_mut("/data/0") {
                     t["rootTurnId"] = json!(self.kids[kid.unwrap()].root);
+                } else if let Some(over) = self.over.get(&thread) {
+                    r["data"] = json!([{"id": over, "status": "interrupted", "items": []}]);
                 }
                 r
             }
@@ -360,7 +367,11 @@ impl Work {
                 }
                 if !self.stuck {
                     match kid {
-                        Some(k) => self.kids[k].turn = None,
+                        Some(k) => {
+                            self.over.insert(thread.clone(), turn.clone());
+                            self.kids[k].turn = self.next.take();
+                            self.kids[k].commands += usize::from(self.kids[k].turn.is_some());
+                        }
                         None => self.turn = None,
                     }
                     self.tell(

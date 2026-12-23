@@ -43,10 +43,8 @@ impl Driver {
                 self.tasks.stops.push((ids, answer));
                 self.stops_settled();
             }
-            TaskAsk::CancelWakeups => {
-                self.tasks.cancel_due = true;
-                self.cancel_wakeups().await;
-            }
+            // Sent once no turn runs (`cancel_wakeups`).
+            TaskAsk::CancelWakeups => self.tasks.cancel_due = true,
         }
     }
 
@@ -81,10 +79,17 @@ impl Driver {
         }
     }
 
-    /// Cancels the wakeups if that is due and no turn runs: the request interrupts one too.
+    /// Whether the wakeups are to be cancelled, and no turn is known to run. (One of its own
+    /// starts a command before it says so, `init`.)
+    pub(super) fn wakeups_due(&self) -> bool {
+        self.tasks.cancel_due && !self.turn && self.commands.is_empty() && !self.closing
+    }
+
+    /// Cancels the wakeups if that is due and no turn runs. Claude Code has no request for this
+    /// alone: it goes with an interrupt, which would end a turn that begins just now. So all it
+    /// wrote is read first, and what is left is a turn it begins before it reads this.
     pub(super) async fn cancel_wakeups(&mut self) {
-        // A turn of its own starts a command before it says so (`init`).
-        if self.tasks.cancel_due && !self.turn && self.commands.is_empty() && !self.closing {
+        if self.wakeups_due() {
             self.tasks.cancel_due = false;
             let ask = json!({"subtype": "interrupt", "cancel_loop_wakeups": true});
             self.tasks.listing = Some(self.control(ask, None).await);
