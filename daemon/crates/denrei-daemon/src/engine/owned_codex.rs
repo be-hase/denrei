@@ -346,6 +346,17 @@ impl Engine {
             .is_some_and(|l| l.elsewhere().is_some())
     }
 
+    /// The user is at the ChatGPT app at the Mac, which can't open a thread the daemon has: idle ones
+    /// are let go at once, and others once their turn is over.
+    pub fn codex_wanted_at_mac(&self) {
+        self.codex_wanted.send_modify(|n| *n += 1);
+    }
+
+    /// Tells a driver of it from now on.
+    pub fn codex_wanted(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.codex_wanted.subscribe()
+    }
+
     /// Whether session `sid` shows a turn of another Codex that it hasn't seen the end of.
     pub fn codex_follow_owed(&self, sid: &str) -> bool {
         self.sessions

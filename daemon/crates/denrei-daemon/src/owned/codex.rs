@@ -130,6 +130,8 @@ const CONNECT_WAIT: Duration = Duration::from_secs(30);
 const CALL_WAIT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const CALL_WAIT: Duration = Duration::from_millis(1500);
+/// How long a thread has been idle when it is let go of for the ChatGPT app.
+const WANTED_AFTER: Duration = Duration::from_millis(300);
 /// How long `thread/unsubscribe` has when the daemon lets a thread go.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// The waits between tries to connect again after the connection was lost.
@@ -260,6 +262,8 @@ enum Call {
         turn_gen: i64,
     },
     Unsubscribe,
+    /// `thread/resume` of a thread let go of, for Codex to unload it sooner.
+    Rejoin,
 }
 
 impl Owner {
@@ -527,6 +531,10 @@ struct Thread {
     open: bool,
     closing: bool,
     close_by: Option<Instant>,
+    /// The user is at the ChatGPT app, and no device has sent anything since.
+    wanted: bool,
+    /// It is let go of for that: Codex is to free it at once.
+    free_soon: bool,
     /// Why the run ended, when it did for a fault: reported as its end.
     failure: Option<Text>,
 }
@@ -636,6 +644,8 @@ pub(super) async fn drive(
         open: false,
         closing: false,
         close_by: None,
+        wanted: false,
+        free_soon: false,
         failure: None,
     };
     if spec.worktree {
@@ -666,6 +676,7 @@ pub(super) async fn drive(
         t.failure = Some(Text::dir_changed(&t.cwd));
         return t.end();
     }
+    let mut wanted = lock(&t.engine).codex_wanted();
     let mut tries = 0usize;
     let mut reconnect_at: Option<Instant> = None;
     let mut conn_rx: Option<mpsc::UnboundedReceiver<String>> = None;
@@ -702,7 +713,13 @@ pub(super) async fn drive(
         let idle_at = t
             .idle_since
             .filter(|_| t.open && t.ran && !t.busy() && !t.leaving())
-            .map(|at| at + release_after);
+            .map(|at| {
+                at + if t.wanted {
+                    WANTED_AFTER
+                } else {
+                    release_after
+                }
+            });
         let end_by = t.end_by;
         let call_at = t.calls.values().map(|(_, at)| *at).min();
         let connected = conn_rx.is_some();
@@ -718,6 +735,7 @@ pub(super) async fn drive(
             },
             Some(e) = ev_rx.recv() => t.event(e).await,
             Some(ask) = asks.recv() => t.task_ask(ask),
+            Ok(()) = wanted.changed() => t.wanted = true,
             m = rx.recv() => match m {
                 Some(ToDriver::Close { interrupt }) => t.close(interrupt),
                 Some(ToDriver::End) => t.end_asked(),
@@ -748,6 +766,8 @@ pub(super) async fn drive(
             }
             () = sleep_until(idle_at), if idle_at.is_some() => {
                 // Let go of once Codex says that nothing runs in it (`Event::Work`).
+                // With something running it stays, until the user is seen there again.
+                t.free_soon = std::mem::take(&mut t.wanted);
                 t.idle_since = None;
                 t.ask_work(true);
             }
@@ -2050,7 +2070,22 @@ impl Thread {
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::plain(why));
                 }
             }
-            (Call::Unsubscribe, _) => {
+            (Call::Unsubscribe, Ok(_)) if std::mem::take(&mut self.free_soon) => {
+                // Codex keeps a thread nobody has open for a minute. The shorter time is taken only
+                // as the thread is opened, so it is once more, and let go of again. It loads the
+                // thread anew, MCP servers included, so only for someone who waits for it.
+                let p = json!({
+                    "threadId": self.thread,
+                    "excludeTurns": true,
+                    "config": {"thread_unload_delay_secs": 1},
+                });
+                self.call("thread/resume", p, Call::Rejoin);
+            }
+            (Call::Rejoin, Ok(_)) => {
+                let p = json!({"threadId": self.thread});
+                self.call("thread/unsubscribe", p, Call::Unsubscribe);
+            }
+            (Call::Unsubscribe | Call::Rejoin, _) => {
                 self.close_by = Some(Instant::now());
             }
         }
@@ -2124,7 +2159,7 @@ impl Thread {
                 }
                 // Unanswered: the turn stays as it is.
                 Call::Name | Call::Other | Call::Opening { .. } => {}
-                Call::Unsubscribe => self.close_by = Some(Instant::now()),
+                Call::Unsubscribe | Call::Rejoin => self.close_by = Some(Instant::now()),
             }
         }
     }
@@ -2403,6 +2438,7 @@ impl Thread {
         }
         self.starting = Some(d.command_id);
         self.idle_since = None;
+        (self.wanted, self.free_soon) = (false, false);
     }
 
     /// Why an answer that opens the thread (`r`) doesn't open it in the session's directory,

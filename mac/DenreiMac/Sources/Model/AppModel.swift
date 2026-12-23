@@ -23,6 +23,7 @@ import os
     private var menuOpen = false
     private var refreshes = 0
     private var pollTask: Task<Void, Never>?
+    private var codexApp: CodexAppWatcher?
     private var observers: [any NSObjectProtocol] = []
     private let log = Logger(subsystem: BuildInfo.bundleID, category: "app")
 
@@ -59,6 +60,13 @@ import os
         watchMenu()
         restartPolling()
         updater.start()
+        let codexApp = CodexAppWatcher { [weak self] in
+            guard let self, self.supervisor.isReachable else { return }
+            // A daemon that doesn't know the request keeps its conversations as long as it did.
+            Task { _ = try? await self.client.app("codex_wanted") }
+        }
+        codexApp.start()
+        self.codexApp = codexApp
     }
 
     func shutdown() async {

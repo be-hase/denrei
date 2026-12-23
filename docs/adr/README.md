@@ -31,4 +31,5 @@ Each record states a decision, its context and its consequences, with the date i
 | [0025](0025-no-agent-plugins.md) | No agent plugins: denrei follows only the conversations it runs | Accepted, amended by [0027](0027-going-on-with-what-the-mac-has-open.md) |
 | [0026](0026-side-chats.md) | Side chats use what the agents have for them, and never the conversation | Accepted |
 | [0027](0027-going-on-with-what-the-mac-has-open.md) | Going on from a device with a conversation the Mac has open | Accepted |
-| [0028](0028-going-on-in-a-copy.md) | Going on in a copy of a Codex conversation another app has open | Accepted |
+| [0028](0028-going-on-in-a-copy.md) | Going on in a copy of a Codex conversation another app has open | Accepted, added to by [0029](0029-giving-codex-back-to-the-app.md) |
+| [0029](0029-giving-codex-back-to-the-app.md) | Giving a Codex conversation back to the ChatGPT app | Accepted |

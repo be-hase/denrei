@@ -656,6 +656,8 @@ pub struct Engine {
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
     launch_bins: Option<crate::launch::Bins>,
+    /// Counts how often the user turned to the ChatGPT app at the Mac (`codex_wanted_at_mac`).
+    codex_wanted: tokio::sync::watch::Sender<u64>,
     /// The command being run: when its channel received it, and the channel's clock offset
     /// (`set_command_clock`).
     command_clock: Option<(i64, i64)>,
@@ -1063,6 +1065,7 @@ impl Engine {
             mac_programs: (None, None),
             launch_reads: None,
             launch_bins: None,
+            codex_wanted: tokio::sync::watch::Sender::new(0),
             command_clock: None,
             locations: crate::launch::Locations::from_env(),
             codex_models: std::sync::Arc::new(crate::launch::models::Catalog::none()),

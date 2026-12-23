@@ -1775,6 +1775,40 @@ async fn an_idle_thread_is_let_go_and_the_next_instruction_resumes_it() {
 }
 
 #[tokio::test]
+async fn a_thread_goes_at_once_for_the_app_at_the_mac() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    let id = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
+    // During a turn it waits for the end.
+    lock(&rig.engine).codex_wanted_at_mac();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!c.asked("thread/unsubscribe"));
+    c.completed("t1");
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    // Opened once more for Codex to free it soon.
+    let (rid, p) = c.call("thread/resume").await;
+    assert_eq!(p["config"], json!({"thread_unload_delay_secs": 1}));
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    rig.until("released", |e| e.launch_held(&id) == Some("released"))
+        .await;
+    // The next instruction opens it as ever, and it stays open: nobody is at the app since.
+    assert!(rig.send("again").ok);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, p) = c.call("thread/resume").await;
+    assert!(p.get("config").is_none());
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    c.turn("t2").await;
+    c.completed("t2");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!c.asked("thread/unsubscribe"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn an_instruction_while_the_thread_is_let_go_waits_for_the_run_before() {
     let mut rig = Rig::new(Duration::from_millis(200));
     let (mut c, _) = rig.running("first", "t1").await;

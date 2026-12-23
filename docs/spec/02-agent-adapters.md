@@ -203,6 +203,17 @@ The session then shows a `session.copied` notice, what was said in the original 
 
 A copy that Codex refuses fails the launch with why, and leaves the original's session as it was. An archived conversation is neither resumed nor copied (`codex_archived`).
 
+#### Given back to the app
+
+A thread the daemon has open can't be opened in the ChatGPT app, which says that it is open in another app. So the daemon lets go of it as soon as its user is at that app ([ADR-0029](../adr/0029-giving-codex-back-to-the-app.md)):
+
+- denrei for Mac tells the daemon (`codex_wanted` on the control socket) when the ChatGPT app comes to the front, and at most every 5 seconds while there is input with it in front.
+- A thread that is idle is let go of as when its time is up (Idle, above: not with anything running in it), and one with a turn once that is over, unless a device sends another instruction first.
+- Codex keeps a thread that nobody has open for a minute more. To have it free at once, the daemon opens it again with `thread_unload_delay_secs` 1 and lets go again. That starts its MCP servers anew, so it is done only here.
+- A terminal that has the thread open too keeps it.
+
+Devices are told nothing until the app opens the thread, and then what they are told of any other ([Held by another Codex](#held-by-another-codex)).
+
 #### Archived
 
 A thread archived in the ChatGPT app, or with `codex archive`, is refused by Codex until it is taken out of the archive. For a bound session whose thread the daemon hasn't open, each look for who has it also finds whether its rollout moved to `$CODEX_HOME/archived_sessions`; Codex's refusal of a resume says it too. The session stays, its `launch.archived` says so, it has no `attach_hint`, and an instruction is refused (`busy`, `codex_archived`) or, sent just before, dropped with the same. `session.unarchive` asks Codex (`thread/unarchive`, on an app-server started for it) to take it out again, on the user's word only: the thread is back in the app's list then too.
