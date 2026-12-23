@@ -463,7 +463,36 @@ impl Engine {
         })
     }
 
-    /// Claude Code refused the interrupt of a stop of turn `turn_gen`: the turn goes on.
+    /// Owned session `sid` is a Codex thread the daemon's driver runs: a stop of it denies
+    /// its approvals only once the driver sends the interrupt (`codex_interrupt_sent`).
+    pub(super) fn owned_codex_driven(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.agent == Agent::Codex)
+            && self
+                .owned_launch(sid)
+                .is_some_and(|l| l.held == Held::Daemon)
+    }
+
+    /// The driver of owned Codex session `sid` sends the interrupt of a stop of turn
+    /// `turn_gen`: the requests still answerable from devices are denied with it now, as a
+    /// stop denies them. A stop it doesn't send leaves them open, waiting for an answer.
+    pub fn codex_interrupt_sent(&mut self, sid: &str, turn_gen: i64) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some((device, of)) = s.stop_denies.take() else {
+            return;
+        };
+        if of != turn_gen || s.rec.turn_gen != turn_gen || s.rec.turn != TurnState::Stopping {
+            return;
+        }
+        self.deny_for_stop(sid, &device);
+        self.commit();
+    }
+
+    /// The agent refused the interrupt of a stop of turn `turn_gen`, or its driver didn't
+    /// send it: the turn goes on.
     pub fn owned_interrupt_failed(&mut self, sid: &str, turn_gen: i64, why: Text) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
@@ -471,6 +500,8 @@ impl Engine {
         if s.rec.turn_gen != turn_gen || s.rec.turn != TurnState::Stopping {
             return;
         }
+        // Approvals a stop not sent would have denied stay open.
+        s.stop_denies = None;
         tracing::warn!(sid, %why, "the agent didn't take the interrupt");
         let text = match s.rec.agent {
             Agent::Claude => Text::interrupt_failed(&why),

@@ -391,6 +391,11 @@ pub struct Session {
     /// those before a task notification became the turn's latest prompt, the latest last.
     /// Hooks that came in before it still name one of them.
     prompts_before: Option<(i64, Vec<String>)>,
+    /// A Codex thread the daemon runs: the device whose stop waits for its driver to send
+    /// the interrupt, and the generation it stops (in memory). The approvals the stop
+    /// denies are denied only once the interrupt is sent (`codex_interrupt_sent`), so a stop
+    /// that isn't sent leaves them open.
+    stop_denies: Option<(String, i64)>,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -439,6 +444,7 @@ impl Session {
             background_from: None,
             idle_since: 0,
             prompts_before: None,
+            stop_denies: None,
         }
     }
 
@@ -5213,8 +5219,34 @@ impl Engine {
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
         self.discard_queue(sid, Text::turn_stopped());
-        let s = self.sessions.get_mut(sid).expect("checked");
-        // Requests still answerable from devices are denied with the stop message.
+        if self.owned_codex_driven(sid) {
+            // A Codex thread the daemon runs: its driver sends the interrupt only for a turn
+            // whose owner is settled, so what the stop denies waits for that.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.stop_denies = Some((device.to_owned(), s.rec.turn_gen));
+        } else {
+            self.deny_for_stop(sid, device);
+        }
+        let handed_back = self.sessions[sid].approvals.iter().any(|a| !a.device_open);
+        if handed_back {
+            // The PC decides the open request first; the stop takes effect after it.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.rec.stop_requested = true;
+            self.dirty.insert(sid.to_owned());
+            return CommandResult::ok(id, Some(Text::stop_after_approval().to_owned()));
+        }
+        self.set_turn(sid, TurnState::Stopping, None);
+        // A process the daemon runs is interrupted.
+        self.owned_interrupt(sid);
+        CommandResult::ok(id, Some(Text::stopping()))
+    }
+
+    /// Session `sid`'s requests still answerable from devices are denied with the stop
+    /// message, by `device`'s stop.
+    fn deny_for_stop(&mut self, sid: &str, device: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
         let mut resolved = Vec::new();
         let mut stop_denials = Vec::new();
         s.approvals.retain_mut(|a| {
@@ -5233,7 +5265,6 @@ impl Engine {
             }
             false
         });
-        let handed_back = !s.approvals.is_empty();
         for tx in stop_denials {
             self.outbox.push((
                 tx,
@@ -5253,17 +5284,6 @@ impl Engine {
                 },
             );
         }
-        if handed_back {
-            // The PC decides the open request first; the stop takes effect after it.
-            let s = self.sessions.get_mut(sid).expect("checked");
-            s.rec.stop_requested = true;
-            self.dirty.insert(sid.to_owned());
-            return CommandResult::ok(id, Some(Text::stop_after_approval().to_owned()));
-        }
-        self.set_turn(sid, TurnState::Stopping, None);
-        // A process the daemon runs is interrupted.
-        self.owned_interrupt(sid);
-        CommandResult::ok(id, Some(Text::stopping()))
     }
 
     // ---------------------------------------------------------------- clients

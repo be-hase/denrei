@@ -338,9 +338,13 @@ struct Thread {
     ours_turn: Option<String>,
     /// The instruction of the daemon's last `turn/start` (a user message of it names it).
     sent: Option<String>,
-    /// `/compact` given to Codex, until its turn has ended: Codex's answer names no turn,
-    /// so the turn is the daemon's once it shows a compaction item.
+    /// `/compact` taken, from when its settings are set until its turn has ended. Codex's
+    /// answer to `thread/compact/start` names no turn, so the turn is taken for the
+    /// daemon's once it shows a compaction item, but isn't settled by it.
     compacting: Option<String>,
+    /// `thread/compact/start` was sent for `compacting` (not only its settings set): only
+    /// a turn that starts after it may be the compaction's.
+    compact_sent: bool,
     /// The instruction offered, while the thread is read right before it is sent.
     offered: Option<Delivery>,
     /// Offers made: a read's answer is for the offer it was sent for, never a later one.
@@ -440,6 +444,7 @@ pub(super) async fn drive(
         ours_turn: None,
         sent: None,
         compacting: None,
+        compact_sent: false,
         offered: None,
         offers: 0,
         turns: 0,
@@ -1392,6 +1397,7 @@ impl Thread {
                     self.compacting = None;
                     return self.refused(&command_id, why).await;
                 }
+                self.compact_sent = true;
                 self.call(
                     "thread/compact/start",
                     json!({"threadId": self.thread}),
@@ -1829,6 +1835,7 @@ impl Thread {
                 },
             );
             self.compacting = Some(d.command_id.clone());
+            self.compact_sent = false;
         } else {
             let params = self.turn_params(&d, pinned);
             // Right before it is sent.
@@ -2627,11 +2634,17 @@ impl Thread {
             Some(t) if t.id == id => {}
             _ => {
                 // The daemon's only once Codex's answer to its `turn/start` named it; one
-                // that starts while that answer (or a compaction's turn) is still to come
-                // isn't told yet; any other is the Mac's.
+                // that starts while that answer (or a compaction's turn, once asked for) is
+                // still to come isn't told yet; any other is the Mac's. A `/compact` whose
+                // settings are still being set has started nothing.
+                let asked = if self.compacting.is_some() {
+                    self.compact_sent
+                } else {
+                    self.starting.is_some()
+                };
                 let owner = if id.is_some() && id == self.ours_turn {
                     Owner::Ours
-                } else if self.starting.is_some() || self.compacting.is_some() {
+                } else if asked {
                     Owner::Unknown
                 } else {
                     Owner::Mac
@@ -2834,18 +2847,13 @@ impl Thread {
         }
     }
 
-    /// The turn not told yet has the compaction item of the daemon's `/compact`: it is
-    /// the daemon's, settled (a compaction's turn has no message to open it).
+    /// The turn not told yet has a compaction item while the daemon's `/compact` was asked
+    /// for: it is taken for the daemon's. It isn't settled by that: Codex's answer names no
+    /// turn, and the Mac's own compaction, begun as the daemon asked, shows the same item,
+    /// so a device's stop of it isn't sent.
     async fn compaction_is_ours(&mut self) {
-        if self
-            .turn
-            .as_ref()
-            .is_some_and(|t| t.owner == Owner::Unknown)
-        {
+        if self.compacting.is_some() && self.compact_sent {
             self.turn_is(Owner::Ours).await;
-            if let Some(t) = self.turn.as_mut() {
-                t.verified = true;
-            }
         }
     }
 
@@ -2854,7 +2862,7 @@ impl Thread {
         if kind == "userMessage" {
             return self.user_message(item, turn).await;
         }
-        if kind == "contextCompaction" && self.compacting.is_some() {
+        if kind == "contextCompaction" {
             self.compaction_is_ours().await;
         }
         let Some((tool, tool_input)) = tool_of(item) else {
@@ -2908,9 +2916,7 @@ impl Thread {
                 }
             }
             "contextCompaction" => {
-                if self.compacting.is_some() {
-                    self.compaction_is_ours().await;
-                }
+                self.compaction_is_ours().await;
                 self.e().owned_compacted(&self.sid, None, None);
             }
             _ => {
@@ -2966,7 +2972,7 @@ impl Thread {
         {
             // Ended before it was told: a compaction's is the daemon's; one its
             // instruction's answer named may be the daemon's.
-            let owner = if self.compacting.is_some() {
+            let owner = if self.compacting.is_some() && self.compact_sent {
                 Owner::Ours
             } else if self.named() {
                 Owner::Unsure
@@ -3033,10 +3039,12 @@ impl Thread {
         // that opened it tells, the generation the session shows it under is provisional
         // (the turn may be the Mac's, shown under the instruction's), so a stop of it isn't
         // sent, and the device can stop it again once it shows as it is.
+        // Only one shown, too: a turn of the Mac's not shown yet isn't the one the generation
+        // stopped is.
         let known = self
             .turn
             .as_ref()
-            .and_then(|t| t.id.clone().filter(|_| t.verified));
+            .and_then(|t| t.id.clone().filter(|_| t.verified && t.shown));
         if self.reconciling && known.is_none() {
             // Sent once the turn that runs is known, if it is still this one. A turn known
             // by its id, and settled, is stopped by it, which stops no other.
@@ -3060,6 +3068,8 @@ impl Thread {
             json!({"threadId": self.thread, "turnId": turn}),
             Call::Interrupt { turn_gen },
         );
+        // Sent: what a stop denies is denied with it (`decline`), and only then.
+        self.e().codex_interrupt_sent(&self.sid, turn_gen);
     }
 
     /// The engine lets the thread go: a turn under way is interrupted first when asked, and

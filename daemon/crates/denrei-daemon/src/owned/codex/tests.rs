@@ -2408,12 +2408,15 @@ async fn a_turn_an_unanswered_start_began_is_told_and_its_requests_go_on() {
         });
         assert!(r.ok, "{r:?}");
         if client.is_none() {
-            // Whose it is isn't settled: its stop isn't sent, and the device is told.
+            // Whose it is isn't settled: its stop isn't sent, and the device is told. The
+            // approval it would have denied stays open, still waiting for an answer.
             rig.until("the stop failed", |e| {
-                e.session(SID).unwrap().turn == TurnState::Running
+                e.session(SID).unwrap().turn == TurnState::AwaitingApproval
             })
             .await;
             assert!(!notices(&drain(&mut events), "turn.stop_failed").is_empty());
+            assert_eq!(lock(&rig.engine).session_approvals(SID), 1);
+            assert!(!c.answered(70).await);
             assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
             // Its first message comes, after its start on this connection: the Mac opened
             // it. It shows again as the Mac's, under a generation of its own, which can be
@@ -4378,5 +4381,179 @@ async fn a_turn_that_starts_while_an_unanswered_instruction_is_read_is_told_by_i
     );
     let e = c.error(84).await;
     assert!(e["message"].as_str().is_some(), "{e}");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_stop_sent_denies_the_approvals_of_its_turn_and_one_not_sent_leaves_them_open() {
+    for settled in [true, false] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let (mut c, lid, old, client) = an_unnamed_turn_lost(&mut rig, true).await;
+        let items = if settled {
+            json!([{"type": "userMessage", "id": "u2", "clientId": client,
+                "content": [{"type": "text", "text": "second"}]}])
+        } else {
+            json!([])
+        };
+        c.reply(
+            &lid,
+            json!({"data": [{"id": "t2", "status": "inProgress", "items": items}], "nextCursor": null}),
+        );
+        c.ask(
+            91,
+            "item/commandExecution/requestApproval",
+            json!({"threadId": THREAD, "turnId": "t2", "itemId": "c1", "command": "make"}),
+        );
+        rig.until("the approval is shown", |e| {
+            e.session(SID).unwrap().turn == TurnState::AwaitingApproval
+        })
+        .await;
+        let mut events = lock(&rig.engine).subscribe();
+        let r = stop(&rig, Some(old));
+        assert!(r.ok, "{r:?}");
+        if settled {
+            // The daemon's turn, settled: the interrupt goes, and the stop denies the
+            // approval with it.
+            let (_, ip) = c.call("turn/interrupt").await;
+            assert_eq!(ip["turnId"], "t2");
+            assert_eq!(c.answer(91).await, json!({"decision": "decline"}));
+            assert_eq!(
+                resolutions(&drain(&mut events)),
+                [denrei_proto::ApprovalResolution::Deny]
+            );
+        } else {
+            // Not settled: no interrupt, and the approval stays open on the device, still
+            // waiting for an answer.
+            rig.until("the stop failed", |e| {
+                e.session(SID).unwrap().turn == TurnState::AwaitingApproval
+            })
+            .await;
+            let evs = drain(&mut events);
+            assert!(resolutions(&evs).is_empty(), "{evs:?}");
+            assert_eq!(notices(&evs, "turn.stop_failed").len(), 1);
+            assert!(!c.answered(91).await);
+            assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+            // A device's answer to it still counts.
+            assert!(decide(&rig, 1, Decision::Deny).ok);
+            assert_eq!(c.answer(91).await, json!({"decision": "decline"}));
+        }
+        rig.driver.abort();
+    }
+}
+
+/// `/compact` taken after t1, its settings being set on the thread (that request
+/// unanswered), the session showing it.
+async fn compact_being_prepared(rig: &mut Rig) -> (Server, Value, Value) {
+    let (mut c, _) = rig.running("first", "t1").await;
+    let r = rig.command(CommandOp::SessionCommand {
+        s: SID.into(),
+        name: "compact".into(),
+        args: None,
+    });
+    assert!(r.ok, "{r:?}");
+    c.completed("t1");
+    c.check("idle").await;
+    let (id, p) = c.call("thread/settings/update").await;
+    rig.until("the compaction shows", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    (c, id, p)
+}
+
+#[tokio::test]
+async fn a_compaction_the_mac_starts_while_the_daemons_settings_are_set_isnt_the_daemons() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, id, p) = compact_being_prepared(&mut rig).await;
+    // Before `thread/compact/start` is sent, the Mac compacts the thread itself.
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "m1", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "m1", "item": {"type": "contextCompaction", "id": "x"}}),
+    );
+    // The Mac's: a stop of the compaction's generation doesn't reach it, and its question
+    // is the Mac's to answer.
+    let mut events = lock(&rig.engine).subscribe();
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    rig.until("the stop failed", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    assert_eq!(notices(&drain(&mut events), "turn.stop_failed").len(), 1);
+    let shown = lock(&rig.engine).session_turn_gen(SID);
+    question(&c, 85, "m1");
+    assert!(!c.answered(85).await);
+    // It shows as the Mac's turn, under a generation of its own.
+    assert!(lock(&rig.engine).session_turn_gen(SID) > shown);
+    assert!(
+        c.skipped.iter().all(|m| m["method"] != "turn/interrupt"),
+        "{:?}",
+        c.skipped
+    );
+    // The daemon's compaction is dropped: the thread runs a turn.
+    c.note(
+        "thread/settings/updated",
+        json!({"threadId": THREAD, "threadSettings": reported(&p)}),
+    );
+    c.reply(&id, json!({}));
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": THREAD, "status": {"type": "active"}}}),
+    );
+    assert!(!c.answered(-1).await);
+    assert!(
+        c.skipped
+            .iter()
+            .all(|m| m["method"] != "thread/compact/start")
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn the_daemons_compaction_isnt_settled_by_its_item_and_isnt_stopped() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, id, p) = compact_being_prepared(&mut rig).await;
+    c.note(
+        "thread/settings/updated",
+        json!({"threadId": THREAD, "threadSettings": reported(&p)}),
+    );
+    c.reply(&id, json!({}));
+    c.check_thread(verified(&rig.repo)).await;
+    let (id, _) = c.call("thread/compact/start").await;
+    c.reply(&id, json!({}));
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "k1", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "k1", "item": {"type": "contextCompaction", "id": "x"}}),
+    );
+    // Taken for the daemon's, but Codex's answer named no turn, and the Mac's own
+    // compaction would show the same item: a stop of it isn't sent, and its question is
+    // declined for no one.
+    question(&c, 86, "k1");
+    assert!(!c.answered(86).await);
+    let mut events = lock(&rig.engine).subscribe();
+    let r = stop(&rig, None);
+    assert!(r.ok, "{r:?}");
+    rig.until("the stop failed", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    assert_eq!(notices(&drain(&mut events), "turn.stop_failed").len(), 1);
+    assert!(c.skipped.iter().all(|m| m["method"] != "turn/interrupt"));
+    c.note(
+        "item/completed",
+        json!({"threadId": THREAD, "turnId": "k1", "item": {"type": "contextCompaction", "id": "x"}}),
+    );
+    c.completed("k1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
     rig.driver.abort();
 }
