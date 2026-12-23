@@ -2375,6 +2375,47 @@ async fn a_reply_written_at_the_mac_right_before_it_closes_is_shown_then() {
 }
 
 #[test]
+fn a_last_read_overtaken_by_the_periodic_one_is_made_again() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (_, _w) = idle_owned(&lab, &mut e);
+    write_transcript(&e);
+    let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_mac(LSID, true);
+    e.owned_exited(LSID, run, None);
+    let append = |v: Value| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(f, "{v}").unwrap();
+    };
+    let mut events = e.subscribe();
+    // The periodic read gets as far as the prompt; the last read, begun at the same place,
+    // finds the reply too, but is applied after it.
+    append(json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}));
+    let periodic = e.mac_tail_wanted(LSID).unwrap().read();
+    append(json!({"type": "assistant", "sessionId": UUID,
+        "message": {"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}}));
+    let last = e.mac_tail_wanted(LSID).unwrap().read();
+    e.apply_tail(LSID, periodic, std::time::Instant::now());
+    assert!(crate::control::apply_drained(&mut e, LSID, last));
+    let again = e.mac_tail_wanted(LSID).unwrap().read();
+    assert!(!crate::control::apply_drained(&mut e, LSID, again));
+    let shown: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageUser { text, .. } => Some(text),
+            EventBody::MessageAssistant { markdown, .. } => Some(markdown),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["at the Mac", "Done."]);
+}
+
+#[test]
 fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());

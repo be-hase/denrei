@@ -928,15 +928,25 @@ pub(crate) async fn drain_mac_tail(engine: &SharedEngine, sid: &str) {
         let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await else {
             return;
         };
-        let more = matches!(
-            tail.found,
-            crate::transcript::TailFound::Mac { whole: false, .. }
-        );
-        lock(engine).apply_tail(sid, tail, std::time::Instant::now());
-        if !more {
+        if !apply_drained(&mut lock(engine), sid, tail) {
             return;
         }
     }
+}
+
+/// Applies one read of `drain_mac_tail`, and says whether another is needed: there was more
+/// than one read takes, or the periodic read moved on from where this one began meanwhile,
+/// so that this one is dropped and what it found past there is still to be read.
+pub(crate) fn apply_drained(engine: &mut Engine, sid: &str, tail: crate::transcript::Tail) -> bool {
+    let more = matches!(
+        tail.found,
+        crate::transcript::TailFound::Mac { whole: false, .. }
+    );
+    let stale = engine
+        .mac_tail_wanted(sid)
+        .is_some_and(|w| w.offset != tail.offset);
+    engine.apply_tail(sid, tail, std::time::Instant::now());
+    more || stale
 }
 
 async fn handle(

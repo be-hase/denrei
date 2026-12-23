@@ -261,6 +261,7 @@ Should a Claude Code conversation handed to a terminal (`denrei resume`) stay ke
 - **How to check:** whether storing the asking process's pid and start time with the launch, and keeping the hand-off at the next start while that process lives, closes it without keeping conversations from devices for a process that has nothing to do with them.
 - **Status: Open.** Raised on 2026-12-23.
 - **Note (2026-12-23):** a second way to the same two writers: for a launch that has ended, the app offers Claude Code's own `claude --resume <id>` (`denrei resume` lists only bound launches), which no hand-off keeps. Run at the Mac while a device's resume of that conversation is starting, the daemon's process may start before the terminal's agent has written its record. Closing it would take `denrei resume` accepting a conversation of an ended launch (listed, released through a path that doesn't need rc on, its looks not ending the hand-off for an ended launch) and a device's resume that waits for the hand-off; a user can always type `claude --resume` there anyway.
+- **Note (2026-12-23):** a third way, left as it is: a wrapper configured as the Claude Code command that starts Claude Code again after it crashed. The hand-off ends when the wrapper's first Claude Code has the conversation open, so an instruction waiting on the queue may start the daemon's process between the crash and the wrapper's next start. Keeping the hand-off while the wrapper lives would leave the queue waiting behind one that only stays open.
 
 ## Checked behavior
 
