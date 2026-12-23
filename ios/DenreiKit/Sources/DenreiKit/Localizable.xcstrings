@@ -571,16 +571,6 @@
         }
       }
     },
-    "denrei is ending this session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiがこのセッションを終了しています"
-          }
-        }
-      }
-    },
     "Deny %@" : {
       "localizations" : {
         "ja" : {
@@ -759,16 +749,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止しました。"
-          }
-        }
-      }
-    },
-    "the Codex turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexのターン"
           }
         }
       }
@@ -1183,6 +1163,16 @@
         }
       }
     },
+    "What was started at the Mac in this conversation goes on there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話でMacから開始したものは、Macで続きます。"
+          }
+        }
+      }
+    },
     "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
       "localizations" : {
         "ja" : {
@@ -1269,6 +1259,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再開した会話は元の場所で続きます。ワークツリーはオフにしてください"
+          }
+        }
+      }
+    },
+    "a side question has 1 to 8,000 characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの質問は1〜8,000文字です"
           }
         }
       }
@@ -1364,6 +1364,16 @@
         }
       }
     },
+    "an earlier side question is still being answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの前の質問にまだ回答中です"
+          }
+        }
+      }
+    },
     "an image is at most 10 MiB" : {
       "localizations" : {
         "ja" : {
@@ -1450,6 +1460,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "毎回確認"
+          }
+        }
+      }
+    },
+    "asking beside the conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで質問しています"
           }
         }
       }
@@ -1734,6 +1754,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このMacのdenrei for Macはこのデバイスのdenreiには古すぎます。denrei for Macをアップデートしてください"
+          }
+        }
+      }
+    },
+    "denrei is ending this session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiがこのセッションを終了しています"
           }
         }
       }
@@ -2545,6 +2575,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexのスレッドにまだターンがないため、Codexが再び開けません。新しいセッションを起動してください"
+          }
+        }
+      }
+    },
+    "the Codex turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのターン"
           }
         }
       }
@@ -3627,16 +3667,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "codex execが開始したものが、codex execの終了後も実行されています"
-          }
-        }
-      }
-    },
-    "What was started at the Mac in this conversation goes on there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話でMacから開始したものは、Macで続きます。"
           }
         }
       }

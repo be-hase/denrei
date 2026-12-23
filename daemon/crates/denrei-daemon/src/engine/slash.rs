@@ -200,8 +200,10 @@ impl Engine {
                 let owner = Self::owner_of(device, device_id);
                 self.owned_compact(cmd, sid, device, &owner, args.trim())
             }
-            (Agent::Claude, "btw") if question.is_empty() => {
-                err("bad_request", Text::command_needs_args())
+            (_, "btw") if question.is_empty() => err("bad_request", Text::command_needs_args()),
+            (_, "btw") => {
+                self.side_ask(id, sid, None, question);
+                CommandResult::ok(id, Some(Text::command_running()))
             }
             (Agent::Claude, "compact") => {
                 // The process the daemon runs compacts the conversation as an instruction.
@@ -209,10 +211,8 @@ impl Engine {
                 self.owned_compact(cmd, sid, device, &owner, args.trim())
             }
             _ => {
-                // `/context` and `/btw` read the Claude session they are for.
-                let resume = matches!(b.name, "context" | "btw")
-                    .then_some(uuid)
-                    .flatten();
+                // `/context` reads the Claude session it is for.
+                let resume = (b.name == "context").then_some(uuid).flatten();
                 self.act(Action::CommandReport {
                     sid: sid.to_owned(),
                     command_id: id.to_owned(),
@@ -241,6 +241,18 @@ impl Engine {
         if !self.sessions.contains_key(sid) {
             return;
         }
+        self.emit_command_output(sid, command_id, name, args, result);
+        self.commit();
+    }
+
+    pub(super) fn emit_command_output(
+        &mut self,
+        sid: &str,
+        command_id: &str,
+        name: &str,
+        args: &str,
+        result: Result<slash::Output, Text>,
+    ) {
         // A diff is kept within its bytes (masked first), cut at a line; Markdown, within
         // the characters the agents' reports have.
         let body = match result {
@@ -266,6 +278,5 @@ impl Engine {
             ),
         };
         self.emit(sid, body);
-        self.commit();
     }
 }

@@ -103,6 +103,7 @@ Every message is a JSON object with `t`, its type. The ones a channel carries:
 | `hello` | device → daemon | First message of a device channel: the app, its clock, and where to resume ([hello](#hello)) |
 | `welcome` | daemon → device | Answer to `hello`: host details, sessions, launches |
 | `refused` | daemon → device | Answer to `hello` in place of `welcome`, when the two sides speak no revision in common ([Versions and compatibility](#versions-and-compatibility)) |
+| `side.partial` | daemon → device | The answer to a side question so far ([Side chats](#side-chats)) |
 | `caught_up` | daemon → device | The replay after `welcome` is complete |
 | `host` | daemon → device | Host details that changed while the channel is open |
 | `event` | daemon → device | One entry of a session's event log, or of the host-wide log ([Events](#events-daemon--device)) |
@@ -164,6 +165,7 @@ Daemon → device:
 | `host.internet` | `false` when the Mac uses the local network only (`transport.internet`, [08-setup-and-operations](08-setup-and-operations.md#connecting)); absent otherwise, which means `true`. The device keeps what the latest `welcome` says. While it is false, the device doesn't use its grant: it neither tries the internet path to that Mac nor sends it anything through the relay. The daemon then sends no `host.grant` either |
 | `host.hub` | `true` when the Mac relays channels to other Macs on its network ([04-transport](04-transport.md#through-a-hub)); absent otherwise. The device keeps what the latest `welcome` says |
 | `host.addrs` | The Mac's own addresses on its local path, `ip:port` or `[ip]:port` with the local path's port: IPv4 first, then IPv6, without loopback, link-local or multicast addresses, at most 8. Absent when the local path is off or there are none. The device keeps what the latest `welcome` says, and links the Mac to a hub with them ([04-transport](04-transport.md#through-a-hub)) |
+| `host.side_chat` | True when the Mac answers side questions ([Side chats](#side-chats)). Absent: false |
 | `clock` | The daemon's clock |
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
@@ -332,6 +334,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices) |
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
+| `side.updated` | `side`, `command_id`, `state` (asking, answered, failed, cancelled, cleared), `question?`, `answer?`, `reason?`, `detail?`: how a question of a side chat stands ([Side chats](#side-chats)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)). What the daemon writes for the user comes with its code ([Text codes](#text-codes)).
@@ -426,6 +429,9 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.release` | `s`, `interrupt?` | Has the daemon let go of a launched Claude Code conversation it runs, to go on at the Mac. See [session.release](#sessionrelease) |
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
+| `side.ask` | `s`, `side`, `text` | Asks in a side chat of the session ([Side chats](#side-chats)) |
+| `side.cancel` | `s`, `side` | Gives up the question on its way in the side chat |
+| `side.clear` | `s`, `side` | Forgets the side chat |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
@@ -575,6 +581,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
 | `command_running` | running; what it says follows in the session |
+| `side_asking` | asking beside the conversation |
 | `compacting` | compacting |
 
 **Why a command was refused.**
@@ -644,6 +651,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `command_not_offered` | this session doesn't offer this command |
 | `bad_command_args` | a command's arguments are at most 2,000 characters, without control characters |
 | `command_needs_args` | say what to ask after the command |
+| `side_busy` | an earlier side question is still being answered |
+| `side_length` | a side question has 1 to 8,000 characters |
 | `device_uploads_full` | too many images are waiting to be sent from this device |
 | `host_images_full` | the Mac keeps too many images; send more once older ones are gone |
 | `session_images_full` | this session keeps too many images; start a new one to send more |
@@ -1050,7 +1059,7 @@ A device offers a session's slash commands in its composer. How each one runs, a
  "s": "claude:b337…", "name": "compact", "args": "keep the API decisions"}
 ```
 
-- `context`, `usage`, `btw` (Claude Code), `review` (Codex) and `diff` (both) run for any session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), even while a turn runs. They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name`, `args` (absent when empty: `btw`'s question, `review`'s instructions) and `text`, Markdown of at most 32,768 characters, or with `format: "diff"` a unified diff of at most 64 KiB (`diff`; "Not a Git repository." or "No changes." are Markdown). A `format` the app doesn't know is shown as plain text. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
+- `context`, `usage` (Claude Code), `review` (Codex), `btw` and `diff` (both) run for any session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), even while a turn runs. They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name`, `args` (absent when empty: `btw`'s question, `review`'s instructions) and `text`, Markdown of at most 32,768 characters, or with `format: "diff"` a unified diff of at most 64 KiB (`diff`; "Not a Git repository." or "No changes." are Markdown). A `format` the app doesn't know is shown as plain text. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
 
 ```json
 {"t": "event", "s": "codex:019b…", "seq": 17, "at": 1765700000900, "kind": "command.output", "command_id": "0193…", "name": "diff",
@@ -1064,6 +1073,25 @@ A device offers a session's slash commands in its composer. How each one runs, a
 - `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; queued with `queued_at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it after a turn), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
 - Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` (Claude Code: the instructions for the summary), `btw` (the question) and `review` (what to review, in place of the uncommitted changes); the others ignore it.
 - `session.command` is stored and de-duplicated like other commands, and goes over a channel only.
+
+### Side chats
+
+A side chat is asked beside the session's conversation, which never sees it ([02-agent-adapters](02-agent-adapters.md#side-chats)). A Mac that has them says so in its `welcome` (`host.side_chat`). A device sends these commands to no other, which would answer `unsupported`. They go over a channel only, and are stored and de-duplicated like other commands.
+
+```json
+{"t": "cmd", "command_id": "0193…", "sent_at": 1765700001000, "op": "side.ask", "s": "codex:019b…",
+ "side": "5f0c1a3e-…", "text": "which test covers this?"}
+{"t": "event", "s": "codex:019b…", "seq": 19, "at": 1765700001100, "kind": "side.updated", "side": "5f0c1a3e-…",
+ "command_id": "0193…", "state": "asking", "question": "which test covers this?"}
+{"t": "side.partial", "s": "codex:019b…", "side": "5f0c1a3e-…", "command_id": "0193…", "text": "`parses_dates` in"}
+{"t": "event", "s": "codex:019b…", "seq": 20, "at": 1765700003100, "kind": "side.updated", "side": "5f0c1a3e-…",
+ "command_id": "0193…", "state": "answered", "answer": "`parses_dates` in `date.rs`."}
+```
+
+- **`side.ask`.** `side` names the side chat: an id the device makes (a UUID; at most 64 letters, digits and `-`, else `bad_request`), new for a new side chat. `text` has 1 to 8,000 characters (`bad_request`, `side_length`). It needs a session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), and is taken while a turn runs or the conversation is open at the Mac. While a question of the side chat, or two of the session's, are on their way it is `busy` (`side_busy`). The answer is ok "asking beside the conversation" (`side_asking`).
+- **`side.updated`** says how a question stands, by the `command_id` of its `side.ask`: `asking` with `question`; then `answered` with `answer` (Markdown, at most 32,768 characters), `failed` with `reason` and `detail` ([Text codes](#text-codes)), or `cancelled`. Every device gets it, so all show the same side chats, and any may ask in one.
+- **`side.partial`** has all of the answer so far, Markdown, for Codex: each replaces the one before. It isn't an event: it isn't logged or replayed, and the `answered` event has the whole answer. Its last word may be missing, since a secret is known for one only once it is complete ([06-security](06-security.md#masking)). One for a question that isn't `asking` is ignored.
+- **`side.cancel`** ends the question on its way, if there is one (else ok "nothing is running"). **`side.clear`** ends it too, and the daemon forgets the side chat: `cleared`, with the `command_id` of the `side.clear`. Both are taken for an ended session too.
 
 ### Attachments
 

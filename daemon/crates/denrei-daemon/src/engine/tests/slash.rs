@@ -379,23 +379,14 @@ fn diff_and_btw_run_for_any_session() {
         Some("bad_request")
     );
     assert!(builtin(&mut e, SID, "btw", Some(" which file? ")).ok);
-    let Action::CommandReport {
-        command_id: asked,
-        resume,
-        args,
-        ..
-    } = e.take_launch_actions().remove(0);
+    let crate::side::Action::Ask(ask) = e.take_side_actions().remove(0) else {
+        panic!("not asked");
+    };
     assert_eq!(
-        (resume.as_deref(), args.as_str()),
-        (Some("s1"), "which file?")
+        (ask.conversation.as_str(), ask.question.as_str(), ask.run),
+        ("s1", "which file?", None)
     );
-    e.command_output(
-        SID,
-        &asked,
-        "btw",
-        &args,
-        Ok(Output::markdown("`config.rs`")),
-    );
+    e.side_done(&ask.command_id, Ok("`config.rs`".into()));
     let evs = drain(&mut events);
     let outputs: Vec<_> = evs
         .iter()
@@ -497,11 +488,8 @@ fn codex_reviews_and_diffs_run_beside_its_thread() {
         }]
     ));
     // Claude Code's own aren't Codex's.
-    for name in ["context", "btw"] {
-        assert_eq!(
-            builtin(&mut e, CSID, name, Some("x")).code.as_deref(),
-            Some("bad_command"),
-            "{name}"
-        );
-    }
+    assert_eq!(
+        builtin(&mut e, CSID, "context", None).code.as_deref(),
+        Some("bad_command")
+    );
 }

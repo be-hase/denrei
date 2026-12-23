@@ -1130,6 +1130,19 @@ impl Store {
         self.approval_event(session_id, "approval.requested", n)
     }
 
+    /// The session's events of kind `kind` that the log still has, oldest first.
+    pub fn events_of_kind(&self, session_id: &str, kind: &str) -> rusqlite::Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT body_json FROM events WHERE session_id = ?1 AND kind = ?2 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([session_id, kind], |r| r.get::<_, String>(0))?;
+        let bodies = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(bodies
+            .iter()
+            .filter_map(|b| serde_json::from_str(b).ok())
+            .collect())
+    }
+
     fn approval_event(
         &self,
         session_id: &str,

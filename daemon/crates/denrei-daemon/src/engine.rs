@@ -627,6 +627,8 @@ pub struct Engine {
     /// (`owned.rs`).
     owned_actions: Vec<crate::owned::OwnedAction>,
     owned_tx: Option<mpsc::UnboundedSender<crate::owned::OwnedAction>>,
+    /// The sessions' side chats (`side.rs`).
+    side: side::SideChats,
     /// The last process number given (`crate::owned::Spawn::run`): unique among all the
     /// daemon's processes while it runs, which is as long as any of them is driven.
     owned_last_run: u64,
@@ -898,6 +900,7 @@ const ROUTING_KEYS: &[&str] = &[
     "digest",
     "launch",
     "session",
+    "side",
 ];
 
 fn session_key(agent: Agent, input: &Value) -> Option<String> {
@@ -1036,6 +1039,7 @@ impl Engine {
             launch_tx: None,
             owned_actions: Vec::new(),
             owned_tx: None,
+            side: side::SideChats::default(),
             owned_last_run: 0,
             mac_handoffs: HashMap::new(),
             records_seen: None,
@@ -1123,6 +1127,9 @@ impl Engine {
             }
             self.dirty.insert(sid.clone());
             self.report_unknown_delivery(sid);
+        }
+        for sid in &ids {
+            self.recover_side(sid)?;
         }
         for a in self.store.pending_approvals()? {
             self.ops.push(StoreOp::Approval(ApprovalRec {
@@ -1265,6 +1272,7 @@ impl Engine {
             self.dirty.insert(sid.to_owned());
             s.rec.last_seq
         };
+        self.side.logged(sid, seq, &body);
         let mut ev = Event {
             s: sid.to_owned(),
             seq,
@@ -1375,6 +1383,7 @@ impl Engine {
             self.outbox.clear();
             self.launch_actions.clear();
             self.owned_actions.clear();
+            self.side.drop_actions();
             return;
         }
         let dirty: Vec<String> = self.dirty.drain().collect();
@@ -1408,6 +1417,7 @@ impl Engine {
             self.outbox.clear();
             self.launch_actions.clear();
             self.owned_actions.clear();
+            self.side.drop_actions();
             return;
         }
         for ev in self.pending_events.drain(..) {
@@ -1420,6 +1430,7 @@ impl Engine {
         }
         self.send_launch_actions();
         self.send_owned_actions();
+        self.send_side_actions();
         for (tx, outcome) in self.outbox.drain(..) {
             let _ = tx.send(outcome);
         }
@@ -1765,6 +1776,7 @@ impl Engine {
         // A conversation the daemon runs: its process goes, and so does its launch. Its
         // approvals have no terminal to go to: they close, denied.
         let owned = self.is_owned(sid);
+        self.side_session_over(sid);
         self.owned_rc_off(sid, &reason);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
@@ -5090,6 +5102,9 @@ impl Engine {
             CommandOp::SessionCommand { s: sid, name, args } => {
                 self.session_command(device, device_id, cmd, sid, name, args.as_deref())
             }
+            CommandOp::SideAsk { .. }
+            | CommandOp::SideCancel { .. }
+            | CommandOp::SideClear { .. } => self.side_command(cmd),
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
             | CommandOp::CommandsList { .. }
@@ -5677,6 +5692,7 @@ impl Engine {
                     .local_port
                     .map(crate::local::lan::own_addresses)
                     .unwrap_or_default(),
+                side_chat: Some(true),
             },
             clock: now_ms(),
             sessions,
@@ -5832,6 +5848,7 @@ impl Engine {
             self.launch_session_purged(&sid);
             self.sessions.remove(&sid);
             self.handled_commands.remove(&sid);
+            self.side.purged(&sid);
         }
         // Launches ended with their sessions.
         self.commit();
@@ -5952,6 +5969,7 @@ pub use launches::Reporter;
 pub use owned::set_next_conversation;
 pub use owned::{Held, Watched};
 pub use owned_codex::CodexStart;
+mod side;
 mod slash;
 
 /// What reading session `s`'s transcript between hooks asks for: of the turn that runs, or

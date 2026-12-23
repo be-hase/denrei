@@ -1,0 +1,389 @@
+//! Side chats (docs/spec/02-agent-adapters.md#side-chats): the questions devices ask beside a
+//! session's conversation (`side.ask`, and `/btw` by itself), and what `side.updated` says of
+//! them. `crate::side` has them answered. The event log is the history: it is read back as
+//! the daemon starts.
+
+use denrei_proto::{Agent, MAX_SIDE_QUESTION, SidePartial, SideState, Text};
+
+use super::*;
+use crate::launch::slash;
+use crate::side::{Action, Ask, Exchange, settled, trim};
+
+/// How many side questions of a session are answered at once.
+const MAX_ASKING: usize = 2;
+/// The longest id of a side chat (a UUID the device makes).
+const MAX_SIDE_ID: usize = 64;
+
+/// A question on its way.
+struct Asking {
+    sid: String,
+    /// Its side chat (`None`: `/btw`).
+    side: Option<String>,
+    question: String,
+}
+
+pub struct SideChats {
+    /// The answered questions of each side chat, by session and side chat, oldest first.
+    answered: HashMap<(String, String), Vec<Exchange>>,
+    /// The questions on their way, by `command_id`.
+    asking: HashMap<String, Asking>,
+    /// The last event of each session's conversation, side chats left out (`Ask::moved`).
+    moved: HashMap<String, i64>,
+    /// What the runner is to do once the state behind it is stored.
+    actions: Vec<Action>,
+    tx: Option<mpsc::UnboundedSender<Action>>,
+    partials: broadcast::Sender<SidePartial>,
+}
+
+impl Default for SideChats {
+    fn default() -> Self {
+        Self {
+            answered: HashMap::new(),
+            asking: HashMap::new(),
+            moved: HashMap::new(),
+            actions: Vec::new(),
+            tx: None,
+            partials: broadcast::channel(64).0,
+        }
+    }
+}
+
+impl SideChats {
+    /// Session `sid` logged `body` as event `seq`.
+    pub(super) fn logged(&mut self, sid: &str, seq: i64, body: &EventBody) {
+        if matches!(
+            body,
+            EventBody::MessageUser { .. }
+                | EventBody::MessageAssistant { .. }
+                | EventBody::ToolStarted { .. }
+                | EventBody::ToolFinished { .. }
+                | EventBody::TurnUpdated { .. }
+        ) {
+            self.moved.insert(sid.to_owned(), seq);
+        }
+    }
+
+    /// Whether a question of session `sid` is on its way.
+    pub(super) fn asks(&self, sid: &str) -> bool {
+        self.asking.values().any(|a| a.sid == sid)
+    }
+
+    /// Nothing more is done (`commit`).
+    pub(super) fn drop_actions(&mut self) {
+        self.actions.clear();
+    }
+
+    /// Session `sid` is forgotten.
+    pub(super) fn purged(&mut self, sid: &str) {
+        self.answered.retain(|(s, _), _| s != sid);
+        self.moved.remove(sid);
+    }
+
+    /// Takes in the logged question `asked` of side chat `side`, answered with `answer`.
+    fn keep(&mut self, sid: &str, side: &str, question: String, answer: String) {
+        let key = (sid.to_owned(), side.to_owned());
+        let list = self.answered.entry(key).or_default();
+        list.push(Exchange { question, answer });
+        trim(list);
+    }
+}
+
+/// The event of question `command_id` in state `state`.
+fn updated(side: &str, command_id: &str, state: SideState) -> EventBody {
+    EventBody::SideUpdated {
+        side: side.to_owned(),
+        command_id: command_id.to_owned(),
+        state,
+        question: None,
+        answer: None,
+        reason: None,
+        detail: None,
+    }
+}
+
+fn failed(side: &str, command_id: &str, why: Text) -> EventBody {
+    let (reason, detail) = why.into_parts();
+    EventBody::SideUpdated {
+        side: side.to_owned(),
+        command_id: command_id.to_owned(),
+        state: SideState::Failed,
+        question: None,
+        answer: None,
+        reason: Some(reason),
+        detail,
+    }
+}
+
+impl Engine {
+    /// Hands the engine the queue of what answers side questions (`crate::side::run`).
+    pub fn set_side_runner(&mut self, tx: mpsc::UnboundedSender<Action>) {
+        self.side.tx = Some(tx);
+        self.send_side_actions();
+    }
+
+    pub(super) fn send_side_actions(&mut self) {
+        let Some(tx) = &self.side.tx else {
+            return;
+        };
+        for a in self.side.actions.drain(..) {
+            let _ = tx.send(a);
+        }
+    }
+
+    /// The runner's actions so far (tests).
+    #[cfg(test)]
+    pub fn take_side_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.side.actions)
+    }
+
+    /// What is written of answers before they are complete.
+    pub fn subscribe_side(&self) -> broadcast::Receiver<SidePartial> {
+        self.side.partials.subscribe()
+    }
+
+    /// `side.ask`, `side.cancel` and `side.clear`.
+    pub(super) fn side_command(&mut self, cmd: &Command) -> CommandResult {
+        let id = cmd.command_id.as_str();
+        let err = |code: &str, why: Text| CommandResult::err(id, code, why);
+        let (sid, side) = match &cmd.op {
+            CommandOp::SideAsk { s, side, .. }
+            | CommandOp::SideCancel { s, side }
+            | CommandOp::SideClear { s, side } => (s.as_str(), side.as_str()),
+            _ => return err("bad_request", Text::plain("not a side chat's command")),
+        };
+        if !self.sessions.contains_key(sid) {
+            return err("no_session", Text::unknown_session());
+        }
+        let valid = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        if side.is_empty() || side.len() > MAX_SIDE_ID || !side.chars().all(valid) {
+            return err("bad_request", Text::plain("not a side chat's id"));
+        }
+        // The question of this side chat on its way, if there is one.
+        let asking = self
+            .side
+            .asking
+            .iter()
+            .find(|(_, a)| a.sid == sid && a.side.as_deref() == Some(side))
+            .map(|(id, _)| id.clone());
+        match &cmd.op {
+            CommandOp::SideAsk { text, .. } => {
+                let text = text.trim();
+                if text.is_empty() || text.chars().count() > MAX_SIDE_QUESTION {
+                    return err("bad_request", Text::side_length());
+                }
+                if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
+                    r.command_id = id.to_owned();
+                    return r;
+                }
+                if self.owned_launch(sid).is_some_and(|l| l.rec.stop_pending) {
+                    return err("busy", Text::session_ending());
+                }
+                let of_session = self.side.asking.values();
+                let count = of_session.filter(|a| a.sid == sid && a.side.is_some());
+                if asking.is_some() || count.count() >= MAX_ASKING {
+                    return err("busy", Text::side_busy());
+                }
+                let question = self.redactor.text(text);
+                let mut event = updated(side, id, SideState::Asking);
+                if let EventBody::SideUpdated { question: q, .. } = &mut event {
+                    *q = Some(question);
+                }
+                self.emit(sid, event);
+                self.side_ask(id, sid, Some(side), text);
+                CommandResult::ok(id, Some(Text::side_asking()))
+            }
+            CommandOp::SideCancel { .. } => match asking {
+                Some(of) => {
+                    self.side.asking.remove(&of);
+                    self.side.actions.push(Action::Cancel {
+                        command_id: of.clone(),
+                        chat: side.to_owned(),
+                    });
+                    self.emit(sid, updated(side, &of, SideState::Cancelled));
+                    CommandResult::ok(id, Some(Text::cancelled()))
+                }
+                None => CommandResult::ok(id, Some(Text::nothing_running())),
+            },
+            _ => {
+                if let Some(of) = asking {
+                    self.side.asking.remove(&of);
+                    self.side.actions.push(Action::Cancel {
+                        command_id: of,
+                        chat: side.to_owned(),
+                    });
+                }
+                self.side
+                    .answered
+                    .remove(&(sid.to_owned(), side.to_owned()));
+                self.side.actions.push(Action::Over {
+                    chat: side.to_owned(),
+                });
+                self.emit(sid, updated(side, id, SideState::Cleared));
+                CommandResult::ok(id, None)
+            }
+        }
+    }
+
+    /// Has question `text` of session `sid` answered, in side chat `side` or by itself
+    /// (`/btw`): `side_done` has the answer.
+    pub(super) fn side_ask(&mut self, command_id: &str, sid: &str, side: Option<&str>, text: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let agent = s.rec.agent;
+        let cwd = s.rec.cwd.clone();
+        // The daemon's process answers, started for it if it was let go of. One open at the
+        // Mac, or being handed there, is left alone: a fork answers.
+        let run = (agent == Agent::Claude)
+            .then(|| {
+                self.owned_queued(sid);
+                let l = self.owned_launch(sid)?;
+                (l.held == Held::Daemon).then_some(l.run)
+            })
+            .flatten();
+        let history = side
+            .and_then(|side| self.side.answered.get(&(sid.to_owned(), side.to_owned())))
+            .cloned()
+            .unwrap_or_default();
+        self.side.asking.insert(
+            command_id.to_owned(),
+            Asking {
+                sid: sid.to_owned(),
+                side: side.map(str::to_owned),
+                question: text.to_owned(),
+            },
+        );
+        self.side.actions.push(Action::Ask(Ask {
+            command_id: command_id.to_owned(),
+            sid: sid.to_owned(),
+            chat: side.unwrap_or(command_id).to_owned(),
+            once: side.is_none(),
+            agent,
+            conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
+            cwd,
+            question: text.to_owned(),
+            history,
+            run,
+            moved: self.side.moved.get(sid).copied().unwrap_or(0),
+        }));
+    }
+
+    /// Question `command_id` was answered, or wasn't. One given up meanwhile is past.
+    pub fn side_done(&mut self, command_id: &str, r: Result<String, Text>) {
+        self.side_over(command_id, r);
+        self.commit();
+    }
+
+    fn side_over(&mut self, command_id: &str, r: Result<String, Text>) {
+        let Some(a) = self.side.asking.remove(command_id) else {
+            return;
+        };
+        let Some(side) = a.side else {
+            let r = r.map(slash::Output::markdown);
+            self.emit_command_output(&a.sid, command_id, "btw", &a.question, r);
+            return;
+        };
+        let event = match r {
+            Ok(text) => {
+                let answer = self.clip(text.trim(), slash::MAX_OUTPUT_TEXT);
+                let question = self.redactor.text(&a.question);
+                self.side.keep(&a.sid, &side, question, answer.clone());
+                let mut event = updated(&side, command_id, SideState::Answered);
+                if let EventBody::SideUpdated { answer: a, .. } = &mut event {
+                    *a = Some(answer);
+                }
+                event
+            }
+            Err(why) => failed(&side, command_id, self.masked_text(&why)),
+        };
+        self.emit(&a.sid, event);
+    }
+
+    /// The answer to question `command_id` so far: devices that are connected are shown it.
+    pub fn side_partial(&mut self, command_id: &str, text: &str) {
+        let Some(Asking {
+            sid,
+            side: Some(side),
+            ..
+        }) = self.side.asking.get(command_id)
+        else {
+            return;
+        };
+        let text = self.clip(settled(text), slash::MAX_OUTPUT_TEXT);
+        if text.trim().is_empty() {
+            return;
+        }
+        let _ = self.side.partials.send(SidePartial {
+            s: sid.clone(),
+            side: side.clone(),
+            command_id: command_id.to_owned(),
+            text,
+        });
+    }
+
+    /// Session `sid` ends: nothing answers what it was asked.
+    pub(super) fn side_session_over(&mut self, sid: &str) {
+        let asking: Vec<String> = self
+            .side
+            .asking
+            .iter()
+            .filter(|(_, a)| a.sid == sid)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in asking {
+            let chat = self.side.asking[&id].side.clone();
+            let chat = chat.unwrap_or_else(|| id.clone());
+            self.side.actions.push(Action::Cancel {
+                command_id: id.clone(),
+                chat: chat.clone(),
+            });
+            self.side.actions.push(Action::Over { chat });
+            self.side_over(&id, Err(Text::session_rc_off()));
+        }
+        let chats = self.side.answered.keys().filter(|(s, _)| s == sid);
+        let over: Vec<Action> = chats
+            .map(|(_, side)| Action::Over { chat: side.clone() })
+            .collect();
+        self.side.actions.extend(over);
+    }
+
+    /// Reads session `sid`'s side chats back from the log. A question that was on its way as
+    /// the daemon stopped has failed.
+    pub(super) fn recover_side(&mut self, sid: &str) -> anyhow::Result<()> {
+        // The questions with no end yet, in order: `command_id`, side chat and question.
+        let mut open: Vec<(String, String, String)> = Vec::new();
+        for ev in self.store.events_of_kind(sid, "side.updated")? {
+            let EventBody::SideUpdated {
+                side,
+                command_id,
+                state,
+                question,
+                answer,
+                ..
+            } = ev.body
+            else {
+                continue;
+            };
+            if state == SideState::Asking {
+                open.push((command_id, side, question.unwrap_or_default()));
+                continue;
+            }
+            let of = open.iter().position(|(id, _, _)| *id == command_id);
+            let of = of.map(|i| open.remove(i));
+            match (state, of, answer) {
+                (SideState::Answered, Some((_, side, question)), Some(answer)) => {
+                    self.side.keep(sid, &side, question, answer);
+                }
+                (SideState::Cleared, _, _) => {
+                    open.retain(|(_, s, _)| *s != side);
+                    self.side.answered.remove(&(sid.to_owned(), side));
+                }
+                _ => {}
+            }
+        }
+        for (id, side, _) in open {
+            self.emit(sid, failed(&side, &id, Text::daemon_restarted()));
+        }
+        Ok(())
+    }
+}

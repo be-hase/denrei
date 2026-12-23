@@ -106,6 +106,19 @@ def owned(a):
                       "pid": os.getpid(), "commands": [], "models": [],
                       "work_in_flight": {"background_tasks": 0, "session_crons": 0,
                                          "session_cron_list": [], "busy": False}}
+        if req.get("subtype") == "side_question":
+            # Beside the conversation: nothing of it is written, and a turn goes on.
+            question = req["question"]
+            if question.startswith("wait: "):
+                return
+            if question.startswith("old: "):
+                say({"type": "control_response", "response": {
+                    "subtype": "error", "request_id": m["request_id"],
+                    "error": "Unsupported control request subtype: side_question",
+                    "error_code": "unsupported_request"}})
+                return
+            answer = {"response": f"beside: {question} ({len(req.get('history', []))} before)",
+                      "synthetic": False}
         if req.get("subtype") == "set_permission_mode":
             mode = req["mode"]
             say({"type": "system", "subtype": "status", "permissionMode": mode, "session_id": sid})
@@ -454,7 +467,7 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 "model": "gpt-test", "reasoningEffort": "low", "cwd": info["cwd"],
                 "approvalPolicy": "on-request",
                 "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False}}
-    thread, turn, ask_id = None, None, [1000]
+    thread, turn, side, ask_id = None, None, False, [1000]
     # What the thread runs with, as the last turn or settings update named it.
     current = {"model": "gpt-test", "effort": "low"}
     def end_turn(status="completed", said=None):
@@ -545,6 +558,26 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             with open(state(thread), "w") as f:
                 json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
             send({"id": mid, "result": answer_of(thread, "idle")})
+        elif method == "thread/fork":
+            # A side chat: an ephemeral fork, with turns of its own.
+            record(fork=p)
+            assert p["ephemeral"] and p["excludeTurns"], p
+            if not p.get("experimentalPredictionMode"):
+                record(unknown=True, rpc="thread/fork without the cache")
+            thread, side = "fork-" + str(uuid.uuid4()), True
+            send({"id": mid, "result": {"thread": {"id": thread, "ephemeral": True}}})
+        elif method == "turn/start" and side:
+            record(side=p, sid=thread)
+            assert p["approvalPolicy"] == "never" and p["sandboxPolicy"]["type"] == "readOnly", p
+            t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
+            send({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
+            note("turn/started", threadId=thread, turn={"id": t, "status": "inProgress"})
+            for word in said.split(" "):
+                note("item/agentMessage/delta", threadId=thread, turnId=t, itemId="m", delta=word + " ")
+                time.sleep(0.15)
+            note("item/completed", threadId=thread, turnId=t,
+                 item={"type": "agentMessage", "id": "m", "text": said})
+            note("turn/completed", threadId=thread, turn={"id": t, "status": "completed"})
         elif method == "thread/read":
             record(read=p)
             t = p["threadId"]

@@ -636,6 +636,8 @@ pub(super) async fn drive(
             m = rx.recv() => match m {
                 Some(ToDriver::Close { interrupt }) => t.close(interrupt),
                 Some(ToDriver::End) => t.end_asked(),
+                // Claude Code's: a side chat of a Codex thread has a fork of its own.
+                Some(ToDriver::Side(_)) => {}
                 Some(ToDriver::Interrupt { turn_gen }) => t.interrupt(turn_gen),
                 Some(ToDriver::Settings { settings, prev, seq }) => {
                     // Codex takes settings with each turn: what is asked is what the next turn
@@ -818,7 +820,7 @@ impl Thread {
                         self.end_work(connector);
                     }
                     Some(ToDriver::Interrupt { turn_gen }) => self.interrupt(turn_gen),
-                    Some(ToDriver::Settings { .. }) => {}
+                    Some(ToDriver::Settings { .. } | ToDriver::Side(_)) => {}
                 },
             }
         }

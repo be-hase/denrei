@@ -507,6 +507,14 @@ public struct Command: Encodable, Sendable {
         /// with an interrupt (`interrupt`). The result's `data.attach_hint` continues it. A
         /// Mac that doesn't know it answers `unsupported`.
         case sessionRelease(session: String, interrupt: Bool = false)
+        /// Asks in a side chat of the session, whose id this device makes: answered beside the
+        /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
+        /// so (`Welcome.Host.sideChat`).
+        case sideAsk(session: String, side: String, text: String)
+        /// Gives up the question on its way in the side chat.
+        case sideCancel(session: String, side: String)
+        /// Has the Mac forget the side chat.
+        case sideClear(session: String, side: String)
 
         /// What `vocab.get` is for: exactly one of the two.
         public enum VocabSource: Sendable, Equatable {
@@ -527,7 +535,8 @@ public struct Command: Encodable, Sendable {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .attachBegin, .attachChunk,
-                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand:
+                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
+                 .sideAsk, .sideCancel, .sideClear:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
@@ -540,7 +549,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
-        "session.release",
+        "session.release", "side.ask", "side.cancel", "side.clear",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -662,6 +671,19 @@ public struct Command: Encodable, Sendable {
             try c.put(s, "s")
             try c.put(name, "name")
             try c.put(args, "args")
+        case .sideAsk(let s, let side, let text):
+            try c.put("side.ask", "op")
+            try c.put(s, "s")
+            try c.put(side, "side")
+            try c.put(text, "text")
+        case .sideCancel(let s, let side):
+            try c.put("side.cancel", "op")
+            try c.put(s, "s")
+            try c.put(side, "side")
+        case .sideClear(let s, let side):
+            try c.put("side.clear", "op")
+            try c.put(s, "s")
+            try c.put(side, "side")
         case .sessionEnd(let target):
             try c.put("session.end", "op")
             switch target {
@@ -689,6 +711,8 @@ public enum ServerMessage: Decodable, Sendable {
     case unpairedAck(enrollment: Int64?)
     /// In place of `welcome`: the daemon doesn't serve this device, and says why.
     case refused(Refused)
+    /// The answer to a side question so far.
+    case sidePartial(SidePartial)
     /// A message type this version doesn't know.
     case unknown(type: String)
 
@@ -712,6 +736,7 @@ public enum ServerMessage: Decodable, Sendable {
         case "result": self = .result(try CommandResult(from: decoder))
         case "unpaired.ack": self = .unpairedAck(enrollment: try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment")))
         case "refused": self = .refused(try Refused(from: decoder))
+        case "side.partial": self = .sidePartial(try SidePartial(from: decoder))
         case let t: self = .unknown(type: t)
         }
     }
@@ -812,6 +837,8 @@ public struct Welcome: Decodable, Sendable {
         /// The Mac's own addresses on its local path (`ip:port`, `[ip]:port`), which the
         /// device links Macs by (`PairedHost.update(addresses:)`). Absent: none.
         public var addrs: [String]
+        /// True when the Mac answers side questions (`Command.Op.sideAsk`). Absent: false.
+        public var sideChat: Bool
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -825,6 +852,7 @@ public struct Welcome: Decodable, Sendable {
             hub = c.get("hub", false)
             // One that isn't a string is skipped.
             addrs = (c.opt("addrs") as [Lenient<String>]?)?.compactMap(\.value) ?? []
+            sideChat = c.get("side_chat", false)
         }
     }
 
@@ -1006,6 +1034,8 @@ public struct Event: Decodable, Sendable {
         case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil)
         /// What a command the daemon ran said (`/context`, `/usage`).
         case commandOutput(CommandOutput)
+        /// A question of a side chat was asked, answered or given up, or the side chat cleared.
+        case sideUpdated(SideUpdate)
         /// A kind this version doesn't know, or one whose required fields are missing.
         case unknown
     }
@@ -1118,6 +1148,8 @@ public struct Event: Decodable, Sendable {
             return .commandOutput(CommandOutput(
                 commandID: c.opt("command_id"), name: try c.req("name"), args: args.flatMap { $0.isEmpty ? nil : $0 },
                 text: try c.req("text"), format: c.opt("format")))
+        case "side.updated":
+            return .sideUpdated(try SideUpdate(from: decoder))
         default:
             return .unknown
         }

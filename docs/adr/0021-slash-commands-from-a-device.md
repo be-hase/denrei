@@ -1,6 +1,6 @@
 # ADR-0021: Slash commands from a device: the model runs custom ones, the daemon runs built-ins
 
-- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them; and by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: Codex's `/compact` runs on the thread the daemon holds on the resident app-server, in turn with the instructions; and by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: every session is one the daemon runs, and the plugin's commands do nothing
+- Status: Accepted, amended on 2026-12-21: more built-ins, Codex's among them; and by [ADR-0024](0024-the-daemon-runs-device-sessions.md) on 2026-12-23: Codex's `/compact` runs on the thread the daemon holds on the resident app-server, in turn with the instructions; and by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: every session is one the daemon runs, and the plugin's commands do nothing; and by [ADR-0026](0026-side-chats.md) on 2026-12-24: `/btw` is a side question, asked in the session's own process where one runs, and Codex has it too
 - Date: 2026-12-21
 
 ## Context

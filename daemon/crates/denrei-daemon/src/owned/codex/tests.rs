@@ -10,6 +10,9 @@ use denrei_proto::{
 };
 use std::sync::{Arc, Mutex};
 
+#[path = "tests/side.rs"]
+mod side_chats;
+
 const THREAD: &str = "019b2c4d-0000-7000-8000-00000000c0de";
 const SID: &str = "codex:019b2c4d-0000-7000-8000-00000000c0de";
 const WAIT: Duration = Duration::from_secs(5);
@@ -535,6 +538,7 @@ impl Rig {
             refuse: Mutex::new(None),
             work: Default::default(),
         });
+        let (sides_tx, sides_rx) = mpsc::unbounded_channel();
         let driver = tokio::spawn(super::super::run(
             engine.clone(),
             rx,
@@ -542,8 +546,24 @@ impl Rig {
             fake.clone(),
             release_after,
             None,
+            sides_rx,
         ));
         lock(&engine).set_owned_driver(tx);
+        let (side_tx, side_rx) = mpsc::unbounded_channel();
+        let bins = crate::launch::Bins {
+            claude: None,
+            codex: None,
+            home: root.join("home"),
+            claude_config: root.join("claude"),
+        };
+        tokio::spawn(crate::side::run(
+            engine.clone(),
+            side_rx,
+            bins,
+            sides_tx,
+            fake.clone(),
+        ));
+        lock(&engine).set_side_runner(side_tx);
         Rig {
             _dir: dir,
             repo: repo.to_str().unwrap().to_owned(),
