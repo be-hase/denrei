@@ -1175,6 +1175,7 @@ fn message_vectors() -> Value {
                 ],
             permission_modes: ["manual", "plan", "auto"].map(String::from).to_vec(),
             resume: true,
+            copy: true,
         }),
         // Claude Code's list, as the daemon has it.
         "launch_models_claude_result": models_result(LaunchModels {
@@ -1191,6 +1192,7 @@ fn message_vectors() -> Value {
                 .map(String::from)
                 .to_vec(),
             resume: true,
+            copy: false,
         }),
         // Claude Code's own list, with the model its `default` entry resolves to marked.
         "launch_models_claude_default_result": models_result(LaunchModels {
@@ -1212,6 +1214,7 @@ fn message_vectors() -> Value {
             ],
             permission_modes: vec![],
             resume: false,
+            copy: false,
         }),
         "session_restarting": session(LaunchRef {
             id: "k3v7q2xa".into(),

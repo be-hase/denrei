@@ -366,10 +366,15 @@ struct Source {
     path: Option<String>,
     model: Option<String>,
     effort: Option<String>,
-    exchanges: Vec<crate::transcript::Exchange>,
+    exchanges: Vec<crate::engine::CopiedTurn>,
     earlier: bool,
-    /// The turn that runs in it, which the copy is made from before.
-    running: Option<String>,
+    /// A turn runs in it, which isn't in the copy.
+    running: bool,
+    /// The last turn the copy has, so that none begun meanwhile is in it. None when that one was
+    /// left unfinished: Codex takes only one that ended.
+    last: Option<String>,
+    /// The approval policy and sandbox of a new thread.
+    defaults: (Value, Value),
 }
 
 struct Thread {
@@ -383,6 +388,8 @@ struct Thread {
     bound: bool,
     /// A new thread made as a copy of this one, until it is bound.
     source: Option<Source>,
+    /// Why a copy that was made isn't used, while it is deleted again.
+    failed_copy: Option<Text>,
     cwd: String,
     title: Option<String>,
     settings: LaunchSettings,
@@ -551,8 +558,11 @@ pub(super) async fn drive(
             effort: None,
             exchanges: Vec::new(),
             earlier: false,
-            running: None,
+            running: false,
+            last: None,
+            defaults: Default::default(),
         }),
+        failed_copy: None,
         cwd: spec.cwd.clone(),
         title: spec.name.clone(),
         settings: spec.settings.clone(),
@@ -1033,13 +1043,13 @@ impl Thread {
             .unwrap_or_default();
         let Some(s) = &self.source else { return };
         let (thread, path) = (s.thread.clone(), s.path.clone());
-        let mut running = None;
+        let mut running = false;
         if let Some(t) = turns.first() {
             let status = t.get("status").and_then(Value::as_str);
             let open = t.get("completedAt").is_none_or(Value::is_null);
             // Codex says `interrupted` of a turn another Codex runs, and of one that was
             // left unfinished: it runs only in a process that was there as it began.
-            let runs = match status {
+            running = match status {
                 Some("inProgress") => true,
                 Some("interrupted") if open => {
                     let started = t.get("startedAt").and_then(Value::as_i64);
@@ -1049,16 +1059,17 @@ impl Thread {
                 }
                 _ => false,
             };
-            running = t
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|_| runs)
-                .map(str::to_owned);
         }
-        let done = &turns[usize::from(running.is_some()).min(turns.len())..];
-        if done.is_empty() {
+        let done = &turns[usize::from(running).min(turns.len())..];
+        let Some(last) = done.first() else {
             return self.fail(Text::copy_nothing_yet());
-        }
+        };
+        let ended = last.get("completedAt").is_some_and(|c| !c.is_null());
+        let last = last
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| ended)
+            .map(str::to_owned);
         let earlier = done.len() > COPY_SHOWS
             || r.get("nextCursor").is_some_and(|c| !c.is_null()) && turns.len() > COPY_SHOWS;
         let exchanges = done
@@ -1069,6 +1080,7 @@ impl Thread {
             .collect();
         let s = self.source.as_mut().expect("there");
         s.running = running;
+        s.last = last;
         s.earlier = earlier;
         s.exchanges = exchanges;
         // A copy has the original's approval policy and sandbox unless it is given others:
@@ -1085,6 +1097,9 @@ impl Thread {
         }
         self.approval = r.get("approvalPolicy").cloned().unwrap_or(Value::Null);
         self.sandbox = r.get("sandbox").cloned().unwrap_or(Value::Null);
+        if let Some(s) = self.source.as_mut() {
+            s.defaults = (self.approval.clone(), self.sandbox.clone());
+        }
         // Refused as a new thread is, before anything is made.
         let policy = match self.policy() {
             Ok(p) => p,
@@ -1105,6 +1120,10 @@ impl Thread {
                 _ => return None,
             })
         });
+        if policy.sandbox.is_some() && sandbox.is_none() {
+            // One that can't be named: the copy would have the original's.
+            return self.fail(Text::launch_sandbox_unverified());
+        }
         let mut p = json!({
             "threadId": s.thread,
             "cwd": self.cwd,
@@ -1127,10 +1146,29 @@ impl Thread {
         if let Some(e) = effort {
             p["config"] = json!({"model_reasoning_effort": e});
         }
-        if let Some(t) = &s.running {
-            p["beforeTurnId"] = json!(t);
+        if let Some(t) = &s.last {
+            p["lastTurnId"] = json!(t);
         }
         self.call("thread/fork", p, Call::Start);
+    }
+
+    /// The thread just made can't be the launch's (`why`): the launch fails, and a copy is taken away
+    /// again.
+    fn unmade(&mut self, why: Text) {
+        if self.source.is_none() {
+            return self.fail(why);
+        }
+        tracing::warn!(sid = %self.sid, %why, "deleting a copy that can't be used");
+        self.failed_copy = Some(why);
+        self.delete_copy();
+    }
+
+    /// Deletes the copy just made, which has nothing of its own, and lets go.
+    fn delete_copy(&mut self) {
+        let p = json!({"threadId": self.thread});
+        self.call("thread/delete", p, Call::Unsubscribe);
+        self.closing = true;
+        self.close_by = Some(Instant::now() + CLOSE_WAIT);
     }
 
     /// Another Codex than the resident app-server that has thread `thread` open.
@@ -1142,8 +1180,7 @@ impl Thread {
         let codex = self.e().launch_locations().codex;
         let wanted = [(thread.to_owned(), path)];
         tokio::task::spawn_blocking(move || {
-            crate::launch::writers::Writers::new(&codex)
-                .look(&wanted)
+            crate::launch::writers::look(&codex, &wanted)
                 .into_values()
                 .next()
         })
@@ -1668,10 +1705,15 @@ impl Thread {
                     return self.fail(Text::it_failed());
                 }
                 self.thread = thread.to_owned();
+                if let Some(s) = &self.source {
+                    // What its turns are given is the configuration's in full: the fork took
+                    // only the sandbox's kind.
+                    (self.approval, self.sandbox) = s.defaults.clone();
+                }
                 // The directory Codex names (or the one asked for) must still be the one
                 // checked, the same path or not.
                 if let Some(why) = self.open_dir_refused(&r) {
-                    return self.fail(why);
+                    return self.unmade(why);
                 }
                 if let Some(cwd) = r.get("cwd").and_then(Value::as_str) {
                     self.cwd = cwd.to_owned();
@@ -1679,11 +1721,11 @@ impl Thread {
                 // A configuration denrei doesn't send instructions to fails the launch before
                 // it binds.
                 if let Err(why) = self.unsafe_thread() {
-                    return self.fail(why);
+                    return self.unmade(why);
                 }
                 let title = self.title.clone();
                 let Some(dir) = self.dir else {
-                    return self.fail(Text::dir_changed(&self.cwd));
+                    return self.unmade(Text::dir_changed(&self.cwd));
                 };
                 let sid = self.e().codex_bound(
                     &self.launch,
@@ -1696,11 +1738,7 @@ impl Thread {
                 let Some(sid) = sid else {
                     // Nobody wants the copy any more: it has nothing of its own.
                     if self.source.is_some() {
-                        let p = json!({"threadId": self.thread});
-                        self.call("thread/delete", p, Call::Unsubscribe);
-                        self.closing = true;
-                        self.close_by = Some(Instant::now() + CLOSE_WAIT);
-                        return;
+                        return self.delete_copy();
                     }
                     self.closing = true;
                     return self.unsubscribe();
@@ -1719,6 +1757,11 @@ impl Thread {
                     // Codex has a rollout of it from the start.
                     self.ran = true;
                     self.ran_known = true;
+                    // Asked anew: the app may have let the original go since it was last looked for,
+                    // and its session then goes on.
+                    let original = format!("codex:{}", s.thread);
+                    let by = self.held_by(&s.thread, s.path.clone()).await;
+                    self.e().codex_seen_elsewhere(&original, None, by);
                     self.e().codex_copied(
                         &self.sid,
                         self.run,
@@ -1729,7 +1772,7 @@ impl Thread {
                             effort: s.effort,
                             exchanges: s.exchanges,
                             earlier: s.earlier,
-                            before_turn: s.running.is_some(),
+                            before_turn: s.running,
                         },
                     );
                 }
@@ -4208,7 +4251,7 @@ impl Thread {
     fn end(mut self) {
         let closing = self.closing;
         self.lost();
-        let why = match self.failure.take() {
+        let why = match self.failure.take().or(self.failed_copy.take()) {
             Some(f) => Some(f),
             None if closing => None,
             None => Some(Text::codex_connection_lost()),
@@ -4255,7 +4298,7 @@ fn subagents_of(method: &str, item: &Value) -> Vec<(String, bool)> {
 const COPY_SHOWS: usize = 20;
 
 /// What was said in turn `t` of `thread/turns/list`: the user's message and the replies.
-fn exchange_of(t: &Value) -> Option<crate::transcript::Exchange> {
+fn exchange_of(t: &Value) -> Option<crate::engine::CopiedTurn> {
     let items = t.get("items")?.as_array()?;
     let of = |kind: &'static str| {
         items
@@ -4267,12 +4310,14 @@ fn exchange_of(t: &Value) -> Option<crate::transcript::Exchange> {
         .filter(|t| crate::transcript::is_prompt(t))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let texts = of("agentMessage")
+    let texts: Vec<String> = of("agentMessage")
         .filter_map(|i| i.get("text").and_then(Value::as_str))
         .filter(|t| !t.trim().is_empty())
         .map(str::to_owned)
         .collect();
-    (!prompt.is_empty()).then_some(crate::transcript::Exchange { prompt, texts })
+    // One with only images has its replies.
+    let prompt = (!prompt.is_empty()).then_some(prompt);
+    (prompt.is_some() || !texts.is_empty()).then_some((prompt, texts))
 }
 
 /// Codex's refusal `why` to open or copy a thread, as devices are told it.

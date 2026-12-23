@@ -277,10 +277,13 @@ final class SessionModel: Identifiable {
         if handed.count > 32 { handed.removeFirst(handed.count - 32) }
     }
 
-    /// The words of the instruction a launch was sent with (`images`: how many went with it).
+    /// The words of the instruction a launch was sent with (`images`: how many went with it), which
+    /// wasn't delivered: kept as those sent from the composer are.
     func handed(_ commandID: String, _ text: String, images: Int) {
-        guard !text.isEmpty, images == 0, !handed.contains(where: { $0.id == commandID }) else { return }
+        guard !text.isEmpty || images > 0, !handed.contains(where: { $0.id == commandID }) else { return }
         handed.append((commandID, text))
+        guard !pending.contains(where: { $0.commandID == commandID }) else { return }
+        pending.append(PendingPrompt(commandID: commandID, text: text, images: images, delivery: .sending))
     }
 
     /// Whether an instruction the Mac dropped for `reason` goes back into the composer, rather than
@@ -291,19 +294,21 @@ final class SessionModel: Identifiable {
             || state == .discarded && reason?.code == "codex_open_in_app" && images == 0
     }
 
-    /// A copy of the conversation this session waits for (`continueInCopy`).
-    struct Copying: Equatable {
-        var launch: String
+    /// A copy of the conversation asked for (`HostConnection.continueInCopy`), from when the
+    /// request is handed to the channel.
+    struct SentCopy {
+        var commandID: String
         /// The composer as it was sent with it, which stays until the copy is there.
         var draft: String
         var images: ImageDraft.Uploaded?
-
-        static func == (a: Copying, b: Copying) -> Bool { a.launch == b.launch }
     }
 
     /// Continue in a Copy is under way: from the tap until the copy is there, or couldn't be made.
     var startingCopy = false
-    private(set) var copying: Copying?
+    /// Nil once it is known how it went.
+    private(set) var sentCopy: SentCopy?
+    /// The launch the Mac makes it with.
+    private(set) var copying: (launch: String, sent: SentCopy)?
     /// The launch of the copy that is there: its screen opens in place of this one's.
     var copiedTo: String?
     /// Why the copy couldn't be made.
@@ -311,26 +316,43 @@ final class SessionModel: Identifiable {
     /// The command it was asked for with, kept while it has no answer.
     var copyAttempts = ResumeAttempts()
 
-    func wait(for copy: Copying) { copying = copy }
+    func copySent(_ copy: SentCopy) { sentCopy = copy }
+
+    /// The Mac makes the copy asked for with launch `id`.
+    func wait(for id: String) {
+        guard let sentCopy else { return }
+        copying = (id, sentCopy)
+        self.sentCopy = nil
+        startingCopy = true
+    }
 
     /// The copy has what was written here.
     func copied() {
         guard let copying else { return }
-        if draft == copying.draft { draft = "" }
-        if let sent = copying.images { images.clear(sent) }
-        self.copying = nil
-        startingCopy = false
+        if draft == copying.sent.draft { draft = "" }
+        if let sent = copying.sent.images { images.clear(sent) }
         copiedTo = copying.launch
+        copyOver()
     }
 
     /// It couldn't be made: what was written stays here. Its images were taken by the launch, so
     /// they are uploaded anew.
     func notCopied(_ why: String) {
-        copying = nil
-        startingCopy = false
         images.forgetUploads()
         copyError = why
+        copyOver()
     }
+
+    /// It has its answer: the next one is another request, which the Mac doesn't answer as this one.
+    private func copyOver() {
+        copying = nil
+        sentCopy = nil
+        startingCopy = false
+        copyAttempts = ResumeAttempts()
+    }
+
+    /// The Mac refused it, or it never left.
+    func copyRefused() { sentCopy = nil }
 
     /// The Mac refused the instruction in its result: the composer keeps it and says why, so
     /// no row shows it, and its `prompt.state` (before or after) adds nothing.

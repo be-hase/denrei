@@ -11,7 +11,7 @@ The daemon runs Codex threads on the user's resident app-server, which the termi
 - The app lets a thread go as it quits, as the thread is archived, or once it was out of view for 3 hours or ten others were seen since. Showing another conversation doesn't free it. Nothing outside the app can ask it to let go.
 - Whoever has a thread open keeps `$CODEX_HOME/thread-writer-locks/<thread>.lock` open, and removes it as it lets go. A Codex that is killed leaves the file, and the next one takes the thread all the same. The resident app-server has such files too.
 - Another app-server can read the thread and what was said in it, during a turn too. It shows a running turn as `interrupted` with no end.
-- `thread/fork` of it works, during a turn too, in a few hundredths of a second whatever its length: the copy's file names the original's and a place in it. The copy takes turns at once and is listed as any thread. With `beforeTurnId` it ends before that turn. The original then can't be deleted while the copy is there; archiving it works.
+- `thread/fork` of it works, during a turn too, in a few hundredths of a second whatever its length: the copy's file names the original's and a place in it. The copy takes turns at once and is listed as any thread. With `lastTurnId` it ends with a turn that is over. The original then can't be deleted while the copy is there; archiving it works.
 - The copy has the original's name, approval policy and sandbox, `never` and `danger-full-access` included, and its developer instructions, but the configuration's model. A goal, what runs in the background and a turn under way stay with the original.
 
 What a device sent to such a conversation came back undelivered.

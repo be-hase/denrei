@@ -410,6 +410,11 @@ impl Engine {
         });
     }
 
+    /// Whether a side question of session `sid` waits for its answer.
+    pub(super) fn side_asking_in(&self, sid: &str) -> bool {
+        self.side.asking.values().any(|a| a.sid == sid)
+    }
+
     /// Session `sid` ends, or is being ended, as `why` says: nothing answers what it was asked,
     /// and what was started to answer it ends.
     pub(super) fn side_session_over(&mut self, sid: &str, why: Text) {

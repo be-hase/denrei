@@ -301,14 +301,23 @@ extension HostConnection {
             request.prompt = text ?? typed
             request.attachments = uploaded?.ids ?? []
             guard Self.fits(request) else { throw CommandFailed(code: "too_large", message: nil) }
-            let id = try await launch(request, commandID: session.copyAttempts.commandID(for: request))
-            session.wait(for: .init(launch: id, draft: draft, images: uploaded))
+            let commandID = session.copyAttempts.commandID(for: request)
+            let id = try await launch(request, commandID: commandID, handedOff: {
+                session.copySent(.init(commandID: commandID, draft: draft, images: uploaded))
+            })
+            session.copySent(.init(commandID: commandID, draft: draft, images: uploaded))
+            session.wait(for: id)
             // It may be there already.
             settleCopies()
         } catch {
+            // With its answer lost, the Mac may have taken it: a launch that names the command says so.
+            guard session.copying == nil else { return }
             session.startingCopy = false
             session.copyAttempts.failed(error)
-            if (error as? CommandFailed)?.code == "bad_attachment" { session.images.forgetUploads() }
+            if let refused = error as? CommandFailed {
+                session.copyRefused()
+                if refused.code == "bad_attachment" { session.images.forgetUploads() }
+            }
             // An image that can't be sent says why itself.
             if !(error is AttachmentTransfer.Failure) { session.copyError = LaunchRefusal.text(error, for: .resume) }
         }

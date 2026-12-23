@@ -1046,7 +1046,7 @@ A launch's `state`:
 
 `copy: true` with `resume`, for Codex, goes on in a copy of the conversation: a new one that has what was said so far, and the original stays as it is ([02-agent-adapters](02-agent-adapters.md#held-by-another-codex)). It is for a conversation another Codex has open, which can't be resumed.
 
-- A device offers it only where the daemon says so (`mac.copy`): one that doesn't know the field would resume the original.
+- A device offers it only where the daemon says so (`mac.copy`), and sends it only to a Mac whose `launch.models` says `copy`, asked right before: one that doesn't know the field would resume the original.
 - The checks are a resume's, but that the original may be open. Once bound, the launch's `session` is the copy's.
 - A launch that resumes such a conversation without `copy` is refused (`busy`, `codex_open_in_app`), and so is an instruction to its session. Both carry `data.mac`.
 - Failed while it is made, the launch is `failed` with why, and the original's session is as before. Bound, the original's session has ended (`continued_in_copy`), if another Codex had its thread.
@@ -1066,6 +1066,7 @@ A launch's `state`:
 - `default: true` marks the model the agent runs when none is chosen, when its catalog says which: Claude Code's own list marks the model its `default` entry resolves to ([02-agent-adapters](02-agent-adapters.md#models)), with no default effort known. At most one model has it; left out, it is `false`, and with no model marked the default is unknown.
 - For Codex, its own catalog as the daemon last read it; when it has never been read, `models` is an empty list, and a read that fails keeps the models read before. For Claude Code, the models it lists itself, as the daemon last read them; when they can't be read, the daemon's own list; and the config's list in place of both when it has one ([02-agent-adapters](02-agent-adapters.md#models)). With no models, the app offers Default and Other… only.
 - `resume: true` says the daemon takes `resume` in `launch.start` and answers `launch.history`. An older daemon leaves it out; the app then offers neither.
+- `copy: true`, for Codex, says it takes `copy` too ([Copying](#copying)).
 - `permission_modes` are the permission modes the agent takes as `mode` ([Settings of a launched session](#settings-of-a-launched-session)), in the order to offer them, which is the agents' own apps' order: for Claude Code `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`; for Codex `manual`, `plan`, `auto`. A device shows them in this order. `bypassPermissions` is never listed. An older daemon leaves the field out; the app then offers Claude Code's five and none for Codex.
 - The answer may wait for the catalog to be read again: `codex debug models` has 10 seconds (Claude Code's, 15), its wait for a runner place included, and a request that comes during a read waits for that read. Commands sent after it on the channel wait for its answer, as for the other commands.
 

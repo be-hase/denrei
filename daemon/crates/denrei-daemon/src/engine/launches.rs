@@ -530,6 +530,9 @@ impl Engine {
         v.into_iter()
             .map(|l| {
                 let mut i = info(&l.rec, l.shown_held());
+                if l.elsewhere().is_some() {
+                    i.attach_hint = None;
+                }
                 i.path = self.redactor.text(&i.path);
                 i.reason = i.reason.map(|r| self.redactor.text(&r));
                 i

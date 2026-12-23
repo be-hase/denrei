@@ -34,6 +34,9 @@ pub enum CodexStart {
     Gone,
 }
 
+/// A turn of the original: what the user wrote (none for images alone), and the replies.
+pub type CopiedTurn = (Option<String>, Vec<String>);
+
 /// What a new thread started as a copy of another has of it (`codex_copied`).
 pub struct Copied {
     /// The original's thread, and its title.
@@ -43,7 +46,7 @@ pub struct Copied {
     pub model: Option<String>,
     pub effort: Option<String>,
     /// The latest of what was said in it, oldest first, and whether there is more before.
-    pub exchanges: Vec<transcript::Exchange>,
+    pub exchanges: Vec<CopiedTurn>,
     pub earlier: bool,
     /// A turn that runs in the original isn't in the copy.
     pub before_turn: bool,
@@ -260,6 +263,7 @@ impl Engine {
     /// way. The conversation stays, and can be resumed once it is free.
     pub(super) fn copy_replaces(&self, sid: &str) -> bool {
         self.rc_is_on(sid)
+            && !self.side_asking_in(sid)
             && self.owned_launch(sid).is_some_and(|l| {
                 l.elsewhere().is_some() && !l.rec.stop_pending && !l.rec.codex_unread()
             })
@@ -299,10 +303,7 @@ impl Engine {
                 EventBody::notice(NoticeLevel::Info, "session.caught_up", text, None),
             );
         }
-        self.mirror_exchanges(
-            sid,
-            c.exchanges.into_iter().map(|x| (Some(x.prompt), x.texts)),
-        );
+        self.mirror_exchanges(sid, c.exchanges.into_iter());
         if c.before_turn {
             let text = Text::copied_before_turn();
             self.emit(

@@ -20,7 +20,7 @@ struct CopyTests {
     /// A Mac with the original's session, and what it was asked to launch.
     private final class Asked { var ops: [Command.Op] = [] }
 
-    private func connection(_ hosts: FakeHosts, refuses: String? = nil) -> (HostConnection, Asked) {
+    private func connection(_ hosts: FakeHosts, refuses: String? = nil, copies: Bool = true) -> (HostConnection, Asked) {
         let host = hosts.connection
         host.demo([Data(#"{"t":"welcome","clock":1,"sessions":[\#(summary(original, mac: app))],"host":{"name":"mac"}}"#.utf8),
                    Data(#"{"t":"caught_up"}"#.utf8)], path: .local)
@@ -28,7 +28,7 @@ struct CopyTests {
         host.demoAnswer = { op in
             switch op {
             case .launchModels:
-                return Self.result(#"{"t":"result","ok":true,"data":{"models":[],"resume":true}}"#)
+                return Self.result(#"{"t":"result","ok":true,"data":{"models":[],"resume":true,"copy":\#(copies)}}"#)
             case .launchStart:
                 asked.ops.append(op)
                 return Self.result(refuses ?? #"{"t":"result","ok":true,"data":{"launch":"k2"}}"#)
@@ -90,7 +90,7 @@ struct CopyTests {
         // Asked again, it is another request, not the one that has its answer.
         host.demoAnswer = { op in
             if case .launchStart = op { asked.ops.append(op) }
-            return Self.result(#"{"t":"result","ok":true,"data":{"launch":"k3","resume":true}}"#)
+            return Self.result(#"{"t":"result","ok":true,"data":{"launch":"k3","resume":true,"copy":true}}"#)
         }
         await host.continueInCopy(session)
         #expect(asked.ops.count == 2 && session.startingCopy)
@@ -153,5 +153,56 @@ struct CopyTests {
         #expect(!resume.same(as: request))
         // A new conversation is no copy.
         #expect(!LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", copy: true).copy)
+    }
+
+    @Test func aMacThatKnowsNoCopiesIsntAskedForOne() async throws {
+        let hosts = FakeHosts()
+        // It would take it for a resume of the original.
+        let (host, asked) = connection(hosts, copies: false)
+        let session = try #require(host.sessions[original])
+        session.draft = "go on"
+        await host.continueInCopy(session)
+        #expect(asked.ops.isEmpty && session.draft == "go on" && session.copyError != nil && !session.startingCopy)
+    }
+
+    @Test func aCopyWhoseAnswerWasLostIsTheSessionsStill() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        session.draft = "go on"
+        session.copySent(.init(commandID: "c1", draft: "go on", images: nil))
+        host.demo([launch("starting", #","command_id":"other""#)], path: .local)
+        #expect(!session.startingCopy)
+        host.demo([Data(#"{"t":"event","s":"","seq":10,"at":9,"kind":"launch.updated","launch":"k8","agent":"codex","path":"/w/app","worktree":false,"state":"starting","device":"d","command_id":"c1"}"#.utf8)], path: .local)
+        #expect(session.startingCopy, "it can't be asked for twice")
+        host.demo([Data(#"{"t":"event","s":"","seq":11,"at":9,"kind":"launch.updated","launch":"k8","agent":"codex","path":"/w/app","worktree":false,"state":"bound","device":"d","command_id":"c1","session":"\#(copy)"}"#.utf8)], path: .local)
+        #expect(session.draft.isEmpty && session.copiedTo == "k8" && !session.startingCopy)
+    }
+
+    @Test func aFailedCopyIsAskedForAnew() throws {
+        let model = try #require({ () -> SessionModel? in
+            let (host, _) = connection(FakeHosts())
+            return host.sessions[original]
+        }())
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", resume: "a", copy: true)
+        let first = model.copyAttempts.commandID(for: request)
+        #expect(model.copyAttempts.commandID(for: request) == first, "with no answer, it is the same command")
+        model.notCopied("no")
+        #expect(model.copyAttempts.commandID(for: request) != first)
+        // Put back in the form, it is a copy still.
+        #expect(request.kept?.conversation.mac?.copy == true)
+    }
+
+    @Test func aFirstInstructionTheCopyDidntTakeShowsWhatItSaid() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        host.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x", copy: true),
+                  of: "k7", commandID: "c7")
+        host.demo([Data(#"{"t":"event","s":"\#(original)","seq":6,"at":6,"kind":"prompt.state","command_id":"c7","state":"discarded","reason":"Codex didn't start the turn (no such model)"}"#.utf8)], path: .local)
+        guard case let .user(text, _, _)? = session.items.last?.kind else { Issue.record("no row"); return }
+        #expect(text == "and the tests" && session.failures["c7"] != nil && session.draft.isEmpty)
     }
 }

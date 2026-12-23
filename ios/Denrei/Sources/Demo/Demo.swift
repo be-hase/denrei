@@ -914,7 +914,7 @@ enum Demo: String {
                 ["model": "gpt-5.2", "name": "GPT-5.2", "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]],
                 ["model": "gpt-5.1-codex-mini", "name": "GPT-5.1-Codex-Mini", "default_effort": "medium",
                  "efforts": ["medium", "high"]],
-            ], "permission_modes": ["manual", "auto", "plan"], "resume": true]
+            ], "permission_modes": ["manual", "auto", "plan"], "resume": true, "copy": true]
         }
         if case .launchHistory(let agent, _, let cursor) = op {
             typealias Past = (title: String?, hours: Double, more: [String: Any])

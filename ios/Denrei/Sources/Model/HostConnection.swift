@@ -984,8 +984,9 @@ final class HostConnection: Identifiable {
             }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
-            if case let .promptState(command, .discarded, _, _) = e.body, let sent = sentPrompts.first(where: { $0.commandID == command }) {
-                // Its composer has the words back if the conversation was opened elsewhere just then.
+            if case let .promptState(command, state, _, _) = e.body, state == .discarded || state == .rejected, let sent = sentPrompts.first(where: { $0.commandID == command }) {
+                // What a launch was sent with, not delivered: its row says so, with the words, or they
+                // go back into the composer.
                 sessions[e.s]?.handed(sent.commandID, sent.request.prompt, images: sent.request.attachments.count)
             }
             sessions[e.s]?.apply(e, live: !replaying)
@@ -996,7 +997,6 @@ final class HostConnection: Identifiable {
         case .caughtUp:
             replaying = false
             for model in sessions.values { model.caughtUp() }
-            settleCopies()
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
             launchDraft?.images.resume(to: self)
@@ -1029,6 +1029,8 @@ final class HostConnection: Identifiable {
                     }
                 }
             }
+            // As the launches stand now.
+            settleCopies()
             trimLaunches()
             flushOutbox()
         case .sidePartial(let partial):
@@ -1400,13 +1402,14 @@ final class HostConnection: Identifiable {
     private(set) var sentPrompts: [SentLaunch] = []
 
     struct SentLaunch {
-        var id: String
+        /// The launch, once the Mac answered.
+        var id: String?
         var commandID: String
         var request: LaunchRequest
     }
 
-    func keep(_ request: LaunchRequest, of id: String, commandID: String) {
-        sentPrompts.removeAll { $0.id == id }
+    func keep(_ request: LaunchRequest, of id: String? = nil, commandID: String) {
+        sentPrompts.removeAll { $0.commandID == commandID }
         sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
     }
 
@@ -1414,12 +1417,17 @@ final class HostConnection: Identifiable {
     /// from. Nil for any other launch.
     func failedCopy(_ id: String) -> LaunchRequest? {
         guard launches[id]?.state == .failed else { return nil }
-        return sentPrompts.first { $0.id == id && $0.request.copy }?.request
+        return sentRequest(id).flatMap { $0.request.copy ? $0.request : nil }
+    }
+
+    private func sentRequest(_ id: String) -> SentLaunch? {
+        let command = launches[id]?.commandID
+        return sentPrompts.first { $0.id == id || command != nil && $0.commandID == command }
     }
 
     /// Puts what was asked for with launch `id`, a copy that couldn't be made, in New Session.
     func change(failed id: String) {
-        guard let request = failedCopy(id), let sent = sentPrompts.first(where: { $0.id == id }) else { return }
+        guard let request = failedCopy(id), let sent = sentRequest(id) else { return }
         // Its images went with the launch: they are uploaded anew.
         settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
         changeRequest = true
@@ -1428,6 +1436,11 @@ final class HostConnection: Identifiable {
     /// Settles the copies sessions wait for (`SessionModel.copying`), as their launches went.
     func settleCopies() {
         for session in sessions.values {
+            if session.copying == nil, let sent = session.sentCopy,
+               let launch = launches.values.first(where: { $0.commandID == sent.commandID }) {
+                // The Mac took it, though its answer was lost.
+                session.wait(for: launch.id)
+            }
             guard let copying = session.copying, let launch = launches[copying.launch] else { continue }
             switch launch.state {
             case .starting: break

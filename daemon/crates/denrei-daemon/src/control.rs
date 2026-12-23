@@ -624,7 +624,7 @@ async fn launch_reads(
                     // Not read in time: Codex says so as it is resumed.
                     let codex = lock(engine).launch_locations().codex;
                     reads.elsewhere = bounded_read("writers".into(), HISTORY_TIMEOUT, move || {
-                        crate::launch::writers::Writers::new(&codex).look(&threads)
+                        crate::launch::writers::look(&codex, &threads)
                     })
                     .await
                     .unwrap_or_default();
@@ -1957,6 +1957,7 @@ async fn offlock_command(
                     .map(|m| (*m).to_owned())
                     .collect(),
                 resume: true,
+                copy: *agent == Agent::Codex,
             };
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();

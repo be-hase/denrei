@@ -45,7 +45,15 @@ struct LaunchRequest: Equatable {
     /// The past conversation it goes on with, for the form to pick again.
     var kept: ConversationChoice.Kept? {
         resume.map {
-            .init(agent: agent, candidate: candidate, conversation: PastConversation(id: $0, title: resumeTitle, running: false))
+            var past = PastConversation(id: $0, title: resumeTitle, running: false)
+            if copy {
+                // Still a copy, until the Mac lists the conversation as it is now.
+                var mac = AtMac(place: .codex, state: .unknown)
+                mac.copy = true
+                past.mac = mac
+                past.atMac = true
+            }
+            return .init(agent: agent, candidate: candidate, conversation: past)
         }
     }
 }
@@ -231,15 +239,17 @@ extension HostConnection {
     /// didn't resume its conversations, which it does once denrei for Mac is updated.
     func asksAgain(_ agent: Agent) -> Bool { !resumeAgents.contains(agent) || models[agent] == nil }
 
-    /// Whether the Mac on this connection resumes `agent`'s conversations, as its
-    /// `launch.models` says now; `resumeAgents` follows.
-    func takesResume(_ agent: Agent) async throws -> Bool {
+    /// Whether the Mac on this connection resumes `agent`'s conversations (`copy`: and goes on in
+    /// copies of them), as its `launch.models` says now; `resumeAgents` follows.
+    func takesResume(_ agent: Agent, copy: Bool = false) async throws -> Bool {
         let result = try await send(.launchModels(agent: agent))
         let resumes = Self.resumes(data: result.data)
         if resumes != resumeAgents.contains(agent) {
             if resumes { resumeAgents.insert(agent) } else { resumeAgents.remove(agent) }
         }
-        return resumes
+        guard copy else { return resumes }
+        guard case .object(let fields)? = result.data else { return false }
+        return resumes && fields["copy"] == .bool(true)
     }
 
     static func command(_ request: LaunchRequest) -> Command.Op {
@@ -274,7 +284,8 @@ extension HostConnection {
     ///
     /// A resume goes only to a Mac that takes `resume` (one that doesn't would start a new
     /// conversation instead): this connection is asked first (`launch.models`), and it is
-    /// sent only if no other connection came up meanwhile. Otherwise it fails as
+    /// sent only if no other connection came up meanwhile. So does a copy, which an older Mac would
+    /// take for a resume of the original. Otherwise it fails as
     /// `unsupported`, and nothing is sent.
     func launch(
         _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false,
@@ -283,11 +294,14 @@ extension HostConnection {
         var allowed: @MainActor () -> Bool = { true }
         if request.resume != nil {
             let welcome = welcomes
-            guard try await takesResume(request.agent), welcome == welcomes else {
+            guard try await takesResume(request.agent, copy: request.copy), welcome == welcomes else {
                 throw CommandFailed(code: "unsupported", message: nil)
             }
             allowed = { [weak self] in self?.welcomes == welcome }
         }
+        // Kept from before it goes: what becomes of its instruction may be told ahead of the answer,
+        // or without one.
+        keep(request, commandID: commandID)
         let result = try await send(
             Self.command(request), commandID: commandID, sentAt: sentAt, handedOff: handedOff, allowed: allowed)
         guard let id = Self.launchID(result) else {

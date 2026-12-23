@@ -6087,7 +6087,7 @@ pub use launches::Reporter;
 #[cfg(test)]
 pub use owned::set_next_conversation;
 pub use owned::{Held, Watched};
-pub use owned_codex::{CodexStart, Copied};
+pub use owned_codex::{CodexStart, Copied, CopiedTurn};
 mod side;
 mod slash;
 mod tasks;

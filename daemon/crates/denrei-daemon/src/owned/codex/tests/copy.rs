@@ -116,6 +116,14 @@ impl Rig {
         c
     }
 
+    /// The original's lock file, open in this process as an app would have it.
+    fn app_has_original(&self) -> std::fs::File {
+        let locks = self.rollout.split_once("/sessions/").unwrap().0.to_owned();
+        let locks = std::path::Path::new(&locks).join("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        std::fs::File::create(locks.join(format!("{ORIGINAL}.lock"))).unwrap()
+    }
+
     async fn failed(&self, launch: &str) -> String {
         self.until("the launch failed", |e| {
             e.launch_info(launch).unwrap().state == LaunchState::Failed
@@ -135,6 +143,7 @@ fn launch_of(r: CommandResult) -> String {
 async fn a_copy_has_what_was_said_and_takes_the_instruction() {
     let mut rig = Rig::with_original();
     rig.refused_original().await;
+    let app = rig.app_has_original();
     let mut events = lock(&rig.engine).subscribe();
     let id = launch_of(rig.copy("now the changelog", None));
     let turns = [
@@ -148,7 +157,7 @@ async fn a_copy_has_what_was_said_and_takes_the_instruction() {
     assert_eq!(
         p,
         json!({"threadId": ORIGINAL, "cwd": rig.repo, "excludeTurns": true,
-            "approvalPolicy": "on-request", "approvalsReviewer": "user",
+            "approvalPolicy": "on-request", "approvalsReviewer": "user", "lastTurnId": "t2",
             "sandbox": "workspace-write", "model": "gpt-other",
             "config": {"model_reasoning_effort": "high"}})
     );
@@ -206,6 +215,7 @@ async fn a_copy_has_what_was_said_and_takes_the_instruction() {
     );
     let original = lock(&rig.engine).session(ORIGINAL_SID).unwrap();
     assert!(!original.rc);
+    drop(app);
     // Nothing was asked of the original but to read it and to copy it.
     assert!(
         c.skipped
@@ -226,7 +236,8 @@ async fn a_copy_leaves_out_the_turn_that_runs() {
     ];
     let mut c = rig.source(&turns, "readOnly").await;
     let (rid, p) = c.call("thread/fork").await;
-    assert_eq!(p["beforeTurnId"], "t2");
+    // The copy ends with the last turn that is over, so no turn begun since is in it either.
+    assert_eq!(p["lastTurnId"], "t1");
     assert_eq!(p["sandbox"], "read-only");
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
     rig.until("the copy is open", |e| {
@@ -255,7 +266,7 @@ async fn an_unfinished_turn_nothing_runs_is_copied() {
     ];
     let mut c = rig.source(&turns, "workspaceWrite").await;
     let (rid, p) = c.call("thread/fork").await;
-    assert!(p.get("beforeTurnId").is_none(), "{p}");
+    assert!(p.get("lastTurnId").is_none(), "{p}");
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
     rig.until("the copy is open", |e| {
         e.session(SID).is_some_and(|s| s.last_seq > 4)
@@ -328,4 +339,54 @@ async fn nothing_is_copied_without_a_sandbox_or_once_cancelled() {
     assert_eq!(p["threadId"], THREAD);
     assert!(lock(&rig.engine).session(SID).is_none());
     rig.driver.abort();
+}
+
+#[tokio::test]
+async fn the_originals_session_goes_on_if_it_is_free_by_then() {
+    let mut rig = Rig::with_original();
+    rig.refused_original().await;
+    launch_of(rig.copy("", None));
+    // The app has quit: nobody has the lock file open.
+    let mut c = rig.source(&[said("t1", "a", "b")], "workspaceWrite").await;
+    let (rid, _) = c.call("thread/fork").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    rig.until("the copy is open", |e| e.session(SID).is_some())
+        .await;
+    let original = lock(&rig.engine).session(ORIGINAL_SID).unwrap();
+    assert!(original.rc && original.launch.unwrap().mac.is_none());
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_copy_that_cant_be_used_is_deleted_and_its_turns_have_the_configurations_sandbox() {
+    let mut rig = Rig::with_original();
+    let id = launch_of(rig.copy("go on", None));
+    let mut c = rig.source(&[said("t1", "a", "b")], "workspaceWrite").await;
+    let (rid, _) = c.call("thread/fork").await;
+    let mut made = thread_answer("/", &rig.rollout, "idle");
+    made["sandbox"] = json!({"type": "dangerFullAccess"});
+    c.reply(&rid, made.clone());
+    let (rid, p) = c.call("thread/delete").await;
+    assert_eq!(p["threadId"], THREAD);
+    c.reply(&rid, json!({}));
+    assert!(rig.failed(&id).await.contains("directory"));
+    // Whatever the fork says it has, a turn has what a new thread would.
+    launch_of(rig.copy("go on", None));
+    let mut c = rig.source(&[said("t1", "a", "b")], "workspaceWrite").await;
+    let (rid, _) = c.call("thread/fork").await;
+    let mut made = thread_answer(&rig.repo, &rig.rollout, "idle");
+    made["sandbox"] = json!({"type": "dangerFullAccess"});
+    c.reply(&rid, made);
+    let p = c.turn("t9").await;
+    assert_eq!(p["sandboxPolicy"]["type"], "workspaceWrite");
+    rig.driver.abort();
+}
+
+#[test]
+fn a_turn_of_images_alone_keeps_its_reply() {
+    let t = json!({"items": [
+        {"type": "userMessage", "id": "u", "content": [{"type": "localImage", "path": "/x.png"}]},
+        {"type": "agentMessage", "id": "a", "text": "A cat."}]});
+    assert_eq!(exchange_of(&t), Some((None, vec!["A cat.".to_owned()])));
+    assert_eq!(exchange_of(&json!({"items": []})), None);
 }

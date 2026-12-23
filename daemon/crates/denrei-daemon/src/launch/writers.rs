@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -19,6 +21,9 @@ const TAIL: u64 = 512 * 1024;
 /// How many files with no Codex found for them are looked for among every process at once: it
 /// takes a tenth of a second or more each.
 const MAX_WIDE: usize = 3;
+/// How long such a file is taken to be left behind: a Codex that opens the thread again has the same
+/// file open.
+const STALE_FOR: Duration = Duration::from_secs(30);
 
 /// A Codex other than the user's resident app-server that has a thread open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,18 +57,30 @@ struct Holder {
     exe: String,
 }
 
+/// Those of `threads` (each with its rollout, if known) that another Codex than the resident
+/// app-server has open, for `codex` (`$CODEX_HOME`). What is found is remembered for every caller.
+/// Blocking.
+pub fn look(codex: &Path, threads: &[(String, Option<String>)]) -> HashMap<String, Elsewhere> {
+    static SHARED: LazyLock<Mutex<HashMap<PathBuf, Writers>>> = LazyLock::new(Default::default);
+    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    shared
+        .entry(codex.to_owned())
+        .or_insert_with(|| Writers::new(codex))
+        .look(threads)
+}
+
 /// Looks for the Codex that has each of some threads open, and remembers what it found while
 /// the lock files stay the same.
-pub struct Writers {
+struct Writers {
     codex: PathBuf,
     found: HashMap<PathBuf, (u64, Holder)>,
     /// Files no process has open, looked for among all of them.
-    stale: HashMap<PathBuf, u64>,
+    stale: HashMap<PathBuf, (u64, Instant)>,
 }
 
 impl Writers {
     /// `codex`: `$CODEX_HOME`.
-    pub fn new(codex: &Path) -> Self {
+    fn new(codex: &Path) -> Self {
         Self {
             codex: codex.to_owned(),
             found: HashMap::new(),
@@ -73,7 +90,7 @@ impl Writers {
 
     /// Those of `threads` (each with its rollout, if known) that another Codex than the
     /// resident app-server has open. Blocking.
-    pub fn look(&mut self, threads: &[(String, Option<String>)]) -> HashMap<String, Elsewhere> {
+    fn look(&mut self, threads: &[(String, Option<String>)]) -> HashMap<String, Elsewhere> {
         let mut out = HashMap::new();
         // By its real path, as the system names an open file.
         let Ok(locks) = self.codex.join("thread-writer-locks").canonicalize() else {
@@ -111,11 +128,15 @@ impl Writers {
             let mut wide = 0;
             for (file, ino) in unknown {
                 let mut holder = holders.remove(&file);
-                if holder.is_none() && self.stale.get(&file) != Some(&ino) && wide < MAX_WIDE {
+                let stale = self
+                    .stale
+                    .get(&file)
+                    .is_some_and(|(i, at)| *i == ino && at.elapsed() < STALE_FOR);
+                if holder.is_none() && !stale && wide < MAX_WIDE {
                     wide += 1;
                     holder = any_holder(&file);
                     if holder.is_none() {
-                        self.stale.insert(file.clone(), ino);
+                        self.stale.insert(file.clone(), (ino, Instant::now()));
                     }
                 }
                 if let Some(h) = holder {
@@ -157,13 +178,13 @@ impl Writers {
 }
 
 /// How often the watcher looks.
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Watches for the threads of bound Codex sessions that another Codex opens or lets go of while
 /// the daemon hasn't them open, so that a device is told before it sends anything.
 pub async fn watch(engine: crate::control::SharedEngine) {
     let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
-    let mut writers = Writers::new(&lock().launch_locations().codex);
+    let codex = lock().launch_locations().codex;
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let watched = lock().codex_watch_list();
@@ -174,15 +195,11 @@ pub async fn watch(engine: crate::control::SharedEngine) {
             .iter()
             .map(|(_, thread, path)| (thread.clone(), path.clone()))
             .collect();
-        let Ok((back, mut seen)) = tokio::task::spawn_blocking(move || {
-            let seen = writers.look(&threads);
-            (writers, seen)
-        })
-        .await
-        else {
-            return;
+        let codex = codex.clone();
+        let looked = tokio::task::spawn_blocking(move || look(&codex, &threads)).await;
+        let Ok(mut seen) = looked else {
+            continue;
         };
-        writers = back;
         for (sid, thread, _) in watched {
             lock().codex_seen_elsewhere(&sid, None, seen.remove(&thread));
         }
@@ -297,7 +314,10 @@ fn codex_holders(files: &[PathBuf]) -> HashMap<PathBuf, Holder> {
 
 /// Whatever process has `file` open (a Codex run under another name).
 fn any_holder(file: &Path) -> Option<Holder> {
-    sys::with_open(file).into_iter().find_map(holder)
+    sys::with_open(file)
+        .into_iter()
+        .filter(|pid| sys::open_files(*pid).iter().any(|f| f == file))
+        .find_map(holder)
 }
 
 /// What the system says of processes and their files.
@@ -309,12 +329,15 @@ mod sys {
 
     const PROC_ALL_PIDS: u32 = 1;
     const PROC_PIDFDVNODEPATHINFO: c_int = 2;
+    /// `FWRITE` of `<sys/fcntl.h>`: open to write.
+    const FWRITE: u32 = 2;
 
     /// `struct vnode_fdinfowithpath` of `<sys/proc_info.h>`.
     #[repr(C)]
     struct VnodeFdInfoWithPath {
         /// `struct proc_fileinfo`: the open flags, status, offset, type and guard flags.
-        file: [u64; 3],
+        flags: u32,
+        file: [u32; 5],
         vnode: libc::vnode_info_path,
     }
 
@@ -353,7 +376,7 @@ mod sys {
         Some(PathBuf::from(OsStr::from_bytes(&buf[..n])))
     }
 
-    /// The files process `pid` has open, by their paths.
+    /// The files process `pid` has open to write, by their paths.
     pub fn open_files(pid: u32) -> Vec<PathBuf> {
         let pid = pid as c_int;
         let one = size_of::<libc::proc_fdinfo>();
@@ -391,7 +414,8 @@ mod sys {
                         size,
                     )
                 };
-                if n != size {
+                // Codex opens a lock file to write.
+                if n != size || info.flags & FWRITE == 0 {
                     return None;
                 }
                 // SAFETY: the system ends the path with a zero, within the field.
@@ -492,19 +516,30 @@ mod tests {
         // Left by a crash.
         assert_eq!(look(&mut w, None), None);
         assert!(lock.exists());
-        // Another program (`tail`) opens it: found although it isn't called codex. Another
-        // file, as Codex makes one each time it opens a thread.
+        // One that only reads it doesn't have the thread.
+        let mut reads = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::fs::File::open(&lock).unwrap())
+            .spawn()
+            .unwrap();
+        assert_eq!(look(&mut Writers::new(&home), None), None);
+        reads.kill().unwrap();
+        reads.wait().unwrap();
+        // Another program has it: found although it isn't called codex. Another file, as Codex makes one each time it opens a thread.
         std::fs::remove_file(&lock).unwrap();
         std::fs::write(&lock, "").unwrap();
-        let mut held = std::process::Command::new("tail")
-            .arg("-f")
-            .arg(&lock)
-            .stdout(std::process::Stdio::null())
+        let open = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&lock)
+            .unwrap();
+        let mut held = std::process::Command::new("sleep")
+            .arg("60")
+            .stdout(open)
             .spawn()
             .unwrap();
         let mut found = None;
         for _ in 0..100 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
             w.stale.clear();
             found = look(&mut w, None);
             if found.is_some() {

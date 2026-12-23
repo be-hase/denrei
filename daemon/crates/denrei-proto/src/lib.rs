@@ -560,6 +560,9 @@ pub struct LaunchModels {
     /// (`launch.start` `resume`). An older daemon sends none.
     #[serde(default, skip_serializing_if = "is_false")]
     pub resume: bool,
+    /// The daemon goes on in a copy of one (`launch.start` `copy`). An older daemon sends none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copy: bool,
 }
 
 /// A past conversation of an agent (`launch.history`).

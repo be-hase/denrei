@@ -552,6 +552,7 @@
     "launch_models_result": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "data": {
+        "copy": true,
         "models": [
           {
             "default_effort": "medium",
