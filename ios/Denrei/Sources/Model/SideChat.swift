@@ -1,0 +1,175 @@
+import DenreiKit
+import Foundation
+
+/// A session's side chat (docs/spec/07-ios-app.md#side-chat): what was asked beside the
+/// conversation, and answered. The Mac's log has it all, so it comes again with the replay,
+/// and every device shows the same one.
+@MainActor
+@Observable
+final class SideChat {
+    struct Exchange: Identifiable, Equatable {
+        /// The command that asked it.
+        let id: String
+        let side: String
+        var question: String
+        var state: State
+    }
+
+    enum State: Equatable {
+        /// On its way to the Mac.
+        case sending
+        /// Asked: the answer so far, when the agent shows it as it writes (Codex).
+        case asking(String?)
+        /// Markdown.
+        case answered(String)
+        /// Why.
+        case failed(String)
+        case stopped
+
+        /// Nothing more comes.
+        var over: Bool {
+            switch self {
+            case .sending, .asking: false
+            case .answered, .failed, .stopped: true
+            }
+        }
+    }
+
+    /// The Mac answers side questions (`Welcome.Host.sideChat`).
+    var offered = false
+    /// The sheet's draft, kept while it is closed.
+    var draft = ""
+    /// The sheet is on screen: what comes is seen.
+    var shown = false {
+        didSet { if shown { unread = false } }
+    }
+    /// An answer came while the sheet was closed.
+    private(set) var unread = false
+    /// The questions of all side chats not cleared, oldest first.
+    private var all: [Exchange] = []
+    /// The side chat shown and asked in; nil: none yet.
+    private var current: String?
+    /// The side chats cleared here: what still comes of one is past.
+    private var cleared: Set<String> = []
+    /// The questions asked here, since the app started.
+    private var own: Set<String> = []
+
+    /// What the sheet shows.
+    var exchanges: [Exchange] { all.filter { $0.side == current } }
+    /// The question whose answer is on its way.
+    var asking: Exchange? { all.last { $0.side == current && !$0.state.over } }
+
+    /// A question asked here: what `side.ask` names.
+    func begin(_ question: String) -> Exchange {
+        let side = current ?? UUIDv7.make()
+        current = side
+        let exchange = Exchange(id: UUIDv7.make(), side: side, question: question, state: .sending)
+        all.append(exchange)
+        own.insert(exchange.id)
+        return exchange
+    }
+
+    /// The question didn't get to the Mac, or the Mac refused it. One the Mac says it has
+    /// (its answer was lost, not the question) goes on.
+    func failed(_ id: String, _ why: String) {
+        update(id) { if $0 == .sending { $0 = .failed(why) } }
+    }
+
+    /// Takes a question away that failed or was stopped, to ask it again.
+    func remove(_ id: String) {
+        all.removeAll { $0.id == id && $0.state.over }
+    }
+
+    /// The side chat is over: the next question begins another. Its id, for the Mac to forget
+    /// it, if anything was asked in it.
+    func clear() -> String? {
+        guard let side = current else { return nil }
+        forget(side)
+        return side
+    }
+
+    private func forget(_ side: String) {
+        cleared.insert(side)
+        all.removeAll { $0.side == side }
+        if current == side { current = nil }
+        if exchanges.isEmpty { unread = false }
+    }
+
+    /// Another history (`SessionModel.noteGap`).
+    func reset() {
+        all = []
+        current = nil
+        unread = false
+    }
+
+    /// What the Mac says of a question. `live`: not from the replay.
+    func apply(_ update: SideUpdate, live: Bool) {
+        guard !cleared.contains(update.side) else { return }
+        switch update.state {
+        case .cleared:
+            forget(update.side)
+        case .asking:
+            if all.contains(where: { $0.id == update.commandID }) {
+                self.update(update.commandID) { $0 = .asking(nil) }
+                return
+            }
+            all.append(Exchange(id: update.commandID, side: update.side, question: update.question ?? "", state: .asking(nil)))
+            // The latest side chat, whichever device began it, unless this one is in another.
+            if !shown || current == nil { current = update.side }
+        case .answered:
+            self.update(update.commandID) { $0 = .answered(update.answer ?? "") }
+            // One asked here may have been answered while the Mac wasn't connected.
+            if !shown, live || own.contains(update.commandID), all.contains(where: { $0.id == update.commandID }) {
+                unread = true
+            }
+        case .failed:
+            let why = update.reason?.userText ?? ""
+            self.update(update.commandID) { $0 = .failed(why) }
+        case .cancelled:
+            self.update(update.commandID) { $0 = .stopped }
+        }
+    }
+
+    /// The answer so far.
+    func apply(_ partial: SidePartial) {
+        update(partial.commandID) { if case .asking = $0 { $0 = .asking(partial.text) } }
+    }
+
+    private func update(_ id: String, _ change: (inout State) -> Void) {
+        guard let i = all.lastIndex(where: { $0.id == id }) else { return }
+        change(&all[i].state)
+    }
+
+    /// An answer as a quote, for the session's composer.
+    static func quote(_ answer: String) -> String {
+        answer.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n") + "\n\n"
+    }
+}
+
+extension HostConnection {
+    /// Asks `question` in the session's side chat.
+    func ask(_ question: String, beside session: SessionModel) {
+        let exchange = session.side.begin(question)
+        Task {
+            do {
+                try await send(.sideAsk(session: session.id, side: exchange.side, text: question), commandID: exchange.id)
+            } catch {
+                session.side.failed(exchange.id, error.userText)
+            }
+        }
+    }
+
+    /// Gives up the question on its way in the session's side chat.
+    func stopAsking(beside session: SessionModel) async throws {
+        guard let asking = session.side.asking else { return }
+        try await send(.sideCancel(session: session.id, side: asking.side))
+    }
+
+    /// Ends the session's side chat: the next question begins another. The Mac keeps an old
+    /// one it isn't told of until its log goes, which harms nothing.
+    func clearSideChat(of session: SessionModel) {
+        guard let side = session.side.clear() else { return }
+        Task { _ = try? await send(.sideClear(session: session.id, side: side)) }
+    }
+}

@@ -33,6 +33,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
 | Command (a slash command) | コマンド | Its name stays as typed: `/compact`. Its arguments: 引数 |
+| Side chat | サイドチャット | Questions beside the conversation (会話とは別に), which it never sees: the menu item, the sheet, and what `/btw` opens. New Side Chat: 新しいサイドチャット; Ask Again: もう一度質問; Quote in Conversation: 会話に引用. The conversation itself, in the sheet: 元の会話 |
 | Skill | スキル | A command the agent can also use by itself; Codex names one with `$` |
 | Built-in (a command) | 組み込み | One of the agent's own, such as `/model` |
 | Export (a conversation) | 書き出す | `/export`, which shares it as Markdown |

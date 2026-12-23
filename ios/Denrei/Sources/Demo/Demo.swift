@@ -27,6 +27,9 @@ enum Demo: String {
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
     case commands
+    /// Side chats: one answered while its sheet was closed (shop), one being written (the Codex
+    /// notes), one that failed (docs); none yet in the others.
+    case side
     /// A closed session whose conversation can be resumed, besides the others, and a resume
     /// asked for in New Session that the Mac didn't answer.
     case resume
@@ -109,6 +112,8 @@ enum Demo: String {
             ])
         case .commands:
             studio.demo(commandsMessages())
+        case .side:
+            studio.demo(sideMessages())
         case .modes:
             let s = "codex:blog"
             studio.demo([
@@ -305,7 +310,7 @@ enum Demo: String {
                     "t": "event", "s": s, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
                 ]) { a, _ in a })
         }
-        var out = [welcome("Studio Mac", sessions)]
+        var out = [welcome("Studio Mac", sessions, ["side_chat": true])]
         // An approval of a command, with what Allow for this session adds.
         out += [
             event("claude:login", "prompt.state", minutes: 6, ["command_id": "demo-login", "state": "delivered"]),
@@ -534,6 +539,51 @@ enum Demo: String {
         ]
     }
 
+    private static func sideMessages() -> [Data] {
+        var seq = 600
+        func event(_ s: String, _ id: String, _ state: String, _ fields: [String: Any]) -> Data {
+            seq += 1
+            return json(fields.merging([
+                "t": "event", "s": s, "seq": seq, "at": now - 60_000, "kind": "side.updated",
+                "side": "demo-\(s)", "command_id": id, "state": state,
+            ]) { a, _ in a })
+        }
+        return [
+            event(shop, "q1", "asking", ["question": say("Is applyCoupon used anywhere else?",
+                                                         "applyCoupon はほかでも使われている？")]),
+            event(shop, "q1", "answered", ["answer": say(
+                "Only in `src/checkout.ts`, once, when the order is placed.",
+                "`src/checkout.ts` で1回、注文の確定時にだけ使われています。")]),
+            event(shop, "q2", "asking", ["question": say("And what happens with two coupons?",
+                                                         "クーポンが2枚のときはどうなる？")]),
+            event(shop, "q2", "answered", ["answer": say(
+                """
+                They are applied in order, each to what is left:
+
+                1. the **percentage** coupon first
+                2. then the **fixed amount**, down to 0
+
+                No test covers this yet.
+                """,
+                """
+                順に、残りの金額へ適用されます。
+
+                1. 先に**割合**のクーポン
+                2. 次に**定額**のクーポン（0円まで）
+
+                このケースのテストはまだありません。
+                """)]),
+            event("codex:notes", "q3", "asking", ["question": say("How are notes without a date sorted?",
+                                                                  "日付のないメモはどう並ぶ？")]),
+            json(["t": "side.partial", "s": "codex:notes", "side": "demo-codex:notes", "command_id": "q3",
+                  "text": say("They come last, by file name. `sortNotes` in `src/notes.ts` gives a note without",
+                              "最後に、ファイル名の順で並びます。`src/notes.ts` の `sortNotes` は、日付のないメモに")]),
+            event("claude:docs", "q4", "asking", ["question": say("Which endpoints have no example?",
+                                                                  "例がないエンドポイントはどれ？")]),
+            event("claude:docs", "q4", "failed", ["reason": "it didn't finish in time", "detail": ["code": "command_slow"]]),
+        ]
+    }
+
     /// After the shop's turns: `/review-pr 42` sent from here and answered, `/context`, and
     /// `/compact` restarting Claude Code.
     private static func commandsMessages() -> [Data] {
@@ -668,8 +718,9 @@ enum Demo: String {
         if case .commandsList(let session) = op {
             data = ["commands": commands(session), "fresh_at": now]
         }
-        if case .sessionCommand = op {
-            data = [:]
+        switch op {
+        case .sessionCommand, .sideAsk, .sideCancel, .sideClear: data = [:]
+        default: break
         }
         guard let data else { return nil }
         return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": data]))

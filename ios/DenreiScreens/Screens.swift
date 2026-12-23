@@ -241,6 +241,70 @@ final class Screens: XCTestCase {
         try check(app, "29f-command-context")
     }
 
+    /// Side chats: that one was answered, the menu, one with answers and one waiting for its
+    /// answer, with the keyboard; one Codex is writing; one that failed; and none yet, during a
+    /// turn, opened with `/btw`.
+    @MainActor func test38SideChat() throws {
+        let item = japanese ? "サイドチャット" : "Side Chat"
+        // The menu's button, last in the bar (its name differs by language).
+        @MainActor func menu(_ app: XCUIApplication) {
+            sleep(1)
+            let bar = app.navigationBars.firstMatch.buttons
+            bar.element(boundBy: bar.count - 1).tap()
+            sleep(1)
+        }
+        @MainActor func sheet(_ app: XCUIApplication) {
+            menu(app)
+            app.buttons[item].firstMatch.tap()
+            XCTAssert(app.navigationBars[item].waitForExistence(timeout: 5))
+            sleep(1)
+        }
+        var app = launch("side")
+        open(app, "shop")
+        sleep(1)
+        try check(app, "38-side-answered")
+        menu(app)
+        try check(app, "38b-side-menu")
+        app.buttons[item].firstMatch.tap()
+        sleep(2)
+        try check(app, "38c-side-chat")
+        let field = app.descendants(matching: .any).matching(
+            NSPredicate(format: "placeholderValue == %@", japanese ? "サイドチャットで質問" : "Ask a side question")).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(japanese ? "そのテストは必要？" : "Is a test for it worth it?")
+        sleep(1)
+        try check(app, "38d-side-keyboard")
+        app.buttons.matching(identifier: japanese ? "送信" : "Send").allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        sleep(1)
+        try check(app, "38e-side-waiting")
+        app = launch("side")
+        open(app, "notes")
+        sheet(app)
+        try check(app, "38f-side-writing")
+        app = launch("side")
+        open(app, "docs")
+        sheet(app)
+        try check(app, "38g-side-failed")
+        app = launch("side")
+        open(app, "api-server")
+        let composer = composerField(app)
+        XCTAssert(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("/bt")
+        sleep(1)
+        try check(app, "38h-side-palette")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "スラッシュ btw" : "slash btw"))
+            .firstMatch.tap()
+        XCTAssert(app.navigationBars[item].waitForExistence(timeout: 5))
+        sleep(2)
+        try check(app, "38i-side-empty")
+        app = launch("voice")
+        open(app, "shop")
+        sheet(app)
+        try check(app, "38j-side-dictation")
+    }
+
     /// Scrolls the `/` palette's list up, found by its Built-in header once: as it scrolls, the
     /// header goes out of it.
     @MainActor private func scrollPalette(_ app: XCUIApplication, times: Int) {

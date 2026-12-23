@@ -14,6 +14,7 @@ struct SessionView: View {
     /// The composer's mode button's sheet.
     @State private var showingModes = false
     @State private var showingRunning = false
+    @State private var showingSide = false
     @State private var resuming = false
     /// `/compact` chosen, with its instructions, until it is confirmed.
     @State private var compacting: String?
@@ -101,6 +102,9 @@ struct SessionView: View {
                     .padding(.horizontal)
                     .padding(.top, 8)
                 }
+                if session.side.unread {
+                    SideAnswerButton { showingSide = true }
+                }
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
                     showingRunning = true
                 }
@@ -169,6 +173,11 @@ struct SessionView: View {
             ToolbarItem(placement: .principal) {
                 SessionHeader(host: host, session: session)
             }
+            if session.side.offered, session.summary.section != .ended {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Side Chat", systemImage: "bubble.left.and.bubble.right") { showingSide = true }
+                }
+            }
             if session.commandAtMac(in: host) != nil {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
@@ -202,6 +211,13 @@ struct SessionView: View {
         .sheet(isPresented: $showingRunning) {
             RunningSheet(session: session)
         }
+        .sheet(isPresented: $showingSide) {
+            SideChatSheet(host: host, session: session, vocabulary: voice.vocabulary)
+        }
+        .onChange(of: showingSide) { _, showing in
+            // The sheet has a mic of its own.
+            if showing { quiet() }
+        }
         .sheet(isPresented: $resuming) {
             ResumeSheet(host: host, session: session)
         }
@@ -218,6 +234,7 @@ struct SessionView: View {
                 showingSettings = false
                 showingModes = false
                 showingRunning = false
+                showingSide = false
                 resuming = false
                 openOnMac = false
                 ending = nil
@@ -356,7 +373,8 @@ struct SessionView: View {
         }
     }
 
-    /// A slash command the app runs: one of its own (`/copy`, `/export`, `/rename`), Settings
+    /// A slash command the app runs: one of its own (`/copy`, `/export`, `/rename`, `/btw`,
+    /// which opens the side chat), Settings
     /// for `/model` and `/effort`, `/plan` once confirmed, the daemon's built-ins (`/compact`
     /// once confirmed, `/btw` with its question), and a new session in place of this one
     /// (`/clear`, `/new`).
@@ -378,7 +396,7 @@ struct SessionView: View {
         case .daemon where command.name == "compact":
             compacting = args
         case .daemon where command.name == "btw" && args.isEmpty:
-            // It needs the question.
+            // A Mac without side chats: it needs the question.
             session.draft = "/btw "
         case .daemon:
             session.draft = ""
@@ -393,7 +411,7 @@ struct SessionView: View {
         }
     }
 
-    /// The commands the app runs itself, with nothing sent but a rename.
+    /// The commands the app runs itself: nothing is sent but a rename and a side question.
     private func local(_ name: String, _ args: String) {
         session.draft = ""
         switch name {
@@ -409,6 +427,12 @@ struct SessionView: View {
                 exported = try SessionExport.write(session)
             } catch {
                 self.error = String(localized: "The conversation couldn't be exported: \(error.localizedDescription)")
+            }
+        case "btw":
+            showingSide = true
+            // One at a time: while an answer is on its way, the question waits in the sheet.
+            if !args.isEmpty {
+                if session.side.asking == nil { host.ask(args, beside: session) } else { session.side.draft = args }
             }
         case "rename":
             if args.isEmpty { renaming = session.title } else { rename(args) }

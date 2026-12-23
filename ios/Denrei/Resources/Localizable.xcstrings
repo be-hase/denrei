@@ -956,6 +956,16 @@
         }
       }
     },
+    "Answered in Side Chat" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットに回答があります"
+          }
+        }
+      }
+    },
     "Apply" : {
       "localizations" : {
         "ja" : {
@@ -1055,6 +1065,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に依頼"
+          }
+        }
+      }
+    },
+    "Ask Again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度質問"
+          }
+        }
+      }
+    },
+    "Ask a side question" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで質問"
+          }
+        }
+      }
+    },
+    "Ask beside the conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話とは別に質問"
+          }
+        }
+      }
+    },
+    "Ask beside the conversation, in Side Chat" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで、会話とは別に質問"
           }
         }
       }
@@ -1392,6 +1442,16 @@
         }
       }
     },
+    "Claude answers from the conversation so far, also while it works. It uses no tools." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeがこれまでの会話をもとに答えます。作業中でも質問できます。ツールは使いません。"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "ja" : {
@@ -1446,6 +1506,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld行のコードブロック。"
+          }
+        }
+      }
+    },
+    "Codex answers from the conversation so far, also while it works. It can read files, but changes nothing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexがこれまでの会話をもとに答えます。作業中でも質問できます。ファイルは読めますが、変更はしません。"
           }
         }
       }
@@ -3248,6 +3318,16 @@
         }
       }
     },
+    "New Side Chat" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいサイドチャット"
+          }
+        }
+      }
+    },
     "New settings apply from Codex's next turn." : {
       "localizations" : {
         "ja" : {
@@ -3264,6 +3344,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macがありません"
+          }
+        }
+      }
+    },
+    "Not answered: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答がありません：%@"
           }
         }
       }
@@ -3725,6 +3815,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キューで待機中（%lld番目）"
+          }
+        }
+      }
+    },
+    "Quote in Conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話に引用"
           }
         }
       }
@@ -4325,6 +4425,16 @@
         }
       }
     },
+    "Side Chat" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャット"
+          }
+        }
+      }
+    },
     "Skills" : {
       "localizations" : {
         "ja" : {
@@ -4451,6 +4561,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に伝えるのを中止しますか？"
+          }
+        }
+      }
+    },
+    "Stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止しました"
           }
         }
       }
@@ -5141,6 +5261,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このビルドにはライセンスが含まれていません。"
+          }
+        }
+      }
+    },
+    "The main conversation doesn't see this." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここでの内容は、元の会話には伝わりません。"
           }
         }
       }
@@ -5949,6 +6079,16 @@
         }
       }
     },
+    "Writing the answer" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答を作成中"
+          }
+        }
+      }
+    },
     "Yesterday" : {
       "localizations" : {
         "ja" : {
@@ -6006,6 +6146,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "[名前]"
+          }
+        }
+      }
+    },
+    "[question]" : {
+      "comment" : "The argument of /btw",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[質問]"
           }
         }
       }
