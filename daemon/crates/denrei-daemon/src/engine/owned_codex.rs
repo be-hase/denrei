@@ -37,6 +37,21 @@ pub fn unbound_key(lid: &str) -> String {
     format!("launch:{lid}")
 }
 
+impl LaunchRec {
+    /// Codex: whether something of the session may run in the thread, as far as the daemon
+    /// knows: it has the thread open, or let go of it without knowing.
+    pub fn codex_unread(&self) -> bool {
+        self.codex_open || self.codex_check
+    }
+
+    /// Codex: nothing of the session runs in the thread.
+    pub(super) fn codex_nothing_runs(&mut self) {
+        self.codex_open = false;
+        self.codex_check = false;
+        self.codex_work.clear();
+    }
+}
+
 impl Engine {
     /// `launch.start` of Codex. A thread it resumes is bound at once, as a Claude Code
     /// conversation is, and opened. A new thread is started by the driver first, and the
@@ -104,6 +119,8 @@ impl Engine {
             ran: false,
             known: false,
             sent: None,
+            work: Vec::new(),
+            turn: None,
             ending: false,
         }));
         tracing::info!(launch = %lid, run, "starting a Codex thread");
@@ -238,6 +255,7 @@ impl Engine {
             l.unscanned = false;
             l.rec.owned_started = true;
             l.rec.codex_open = true;
+            l.rec.codex_check = false;
             let lid = l.rec.id.clone();
             self.launch_changed(&lid);
         }
@@ -477,7 +495,7 @@ impl Engine {
     pub(super) fn codex_end(&mut self, sid: &str, by: Origin, reason: Text) -> bool {
         let Some(l) = self
             .owned_launch(sid)
-            .filter(|l| l.rec.agent == Agent::Codex && l.rec.codex_open)
+            .filter(|l| l.rec.agent == Agent::Codex && l.rec.codex_unread())
         else {
             return false;
         };
@@ -550,6 +568,8 @@ impl Engine {
             ran: true,
             known: true,
             sent: l.rec.codex_sent.clone(),
+            work: l.rec.codex_work.clone(),
+            turn: l.rec.codex_turn.clone().map(|(id, _, owner)| (id, owner)),
             ending: true,
         };
         self.owned_actions.push(OwnedAction::Open(spawn));
@@ -566,7 +586,7 @@ impl Engine {
             return;
         };
         l.rec.stop_pending = false;
-        l.rec.codex_open = false;
+        l.rec.codex_nothing_runs();
         let reason = l.rec.reason.take().unwrap_or_else(Text::session_closed);
         let (lid, by) = (l.rec.id.clone(), l.end_by);
         let owed = std::mem::take(&mut l.end_owed);
@@ -602,24 +622,76 @@ impl Engine {
     /// its thread runs has ended (`why`): the session goes on as it was, devices are told, and
     /// End tries again. `follows`: the run goes on following the thread; else it goes.
     pub fn codex_end_failed(&mut self, sid: &str, run: u64, why: Text, follows: bool) {
-        let why = self.masked_text(&why);
+        self.codex_not_ended(sid, run, Text::launch_stop_failed("codex", &why), follows);
+    }
+
+    /// Run `run` of owned Codex session `sid`, which is being ended, ended what is known to be
+    /// the session's, and left what may be the Mac's: a turn (`turn`), or the commands and
+    /// subagents `what`. The session goes on, devices are told, and the next End ends those too
+    /// (`CodexWork::told`). The thread is opened again if the run doesn't follow it: Codex ends
+    /// the commands of one no client has open.
+    pub fn codex_end_unsure(
+        &mut self,
+        sid: &str,
+        run: u64,
+        turn: bool,
+        what: &[String],
+        follows: bool,
+    ) {
+        let text = if turn {
+            Text::codex_unsure_turn()
+        } else {
+            let mut names: Vec<String> = what
+                .iter()
+                .take(3)
+                .map(|w| format!("`{}`", self.clip(w, MAX_RUNNING_TEXT)))
+                .collect();
+            if what.len() > names.len() {
+                names.push("…".to_owned());
+            }
+            Text::codex_unsure_work(&names.join(", "))
+        };
+        if self.codex_not_ended(sid, run, text, follows) && !follows {
+            self.owned_open(sid);
+            self.commit();
+        }
+    }
+
+    /// What the thread of owned Codex session `sid` started, as run `run` knows it: stored, so
+    /// whose it is holds across a restart.
+    pub fn codex_work(&mut self, sid: &str, run: u64, work: &[crate::store::CodexWork]) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.rec.codex_work != work)
+        else {
+            return;
+        };
+        l.rec.codex_work = work.to_vec();
+        let rec = Box::new(l.rec.clone());
+        self.ops.push(StoreOp::Launch(rec));
+        self.commit();
+    }
+
+    /// An End wasn't finished, as `text` says: the session goes on. Whether it was this run's.
+    fn codex_not_ended(&mut self, sid: &str, run: u64, text: Text, follows: bool) -> bool {
+        let text = self.masked_text(&text);
         let Some(l) = self
             .owned_launch_mut(sid)
             .filter(|l| l.run == run && l.rec.stop_pending)
         else {
-            return;
+            return false;
         };
         l.rec.stop_pending = false;
         l.rec.reason = None;
         l.end_owed = true;
         let lid = l.rec.id.clone();
-        tracing::warn!(sid, %why, "couldn't end what the Codex thread runs");
+        tracing::warn!(sid, why = %text, "the Codex session isn't ended");
         self.emit(
             sid,
             EventBody::notice(
                 NoticeLevel::Warn,
                 "launch.stop_failed",
-                Text::launch_stop_failed("codex", &why),
+                text,
                 Some(lid.clone()),
             ),
         );
@@ -637,6 +709,7 @@ impl Engine {
         }
         self.launch_changed(&lid);
         self.commit();
+        true
     }
 
     /// Command `command` of owned session `sid`, left running after its turn, ended

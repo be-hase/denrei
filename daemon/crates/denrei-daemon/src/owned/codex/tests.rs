@@ -223,7 +223,7 @@ fn thread_answer(cwd: &str, rollout: &str, status: &str) -> Value {
 
 /// What runs on the fake app-server, whichever connection asks: as Codex 0.179.0 and 0.180.0
 /// were seen to behave (docs/open-questions.md). An interrupt ends a turn, and neither the
-/// commands it started nor its subagents; `terminate` and `clean` end commands.
+/// commands it started nor its subagents; `terminate` ends a command.
 #[derive(Default)]
 struct Work {
     /// The commands the thread has running: item, turn and command line.
@@ -366,11 +366,11 @@ impl Work {
                 };
                 json!({"data": data, "nextCursor": null})
             }
-            "thread/backgroundTerminals/clean" => {
-                let k = kid.expect("only a subagent's commands are cleaned all at once");
-                self.kids[k].commands = 0;
+            "thread/backgroundTerminals/terminate" if let Some(k) = kid => {
+                assert!(self.kids[k].commands > 0);
+                self.kids[k].commands -= 1;
                 self.ended.push(thread);
-                json!({})
+                json!({"terminated": true})
             }
             "thread/backgroundTerminals/terminate" => {
                 let process = p["processId"].as_str().unwrap();
@@ -980,23 +980,14 @@ async fn an_approval_as_codex_sends_it_reaches_the_device() {
     }
 }
 
-/// A subagent asks in a thread of its own: while the session's turn runs, the request reaches
-/// the device as one of that turn, and between turns it is declined, with a notice, rather
-/// than left waiting unseen. One the Mac's turn started is the Mac's to answer.
+/// A subagent asks in a thread of its own: its request reaches the device as one of the turn
+/// that started it, while that one runs. It ends with the subagent's own turn.
 #[tokio::test]
 async fn an_approval_a_subagent_asks_for_reaches_the_device() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (mut c, _) = rig.running("use a subagent", "t1").await;
     rig.subagent_runs("t1", "kid");
-    let ask = |c: &Server, id: i64, kid: &str| {
-        c.ask(
-            id,
-            "item/commandExecution/requestApproval",
-            json!({"kind": "command", "threadId": kid, "turnId": format!("{kid}-turn"),
-                "itemId": format!("x{id}"), "command": "make", "availableDecisions": ["accept", "cancel"]}),
-        );
-    };
-    ask(&c, 0, "kid");
+    subagent_asks(&c, 0, "kid");
     rig.until("it reaches the device", |e| e.session_approvals(SID) == 1)
         .await;
     let mut events = lock(&rig.engine).subscribe();
@@ -1008,7 +999,7 @@ async fn an_approval_a_subagent_asks_for_reaches_the_device() {
             "id": "x0", "command": "make", "status": "completed", "exitCode": 0}}),
     );
     // Answered at the Mac instead: closed on devices.
-    ask(&c, 1, "kid");
+    subagent_asks(&c, 1, "kid");
     rig.until("the next reaches the device", |e| {
         e.session_approvals(SID) == 1
     })
@@ -1019,32 +1010,77 @@ async fn an_approval_a_subagent_asks_for_reaches_the_device() {
     );
     rig.until("it closes", |e| e.session_approvals(SID) == 0)
         .await;
-    assert_eq!(
-        resolutions(&drain(&mut events)),
-        [
-            denrei_proto::ApprovalResolution::Allow,
-            denrei_proto::ApprovalResolution::Pc
-        ]
-    );
-    c.completed("t1");
-    rig.until("the turn ends", |e| {
-        e.session(SID).unwrap().turn == TurnState::Idle
+    // Another turn of the subagent's ends nothing; its own does.
+    subagent_asks(&c, 2, "kid");
+    rig.until("one more reaches the device", |e| {
+        e.session_approvals(SID) == 1
     })
     .await;
-    ask(&c, 2, "kid");
-    assert_eq!(c.answer(2).await, json!({"decision": "decline"}));
-    assert_eq!(notices(&drain(&mut events), "approval.unshown").len(), 1);
+    let over =
+        |turn: &str| json!({"threadId": "kid", "turn": {"id": turn, "status": "interrupted"}});
+    c.note("turn/completed", over("kid-before"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(lock(&rig.engine).session_approvals(SID), 1);
+    c.note("turn/completed", over("kid-turn"));
+    rig.until("it expires", |e| e.session_approvals(SID) == 0)
+        .await;
+    assert_eq!(rig.turn(), TurnState::Running);
+    use denrei_proto::ApprovalResolution::{Allow, Expired, Pc};
+    assert_eq!(resolutions(&drain(&mut events)), [Allow, Pc, Expired]);
+    assert!(!c.answered(2).await);
+    rig.driver.abort();
+}
+
+fn subagent_asks(c: &Server, id: i64, kid: &str) {
+    c.ask(
+        id,
+        "item/commandExecution/requestApproval",
+        json!({"kind": "command", "threadId": kid, "turnId": format!("{kid}-turn"),
+            "itemId": format!("x{id}"), "command": "make", "availableDecisions": ["accept", "cancel"]}),
+    );
+}
+
+/// A subagent's request is never shown as another turn's than the one that started it: once
+/// that is over, the session's is declined, with a notice, and the Mac's left to the Mac, also
+/// while a turn of the device's runs.
+#[tokio::test]
+async fn a_subagents_approval_isnt_shown_as_another_turns() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("use a subagent", "t1").await;
+    rig.subagent_runs("t1", "kid");
+    subagent_asks(&c, 0, "kid");
+    rig.until("it reaches the device", |e| e.session_approvals(SID) == 1)
+        .await;
+    let mut events = lock(&rig.engine).subscribe();
+    // The turn ends with the request open: the subagent, which goes on, waits on nobody.
+    c.completed("t1");
+    assert_eq!(c.answer(0).await, json!({"decision": "decline"}));
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle && e.session_approvals(SID) == 0
+    })
+    .await;
+    subagent_asks(&c, 1, "kid");
+    assert_eq!(c.answer(1).await, json!({"decision": "decline"}));
     rig.mac_turn_runs("t2");
     rig.subagent_runs("t2", "macs");
     rig.work().turn = None;
     c.completed("t2");
-    rig.until("the Mac's turn ended", |e| {
-        e.session(SID)
-            .is_some_and(|s| s.turn == TurnState::Idle && s.background.len() == 2)
+    rig.until_background(2).await;
+    rig.work().answers = false;
+    rig.send("second");
+    c.turn("t3").await;
+    rig.until("the device's turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
     })
     .await;
-    ask(&c, 3, "macs");
-    assert!(!c.answered(3).await);
+    drain(&mut events);
+    subagent_asks(&c, 2, "macs");
+    assert!(!c.answered(2).await);
+    subagent_asks(&c, 3, "kid");
+    assert_eq!(c.answer(3).await, json!({"decision": "decline"}));
+    assert_eq!(lock(&rig.engine).session_approvals(SID), 0);
+    assert_eq!(rig.turn(), TurnState::Running);
+    assert_eq!(notices(&drain(&mut events), "approval.unshown").len(), 2);
     rig.driver.abort();
 }
 
@@ -5360,18 +5396,20 @@ async fn end_leaves_commands_of_the_macs_earlier_turns() {
     rig.driver.abort();
 }
 
-/// Stop ends the turn, and then the command and subagent it left; what a turn of the Mac's
-/// left before runs on.
+/// Stop ends the turn, and then the command and subagent it left, and nothing else: what a turn
+/// of the Mac's left before runs on, and so do a server an earlier turn of the device's left,
+/// and what starts as the stopped turn's is being ended.
 #[tokio::test]
 async fn stop_ends_what_the_turn_left_running() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (mut c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "server");
     c.completed("t1");
     rig.mac_turn_runs("t2");
     rig.command_runs("t2", "macs");
     rig.work().turn = None;
     c.completed("t2");
-    rig.until_background(1).await;
+    rig.until_background(2).await;
     rig.work().answers = false;
     rig.send("second");
     let p = c.turn("t3").await;
@@ -5393,19 +5431,23 @@ async fn stop_ends_what_the_turn_left_running() {
         generation: None,
     });
     assert!(r.ok, "{r:?}");
+    // Listed before Codex says which turn started it: one typed at the Mac meanwhile, say.
+    rig.work()
+        .terminals
+        .push(("next".into(), "t4".into(), "run next".into()));
     let end_at = Instant::now() + WAIT;
     while rig.work().ended.len() < 4 {
         assert!(Instant::now() < end_at, "{:?}", rig.work().ended);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(rig.work().ended, ["t3", "kid-turn", "kid", "ours"]);
-    // Only the Mac's command is left, and shown; the session goes on.
-    rig.until_background(1).await;
+    // The rest is left, and shown; the session goes on.
+    rig.until_background(3).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(rig.work().terminals[0].0, "macs");
     assert_eq!(rig.work().ended.len(), 4);
     let s = lock(&rig.engine).session(SID).unwrap();
-    assert!(s.rc && s.turn == TurnState::Idle && s.background[0].id == "macs");
+    let shown: Vec<&str> = s.background.iter().map(|t| t.id.as_str()).collect();
+    assert!(s.rc && s.turn == TurnState::Idle && shown == ["server", "macs", "next"]);
     let evs = drain(&mut events);
     assert!(notices(&evs, "turn.stop_failed").is_empty(), "{evs:?}");
     assert!(notices(&evs, "background.done").is_empty(), "{evs:?}");
@@ -5529,7 +5571,9 @@ async fn an_end_under_way_goes_on_after_a_restart() {
     let (_c, p) = rig.running("first", "t1").await;
     let client = p["clientUserMessageId"].clone();
     rig.runs("t1", client.clone());
-    rig.work().stuck = true;
+    rig.command_runs("t1", "c1");
+    rig.work().mute = true;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     end(&rig);
     tokio::time::sleep(Duration::from_millis(100)).await;
     lock(&rig.engine).stop_owned_driver();
@@ -5577,5 +5621,242 @@ async fn end_after_the_thread_was_lost_ends_its_turn() {
     c.hello("0.179.0").await;
     rig.until_ended().await;
     assert_eq!(rig.work().ended, ["t1"]);
+    rig.driver.abort();
+}
+
+/// A rig on a database, and what makes the next one on it: `restart` stops its daemon and
+/// starts another, on the same fake app-server.
+struct Restarts {
+    lab: (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ),
+    _dir: tempfile::TempDir,
+}
+
+impl Restarts {
+    fn new() -> (Restarts, Rig) {
+        let (dir, root, repo, rollout, db) = lab_with_db();
+        let lab = Restarts {
+            lab: (root, repo, rollout, db),
+            _dir: dir,
+        };
+        let rig = lab.rig();
+        (lab, rig)
+    }
+
+    fn rig(&self) -> Rig {
+        let (root, repo, rollout, db) = self.lab.clone();
+        let release = Duration::from_secs(600);
+        Rig::with(
+            tempfile::tempdir().unwrap(),
+            root,
+            repo,
+            rollout,
+            release,
+            Some(&db),
+        )
+    }
+
+    async fn restart(&self, mut rig: Rig, refuse: bool) -> Rig {
+        // What Codex said so far has been taken note of.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        lock(&rig.engine).stop_owned_driver();
+        let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+        let mut work = std::mem::take(&mut *rig.work());
+        work.heard.clear();
+        drop(rig);
+        let (root, repo, rollout, db) = self.lab.clone();
+        // The engine opens threads as it is made; its driver's first connection may be refused.
+        let release = Duration::from_secs(600);
+        let rig = Rig::with(
+            tempfile::tempdir().unwrap(),
+            root,
+            repo,
+            rollout,
+            release,
+            Some(&db),
+        );
+        if refuse {
+            *rig.fake.refuse.lock().unwrap() = Some("not up yet".into());
+        }
+        *rig.work() = work;
+        rig
+    }
+}
+
+/// End while the daemon still connects again after a restart: the device's own turn is known by
+/// the instruction stored for it.
+#[tokio::test]
+async fn end_before_the_thread_is_open_again_after_a_restart_ends_the_devices_turn() {
+    let (lab, mut rig) = Restarts::new();
+    let (_c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    rig.command_runs("t1", "c1");
+    let mut rig = lab.restart(rig, true).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    *rig.fake.refuse.lock().unwrap() = None;
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1", "c1"]);
+    assert!(notices(&drain(&mut events), "session.left_at_mac").is_empty());
+    rig.driver.abort();
+}
+
+/// Whose each command and subagent is holds across a restart, for a thread opened again and for
+/// an End that was under way: the device's go, also while the Mac runs a turn, and the Mac's
+/// stay.
+#[tokio::test]
+async fn whose_the_work_is_holds_across_a_restart() {
+    for under_way in [false, true] {
+        let (lab, mut rig) = Restarts::new();
+        let (c, _) = rig.running("first", "t1").await;
+        rig.command_runs("t1", "ours");
+        rig.subagent_runs("t1", "kid");
+        c.completed("t1");
+        rig.until_background(2).await;
+        rig.mac_turn_runs("t2");
+        rig.command_runs("t2", "macs");
+        rig.until("the Mac's turn shows", |e| {
+            e.session(SID).unwrap().turn == TurnState::Running
+        })
+        .await;
+        if under_way {
+            // Nothing is answered: the End is still under way as the daemon stops.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            rig.work().mute = true;
+            end(&rig);
+        }
+        let mut rig = lab.restart(rig, false).await;
+        rig.work().mute = false;
+        let mut c = rig.conn().await;
+        c.hello("0.179.0").await;
+        if !under_way {
+            let (rid, _) = c.call("thread/resume").await;
+            c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            end(&rig);
+        }
+        rig.until_ended().await;
+        let w = rig.work();
+        assert_eq!(w.ended, ["kid-turn", "kid", "ours"], "{under_way}");
+        assert!(w.turn.is_some() && w.terminals[0].0 == "macs");
+        drop(w);
+        rig.driver.abort();
+    }
+}
+
+/// A command that started while the daemon didn't follow the thread may be the Mac's: End
+/// leaves it, says so by its command line, and the session stays; asked again, it ends it.
+#[tokio::test]
+async fn end_leaves_what_may_be_the_macs_until_it_is_asked_again() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "ours");
+    c.completed("t1");
+    rig.until_background(1).await;
+    {
+        let mut w = rig.work();
+        w.answers = true;
+        w.terminals
+            .push(("unseen".into(), "t?".into(), "npm run dev".into()));
+    }
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    let mut evs = Vec::new();
+    let end_at = Instant::now() + WAIT;
+    while notices(&evs, "launch.stop_failed").is_empty() {
+        assert!(Instant::now() < end_at, "never told: {evs:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        evs.extend(drain(&mut events));
+    }
+    assert_eq!(
+        notices(&evs, "launch.stop_failed"),
+        [
+            "Still running, and maybe started at the Mac, so denrei left it: `npm run dev`. \
+             End again to end it too."
+        ]
+    );
+    assert_eq!(rig.work().ended, ["ours"]);
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.rc && s.turn == TurnState::Idle, "{s:?}");
+    rig.until_background(1).await;
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["ours", "unseen"]);
+    rig.driver.abort();
+}
+
+/// The same for an End that goes on after a restart: the thread is opened again, or Codex would
+/// unload it and end the command without a word. What devices were told holds across a restart
+/// too.
+#[tokio::test]
+async fn an_end_only_run_that_leaves_something_opens_the_thread_again() {
+    let (lab, mut rig) = Restarts::new();
+    let (_c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    rig.work().mute = true;
+    end(&rig);
+    let mut rig = lab.restart(rig, false).await;
+    {
+        let mut w = rig.work();
+        w.mute = false;
+        w.terminals
+            .push(("unseen".into(), "t?".into(), "npm run dev".into()));
+    }
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    c.call("thread/resume").await;
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.rc && s.turn == TurnState::Idle, "{s:?}");
+    assert_eq!(rig.work().ended, ["t1"]);
+    drop(c);
+    let mut rig = lab.restart(rig, false).await;
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    rig.until_background(1).await;
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1", "unseen"]);
+    rig.driver.abort();
+}
+
+/// A turn Codex lists no message of, and that isn't known, is left and told as well.
+#[tokio::test]
+async fn end_leaves_a_turn_that_isnt_told() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    {
+        let mut w = rig.work();
+        w.answers = true;
+        w.turn = Some(("t9".into(), None));
+    }
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    let mut evs = Vec::new();
+    let end_at = Instant::now() + WAIT;
+    while notices(&evs, "launch.stop_failed").is_empty() {
+        assert!(Instant::now() < end_at, "never told: {evs:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        evs.extend(drain(&mut events));
+    }
+    assert!(rig.work().ended.is_empty());
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t9"]);
     rig.driver.abort();
 }

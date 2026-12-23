@@ -415,6 +415,11 @@ public struct MacText: Hashable, Sendable {
         case "codex_interrupt_failed":
             guard let why = reason() else { return nil }
             return LocalizedStringResource("Codex didn't stop the turn (\(why)); it goes on", bundle: kit)
+        case "codex_unsure_work":
+            guard let what = string("what") else { return nil }
+            return LocalizedStringResource(
+                "Still running, and maybe started at the Mac, so denrei left it: \(what). End again to end it too.",
+                bundle: kit)
         case "codex_work_left":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
@@ -567,6 +572,10 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("Codex still runs what the session started", bundle: kit)
         case "session_ending":
             LocalizedStringResource("denrei is ending this session", bundle: kit)
+        case "codex_unsure_turn":
+            LocalizedStringResource(
+                "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.",
+                bundle: kit)
         case "codex_left_at_mac":
             LocalizedStringResource("What was started at the Mac in this conversation goes on there.", bundle: kit)
         case "queued_not_waiting":

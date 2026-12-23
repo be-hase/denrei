@@ -2014,6 +2014,12 @@
     },
     {
       "detail": {
+        "code": "codex_unsure_turn"
+      },
+      "english": "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too."
+    },
+    {
+      "detail": {
         "code": "codex_left_at_mac"
       },
       "english": "What was started at the Mac in this conversation goes on there."
@@ -3195,6 +3201,13 @@
         "reason": "no active turn"
       },
       "english": "Codex didn't stop the turn (no active turn); it goes on"
+    },
+    {
+      "detail": {
+        "code": "codex_unsure_work",
+        "what": "`npm run dev`"
+      },
+      "english": "Still running, and maybe started at the Mac, so denrei left it: `npm run dev`. End again to end it too."
     },
     {
       "detail": {
