@@ -280,6 +280,54 @@ extension SessionModel {
     }
 }
 
+/// What has the conversation of an ended session at the Mac, for the Resume sheet, as the past
+/// conversations of its directory say.
+@MainActor @Observable
+final class ResumeHold {
+    /// Something at the Mac has it.
+    private(set) var atMac = false
+    /// What has it there; nil from a Mac that doesn't say.
+    private(set) var mac: AtMac?
+    /// Whether the Mac said.
+    private(set) var known = false
+
+    /// The most pages one look asks for: a conversation used lately is on the first.
+    static let pages = 5
+    /// How often it is looked again while something at the Mac has it: it may be done, or start
+    /// to work.
+    static let every: Duration = .seconds(5)
+
+    /// Looks for conversation `id`, page by page as `ask` gives them. Nothing changes when it
+    /// can't be told.
+    func look(for id: String, ask: (String?) async throws -> PastConversations) async {
+        var cursor: String?
+        for _ in 0..<Self.pages {
+            guard let page = try? await ask(cursor), !Task.isCancelled else { return }
+            if let conversation = page.conversations.first(where: { $0.id == id }) {
+                atMac = conversation.atMac
+                mac = conversation.mac
+                known = true
+                return
+            }
+            guard let next = page.cursor, next != cursor else { return }
+            cursor = next
+        }
+    }
+
+    /// Looks now, and again for as long as `shown` says that something at the Mac has it, until
+    /// the task is cancelled.
+    func follow(
+        _ id: String, every: Duration = ResumeHold.every, while shown: () -> Bool,
+        ask: (String?) async throws -> PastConversations
+    ) async {
+        repeat {
+            await look(for: id, ask: ask)
+            guard shown() else { return }
+            try? await Task.sleep(for: every)
+        } while !Task.isCancelled
+    }
+}
+
 /// The command id Resume sends a request with. Sent again unchanged while it has no answer
 /// (after a timeout, say), it keeps its id, so the Mac starts nothing more. Once the Mac
 /// refused it, a try again is a new command: for the same id the Mac gives the same answer.

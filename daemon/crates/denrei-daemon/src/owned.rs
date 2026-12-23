@@ -988,6 +988,8 @@ struct Driver {
     /// The Mac went on with the conversation since: the process doesn't know of that, so it
     /// takes no more instructions.
     stale: bool,
+    /// Devices were told that the conversation split beside it.
+    told_split: bool,
     /// What the engine said of each tool use as it started (`PreToolUse`): an allow or a
     /// denial that its `can_use_tool` gets without asking.
     pre: HashMap<String, Value>,
@@ -1085,6 +1087,10 @@ async fn drive(
         )
     };
     let known = caught_up.map_or_else(|| Knows::all_of(path.as_deref()), Knows::up_to);
+    // Or what the process before this one knew, if nobody else said anything since. What
+    // somebody did may have split the conversation.
+    let knew = look_back(&engine, &spec.sid, true).await;
+    let known = knew.clone().unwrap_or(known);
     if let Some(dir) = &sessions_dir {
         // What can't be read may be a record of the Mac's: looked at again a few times, then
         // not started.
@@ -1101,6 +1107,9 @@ async fn drive(
             Seen::Free => {}
             Seen::Held(hold) => {
                 tracing::info!(sid = %spec.sid, ?hold, "the conversation is open elsewhere; not starting it");
+                if let Some(knew) = knew {
+                    lock(&engine).owned_knew(&spec.sid, spec.run, knew);
+                }
                 lock(&engine).owned_open_elsewhere(&spec.sid, spec.run, hold);
                 return;
             }
@@ -1156,6 +1165,7 @@ async fn drive(
         sessions_dir,
         known,
         stale: false,
+        told_split: false,
         pre: HashMap::new(),
         tools: HashMap::new(),
         background: Vec::new(),
@@ -1290,6 +1300,12 @@ async fn drive(
         }
     }
     d.unwritten_left();
+    // Its last words may be written only as it goes. What the Mac says from now on is compared
+    // with them as it comes (`look_back`).
+    d.look(false).await;
+    if !d.stale {
+        lock(&engine).owned_knew(&d.sid, d.run, d.known.clone());
+    }
     // Requests it can no longer take answers for close with it.
     let why = match d.failure.take() {
         Some(f) => Some(f),
@@ -1298,6 +1314,22 @@ async fn drive(
     };
     lock(&engine).owned_exited(&d.sid, d.run, why);
     tracing::info!(sid = %d.sid, run = d.run, "Claude Code ended");
+}
+
+/// Looks whether what was written to session `sid`'s transcript since the daemon's last process
+/// of it knew all of it follows what that process said: answers given on both sides at once are
+/// told (`Engine::owned_looked_back`). Returns what the next process (`starts`) knows more than
+/// the transcript's length, if nobody else said anything.
+pub(crate) async fn look_back(engine: &SharedEngine, sid: &str, starts: bool) -> Option<Knows> {
+    let (path, knew) = lock(engine).owned_look_back(sid, starts)?;
+    let read = tokio::task::spawn_blocking(move || knew.since(&path));
+    let since = tokio::time::timeout(CATCH_UP_WAIT, read)
+        .await
+        .ok()?
+        .ok()??;
+    let known = (!since.mac).then(|| since.known.clone());
+    lock(engine).owned_looked_back(sid, since, starts);
+    known
 }
 
 /// Writes the lines it is given to a process's input, until they end (the input then
@@ -1783,9 +1815,12 @@ impl Driver {
                 }
                 seen
             });
-            let since = path
-                .as_deref()
-                .map(|p| (known.since(p), Knows::all_of(Some(p))));
+            let since = path.as_deref().map(|p| {
+                (
+                    known.since(p),
+                    known.clone().moved_to(Knows::all_of(Some(p))),
+                )
+            });
             (since, seen)
         });
         let (since, seen) = match tokio::time::timeout(CATCH_UP_WAIT, read).await {
@@ -1794,8 +1829,11 @@ impl Driver {
         };
         match since {
             None => {}
-            Some((Some(since), _)) => {
+            Some((Some(mut since), _)) => {
                 self.known = since.known.clone();
+                // Told once: it takes nothing more that could split it again.
+                since.split &= !self.told_split;
+                self.told_split |= since.split;
                 if since.mac {
                     self.stale = true;
                     lock(&self.engine).owned_beside(&self.sid, self.run, since);
@@ -1837,8 +1875,12 @@ impl Driver {
                 HookReply::Done(_) | HookReply::PermWait(_) => return,
             }
         }
+        // Claude Code keeps it under this name in the transcript.
+        let uuid = uuid::Uuid::new_v4().to_string();
+        self.known.wrote(&uuid, false);
         let msg = json!({
             "type": "user",
+            "uuid": uuid,
             "message": {"role": "user", "content": d.text},
             "parent_tool_use_id": null,
         });
@@ -2000,6 +2042,9 @@ impl Driver {
         };
         let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
         let subtype = msg.get("subtype").and_then(Value::as_str).unwrap_or("");
+        if let ("assistant" | "user", Some(id)) = (kind, msg.get("uuid").and_then(Value::as_str)) {
+            self.known.wrote(id, kind == "assistant");
+        }
         match (kind, subtype) {
             ("system", "init") => self.init(&msg),
             ("system", "status") => {

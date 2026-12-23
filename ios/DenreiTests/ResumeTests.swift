@@ -153,6 +153,45 @@ struct ResumeTests {
         #expect(attempts.commandID(for: other) != second)
     }
 
+    @Test func resumeFollowsWhatHasTheConversationAtTheMac() async {
+        func page(_ mac: AtMac?, cursor: String? = nil) -> PastConversations {
+            let busy = mac != nil
+            return PastConversations(conversations: [
+                PastConversation(id: "other", running: false),
+                PastConversation(id: "6f1e", running: busy, atMac: busy, mac: mac),
+            ], cursor: cursor)
+        }
+        // The Claude app answers in it; asked again, it still does, then the Mac can't say, then
+        // it is done.
+        var answers: [PastConversations?] = [
+            page(AtMac(place: .claudeApp, state: .busy)), page(AtMac(place: .claudeApp, state: .waiting)), nil, page(nil),
+        ]
+        var seen: [AtMac.State?] = []
+        let hold = ResumeHold()
+        await hold.follow("6f1e", every: .milliseconds(1), while: {
+            seen.append(hold.mac?.state)
+            return hold.atMac
+        }) { _ in
+            guard let next = answers.removeFirst() else { throw ConnectionError.notConnected }
+            return next
+        }
+        #expect(seen == [.busy, .waiting, .waiting, nil])
+        #expect(hold.known && !hold.atMac && answers.isEmpty)
+
+        // An older one is on a later page; one that isn't there says nothing.
+        var asked: [String?] = []
+        let older = ResumeHold()
+        await older.look(for: "6f1e") { cursor in
+            asked.append(cursor)
+            return cursor == "2" ? page(AtMac(place: .terminal, state: .idle, hold: "h"))
+                : PastConversations(conversations: [], cursor: cursor == nil ? "1" : "2")
+        }
+        #expect(asked == [nil, "1", "2"] && older.mac?.hold == "h")
+        let none = ResumeHold()
+        await none.look(for: "6f1e") { _ in PastConversations(conversations: [], cursor: nil) }
+        #expect(!none.known)
+    }
+
     @Test func theMacSaysWhetherItResumes() {
         #expect(HostConnection.resumes(data: .object(["models": .array([]), "resume": .bool(true)])))
         #expect(!HostConnection.resumes(data: .object(["models": .array([])])))

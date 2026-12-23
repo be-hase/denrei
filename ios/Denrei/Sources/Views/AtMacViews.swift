@@ -125,9 +125,9 @@ extension View {
             Button("When It's Done") { choose(TakeOver(hold: hold, whenIdle: true)) }
         } message: { mac in
             if mac.remote {
-                Text("Either way it is closed in the terminal at the Mac. It is also connected to the Claude app.")
+                Text("Either way it is closed in the terminal at the Mac, and anything typed there but not sent is lost. It is also connected to the Claude app.")
             } else {
-                Text("Either way it is closed in the terminal at the Mac.")
+                Text("Either way it is closed in the terminal at the Mac, and anything typed there but not sent is lost.")
             }
         }
     }

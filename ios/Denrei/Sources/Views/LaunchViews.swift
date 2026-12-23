@@ -111,7 +111,7 @@ struct NewSessionView: View {
                     } footer: {
                         if let mac = conversation.picked?.mac, mac.hold != nil {
                             Text(mac.state == .idle
-                                 ? "It's open at the Mac. Launch closes it in the terminal there."
+                                 ? "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost."
                                  : "It's working at the Mac. Launch asks whether to wait for that.")
                         }
                     }

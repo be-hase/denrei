@@ -19,6 +19,7 @@ one), which stays among the thread's background terminals until it is terminated
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -830,45 +831,39 @@ def said(text, end=False):
         "content": [{"type": "text", "text": text}]}}
 
 
-# Claude Code in a terminal: asked to end (SIGTERM), it removes its session record and goes, or
-# (STUBBORN) stays.
-HOLDER = """import os, signal, sys, time
-def end(*_):
-    os.remove(sys.argv[1])
-    os._exit(143)
-signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2:] else end)
-print(flush=True)
-time.sleep(600)
-"""
-
-
 def open_at_mac(conversation, cwd, entrypoint="cli", status="idle", stubborn=False):
     """Has Claude Code at the Mac open a conversation, in a terminal or (`entrypoint`) in the
     Claude desktop app, by its session record. Returns what closes it there, once however
     often it is called; its `status` sets what it does there, and its `holder` is its process.
     A `stubborn` one doesn't end when it is asked to."""
     sessions = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions")
-    holder = subprocess.Popen(
-        ["/bin/sh", "-c", f'exec "{sys.executable}" -c "$0" "{sessions}/$$.json" "$@"', HOLDER]
-        + ["stubborn"] * stubborn, stdout=subprocess.PIPE)
-    holder.stdout.readline()  # it is set up
-    started = subprocess.run(["ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True, text=True,
+    os.makedirs(sessions, exist_ok=True)
+    # A program named as Claude Code's, in a terminal of its own.
+    program = os.path.join(os.path.dirname(os.environ["CLAUDE_CONFIG_DIR"]), "terminal", "claude")
+    if not os.path.exists(program):
+        os.makedirs(os.path.dirname(program), exist_ok=True)
+        source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_terminal.c")
+        subprocess.run(["cc", "-o", program, source], check=True)
+    holder = subprocess.Popen([program, sessions] + ["stubborn"] * stubborn, stdout=subprocess.PIPE, text=True)
+    pid = int(holder.stdout.readline())
+    started = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
                              env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.strip()
-    path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions", f"{holder.pid}.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    path = os.path.join(sessions, f"{pid}.json")
     now = int(time.time() * 1000)
 
     def set_status(status):
         with open(path + ".new", "w") as f:
-            json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
-                       "entrypoint": entrypoint, "status": status, "startedAt": now, "procStart": started,
+            json.dump({"pid": pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
+                       "version": "2.1.357", "entrypoint": entrypoint, "status": status,
+                       "startedAt": now, "procStart": started,
                        "statusUpdatedAt": int(time.time() * 1000)}, f)
         os.rename(path + ".new", path)
 
     def close():
         if os.path.exists(path):
             os.remove(path)
-        holder.kill()
+        if holder.poll() is None:
+            os.kill(pid, signal.SIGKILL)
         holder.wait()
 
     close.status, close.holder = set_status, holder

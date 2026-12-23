@@ -154,6 +154,18 @@ fn one_that_works_is_stopped_only_when_asked_or_waited_for() {
     let told = notices(&drain(&mut events), "session.take_over_failed");
     assert_eq!(told, [Text::mac_working().english()]);
     assert_eq!((held(&e).as_deref(), mac(&e).closing), (Some("mac"), false));
+    // Taken back only while it still waits.
+    assert_eq!(code(&take(&mut e, &busy, false, Some(true))), armed);
+    e.owned_mac(LSID, Some(MacHold::closable(77, Doing::Idle)));
+    assert_eq!(closes(&mut e).len(), 1);
+    let too_late = refused("busy", "take_over_too_late");
+    assert_eq!(code(&take(&mut e, &busy, false, Some(false))), too_late);
+    assert!(mac(&e).closing);
+    closed(&mut e, &name, Closing::Kept(busy.clone()));
+    assert_eq!(
+        code(&take(&mut e, &busy, false, Some(false))),
+        took("cancelled")
+    );
     // Now, whatever runs there.
     assert_eq!(code(&take(&mut e, &busy, true, None)), took("taking_over"));
     assert_eq!(closes(&mut e), [(name.clone(), true)]);
@@ -161,6 +173,7 @@ fn one_that_works_is_stopped_only_when_asked_or_waited_for() {
     closed(&mut e, &name, Closing::Closed);
     assert_eq!(held(&e).as_deref(), Some("released"));
     assert!(e.take_owned_actions().is_empty());
+    assert_eq!(code(&take(&mut e, &busy, false, Some(false))), too_late);
 }
 
 #[test]

@@ -477,7 +477,7 @@ Goes on from the device with a conversation that a terminal at the Mac has open 
 
 - `hold`: the process the user was shown, from the session's `launch.mac`. No other is ever closed.
 - `interrupt: true`: also while it isn't idle. What runs there is stopped.
-- `when_idle: true`: once it is idle. `when_idle: false` takes that back ("cancelled").
+- `when_idle: true`: once it is idle. `when_idle: false` takes that back ("cancelled"), while it still waits.
 
 | Answer | `code` | Text code |
 | --- | --- | --- |
@@ -486,6 +486,7 @@ Goes on from the device with a conversation that a terminal at the Mac has open 
 | Nothing at the Mac has the conversation | ok | `taken_over` |
 | It isn't idle, and neither `interrupt` nor `when_idle` was given | `busy` | `mac_working` |
 | Another process than `hold` has it | `busy` | `mac_changed` |
+| Taken back, but it is being closed already, or was | `busy` | `take_over_too_late` |
 | It is suspended (Ctrl-Z) | `busy` | `mac_suspended` |
 | The daemon can't close what has it | `not_allowed` | `mac_not_closable` |
 
@@ -686,6 +687,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_releasing` | denrei lets go of this conversation when its turn ends; send it again once the conversation is free |
 | `open_at_mac` | the conversation is open at the Mac; close it there, then send again |
 | `mac_working` | the session at the Mac is working |
+| `take_over_too_late` | it is being closed at the Mac already, to continue here |
 | `mac_changed` | another session at the Mac has this conversation open now |
 | `mac_not_closable` | denrei can't close this session at the Mac; close it there |
 | `mac_suspended` | the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there |

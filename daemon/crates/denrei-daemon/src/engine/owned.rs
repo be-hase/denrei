@@ -1415,7 +1415,10 @@ impl Engine {
         }
         let l = self.owned_launch_mut(sid).expect("checked");
         if cancel {
-            l.close_when_idle = None;
+            // It waits still, or its close is on its way, or over: never both.
+            if l.close_when_idle.take().is_none() && (l.closing || l.closed.is_some()) {
+                return CommandResult::err(id, "busy", Text::take_over_too_late());
+            }
             let lid = l.rec.id.clone();
             self.launch_changed(&lid);
             return CommandResult::ok(id, Some(Text::cancelled()));
@@ -1603,6 +1606,12 @@ impl Engine {
         }
     }
 
+    /// Whether nothing at the Mac is known to have session `sid`'s conversation (tests).
+    #[cfg(test)]
+    pub fn mac_unseen(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_none_or(|l| l.mac.is_none())
+    }
+
     /// The transcript of owned session `sid`, for the driver of its run `run`.
     pub fn owned_transcript(&self, sid: &str, run: u64) -> Option<String> {
         self.owned_launch(sid).filter(|l| l.run == run)?;
@@ -1699,16 +1708,69 @@ impl Engine {
             }
         }
         if since.split {
-            tracing::warn!(sid, run, "answered here and at the Mac at the same time");
-            self.emit(
-                sid,
-                EventBody::notice(
-                    NoticeLevel::Warn,
-                    "session.answered_twice",
-                    Text::answered_twice(),
-                    None,
-                ),
-            );
+            self.tell_answered_twice(sid);
+        }
+        self.commit();
+    }
+
+    fn tell_answered_twice(&mut self, sid: &str) {
+        tracing::warn!(sid, "answered here and at the Mac at the same time");
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "session.answered_twice",
+                Text::answered_twice(),
+                None,
+            ),
+        );
+    }
+
+    /// Run `run` of owned session `sid`'s process ended, knowing all of the conversation that
+    /// `knew` says.
+    pub fn owned_knew(&mut self, sid: &str, run: u64, knew: transcript::Knows) {
+        if let Some(l) = self.owned_launch_mut(sid)
+            && l.first_run <= run
+            && run <= l.run
+        {
+            l.knew = Some(knew);
+        }
+    }
+
+    /// The transcript of owned session `sid`, and what the daemon's last process of it knew: to
+    /// be compared with what was written since (`crate::owned::look_back`). As the next process
+    /// starts (`starts`), for the last time.
+    pub fn owned_look_back(
+        &mut self,
+        sid: &str,
+        starts: bool,
+    ) -> Option<(String, transcript::Knows)> {
+        let path = self.sessions.get(sid)?.rec.transcript_path.clone()?;
+        let l = self.owned_launch_mut(sid)?;
+        let knew = if starts {
+            l.knew.take()
+        } else {
+            l.knew.clone()
+        };
+        Some((path, knew?))
+    }
+
+    /// What was written since is `since`. Once somebody else said something, there is nothing
+    /// more to compare: it follows what the daemon's process said, or the conversation split,
+    /// which is told.
+    pub fn owned_looked_back(&mut self, sid: &str, since: transcript::Since, starts: bool) {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        if !starts {
+            // (told already, by a look at the same time)
+            if l.knew.is_none() {
+                return;
+            }
+            l.knew = (!since.mac).then_some(since.known);
+        }
+        if since.split {
+            self.tell_answered_twice(sid);
         }
         self.commit();
     }

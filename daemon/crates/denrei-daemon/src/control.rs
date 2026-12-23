@@ -896,8 +896,13 @@ pub async fn follow_transcripts(engine: SharedEngine) {
         }
         for (sid, want) in wants {
             let key = format!("transcript:{}", want.path);
+            let mac = want.mac;
             if let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await {
                 lock(&engine).apply_tail(&sid, tail, std::time::Instant::now());
+            }
+            if mac {
+                // Whether what is said there knows of what the daemon's process said.
+                crate::owned::look_back(&engine, &sid, false).await;
             }
         }
         tokio::time::sleep(TAIL_EVERY).await;
@@ -914,6 +919,11 @@ const MAC_DRAIN_READS: usize = 4;
 /// meanwhile starts the daemon's process (docs/spec/02-agent-adapters.md#mirroring). Each
 /// read is off the engine lock and bounded as the tail's are.
 pub(crate) async fn drain_mac_tail(engine: &SharedEngine, sid: &str) {
+    drain(engine, sid).await;
+    crate::owned::look_back(engine, sid, false).await;
+}
+
+async fn drain(engine: &SharedEngine, sid: &str) {
     for _ in 0..MAC_DRAIN_READS {
         let Some(want) = lock(engine).mac_tail_wanted(sid) else {
             return;

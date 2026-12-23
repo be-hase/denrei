@@ -893,6 +893,8 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("closing the session at the Mac to continue here", bundle: kit)
         case "take_over_when_idle":
             LocalizedStringResource("it continues here once the Mac is done", bundle: kit)
+        case "take_over_too_late":
+            LocalizedStringResource("it is being closed at the Mac already, to continue here", bundle: kit)
         case "taken_over":
             LocalizedStringResource("nothing at the Mac has this conversation open any more", bundle: kit)
         case "mac_working": LocalizedStringResource("the session at the Mac is working", bundle: kit)

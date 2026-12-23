@@ -2222,7 +2222,28 @@
         }
       }
     },
+    "Either way it is closed in the terminal at the Mac, and anything typed there but not sent is lost." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "どちらの場合も、Macのターミナルでは閉じ、入力途中の文章は失われます。"
+          }
+        }
+      }
+    },
+    "Either way it is closed in the terminal at the Mac, and anything typed there but not sent is lost. It is also connected to the Claude app." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "どちらの場合も、Macのターミナルでは閉じ、入力途中の文章は失われます。この会話はClaudeアプリにも接続されています。"
+          }
+        }
+      }
+    },
     "Either way it is closed in the terminal at the Mac." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2233,6 +2254,7 @@
       }
     },
     "Either way it is closed in the terminal at the Mac. It is also connected to the Claude app." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2889,11 +2911,22 @@
       }
     },
     "It's open at the Mac. Launch closes it in the terminal there." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで使用中です。起動すると、Macのターミナルでは閉じます。"
+          }
+        }
+      }
+    },
+    "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで使用中です。起動すると、Macのターミナルでは閉じます。入力途中の文章は失われます。"
           }
         }
       }
@@ -5646,11 +5679,22 @@
       }
     },
     "This conversation is open at the Mac. Resuming it here closes it in the terminal there." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "この会話はMacで使用中です。ここで再開すると、Macのターミナルでは閉じます。"
+          }
+        }
+      }
+    },
+    "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacで使用中です。ここで再開すると、Macのターミナルでは閉じます。入力途中の文章は失われます。"
           }
         }
       }

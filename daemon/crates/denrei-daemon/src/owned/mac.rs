@@ -94,6 +94,8 @@ impl MacHold {
 pub struct Process {
     pub pid: u32,
     pub start: String,
+    /// The version of Claude Code its record names: what runs in it is checked by it.
+    pub version: Option<String>,
 }
 
 impl Process {
@@ -137,6 +139,7 @@ impl MacHold {
             process: Some(Process {
                 pid,
                 start: "1.000000".into(),
+                version: None,
             }),
             ..Self::TERMINAL
         }
@@ -213,6 +216,7 @@ pub struct Live {
     pub started_at: i64,
     /// When the process started, as `ps` says it, in UTC (`Wed Dec 23 13:55:34 2026`).
     pub proc_start: Option<String>,
+    pub version: Option<String>,
     /// Connected to Remote Control.
     pub remote: bool,
     /// Claude Code's directory, where the conversation's transcript is.
@@ -268,6 +272,7 @@ impl Live {
                 process = Some(Process {
                     pid: self.pid,
                     start: p.start,
+                    version: self.version.clone(),
                 });
             }
         }
@@ -280,10 +285,11 @@ impl Live {
     }
 
     /// Whether process `p`, which has the record's pid, is surely the one that wrote the
-    /// record: it is the user's own and started in the second the record says. A record that
-    /// outlived its process names a pid that may be anyone's.
+    /// record: it is the user's own Claude Code in a terminal (`Looked::is_claude`) and started
+    /// in the second the record says. A record that outlived its process names a pid that may be
+    /// anyone's, within that second too.
     fn is(&self, p: &Looked) -> bool {
-        p.uid == unsafe { libc::getuid() }
+        p.is_claude(self.version.as_deref())
             && self
                 .proc_start
                 .as_deref()
@@ -587,6 +593,7 @@ fn live_record(path: &Path, dir: &Path) -> Option<Option<Live>> {
         status_at: time("statusUpdatedAt"),
         started_at: time("startedAt"),
         proc_start: text("procStart"),
+        version: text("version"),
         remote: text("bridgeSessionId").is_some(),
         config: dir.parent().unwrap_or(dir).to_owned(),
     }))
@@ -688,8 +695,8 @@ pub async fn close_terminal(
     Closing::ClosedUnread
 }
 
-/// Sends `SIGTERM` to process `p`, looked up once more right before. `false`: it isn't that
-/// process any more, or can't be told; it is suspended; or it runs the daemon, or is run by it.
+/// Sends `SIGTERM` to process `p`, looked up once more right before, what runs in it included.
+/// `false`: it isn't that process any more, isn't Claude Code in a terminal, or can't be told; it is suspended; or it runs the daemon, or is run by it.
 fn signal(p: &Process) -> bool {
     let me = std::process::id();
     let Ok(pid) = libc::pid_t::try_from(p.pid) else {
@@ -699,9 +706,9 @@ fn signal(p: &Process) -> bool {
         return false;
     }
     match look(p.pid) {
-        Look::Found(l)
-            if l.start == p.start && !l.stopped && l.uid == unsafe { libc::getuid() } =>
-        unsafe { libc::kill(pid, libc::SIGTERM) == 0 },
+        Look::Found(l) if l.start == p.start && !l.stopped && l.is_claude(p.version.as_deref()) => unsafe {
+            libc::kill(pid, libc::SIGTERM) == 0
+        },
         _ => false,
     }
 }
@@ -735,6 +742,33 @@ struct Looked {
     uid: u32,
     /// Suspended (`SIGSTOP`, `SIGTSTP`).
     stopped: bool,
+    /// It has a controlling terminal.
+    terminal: bool,
+    /// The program it runs (`None`: it can't be told).
+    program: Option<PathBuf>,
+}
+
+impl Looked {
+    /// Whether it is Claude Code of version `version`, run by this user in a terminal.
+    fn is_claude(&self, version: Option<&str>) -> bool {
+        self.uid == unsafe { libc::getuid() }
+            && self.terminal
+            && self.program.as_deref().is_some_and(|p| claudes(p, version))
+    }
+}
+
+/// Whether program `path` is Claude Code's, of version `version`: a file named `claude`, or one
+/// its installer keeps by version, `…/claude/versions/<version>`. One that Node.js or another
+/// program runs can't be told by its path, and isn't.
+fn claudes(path: &Path, version: Option<&str>) -> bool {
+    fn name(p: Option<&Path>) -> Option<&str> {
+        p?.file_name()?.to_str()
+    }
+    let versions = path.parent();
+    name(Some(path)) == Some("claude")
+        || (version.is_some_and(|v| name(Some(path)) == Some(v))
+            && name(versions) == Some("versions")
+            && name(versions.and_then(Path::parent)) == Some("claude"))
 }
 
 enum Look {
@@ -767,12 +801,26 @@ fn look(pid: u32) -> Look {
             start: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
             uid: info.pbi_uid,
             stopped: info.pbi_status == SSTOP,
+            // `NODEV` of <sys/param.h>.
+            terminal: info.e_tdev != u32::MAX,
+            program: program(pid),
         });
     }
     match std::io::Error::last_os_error().raw_os_error() {
         Some(libc::ESRCH) => Look::Gone,
         _ => Look::Unknown,
     }
+}
+
+/// The program process `pid` runs.
+#[cfg(target_os = "macos")]
+fn program(pid: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let size = path.len() as u32;
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
+    path.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
+    Some(std::ffi::OsString::from_vec(path).into())
 }
 
 /// Only macOS gives a start time that a session record's can be compared with.

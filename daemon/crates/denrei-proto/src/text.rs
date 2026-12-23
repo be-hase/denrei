@@ -131,6 +131,7 @@ fixed! {
     // Going on with a conversation a terminal at the Mac has open.
     taking_over = "closing the session at the Mac to continue here";
     take_over_when_idle = "it continues here once the Mac is done";
+    take_over_too_late = "it is being closed at the Mac already, to continue here";
     taken_over = "nothing at the Mac has this conversation open any more";
     mac_working = "the session at the Mac is working";
     mac_changed = "another session at the Mac has this conversation open now";

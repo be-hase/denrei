@@ -540,6 +540,10 @@ pub struct Knows {
     said: Option<String>,
     /// The records that follow it, each with the one it follows.
     after: Vec<(String, String)>,
+    /// The records the daemon's processes said they wrote (`wrote`), by their `uuid`.
+    own: std::collections::HashSet<String>,
+    /// Claude Code names the records of its answers as it says them.
+    names: bool,
 }
 
 /// What was written to the transcript since ([`Knows::since`]).
@@ -572,12 +576,42 @@ impl Knows {
         }
     }
 
+    /// The daemon's process wrote record `uuid`, or is to: an instruction given to it under that
+    /// name, or something it said (`answer`: the agent's own words).
+    pub fn wrote(&mut self, uuid: &str, answer: bool) {
+        self.own.insert(uuid.to_owned());
+        self.names |= answer;
+    }
+
+    /// Forgets the rest, but not which records are the daemon's own.
+    pub fn moved_to(self, place: Knows) -> Self {
+        Self {
+            own: self.own,
+            names: self.names,
+            ..place
+        }
+    }
+
+    /// Whether `v`, a record of a process started as the daemon's are (`sdk-cli`), is another
+    /// program's: something said that the daemon's process never said, as far as it names what
+    /// it says.
+    fn others(&self, v: &Value) -> bool {
+        self.names
+            && v.get("uuid")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !self.own.contains(id))
+            && (is_model_output(v) || (shown_record(v) && prompt_of(v).is_some()))
+    }
+
     /// Reads what was written to transcript `path` since. `None`: it can't be told (rewritten,
     /// or too much of it). Blocking file I/O.
     pub fn since(&self, path: &str) -> Option<Since> {
         let Some(mut f) = open(path) else {
             // Not written yet.
-            return (self.end == 0).then(Since::default);
+            return (self.end == 0).then(|| Since {
+                known: self.clone(),
+                ..Since::default()
+            });
         };
         let meta = f.metadata().ok()?;
         let before = at_mark(&mut f, &meta, self.end, self.mark.as_deref())?;
@@ -616,11 +650,17 @@ impl Knows {
             if !said {
                 continue;
             }
-            if !from_mac(&v) {
+            let others = !from_mac(&v) && self.others(&v);
+            if !from_mac(&v) && !others {
                 own = id.or(own);
                 continue;
             }
             out.mac = true;
+            if others {
+                // Its words were mirrored as they were read: nothing tells them apart there.
+                mac = id.or(mac);
+                continue;
+            }
             let r = Record::parse(line, start, end, String::new());
             if r.model || (r.shown && r.prompt.is_some()) {
                 mac = id.or(mac);
@@ -644,6 +684,8 @@ impl Knows {
             mark: Some(mark_of(&meta, &read)),
             after: kept.unwrap_or_default(),
             said: own,
+            own: self.own.clone(),
+            names: self.names,
         };
         Some(out)
     }

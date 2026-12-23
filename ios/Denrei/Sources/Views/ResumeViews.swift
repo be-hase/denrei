@@ -12,14 +12,10 @@ struct ResumeSheet: View {
     @State private var error: String?
     /// The command id of the request last sent, kept while it has no answer.
     @State private var attempts = ResumeAttempts()
-    /// Its conversation is open at the Mac, as the directory's past conversations say.
-    @State private var atMac = false
+    /// What has its conversation at the Mac, as the directory's past conversations say.
+    @State private var hold = ResumeHold()
     /// It works there: what becomes of that is asked.
     @State private var asking: AtMac?
-    /// What has it open there, as they say.
-    @State private var listedMac: AtMac?
-    /// Whether it is was asked, and the Mac said.
-    @State private var atMacKnown = false
     @Environment(\.dismiss) private var dismiss
 
     init(host: HostConnection, session: SessionModel) {
@@ -68,14 +64,14 @@ struct ResumeSheet: View {
                 if openAtMac {
                     Section {
                         Label(mac?.hold != nil
-                              ? "This conversation is open at the Mac. Resuming it here closes it in the terminal there."
+                              ? "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost."
                               : mac?.place == .claudeApp
                               ? "The Claude app at the Mac works in this conversation. Resume it here once that is done."
                               : "This conversation is open at the Mac. Close it there to resume it here.",
                               systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
-                } else if session.maybeOpenAtMac, !atMacKnown {
+                } else if session.maybeOpenAtMac, !hold.known {
                     Section {
                         Label("If this session is still open at the Mac, close it there first.", systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
@@ -110,7 +106,7 @@ struct ResumeSheet: View {
             }
             .task(id: AtMacAsked(online: host.state == .online, held: session.held)) {
                 await host.loadModels(s.agent)
-                await checkAtMac()
+                await followAtMac()
             }
             .onChange(of: host.models[s.agent] ?? [], initial: true) { _, catalog in
                 draft.use(catalog)
@@ -139,30 +135,29 @@ struct ResumeSheet: View {
     /// Open at the Mac, as the session's summary says while the Mac lists it, or as the
     /// directory's past conversations did.
     private var openAtMac: Bool {
-        atMac || (session.held == .mac && session.maybeOpenAtMac)
+        hold.atMac || (session.held == .mac && session.maybeOpenAtMac)
     }
 
-    private var mac: AtMac? { atMac ? listedMac : session.atMac }
+    private var mac: AtMac? { hold.atMac ? hold.mac : session.atMac }
 
-    /// Whether its conversation is open at the Mac: Claude Code's, as its directory's past
-    /// conversations say. Nothing is said when it can't be told.
-    private func checkAtMac() async {
+    /// What `hold` looks for, and how: Claude Code's only.
+    private var asked: (id: String, page: (String?) async throws -> PastConversations)? {
         let s = session.summary
         guard s.agent == .claude, host.state == .online, host.resumeAgents.contains(s.agent),
-              let id = session.conversationID else { return }
-        // One used lately is on the first page; an older one is looked for a few pages on.
-        var cursor: String?
-        for _ in 0..<5 {
-            guard let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: cursor) else { return }
-            if let conversation = page.conversations.first(where: { $0.id == id }) {
-                atMac = conversation.atMac
-                listedMac = conversation.mac
-                atMacKnown = true
-                return
-            }
-            guard let next = page.cursor, next != cursor else { return }
-            cursor = next
-        }
+              let id = session.conversationID else { return nil }
+        return (id, { try await host.history(agent: s.agent, path: s.cwd, cursor: $0) })
+    }
+
+    /// Looks whether its conversation is open at the Mac, and again while it is: the Claude app
+    /// may be done answering, or the terminal closed.
+    private func followAtMac() async {
+        guard let asked else { return }
+        await hold.follow(asked.id, while: { openAtMac }, ask: asked.page)
+    }
+
+    private func checkAtMac() async {
+        guard let asked else { return }
+        await hold.look(for: asked.id, ask: asked.page)
     }
 
     private func start() {

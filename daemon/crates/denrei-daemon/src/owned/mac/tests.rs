@@ -296,6 +296,20 @@ mod closing {
     use super::*;
     use std::process::Command;
 
+    /// Builds the stand-in for Claude Code in a terminal as program `path`.
+    fn build(path: &Path) {
+        static SOURCE: &str = include_str!("../../../../../../scripts/fake_terminal.c");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let source = path.with_extension("c");
+        std::fs::write(&source, SOURCE).unwrap();
+        let made = Command::new("/usr/bin/cc")
+            .arg("-o")
+            .arg(path)
+            .arg(&source)
+            .status();
+        assert!(made.unwrap().success());
+    }
+
     /// A process with a session record that says it is Claude Code in a terminal. It isn't this
     /// test's child: one the daemon runs is never closed.
     struct Terminal<'a> {
@@ -305,29 +319,32 @@ mod closing {
     }
 
     impl<'a> Terminal<'a> {
-        /// Runs `script`, which says a line once it is set up.
-        fn open(mac: &'a Mac, script: &str) -> Self {
-            let mut out = Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    &format!("({script}) & echo $! >&2; wait $! 2>/dev/null &"),
-                ])
+        /// Claude Code in a terminal; `how` as `fake_terminal.c` takes it.
+        fn open(mac: &'a Mac, how: &[&str]) -> Self {
+            let program = mac.dir.path().join("bin/claude");
+            if !program.exists() {
+                build(&program);
+            }
+            Self::run(mac, &program, how)
+        }
+
+        fn run(mac: &'a Mac, program: &Path, how: &[&str]) -> Self {
+            // From a shell that is gone at once, so that it doesn't run under this test.
+            let mut shell = Command::new("/bin/sh")
+                .args(["-c", "\"$0\" \"$@\" &"])
+                .arg(program)
+                .arg(mac.dir.path().join("sessions"))
+                .args(how)
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
             use std::io::{BufRead, BufReader};
             let mut line = String::new();
-            BufReader::new(out.stderr.take().unwrap())
+            BufReader::new(shell.stdout.take().unwrap())
                 .read_line(&mut line)
                 .unwrap();
             let pid: u32 = line.trim().parse().unwrap();
-            line.clear();
-            BufReader::new(out.stdout.take().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            // Until its shell is gone, it runs under this test.
-            out.wait().unwrap();
+            shell.wait().unwrap();
             let end = Instant::now() + Duration::from_secs(5);
             while runs_under(pid, std::process::id()) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(5));
@@ -352,7 +369,8 @@ mod closing {
         fn record(&self, extra: Value) {
             let pid = self.pid;
             let mut r = json!({"pid": pid, "sessionId": ID, "kind": "interactive",
-                "entrypoint": "cli", "status": "idle", "procStart": self.started(0)});
+                "entrypoint": "cli", "status": "idle", "procStart": self.started(0),
+                "version": "2.1.357"});
             for (k, v) in extra.as_object().unwrap() {
                 r[k] = v.clone();
             }
@@ -393,12 +411,10 @@ mod closing {
         mac
     }
 
-    const SLEEP: &str = "echo; exec sleep 60";
-
     #[tokio::test]
     async fn an_idle_terminal_is_closed_and_one_that_works_only_when_asked() {
         let mac = mac();
-        let t = Terminal::open(&mac, SLEEP);
+        let t = Terminal::open(&mac, &[]);
         let hold = t.hold().unwrap();
         for status in ["busy", "waiting", "shell", "new"] {
             t.record(json!({"status": status}));
@@ -409,7 +425,7 @@ mod closing {
         assert!(!t.lives());
         // Nothing has it now.
         assert_eq!(t.close(&hold, true).await, Closing::Free);
-        let t = Terminal::open(&mac, SLEEP);
+        let t = Terminal::open(&mac, &[]);
         let next = t.hold().unwrap();
         // The next one isn't the one the device saw.
         assert_ne!(next, hold);
@@ -420,7 +436,7 @@ mod closing {
     #[tokio::test]
     async fn what_isnt_surely_that_process_isnt_signalled() {
         let mac = mac();
-        let t = Terminal::open(&mac, SLEEP);
+        let t = Terminal::open(&mac, &[]);
         let hold = t.hold().unwrap();
         for record in [
             // A record that outlived its process, whose pid another one has.
@@ -449,7 +465,7 @@ mod closing {
         // Two of them: closing one leaves the other.
         t.record(json!({}));
         assert!(t.hold().is_some());
-        let second = Terminal::open(&mac, SLEEP);
+        let second = Terminal::open(&mac, &[]);
         assert_eq!(t.hold(), None);
         assert!(matches!(t.close(&hold, true).await, Closing::Kept(_)));
         assert!(t.lives() && second.lives());
@@ -459,7 +475,11 @@ mod closing {
         let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
         for pid in [me, crate::launch::proc_parent(me).unwrap(), child.id()] {
             let start = crate::launch::proc_start(pid).unwrap_or_default();
-            assert!(!signal(&Process { pid, start }));
+            assert!(!signal(&Process {
+                pid,
+                start,
+                version: None
+            }));
         }
         assert!(child.try_wait().unwrap().is_none());
         child.kill().unwrap();
@@ -469,7 +489,7 @@ mod closing {
     #[tokio::test]
     async fn a_suspended_one_isnt_signalled() {
         let mac = mac();
-        let t = Terminal::open(&mac, SLEEP);
+        let t = Terminal::open(&mac, &[]);
         let hold = t.hold().unwrap();
         let pid = t.pid as libc::pid_t;
         unsafe { libc::kill(pid, libc::SIGSTOP) };
@@ -486,9 +506,61 @@ mod closing {
     #[tokio::test]
     async fn one_that_doesnt_go_is_left_there() {
         let mac = mac();
-        let t = Terminal::open(&mac, "trap '' TERM; echo; while :; do sleep 1; done");
+        let t = Terminal::open(&mac, &["stubborn"]);
         let hold = t.hold().unwrap();
         assert_eq!(t.close(&hold, false).await, Closing::NotEnded);
         assert!(t.lives());
+    }
+
+    /// The second its record says, and the user, may be another program's too.
+    #[tokio::test]
+    async fn only_claude_code_in_a_terminal_is_signalled() {
+        let mac = mac();
+        let bin = mac.dir.path().join("bin");
+        // Another program that has the pid.
+        let other = bin.join("editor");
+        build(&other);
+        // Claude Code with no terminal: one that a script runs, say.
+        let claude = bin.join("claude");
+        build(&claude);
+        for (program, how) in [(&other, &[][..]), (&claude, &["no-terminal"][..])] {
+            let t = Terminal::run(&mac, program, how);
+            assert_eq!(t.hold(), None, "{program:?} {how:?}");
+            // Nor if it was Claude Code when the device was shown it.
+            let p = Process {
+                pid: t.pid,
+                start: t.start.clone(),
+                version: Some("2.1.357".into()),
+            };
+            assert!(matches!(t.close(&p.name(), true).await, Closing::Kept(_)));
+            assert!(!signal(&p) && t.lives());
+            std::fs::remove_file(mac.dir.path().join(format!("sessions/{}.json", t.pid))).unwrap();
+        }
+        // One its installer keeps by version.
+        let kept = mac.dir.path().join("share/claude/versions/2.1.357");
+        build(&kept);
+        let t = Terminal::run(&mac, &kept, &[]);
+        let hold = t.hold().unwrap();
+        t.record(json!({"version": "2.1.356"}));
+        assert_eq!(t.hold(), None);
+        t.record(json!({}));
+        assert_eq!(t.close(&hold, false).await, Closing::Closed);
+    }
+
+    #[test]
+    fn claude_code_is_told_by_its_path() {
+        let is = |path: &str| claudes(Path::new(path), Some("2.1.357"));
+        assert!(is("/Users/u/.local/share/claude/versions/2.1.357"));
+        assert!(is("/opt/homebrew/Caskroom/claude-code/2.1.357/claude"));
+        assert!(is(
+            "/Users/u/.local/share/claude/versions/bundles/2.1.357@aa.32/claude.app/Contents/MacOS/claude"
+        ));
+        assert!(!is("/Users/u/.local/share/claude/versions/2.1.356"));
+        assert!(!is("/Users/u/.local/share/other/versions/2.1.357"));
+        assert!(!is("/opt/homebrew/bin/node") && !is("/bin/zsh") && !is("/usr/bin/vim"));
+        assert!(!claudes(
+            Path::new("/Users/u/claude/versions/2.1.357"),
+            None
+        ));
     }
 }

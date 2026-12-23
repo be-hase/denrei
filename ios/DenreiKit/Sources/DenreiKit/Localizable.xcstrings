@@ -3820,6 +3820,16 @@
           }
         }
       }
+    },
+    "it is being closed at the Mac already, to continue here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるため、すでにMacで閉じ始めています"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

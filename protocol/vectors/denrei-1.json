@@ -1938,6 +1938,12 @@
     },
     {
       "detail": {
+        "code": "take_over_too_late"
+      },
+      "english": "it is being closed at the Mac already, to continue here"
+    },
+    {
+      "detail": {
         "code": "taken_over"
       },
       "english": "nothing at the Mac has this conversation open any more"

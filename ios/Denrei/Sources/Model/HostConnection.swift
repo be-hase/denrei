@@ -1434,6 +1434,7 @@ final class HostConnection: Identifiable {
         /// code: they say why and what to do.
         private static let standalone: Set<String> = [
             "busy_releasing", "mac_working", "mac_changed", "mac_not_closable", "mac_suspended",
+            "take_over_too_late",
         ]
 
         private var known: String? {

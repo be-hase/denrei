@@ -88,6 +88,9 @@ pub(super) struct Launch {
     /// The one closed last, by its name, and when: opened there again right after, devices are
     /// told.
     pub closed: Option<(String, Instant)>,
+    /// Claude Code, owned: what its last process knew of the conversation as it ended, until
+    /// somebody else says something in it (`crate::owned::look_back`; in memory).
+    pub knew: Option<transcript::Knows>,
     /// It resumes a conversation a terminal has, and hasn't opened it yet: opened once the
     /// terminal is closed, also with nothing queued.
     pub opens_once_free: bool,
@@ -153,7 +156,7 @@ pub(super) fn not_taken_over(
 }
 
 /// Why a conversation isn't resumed: the code, the text, and what has it at the Mac.
-type NotResumed = (&'static str, Text, Option<MacHold>);
+type NotResumed = (&'static str, Text, Option<Box<MacHold>>);
 
 /// Whether the terminal that has a conversation (`hold`) can be closed for a device that saw it
 /// as `t` says, if not why.
@@ -263,6 +266,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         close_when_idle: None,
         close_for: String::new(),
         closed: None,
+        knew: None,
         opens_once_free: false,
         end_by: Origin::Device,
         end_owed: false,
@@ -775,7 +779,9 @@ impl Engine {
             self.forget_ended_exec(agent, conv);
             match self.resume_check(agent, conv, worktree, &reads, take_over) {
                 Ok((dir, at_mac)) => (cwd, hold) = (dir, at_mac),
-                Err((code, why, at_mac)) => return not_taken_over(id, code, why, at_mac.as_ref()),
+                Err((code, why, at_mac)) => {
+                    return not_taken_over(id, code, why, at_mac.as_deref());
+                }
             }
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
@@ -925,7 +931,7 @@ impl Engine {
                             Ok((dir, Some(h)))
                         }
                         Ok(()) => no("busy", Text::resume_running()),
-                        Err((code, why)) => Err((code, why, Some(h))),
+                        Err((code, why)) => Err((code, why, Some(Box::new(h)))),
                     },
                     _ => no("busy", Text::resume_running()),
                 };

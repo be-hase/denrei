@@ -1863,11 +1863,157 @@ async fn answers_given_on_both_sides_at_once_are_told() {
             "session.answered_twice"
         ]
     );
-    // The process knows only its side: the next instruction goes to a new one.
+    // The process knows only its side: the next instruction goes to a new one. What the app
+    // says until it is gone splits nothing anew.
     assert!(rig.send("next").ok);
     assert!(p.read().await.is_none());
+    rig.append_transcript(&[record(
+        "claude-desktop",
+        "a4",
+        "a3",
+        "assistant",
+        "and more",
+    )]);
     p.exit(None);
     let mut p = rig.proc().await;
     assert_eq!(user_text(&p.read().await.unwrap()), Some("next"));
+    while let Ok(ev) = events.try_recv() {
+        assert!(!matches!(ev.body, EventBody::Notice { .. }), "{ev:?}");
+    }
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_terminal_opened_during_a_turn_and_used_after_it_is_told_to_have_split_it() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    assert!(rig.send("from the phone").ok);
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    rig.append_transcript(&[record("sdk-cli", "u2", "a1", "user", "from the phone")]);
+    // A terminal opens it as it was before this turn.
+    let file = at_mac(&rig, "cli", "idle");
+    let watcher = tokio::spawn(watch_mac(
+        rig.engine.clone(),
+        file.parent().unwrap().to_owned(),
+    ));
+    let tails = tokio::spawn(crate::control::follow_transcripts(rig.engine.clone()));
+    rig.until("it is seen", |e| !e.mac_unseen(SID)).await;
+    rig.append_transcript(&[record("sdk-cli", "a2", "u2", "assistant", "to the phone")]);
+    p.write(result("to the phone")).await;
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is the Mac's", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
+    })
+    .await;
+    // Nothing was said there yet: nothing is told.
+    let mut events = lock(&rig.engine).subscribe();
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert!(events.try_recv().is_err());
+    // It goes on without what the phone was told.
+    rig.append_transcript(&[
+        record("cli", "u3", "a1", "user", "typed there"),
+        record("cli", "a3", "u3", "assistant", "said there"),
+    ]);
+    let mut heard = Vec::new();
+    while !heard.iter().any(|h| h == "session.answered_twice") {
+        let ev = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+        match ev.unwrap().body {
+            EventBody::MessageUser { text, .. } => heard.push(text),
+            EventBody::MessageAssistant { markdown, .. } => heard.push(markdown),
+            EventBody::Notice { code, .. } => heard.push(code),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        heard,
+        ["typed there", "said there", "session.answered_twice"]
+    );
+    // Told once.
+    rig.append_transcript(&[record("cli", "u4", "a3", "user", "and on")]);
+    let ev = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+    assert!(matches!(ev.unwrap().body, EventBody::MessageUser { .. }));
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    while let Ok(ev) = events.try_recv() {
+        assert!(!matches!(ev.body, EventBody::Notice { .. }), "{ev:?}");
+    }
+    watcher.abort();
+    tails.abort();
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_terminal_that_knows_of_the_phones_turn_splits_nothing() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    let file = at_mac(&rig, "cli", "idle");
+    let watcher = tokio::spawn(watch_mac(
+        rig.engine.clone(),
+        file.parent().unwrap().to_owned(),
+    ));
+    let tails = tokio::spawn(crate::control::follow_transcripts(rig.engine.clone()));
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("it is the Mac's", |e| {
+        e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
+    })
+    .await;
+    let mut events = lock(&rig.engine).subscribe();
+    rig.append_transcript(&[record("cli", "u2", "a1", "user", "typed there")]);
+    let ev = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+    assert!(matches!(ev.unwrap().body, EventBody::MessageUser { .. }));
+    rig.append_transcript(&[record("cli", "a2", "u2", "assistant", "said there")]);
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    while let Ok(ev) = events.try_recv() {
+        assert!(!matches!(ev.body, EventBody::Notice { .. }), "{ev:?}");
+    }
+    watcher.abort();
+    tails.abort();
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn another_programs_turn_is_told_from_the_processs_own() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    // Claude Code names its records as it says them, and takes the name of an instruction.
+    assert!(rig.send("two").ok);
+    let given = p.read().await.unwrap();
+    let id = given["uuid"].as_str().unwrap();
+    p.write(init(&rig.repo)).await;
+    let said = json!({"type": "assistant", "uuid": "a2", "parent_tool_use_id": null,
+        "message": {"content": [{"type": "text", "text": "did two"}]}});
+    p.write(said).await;
+    rig.append_transcript(&[
+        record("sdk-cli", id, "a1", "user", "two"),
+        record("sdk-cli", "a2", id, "assistant", "did two"),
+    ]);
+    p.write(result("did two")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // Its own are its own: the next instruction goes to the same process.
+    assert!(rig.send("three").ok);
+    let given = p.read().await.unwrap();
+    assert_eq!(user_text(&given), Some("three"));
+    let id = given["uuid"].as_str().unwrap();
+    rig.append_transcript(&[record("sdk-cli", id, "a2", "user", "three")]);
+    p.write(result("did three")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // A script's `claude -p --resume`, started as the daemon starts its own.
+    rig.append_transcript(&[
+        record("sdk-cli", "x1", id, "user", "from a script"),
+        record("sdk-cli", "x2", "x1", "assistant", "to the script"),
+    ]);
+    assert!(rig.send("four").ok);
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("four"));
     rig.driver.abort();
 }
