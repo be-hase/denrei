@@ -749,7 +749,8 @@ mod tests {
             dir.path(),
             &format!("sleep 30 & echo $! > '{}'; wait", pid.display()),
         );
-        let limit = Duration::from_secs(2);
+        // Long enough for the wrapper to start on a busy machine.
+        let limit = Duration::from_secs(5);
         assert_eq!(
             run(&bin, MODELS, limit).await.unwrap_err(),
             "it took too long"
