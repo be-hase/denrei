@@ -324,8 +324,9 @@ async fn a_subagent_told_of_by_the_call_that_spawned_it_is_the_turns() {
     assert_eq!(list(&rig).await[0].by, None);
     assert_eq!(
         super::super::work::name_of(&json!({"id": "k", "preview": "\nLook around\nand report",
-            "source": {"subAgent": {"thread_spawn": {"agent_path": null}}}})),
-        "Look around"
+            "source": {"subAgent": {"thread_spawn": {"agent_path": null}}}}))
+        .as_deref(),
+        Some("Look around")
     );
     rig.driver.abort();
 }

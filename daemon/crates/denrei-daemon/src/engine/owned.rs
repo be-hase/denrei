@@ -1198,6 +1198,7 @@ impl Engine {
             || s.rec.stop_requested
             || !s.approvals.is_empty()
             || !s.queue.is_empty()
+            || self.side.asks_run(run)
             || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some());
         if busy {
             return false;

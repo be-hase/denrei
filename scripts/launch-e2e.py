@@ -19,8 +19,9 @@ process's flags, directory, environment and first instruction; allows an approva
 session; changes the settings in place; stops a turn; reads and ends a command that goes on in
 the background over a stop; lists the session's slash commands
 (from the fake's answer to the SDK's `initialize`), runs a custom command, gets `/context`,
-`/usage` and `/btw` as command output (`claude -p`), and compacts the conversation in the
-process. The daemon lets go of the idle process (`release_after` is 5 seconds here), and the
+`/usage` and `/btw` as command output (`/btw` from the process, or `claude -p` where it doesn't
+know the request), and compacts the conversation in the process. It asks in a side chat while a
+turn runs, of Claude Code in its process and of Codex on a fork. The daemon lets go of the idle process (`release_after` is 5 seconds here), and the
 next instruction resumes it with `--resume`. `/release` lets go at once, after a turn, or with
 an interrupt; the session shows it released, and a release then gives the command for the
 Mac, only once the process has exited. A session record of another process (a terminal at
@@ -47,6 +48,7 @@ Claude or Codex setup.
 """
 
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -269,12 +271,15 @@ def main(work):
         send("/cmd btw")
         until(lambda l: "error (bad_request): say what to ask after the command" in l,
               "/btw without a question refused", 10)
-        send("/cmd btw where is the config?")
-        until_all(["] /btw where is the config?:", "It is in config.rs."], "the /btw output")
+        send("/cmd btw where is it?")
+        until_all(["] /btw where is it?:", "beside: where is it? (0 before)"], "the /btw output")
+        # An older Claude Code, which can't be asked in its process: a fork answers.
+        send("/cmd btw old: where is the config?")
+        until_all(["] /btw old: where is the config?:", "It is in config.rs."], "the fork's output")
         btw = p_runs()[-1]
         assert btw["cwd"] == repo and "--tools=" in btw["argv"], btw
         assert btw["argv"][-4:-1] == ["--resume", uuid_, "--fork-session"], btw
-        assert btw["argv"][-1].endswith("\n\nwhere is the config?"), btw
+        assert btw["argv"][-1].endswith("\n\nold: where is the config?"), btw
         assert "--no-session-persistence" in btw["argv"], btw
         print("/context, /usage and /btw came back as command output")
         # /compact: the process runs it as its next input.
@@ -287,6 +292,32 @@ def main(work):
         delivered("what changed?", "the instruction after the compaction")
         assert len(owned_runs()) == 1, owned_runs()
         print("/compact ran in the process; the next instruction followed")
+
+        # E2. A side chat during a turn: asked in the process, with what was asked before; the
+        # turn goes on, and the conversation has nothing of it.
+        send("slow: beside")
+        delivered("slow: beside", "the turn a side chat runs beside")
+        send("/side what runs?")
+        until_all(["ok: asking beside the conversation", "side Asking: what runs?",
+                   "side Answered: beside: what runs? (0 before)"], "the side question", 10)
+        send("/side and then?")
+        until(lambda l: "side Answered: beside: and then? (1 before)" in l, "the second side question", 10)
+        send("/side wait: for nothing")
+        wait_for(log, lambda r: r.get("control", {}).get("question") == "wait: for nothing", "the long side question")
+        send("/side too soon")
+        until(lambda l: "error (busy): an earlier side question is still being answered" in l, "one at a time", 10)
+        send("/side-cancel")
+        until(lambda l: "side Cancelled" in l, "the side question given up", 10)
+        finish(work)
+        until(lambda l: "turn: Idle" in l, "the turn's own end", 10)
+        [kept] = glob.glob(os.path.join(claude_home, "projects", "*", uuid_ + ".jsonl"))
+        with open(kept) as f:
+            written = f.read()
+        assert "slow: beside" in written and "what runs?" not in written, written
+        send("/side-clear")
+        until(lambda l: "side Cleared" in l, "the side chat cleared", 10)
+        assert len(owned_runs()) == 1, owned_runs()
+        print("a side chat ran beside a turn, and the conversation has nothing of it")
 
         # F. Idle: the daemon lets go of the process; the next instruction starts it again,
         # with --resume and the settings the launch has.
@@ -577,6 +608,19 @@ def main(work):
         wait_for(log, lambda r: r.get("delivered") == "go on after the restart",
                  "the Codex instruction after the restart")
         print("a Codex turn went on across a daemon restart, and the daemon followed it again")
+        # A side chat of it, during a turn: an ephemeral fork answers, as it is written.
+        send("slow: beside")
+        wait_for(log, lambda r: r.get("delivered") == "slow: beside", "the turn a side chat runs beside")
+        send("/side what runs?")
+        until(lambda l: "(side so far: beside:" in l, "part of the answer", 10)
+        until(lambda l: "side Answered: beside: what runs?" in l, "the side question", 10)
+        assert codex_runs("fork")[-1]["threadId"] == thread, codex_runs("fork")
+        assert os.path.exists(os.path.join(work, "fake-state", thread + ".turn")), "the turn was ended"
+        send("/side-clear")
+        wait_for(log, lambda r: str(r.get("unsubscribe")).startswith("fork-"), "the fork let go of")
+        finish(work)
+        until(lambda l: "turn: Idle" in l, "the turn's own end", 10)
+        print("a Codex side chat ran on a fork of its own, beside a turn")
         # End during a turn: the turn and its command are over before the launch is.
         ran_on = os.path.join(work, "fake-state", thread + ".term")
         send("slow: until the end")

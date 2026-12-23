@@ -507,6 +507,8 @@ impl Engine {
         tracing::info!(sid, "ending what the Codex thread runs");
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.close_approvals(sid, ApprovalResolution::Expired);
+        // Its side chats have forks of their own, which the driver knows nothing of.
+        self.side_session_over(sid, Text::session_ending());
         if let Some(s) = self.sessions.get_mut(sid) {
             s.stop_denies = None;
             s.rec.stop_requested = false;

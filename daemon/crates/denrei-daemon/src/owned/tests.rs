@@ -10,6 +10,9 @@ use std::os::unix::process::CommandExt;
 use std::sync::Mutex;
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 
+#[path = "tests/side.rs"]
+mod side_chats;
+
 const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
 const SID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
 const WAIT: Duration = Duration::from_secs(5);
@@ -139,6 +142,7 @@ impl Rig {
             tx: ptx,
             fail: Mutex::new(None),
         });
+        let (sides_tx, sides_rx) = mpsc::unbounded_channel();
         let driver = tokio::spawn(run(
             engine.clone(),
             rx,
@@ -146,8 +150,24 @@ impl Rig {
             Arc::new(NoCodex),
             release_after,
             Some(root.join("claude/sessions")),
+            sides_rx,
         ));
         lock(&engine).set_owned_driver(tx);
+        let (side_tx, side_rx) = mpsc::unbounded_channel();
+        let bins = crate::launch::Bins {
+            claude: Some(dir.path().join("bin/claude")),
+            codex: None,
+            home: root.join("home"),
+            claude_config: root.join("claude"),
+        };
+        tokio::spawn(side::run(
+            engine.clone(),
+            side_rx,
+            bins,
+            sides_tx,
+            Arc::new(NoCodex),
+        ));
+        lock(&engine).set_side_runner(side_tx);
         Rig {
             _dir: dir,
             repo: repo.to_str().unwrap().to_owned(),

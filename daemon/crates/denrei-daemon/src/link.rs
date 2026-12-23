@@ -1450,6 +1450,8 @@ impl ClientIo for ChannelIo {
                     tracing::warn!("a command result too large to send was replaced");
                     self.send_json(&ServerMessage::Result(too_large(r))).await
                 }
+                // A later one, or the answer itself, has it all.
+                ServerMessage::SidePartial(_) => Ok(()),
                 // The device's cursor moves past it: a stand-in keeps the sequence whole.
                 ServerMessage::Event(ev) => {
                     tracing::warn!(

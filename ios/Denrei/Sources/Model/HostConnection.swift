@@ -34,6 +34,8 @@ final class HostConnection: Identifiable {
     var conversationTitles: [String: String] = [:]
     /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
     private(set) var welcomes = 0
+    /// The Mac answers side questions, as its last `welcome` said (`SideChat`).
+    private var sideChat = false
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
@@ -297,6 +299,7 @@ final class HostConnection: Identifiable {
 
     private func newSession(_ summary: SessionSummary) -> SessionModel {
         let model = SessionModel(summary: summary)
+        model.side.offered = sideChat
         // Of one the user named, it may be that name (`SessionModel.summary`).
         let title = conversationTitles.removeValue(forKey: summary.id)
         if summary.label?.isEmpty ?? true { model.conversationTitle = title }
@@ -878,6 +881,8 @@ final class HostConnection: Identifiable {
             outdatedByMac = false
             replaying = true
             hostName = w.host.name
+            sideChat = w.host.sideChat
+            for model in sessions.values { model.side.offered = sideChat }
             var changed = host.update(discoveryKey: w.host.discoveryKey)
             // Every welcome brings a grant for the relay that lasts longer than the last.
             if host.update(grant: w.host.grant, device: keys.signer.publicKey) { changed = true }
@@ -1018,6 +1023,8 @@ final class HostConnection: Identifiable {
             }
             trimLaunches()
             flushOutbox()
+        case .sidePartial(let partial):
+            sessions[partial.s]?.side.apply(partial)
         case .host(let update):
             // A device was revoked at the Mac: its tags change.
             if host.update(discoveryKey: update.discoveryKey) { storeDetails() }

@@ -22,6 +22,7 @@ use crate::control::{SharedEngine, run_hook};
 use crate::engine::{
     CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
 };
+use crate::side;
 
 /// What the engine has the driver do.
 #[derive(Debug, Clone, PartialEq)]
@@ -513,6 +514,8 @@ enum ToDriver {
         prev: LaunchSettings,
         seq: u64,
     },
+    /// Claude Code: a side question.
+    Side(side::ToProcess),
     /// The daemon stops: the process group ends now.
     Shutdown,
 }
@@ -563,6 +566,7 @@ pub async fn run(
     connector: Arc<dyn codex::Connector>,
     release_after: Duration,
     sessions_dir: Option<PathBuf>,
+    mut sides: mpsc::UnboundedReceiver<side::ToProcess>,
 ) {
     struct Running {
         run: u64,
@@ -574,6 +578,9 @@ pub async fn run(
     // A process let go of before it started (its start was waiting in `next`): its end is
     // reported once the one before it has exited, as if it had run.
     let mut dropped: HashMap<String, u64> = HashMap::new();
+    // Side questions for a process still to start, and the last run there was a start for.
+    let mut early: Vec<side::ToProcess> = Vec::new();
+    let mut last_run = 0u64;
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, u64)>();
     let mut tasks = tokio::task::JoinSet::new();
     let start = |spec: Spawn,
@@ -599,6 +606,7 @@ pub async fn run(
                 let Some(a) = a else { break };
                 match a {
                     OwnedAction::Open(spec) => {
+                        last_run = last_run.max(spec.run);
                         dropped.remove(&spec.sid);
                         if running.contains_key(&spec.sid) {
                             next.insert(spec.sid.clone(), spec);
@@ -664,6 +672,7 @@ pub async fn run(
                     }
                 }
             }
+            Some(q) = sides.recv() => early.push(q),
             Some((sid, run)) = done_rx.recv() => {
                 // By the run: one bound since it started is under its session's key.
                 let sid = running
@@ -682,6 +691,15 @@ pub async fn run(
                 }
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
+        // A side question goes to its process once that runs. One whose process is gone is
+        // dropped, which tells who asked.
+        for q in std::mem::take(&mut early) {
+            if let Some(r) = running.values().find(|r| r.run == q.run) {
+                let _ = r.tx.send(ToDriver::Side(q));
+            } else if q.run > last_run || next.values().any(|s| s.run == q.run) {
+                early.push(q);
+            }
         }
     }
     // The daemon stops: every process group ends, at once (whoever stops the daemon may not
@@ -794,6 +812,8 @@ enum Inner {
         key: u64,
         outcome: Option<PermOutcome>,
     },
+    /// Nobody waits for the answer to this side question any more.
+    SideGivenUp(u64),
     /// The process's input can't be written any more.
     InputClosed,
     /// A line was written to the process's input, or wasn't (and won't be).
@@ -964,6 +984,8 @@ struct Driver {
     pending: HashMap<String, (Setting, Option<String>, Instant, u64)>,
     /// Interrupts sent for a stop, by request id: the turn each was for.
     interrupts: HashMap<String, i64>,
+    /// The side questions it was given.
+    sides: side::Questions,
     /// The settings the process runs with: those it started with, and the changes it took.
     running: LaunchSettings,
     next_request: u64,
@@ -1096,6 +1118,7 @@ async fn drive(
         subagents: HashMap::new(),
         pending: HashMap::new(),
         interrupts: HashMap::new(),
+        sides: side::Questions::default(),
         running: spec.settings.clone(),
         next_request: 0,
         idle_since: Some(Instant::now()),
@@ -1151,6 +1174,7 @@ async fn drive(
                 Some(ToDriver::Interrupt { turn_gen }) => d.interrupt(turn_gen).await,
                 // Codex's: a Claude Code process is let go of.
                 Some(ToDriver::End) => {}
+                Some(ToDriver::Side(q)) => d.side(q).await,
                 Some(ToDriver::Settings { settings, prev, seq }) => {
                     d.settings(&settings, &prev, seq).await
                 }
@@ -1342,6 +1366,39 @@ impl Driver {
             || !self.asking.is_empty()
             || !self.background.is_empty()
             || !self.waiting.is_empty()
+            || !self.sides.is_empty()
+    }
+
+    /// Asks side question `q`, once the process has answered `initialize`.
+    async fn side(&mut self, q: side::ToProcess) {
+        if self.closing {
+            return;
+        }
+        let (n, given_up) = self.sides.take(q);
+        let tx = self.inner_tx.clone();
+        tokio::spawn(async move {
+            let _ = given_up.await;
+            let _ = tx.send(Inner::SideGivenUp(n));
+        });
+        self.idle_since = None;
+        self.ask_sides().await;
+    }
+
+    async fn ask_sides(&mut self) {
+        if self.init_request.is_some() {
+            return;
+        }
+        for (asked, request) in self.sides.due() {
+            let id = self.control(request, None).await;
+            self.sides.sent(id, asked);
+        }
+    }
+
+    /// A side question is over: the process may be idle now.
+    fn side_over(&mut self) {
+        if !self.busy() {
+            self.idle_since.get_or_insert_with(Instant::now);
+        }
     }
 
     /// Asks the idle process what is under way in it that only it knows of: what is scheduled
@@ -1406,6 +1463,10 @@ impl Driver {
     /// Closes the process's input, which ends it.
     fn close(&mut self) {
         self.closing = true;
+        for id in self.sides.clear() {
+            let msg = json!({"type": "control_cancel_request", "request_id": id});
+            self.write_marked(&msg, None);
+        }
         self.input = None;
     }
 
@@ -1525,6 +1586,7 @@ impl Driver {
         self.note_schedules(Some(&answer));
         let first = lock(&self.engine).owned_started(&self.sid, self.run, self.pid);
         self.take(first).await;
+        self.ask_sides().await;
     }
 
     /// Whether Claude Code says it runs in `bypassPermissions` without the daemon allowing
@@ -1712,6 +1774,16 @@ impl Driver {
                     self.idle_since.get_or_insert_with(Instant::now);
                 }
             }
+            Inner::SideGivenUp(n) => {
+                let (open, request) = self.sides.given_up(n);
+                if let Some(id) = request {
+                    let msg = json!({"type": "control_cancel_request", "request_id": id});
+                    self.write(&msg).await;
+                }
+                if open {
+                    self.side_over();
+                }
+            }
             Inner::InputClosed => {
                 tracing::warn!(sid = %self.sid, "Claude Code's input is closed");
                 self.input = None;
@@ -1860,7 +1932,9 @@ impl Driver {
                     let why = r.get("error").and_then(Value::as_str).unwrap_or("refused");
                     Text::plain(crate::util::truncate_chars(why, 300))
                 };
-                if self.init_request.as_deref() == Some(id) {
+                if self.sides.answered(id, &r) {
+                    self.side_over();
+                } else if self.init_request.as_deref() == Some(id) {
                     self.initialized(&r).await;
                 } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
                     self.asked = None;

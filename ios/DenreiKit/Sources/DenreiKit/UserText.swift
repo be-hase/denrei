@@ -600,6 +600,7 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("already closed", bundle: kit, comment: "A session taken off the list (session.close)")
         // What running a slash command does.
         case "command_running": LocalizedStringResource("running; what it says follows in the session", bundle: kit)
+        case "side_asking": LocalizedStringResource("asking beside the conversation", bundle: kit)
         case "compacting": LocalizedStringResource("compacting", bundle: kit, comment: "A launched session's conversation")
         case "queued_restarting":
             LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
@@ -654,6 +655,13 @@ public struct MacText: Hashable, Sendable {
         case "command_not_offered": LocalizedStringResource("this session doesn't offer this command", bundle: kit)
         case "command_needs_args":
             LocalizedStringResource("say what to ask after the command", bundle: kit)
+        case "side_busy":
+            LocalizedStringResource("an earlier side question is still being answered", bundle: kit)
+        case "side_length":
+            LocalizedStringResource("a side question has 1 to 8,000 characters", bundle: kit)
+        case "side_not_limited":
+            LocalizedStringResource(
+                "this Codex can't be kept to reading files in a side chat, so it wasn't asked", bundle: kit)
         case "bad_command_args":
             LocalizedStringResource(
                 "a command's arguments are at most 2,000 characters, without control characters", bundle: kit)

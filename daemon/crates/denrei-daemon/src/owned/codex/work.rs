@@ -456,6 +456,8 @@ struct Kid {
     runs: bool,
     commands: Vec<Value>,
     name: String,
+    /// `name` is one, and not its id.
+    named: bool,
     role: String,
     /// When it was started (s since the epoch).
     started: Option<i64>,
@@ -498,7 +500,8 @@ async fn busy_kids(rpc: &Rpc, thread: &str) -> Result<Vec<Kid>, Fault> {
             started: kid.get("createdAt").and_then(Value::as_i64),
             runs,
             commands,
-            name: name_of(kid),
+            named: name_of(kid).is_some(),
+            name: name_of(kid).unwrap_or_else(|| id.to_owned()),
             role: kid
                 .pointer("/source/subAgent/thread_spawn/agent_role")
                 .and_then(Value::as_str)
@@ -708,7 +711,7 @@ pub(super) async fn said(rpc: &Rpc, kid: &str) -> Option<Raw> {
 
 /// What a subagent is called: the last part of its path (`/root/tests`) is the agent's name for
 /// its task. One without a path is called by the first line of what it was told to do.
-pub(super) fn name_of(kid: &Value) -> String {
+pub(super) fn name_of(kid: &Value) -> Option<String> {
     let path = kid.pointer("/source/subAgent/thread_spawn/agent_path");
     let told = str_of(kid, "preview").and_then(|t| t.lines().find(|l| !l.trim().is_empty()));
     path.and_then(Value::as_str)
@@ -716,10 +719,7 @@ pub(super) fn name_of(kid: &Value) -> String {
         .filter(|n| !n.is_empty())
         .or(str_of(kid, "name").filter(|n| !n.is_empty()))
         .or(told)
-        .or(str_of(kid, "id"))
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
+        .map(|n| n.trim().to_owned())
 }
 
 /// What thread `thread` has running besides its turn, as a list of background tasks
@@ -748,8 +748,8 @@ pub(super) async fn running(rpc: &Rpc, thread: &str) -> Result<Vec<Value>, Text>
             "started_at": kid.started.map(|s| s * 1000),
             "type": "subagent",
             "status": "running",
-            // Not by its id: one just started may have no name yet.
-            "description": if kid.name == kid.id { "" } else { &kid.name },
+            // One just started may have no name yet: its id says nothing.
+            "description": if kid.named { &kid.name } else { "" },
             "agent_type": kid.role,
         }));
     }

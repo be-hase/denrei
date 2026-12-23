@@ -2011,6 +2011,7 @@ mod mac;
 mod overtaken;
 mod owned;
 mod resuming;
+mod side;
 mod slash;
 mod tail;
 mod tasks;

@@ -379,6 +379,28 @@ Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch direct
   - A background subagent that ended its turn with a command of its own running left `tasks` and stood in `waiting_task_ids` until the command ended and it went on.
   - A `Monitor` is a `local_bash` there, and `type` `monitor` in a `Stop`'s `background_tasks`.
 
+### 2026-12-23, Claude Code 2.1.357 and Codex CLI 0.180.0: side questions
+
+Through `denrei dev-client` with a `DENREI_HOME` of its own, in a trusted repository, with Haiku and gpt-5.6-luna at low effort:
+
+- `side_question` was answered in 0.7 to 1.2 seconds while a `Bash` call of 25 seconds ran, and named the command that ran. The turn went on to its end; neither the transcript nor a later question to the conversation knew of the side questions. An `interrupt` of the turn didn't end a side question on its way.
+- It is answered before any turn too, and by a process started for it: 1.2 seconds with the start.
+- A control request Claude Code doesn't know is answered with `error_code: unsupported_request` and "Unsupported control request subtype: …". One taken back with `control_cancel_request` is answered with `error_code: side_question_cancelled`.
+- Two questions on a conversation with 34,000 tokens cost $0.0004 each (`get_session_cost`), with 34,000 tokens read from the cache and none written to it.
+- An ephemeral fork made during a turn, with `experimentalPredictionMode`, knew the command that ran. It took 60 to 90 ms to make. Its first question had 14,259 tokens of input, 13,968 of them from the cache. In the read-only sandbox it quoted a file, and a `touch` failed. The rollout of the session's thread had nothing of it.
+- A question that asked for one started a subagent in the fork, and its command (`sleep 200`) ran on after the turn. `thread/list` with `ancestorThreadId` named it neither under the fork nor under the session's thread, and `thread/turns/list` refuses an ephemeral thread. The connection that made the fork heard the subagent's turns, with the fork's turn as their `rootTurnId`.
+- `config: {"thread_unload_delay_secs": 1}` is taken by `thread/fork`: the fork was no longer loaded a second after it was unsubscribed from.
+- What a fork can do was tried in a `CODEX_HOME` of its own, with a model provider that answers with scripted tool calls, an MCP server and hooks that leave a trace, and a rule that allows a `touch` (gpt-5.6-luna, gpt-6.2-sol, gpt-5.4 and gpt-5.2-codex):
+  - With a read-only `sandboxPolicy` and `approvalPolicy: never`, the MCP server's tool ran, so did the hooks and the user's `notify` program, and the `touch` that the rule allows wrote its file outside the sandbox. A granular approval policy with `rules: false` didn't change that.
+  - With a permission profile that denies reading a path, one that needn't exist, that `touch` failed, as other writes and `curl` did.
+  - `mcp_servers` given as an object merges with the configuration by server: `{"<name>": {"enabled": false}}` turns one off, also one a project's configuration adds. A dotted key with a quoted name is refused.
+  - `agents.enabled: false` takes the subagent tools away; `features.multi_agent: false` alone doesn't. The model may still read of them in the conversation; a call is answered "unsupported call".
+  - A fork with a `config` runs with the configuration's model unless `model` names another.
+  - `experimentalPredictionMode` takes no `config` but the unload delay. With `experimentalDisablePredictionMcp` its MCP servers were off, and its hooks ran.
+- With the user's own configuration (connectors, plugins with MCP servers, hooks), the fork was made and checked in 0.2 seconds, and named `apply_patch`, `exec_command`, `write_stdin`, `view_image` and the readers of MCP resources as its tools. End with a side question's command running left nothing of it 0.4 seconds later.
+- A thread with no turn yet can't be forked: "no rollout found for thread id …".
+- After several turns in a minute, some took 30 to 50 seconds: Codex was answered 429 and said "Reconnecting... 1/5" before it went on by itself.
+
 ### 2026-12-20, Claude Code 2.1.353: background tasks and subagents
 
 - `SubagentStart` has `agent_id` and `agent_type`. `SubagentStop` adds `agent_transcript_path`, `last_assistant_message`, `stop_hook_active` and `background_tasks`. A subagent's hooks, tool hooks included, carry its `agent_id` and the session's latest `prompt_id` (a background subagent's, after its turn ended, that of the prompt that came since).

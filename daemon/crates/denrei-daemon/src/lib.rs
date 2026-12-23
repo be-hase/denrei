@@ -23,6 +23,7 @@ pub mod paths;
 pub mod plugins;
 pub mod redact;
 pub mod relay;
+pub mod side;
 pub mod store;
 pub mod tasks;
 pub mod transcript;
@@ -94,13 +95,24 @@ pub async fn run(
     let spawner = Arc::new(owned::ClaudeSpawner { bins: bins.clone() });
     // And the Codex threads, on the user's own Codex app-server.
     let connector = Arc::new(owned::codex::AppServer { bins: bins.clone() });
+    let (sides_tx, sides_rx) = tokio::sync::mpsc::unbounded_channel();
     let owned_task = tokio::spawn(owned::run(
         engine.clone(),
         owned_rx,
         spawner,
-        connector,
+        connector.clone(),
         release_after,
         Some(claude_sessions.clone()),
+        sides_rx,
+    ));
+    // Side chats: asked in those processes, and on that app-server.
+    let (side_tx, side_rx) = tokio::sync::mpsc::unbounded_channel();
+    let sides = tokio::spawn(side::run(
+        engine.clone(),
+        side_rx,
+        bins.clone(),
+        sides_tx,
+        connector,
     ));
     let mac_watch = tokio::spawn(owned::watch_mac(engine.clone(), claude_sessions));
     let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));
@@ -113,6 +125,10 @@ pub async fn run(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .set_owned_driver(owned_tx);
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_side_runner(side_tx);
     tracing::info!(socket = %paths.socket.display(), "denrei daemon started");
     let peers = Arc::new(codesign::PeerCheck::detect());
     match &*peers {
@@ -252,13 +268,17 @@ pub async fn run(
     maintenance.abort();
     tails.abort();
     mac_watch.abort();
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stop_side_runner();
     // The processes the daemon runs end with it: their input closes (a turn is
     // interrupted), and those that don't exit are ended.
     engine
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .stop_owned_driver();
-    let _ = owned_task.await;
+    let _ = tokio::join!(owned_task, sides);
     launcher.abort();
     if let Some(r) = &relay_task {
         r.abort();

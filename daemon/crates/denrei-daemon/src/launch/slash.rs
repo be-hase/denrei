@@ -145,6 +145,16 @@ const fn builtin(
     }
 }
 
+/// A side question (`crate::side`): Codex has no command of this name that denrei could run,
+/// and is asked all the same.
+const BTW: Builtin = builtin(
+    "btw",
+    Run::Daemon,
+    false,
+    "Ask a side question without adding it to the conversation",
+    Some("<question>"),
+);
+
 /// Claude Code's built-ins devices are offered, in the order shown. The daemon runs
 /// `compact`, `context`, `usage`, `diff` and `btw`; `model`, `effort`, `plan` and `clear`
 /// are the device's own (settings, a new session). The rest are skills Claude Code bundles, which its model
@@ -167,13 +177,7 @@ pub const CLAUDE_BUILTINS: &[Builtin] = &[
     ),
     builtin("usage", Run::Daemon, false, "Show plan usage limits", None),
     builtin("diff", Run::Daemon, false, DIFF_DESCRIPTION, None),
-    builtin(
-        "btw",
-        Run::Daemon,
-        false,
-        "Ask a side question without adding it to the conversation",
-        Some("<question>"),
-    ),
+    BTW,
     builtin(
         "model",
         Run::Settings,
@@ -257,6 +261,7 @@ pub const CODEX_BUILTINS: &[Builtin] = &[
         Some("<optional instructions>"),
     ),
     builtin("diff", Run::Daemon, false, DIFF_DESCRIPTION, None),
+    BTW,
     builtin(
         "new",
         Run::NewSession,

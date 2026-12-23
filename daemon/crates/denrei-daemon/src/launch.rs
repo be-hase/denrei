@@ -745,7 +745,7 @@ fn first_line(text: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// What built-in `name` of `agent` says, for session `sid` (`session.command`
-    /// `command_id`, with `args`): Claude Code's `/context` and `/btw` of the session
+    /// `command_id`, with `args`): Claude Code's `/context` of the session
     /// `resume` names, on a fork of it in `cwd`, and its `/usage`; `/diff` in `cwd`; Codex's
     /// `/review` of what changed in `cwd`.
     CommandReport {
@@ -969,9 +969,6 @@ impl Runner {
             return Err(Text::command_not_found(agent.as_str()));
         };
         let text = match (agent, name) {
-            (Agent::Claude, "btw") => {
-                slash::claude_ask(&bin, resume.unwrap_or_default(), cwd, args).await
-            }
             (Agent::Claude, _) => slash::claude_report(&bin, name, resume, cwd).await,
             (Agent::Codex, "review") => codex::review(&bin, cwd, args).await,
             (Agent::Codex, _) => Err(Text::command_not_offered()),
