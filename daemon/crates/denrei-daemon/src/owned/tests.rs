@@ -596,6 +596,10 @@ impl Fake {
         answer["response"]["response"]["work_in_flight"] = json!({"background_tasks": tasks,
             "session_crons": count, "session_cron_list": crons, "busy": false});
         self.write(answer).await;
+        if tasks == 0 {
+            // As Claude Code does after each `initialize`: the list, though nothing changed.
+            self.tasks(json!([]), Value::Null).await;
+        }
     }
 
     /// Asked, with nothing under way: it is let go of.

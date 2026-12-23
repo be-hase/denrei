@@ -1135,7 +1135,6 @@ async fn drive(
                 d.said(None);
             }
             () = sleep_until(leave_at), if leave_at.is_some() => {
-                d.leave_at = None;
                 // What it wrote by now counts: a turn of its own, or a task, it has begun.
                 while !d.busy()
                     && out_open
@@ -1146,6 +1145,7 @@ async fn drive(
                         None => out_open = false,
                     }
                 }
+                d.leave_at = None;
                 if d.leave() {
                     kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
                 }
@@ -1995,9 +1995,16 @@ impl Driver {
         self.show_background();
         if self.busy() {
             self.idle_since = None;
-        } else if was || self.idle_since.is_none() {
+        } else if was || !self.leaving() && self.idle_since.is_none() {
             self.idle_since = Some(Instant::now());
         }
+    }
+
+    /// Whether the idle process is asked what is under way in it, or is about to go. Claude
+    /// Code sends its list of tasks after each `initialize`, also when nothing changed, which
+    /// must not count as something begun.
+    fn leaving(&self) -> bool {
+        self.asked.is_some() || self.leave_at.is_some()
     }
 
     /// A prompt or command that Claude Code runs was queued, started, completed or

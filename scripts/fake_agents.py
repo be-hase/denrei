@@ -110,6 +110,10 @@ def owned(a):
         say({"type": "control_response", "response": {"subtype": "success",
                                                        "request_id": m["request_id"],
                                                        "response": answer}})
+        if req.get("subtype") == "initialize":
+            # As Claude Code does, though nothing changed.
+            say({"type": "system", "subtype": "background_tasks_changed", "tasks": [],
+                 "session_id": sid})
     def ask(request_id, request):
         """Sends a control request and waits for its answer (None: the input closed)."""
         say({"type": "control_request", "request_id": request_id, "request": request})
