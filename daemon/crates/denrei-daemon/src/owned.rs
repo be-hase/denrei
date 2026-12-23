@@ -6,7 +6,7 @@
 //! as `interrupt`, new settings in place. The engine says when a process starts and when it
 //! goes (`OwnedAction`); a watcher tells it when a conversation is open at the Mac.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::attach::image_block_data;
 use crate::control::{SharedEngine, run_hook};
 use crate::engine::{
     CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
@@ -905,6 +906,10 @@ struct Driver {
     waiting: Vec<Task>,
     /// How many background tasks run elsewhere, and don't need the process.
     elsewhere: u64,
+    /// The prompts and commands Claude Code has started to run (`command_lifecycle`), by
+    /// their ids: one of its own, such as a schedule's, starts before its turn says so
+    /// (`init`).
+    commands: HashSet<String>,
     /// The prompts scheduled, as Claude Code last listed them (`Stop`, `initialize`): what
     /// devices are shown. Whether one is still to come is asked right before the process
     /// would go (`ask_work`).
@@ -1047,6 +1052,7 @@ async fn drive(
         background: Vec::new(),
         waiting: Vec::new(),
         elsewhere: 0,
+        commands: HashSet::new(),
         schedules: Vec::new(),
         listed_at: 0,
         asked: None,
@@ -1291,6 +1297,7 @@ impl Driver {
     /// Something keeps the process from being idle.
     fn busy(&self) -> bool {
         self.turn
+            || !self.commands.is_empty()
             || !self.asking.is_empty()
             || !self.background.is_empty()
             || !self.waiting.is_empty()
@@ -1781,6 +1788,7 @@ impl Driver {
             ("system", "task_started") => self.task_started(&msg).await,
             ("system", "task_notification") => self.task_ended(&msg).await,
             ("system", "background_tasks_changed") => self.tasks_changed(&msg),
+            ("command_lifecycle", _) => self.command(&msg),
             ("conversation_reset", _) => {
                 lock(&self.engine).owned_reset(&self.sid);
             }
@@ -1929,6 +1937,13 @@ impl Driver {
             input["tool_name"] = json!(name);
             input["tool_input"] = tool_input;
             input["tool_use_id"] = json!(id);
+            // An image may be in either: what the tool reports beside its result can leave out
+            // the image that the model is given.
+            let image = image_block_data(&response)
+                .or_else(|| block.get("content").and_then(image_block_data));
+            if let Some(data) = image {
+                input["denrei_image"] = json!(data);
+            }
             input["tool_response"] = response;
             if let Some(a) = &agent {
                 input["agent_id"] = json!(a);
@@ -1985,6 +2000,26 @@ impl Driver {
         }
     }
 
+    /// A prompt or command that Claude Code runs was queued, started, completed or
+    /// cancelled. Started, it counts until it ends or a turn does, whichever comes first.
+    fn command(&mut self, msg: &Value) {
+        let text = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("");
+        let id = text("command_uuid");
+        match text("state") {
+            "queued" => {}
+            "started" => {
+                self.commands.insert(id.to_owned());
+                self.idle_since = None;
+            }
+            _ => {
+                if self.commands.remove(id) && !self.busy() {
+                    // It ended without a turn.
+                    self.idle_since = Some(Instant::now());
+                }
+            }
+        }
+    }
+
     async fn task_started(&mut self, msg: &Value) {
         let s = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let (task, tool_use, kind) = (s("task_id"), s("tool_use_id"), s("task_type"));
@@ -2018,6 +2053,7 @@ impl Driver {
 
     async fn result(&mut self, msg: &Value) {
         self.turn = false;
+        self.commands.clear();
         self.tools.clear();
         self.pre.clear();
         let mut input = self.input("Stop");

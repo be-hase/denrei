@@ -827,9 +827,8 @@ fn parse_denrei_command(agent: Agent, event: &str, input: &Value) -> Option<Denr
         s_str(input, "command_name")?.to_owned()
     } else {
         let prompt = s_str(input, "prompt")?.trim();
-        // The Codex desktop app sends a skill as a link to its SKILL.md. The hook client
-        // checks the link against the plugin it runs from (`codex::denrei_skill`) and names the
-        // command in `denrei_skill`.
+        // The Codex desktop app sends a skill as a link to its SKILL.md, which `denrei_skill`
+        // names the command of.
         let link = (agent == Agent::Codex)
             .then(|| s_str(input, DENREI_SKILL))
             .flatten()
@@ -1203,7 +1202,7 @@ impl Engine {
     /// why, and its conversation can be resumed from a device once it is closed at the Mac.
     /// Called once, as the daemon starts.
     pub fn end_attached_sessions(&mut self) {
-        let attached: Vec<String> = self
+        let mut attached: Vec<(i64, String)> = self
             .sessions
             .iter()
             .filter(|(sid, s)| {
@@ -1218,9 +1217,13 @@ impl Engine {
                     && !self.is_owned(sid)
                     && (s.rec.rc || !ran_here)
             })
-            .map(|(sid, _)| sid.clone())
+            .map(|(sid, s)| (s.rec.last_active_at, sid.clone()))
             .collect();
-        for sid in attached {
+        // They all end now, and stay listed in the order they were last used in.
+        attached.sort();
+        let (now, mut newer) = (now_ms(), attached.len() as i64);
+        for (_, sid) in attached {
+            newer -= 1;
             let Some(s) = self.sessions.get_mut(&sid) else {
                 continue;
             };
@@ -1233,6 +1236,9 @@ impl Engine {
             if connected {
                 tracing::info!(sid, "ended a session of a terminal at the Mac");
                 self.rc_off(&sid, Origin::Pc, Text::started_at_mac());
+                if let Some(s) = self.sessions.get_mut(&sid) {
+                    s.rec.last_active_at = now - newer;
+                }
             }
             self.set_turn(&sid, TurnState::Idle, None);
         }
@@ -1749,6 +1755,9 @@ impl Engine {
             return;
         }
         s.rec.rc = false;
+        // How long it stays listed counts from its end (`maintenance`), however long it was
+        // idle before.
+        s.rec.last_active_at = now_ms();
         // Not followed without rc: what an rc on finds running is learnt from its hooks.
         s.background.clear();
         s.subagents.clear();

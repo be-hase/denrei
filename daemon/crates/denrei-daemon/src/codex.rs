@@ -7,7 +7,6 @@
 
 use denrei_proto::text::UnsafeMode;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 use serde_json::Value;
 
@@ -257,8 +256,7 @@ fn fields(tc: &Value) -> Result<Fields<'_>, ()> {
 }
 
 /// A prompt that is exactly one Markdown link to a skill file, `[label](/…/skills/<name>/SKILL.md)`,
-/// as the desktop app sends a skill. Returns the skill's name and the link's path. Whether
-/// the path is denrei's own skill is for [`denrei_skill`] to check.
+/// as the desktop app sends a skill. Returns the skill's name and the link's path.
 pub fn skill_link(prompt: &str) -> Option<(String, String)> {
     let rest = prompt.trim().strip_prefix('[')?;
     let (label, rest) = rest.split_once("](")?;
@@ -277,20 +275,6 @@ pub fn skill_link(prompt: &str) -> Option<(String, String)> {
         return None;
     }
     Some((name.to_owned(), target.to_owned()))
-}
-
-/// The denrei command a desktop-app skill link names: `denrei:<name>` when the link's path,
-/// resolved, is `skills/<name>/SKILL.md` of the denrei plugin at `plugin_root` (the plugin
-/// Codex runs the hook from). Reads the file system.
-pub fn denrei_skill(prompt: &str, plugin_root: &Path) -> Option<String> {
-    let (name, target) = skill_link(prompt)?;
-    let ours = plugin_root
-        .join("skills")
-        .join(&name)
-        .join("SKILL.md")
-        .canonicalize()
-        .ok()?;
-    (Path::new(&target).canonicalize().ok()? == ours).then(|| format!("denrei:{name}"))
 }
 
 #[cfg(test)]
@@ -544,40 +528,5 @@ mod tests {
         ] {
             assert_eq!(skill_link(not), None, "{not}");
         }
-    }
-
-    #[test]
-    fn only_denreis_own_skill_files_count() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("plugins/cache/denrei/denrei/0.1.0");
-        let other = dir.path().join("plugins/cache/other/denrei/0.1.0");
-        for r in [&root, &other] {
-            std::fs::create_dir_all(r.join("skills/on")).unwrap();
-            std::fs::write(r.join("skills/on/SKILL.md"), "x").unwrap();
-        }
-        let link = |p: &std::path::Path| format!("[$denrei:on]({})", p.display());
-        let ours = root.join("skills/on/SKILL.md");
-        assert_eq!(
-            denrei_skill(&link(&ours), &root).as_deref(),
-            Some("denrei:on")
-        );
-        // Another plugin's file of the same name doesn't count, whatever its directories are
-        // called; a path that resolves to ours does.
-        assert_eq!(
-            denrei_skill(&link(&other.join("skills/on/SKILL.md")), &root),
-            None
-        );
-        let alias = dir.path().join("alias");
-        std::os::unix::fs::symlink(&root, &alias).unwrap();
-        assert_eq!(
-            denrei_skill(&link(&alias.join("skills/on/SKILL.md")), &root).as_deref(),
-            Some("denrei:on")
-        );
-        let around = root.join("skills/on/../on/SKILL.md");
-        assert_eq!(denrei_skill(&link(&around), &root), None);
-        assert_eq!(
-            denrei_skill(&link(&root.join("skills/off/SKILL.md")), &root),
-            None
-        );
     }
 }

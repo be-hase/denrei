@@ -50,14 +50,14 @@ The Mac app's **Paired Devices…** window (or `denrei devices`) lists the paire
 
 In the app, tap **+** to start a session in one of the directories you use with the agent, or to resume a conversation, one you began at the Mac included. A Claude Code conversation is in one place at a time: close it at the Mac before you resume it on the phone, and to go on at the Mac, open it there with `denrei resume` or from the menu ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)).
 
-The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the commands that remove it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your iPhone**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is; choosing one opens a Terminal window that runs `denrei resume` for it, which asks first during a Claude Code turn. One open at the Mac already, being opened in a terminal, or held by a process from before a restart, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
+The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the command that removes it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your iPhone**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is; choosing one opens a Terminal window that runs `denrei resume` for it, which asks first during a Claude Code turn. One open at the Mac already, being opened in a terminal, or held by a process from before a restart, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
 
 CLI:
 
 | Command | Purpose |
 | --- | --- |
 | `denrei status` | The daemon's version, the devices connected, the relay connection's state, devices to update, agent plugins that can be removed, the internet path's state, and its sessions that aren't closed, each `open` or `ended` |
-| `denrei end <session>`, `denrei end --all` | End one session that a device started or resumed (its id as `denrei status` shows it, or the id without its `claude:` or `codex:` prefix), or every one. A turn that runs is interrupted; the conversation stays, and can be resumed. It needs a session or `--all`, and exits with an error when the session isn't open. `denrei off` is another name of it |
+| `denrei end <session>`, `denrei end --all` | End one session that a device started or resumed (its id as `denrei status` shows it, or the id without its `claude:` or `codex:` prefix), or every one. A turn that runs is interrupted; the conversation stays, and can be resumed. It needs a session or `--all`, and exits with an error when the session isn't open. `denrei off` is another name of it. The `denrei off` of denrei up to 0.1.4 without a session, which ended every one, ends nothing with this daemon and says what to use |
 | `denrei resume [<id>] [--interrupt]` | Without an argument, list the conversations devices started or resumed that the daemon runs, newest first, with where each is and its id; in a terminal, they are numbered and it asks which to open. With an id (the session id, the agent's id, or a prefix of it that names one alone), open it in this terminal: `claude --resume <id>` or `codex resume <id>` in its directory, once denrei has handed a Claude Code conversation over. During a Claude Code turn it asks whether to stop the turn; `--interrupt` stops it without asking. A Codex thread opens at any time, beside the daemon ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)) |
 | `denrei pair` | Pair a new device, in the terminal: compare the words and answer `y`, then it waits for the device to confirm too (Ctrl-C cancels). Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
@@ -240,14 +240,16 @@ Start with `denrei doctor` and the menu bar.
 
 ### Removing the agent plugins
 
-denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the commands for that install:
+denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the command for that install:
 
 ```sh
-claude plugin uninstall denrei@denrei && claude plugin marketplace remove denrei
-codex plugin remove denrei@denrei && codex plugin marketplace remove denrei
+claude plugin uninstall denrei@denrei
+codex plugin remove denrei@denrei
 ```
 
-Then restart the Claude Code and Codex sessions that run. One started before keeps running the plugin's hooks.
+Then restart the Claude Code and Codex sessions that run. One started before keeps running the plugin's hooks. The marketplace stays configured. If you added it for denrei alone, `claude plugin marketplace remove denrei` and `codex plugin marketplace remove denrei` take it out too.
+
+That an installed plugin does nothing holds for the `denrei` its hooks run: `DENREI_BIN` if it is set, then the one inside denrei for Mac, then an installed one ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins) has the order). When `DENREI_BIN` names one of denrei up to 0.1.4, or denrei for Mac isn't in an Applications folder and such a one is installed elsewhere, its hooks still ask the daemon, which answers with nothing: tool calls and prompts go through, but `/denrei:on` and `$denrei:on` aren't answered with how to go on. Update or remove that one.
 
 ### Other upgrades
 

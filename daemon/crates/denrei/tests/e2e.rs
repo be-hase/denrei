@@ -2,7 +2,7 @@
 //! the agents' plugins, which do nothing whether or not a daemon runs. Sessions are covered by
 //! scripts/launch-e2e.py.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -185,6 +185,84 @@ fn an_installed_plugins_hooks_do_nothing_with_a_daemon() {
     hooks_do_nothing(home);
     let status = request(home, json!({"type": "cli", "cmd": "status"})).unwrap();
     assert_eq!(status["output"]["sessions"], json!([]), "{status}");
+}
+
+/// A caller that keeps the pipe open doesn't hold the hook, nor what waits for it: it ends
+/// within its deadline, with nothing said.
+#[test]
+fn a_hook_whose_input_never_ends_ends_by_itself() {
+    let home = tempfile::tempdir().unwrap();
+    let on = json!({"prompt": "$denrei:on"}).to_string();
+    let started = Instant::now();
+    let children: Vec<Child> = [&b""[..], b"{\"prompt\":", on.as_bytes()]
+        .into_iter()
+        .map(|written| {
+            let mut child = launcher(home.path(), "codex")
+                .arg("UserPromptSubmit")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Kept open, in the child, until it has ended.
+            child.stdin.as_mut().unwrap().write_all(written).unwrap();
+            child
+        })
+        .collect();
+    for mut child in children {
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "still waiting");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0));
+        let (mut out, mut err) = (String::new(), String::new());
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert_eq!((out.as_str(), err.as_str()), ("", ""));
+    }
+}
+
+/// `denrei off` of denrei up to 0.1.4 without a session doesn't say that it means every one:
+/// it ends nothing and shows what to use. Only `all` said so ends them all.
+#[test]
+fn ending_every_session_has_to_be_said() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _d = start(home);
+    let end = |args: &[&str]| {
+        Command::new(BIN)
+            .args(args)
+            .env("DENREI_HOME", home)
+            .output()
+            .unwrap()
+    };
+    let off = request(
+        home,
+        json!({"type": "cli", "cmd": "off", "args": {"session": null}}),
+    );
+    let message = off.unwrap()["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("denrei end --all"), "{message}");
+    let all = end(&["end", "--all"]);
+    assert_eq!(all.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&all.stdout), "no session is open\n");
+    assert_eq!(end(&["end", "claude:none"]).status.code(), Some(1));
+    // An empty one, as a script's unset variable gives, is none.
+    let empty = end(&["end", ""]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("nothing was ended"));
 }
 
 /// A `denrei hook` up to 0.1.4 asks the daemon, and prints what a result's `output` holds:

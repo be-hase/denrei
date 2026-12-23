@@ -23,7 +23,8 @@ pub struct Installed {
     pub agent: Agent,
     /// Its id at the agent: `denrei@<marketplace>`.
     pub plugin: String,
-    /// The shell commands that remove it, in order.
+    /// The shell commands that remove it, in order. Its marketplace is left: it can be
+    /// another repository's of that name, or have other plugins installed from it.
     pub remove: Vec<String>,
 }
 
@@ -69,16 +70,13 @@ fn claude(config: &Path) -> Vec<Installed> {
     let plugins = v.get("plugins").and_then(Value::as_object);
     let mut out = Vec::new();
     for (plugin, installs) in plugins.into_iter().flatten() {
-        let Some(marketplace) = marketplace(plugin) else {
-            continue;
-        };
-        let installs = installs.as_array().map_or(&[][..], Vec::as_slice);
-        let mut remove: Vec<String> = installs.iter().map(|i| uninstall(plugin, i)).collect();
-        if remove.is_empty() {
+        if !is_ours(plugin) {
             continue;
         }
-        if marketplace == "denrei" {
-            remove.push(format!("claude plugin marketplace remove {marketplace}"));
+        let installs = installs.as_array().map_or(&[][..], Vec::as_slice);
+        let remove: Vec<String> = installs.iter().map(|i| uninstall(plugin, i)).collect();
+        if remove.is_empty() {
+            continue;
         }
         out.push(Installed {
             agent: Agent::Claude,
@@ -113,28 +111,23 @@ fn codex(home: &Path) -> Vec<Installed> {
     let plugins = config.get("plugins").and_then(toml::Value::as_table);
     let mut out = Vec::new();
     for plugin in plugins.into_iter().flat_map(|t| t.keys()) {
-        let Some(marketplace) = marketplace(plugin) else {
-            continue;
-        };
-        let mut remove = vec![format!("codex plugin remove {plugin}")];
-        if marketplace == "denrei" {
-            remove.push(format!("codex plugin marketplace remove {marketplace}"));
+        if is_ours(plugin) {
+            out.push(Installed {
+                agent: Agent::Codex,
+                plugin: plugin.clone(),
+                remove: vec![format!("codex plugin remove {plugin}")],
+            });
         }
-        out.push(Installed {
-            agent: Agent::Codex,
-            plugin: plugin.clone(),
-            remove,
-        });
     }
     out
 }
 
-/// The marketplace of plugin id `id` when it is denrei's. Only a plain name counts: it goes
-/// into the commands the user is shown.
-fn marketplace(id: &str) -> Option<&str> {
-    let m = id.strip_prefix("denrei@")?;
+/// Whether plugin id `id` is denrei's: `denrei@<marketplace>`. Only a plain name of a
+/// marketplace counts: it goes into the commands the user is shown.
+fn is_ours(id: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
-    (!m.is_empty() && m.bytes().all(plain)).then_some(m)
+    id.strip_prefix("denrei@")
+        .is_some_and(|m| !m.is_empty() && m.bytes().all(plain))
 }
 
 /// `s` as one word for a shell.
@@ -192,10 +185,7 @@ mod tests {
             (
                 Agent::Claude,
                 "denrei@denrei",
-                vec![
-                    "claude plugin uninstall denrei@denrei",
-                    "claude plugin marketplace remove denrei",
-                ],
+                vec!["claude plugin uninstall denrei@denrei"],
             ),
             (
                 Agent::Claude,
@@ -205,10 +195,7 @@ mod tests {
             (
                 Agent::Codex,
                 "denrei@denrei",
-                vec![
-                    "codex plugin remove denrei@denrei",
-                    "codex plugin marketplace remove denrei",
-                ],
+                vec!["codex plugin remove denrei@denrei"],
             ),
         ];
         assert_eq!(found.len(), expected.len(), "{found:?}");
@@ -219,8 +206,8 @@ mod tests {
         assert_eq!(found[2].name(), "Codex plugin");
         assert_eq!(
             found[2].describe(),
-            "denrei@denrei is installed, but denrei doesn't need it; remove it with `codex plugin remove denrei@denrei \
-             && codex plugin marketplace remove denrei`, then restart the Codex sessions that run"
+            "denrei@denrei is installed, but denrei doesn't need it; remove it with \
+             `codex plugin remove denrei@denrei`, then restart the Codex sessions that run"
         );
     }
 

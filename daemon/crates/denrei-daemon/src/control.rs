@@ -1027,8 +1027,8 @@ pub(crate) async fn run_hook(
         e.of_parent_turn(agent, &mut input);
         e.hook_turn_gen_for(agent, &event, &input)
     };
-    // An image in a tool's result, for `image_wanted`.
-    let image = (event == "PostToolUse")
+    // An image in a tool's result, for `image_wanted`, unless the driver found one.
+    let image = (event == "PostToolUse" && input.get("denrei_image").is_none())
         .then(|| input.get("tool_response"))
         .flatten()
         .and_then(crate::attach::image_block_data)
@@ -1592,10 +1592,23 @@ fn cli(
                 message: Some(text),
             }
         }
-        // `denrei end`: one session, or every one without a `session` (`--all`). An older
-        // `denrei off` asks the same.
+        // `denrei end`: one session, or every one when that is said (`--all`). The `denrei off`
+        // of denrei up to 0.1.4 without a session names none and doesn't say so: refused.
         "off" => {
-            let target = args.get("session").and_then(Value::as_str);
+            let target = match (args.get("session"), args.get("all")) {
+                (Some(Value::String(s)), None | Some(Value::Null | Value::Bool(false)))
+                    if !s.is_empty() =>
+                {
+                    Some(s.as_str())
+                }
+                (None | Some(Value::Null), Some(Value::Bool(true))) => None,
+                _ => {
+                    return failed(
+                        "nothing was ended: name a session (`denrei end <session>`, with an id from \
+                         `denrei status`), or end every one with `denrei end --all`",
+                    );
+                }
+            };
             let ids = e.cli_end(target);
             let message = if !ids.is_empty() {
                 format!("ended: {}", ids.join(", "))
@@ -2981,6 +2994,73 @@ mod tests {
         }
     }
 
+    /// `off` ends one session by its name, or every one when that is said; anything else is
+    /// an error, and ends nothing.
+    #[test]
+    fn off_ends_what_it_names_or_all_when_told_to() {
+        let mut e = Engine::new(
+            crate::config::Config::default(),
+            crate::store::Store::open_in_memory().unwrap(),
+        )
+        .unwrap();
+        let open = |e: &mut Engine, id: &str| {
+            e.hook(HookCall {
+                agent: Agent::Claude,
+                event: "UserPromptSubmit".into(),
+                input: json!({"session_id": id, "prompt": "/denrei:on"}),
+                diff: None,
+                diff_token: None,
+                sandbox: None,
+                transcript: None,
+                turn_gen: None,
+                base: None,
+                arrival: None,
+                owned: false,
+            });
+        };
+        for id in ["a", "b", "c"] {
+            open(&mut e, id);
+        }
+        let engine: SharedEngine = Arc::new(Mutex::new(e));
+        let off = |args: Value| {
+            let LocalReply::Result { output, .. } =
+                cli(&engine, &Services::default(), "off", &args, &[])
+            else {
+                panic!("a result");
+            };
+            let left = lock(&engine).summaries().iter().filter(|s| s.rc).count();
+            (output.unwrap(), left)
+        };
+        for args in [
+            Value::Null,
+            json!({}),
+            // What denrei up to 0.1.4 sends for `denrei off`.
+            json!({"session": null}),
+            json!({"session": ""}),
+            json!({"session": 1}),
+            json!({"session": ["claude:a"]}),
+            json!({"all": false}),
+            json!({"all": "true"}),
+            json!({"all": 1}),
+            json!({"session": "a", "all": true}),
+            json!({"session": 1, "all": true}),
+            json!({"session": "a", "all": "no"}),
+            json!([true]),
+        ] {
+            let (output, left) = off(args.clone());
+            assert!(output["error"].is_string(), "{args}: {output}");
+            assert_eq!(left, 3, "{args}");
+        }
+        assert_eq!(off(json!({"session": "z"})), (json!({"sessions": []}), 3));
+        assert_eq!(
+            off(json!({"session": "a"})),
+            (json!({"sessions": ["claude:a"]}), 2)
+        );
+        let (output, left) = off(json!({"all": true}));
+        assert_eq!(output["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(left, 0);
+    }
+
     /// `status` says which of denrei's plugins are still installed, for the CLI and the Mac
     /// app.
     #[tokio::test]
@@ -3004,7 +3084,7 @@ mod tests {
         assert!(installed_plugins(&fx.engine, "ping").await.is_empty());
         let services = Services::default();
         let expected = json!([{"agent": "codex", "plugin": "denrei@denrei", "remove": [
-            "codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]}]);
+            "codex plugin remove denrei@denrei"]}]);
         let LocalReply::Result { output, .. } = app(&fx.engine, &services, "status", &plugins)
         else {
             panic!("a result");

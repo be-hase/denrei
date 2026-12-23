@@ -52,11 +52,8 @@ enum Demo {
         draw(MenuList { SettingsItems() }.environment(running), "01c-menu-settings", in: directory)
         draw(MenuList { AboutItems(open: { _ in }) }.environment(running), "01d-menu-about", in: directory)
         let plugins = [
-            DaemonStatus.Plugin(
-                agent: "claude",
-                remove: ["claude plugin uninstall denrei@denrei", "claude plugin marketplace remove denrei"]),
-            DaemonStatus.Plugin(
-                agent: "codex", remove: ["codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]),
+            DaemonStatus.Plugin(agent: "claude", remove: ["claude plugin uninstall denrei@denrei"]),
+            DaemonStatus.Plugin(agent: "codex", remove: ["codex plugin remove denrei@denrei"]),
         ]
         let localOnly = AppModel(paths: nowhere)
         localOnly.demo(

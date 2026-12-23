@@ -252,7 +252,7 @@ import Testing
                 ]
             ]).outdated == [.init(device: "iPad", tooOld: .device), .init(device: "iPhone", tooOld: .mac)])
         #expect(DaemonStatus(appStatus: [:]).installedPlugins == [])
-        let remove = ["codex plugin remove denrei@denrei", "codex plugin marketplace remove denrei"]
+        let remove = ["codex plugin remove denrei@denrei"]
         #expect(
             DaemonStatus(appStatus: [
                 "installed_plugins": [

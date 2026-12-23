@@ -84,8 +84,8 @@ It updates itself: it checks for updates once a day, and **Check for Updates…*
 denrei for Mac up to 0.1.4 needed a plugin in Claude Code and Codex. One that is still installed does nothing. To remove it:
 
 ```sh
-claude plugin uninstall denrei@denrei && claude plugin marketplace remove denrei
-codex plugin remove denrei@denrei && codex plugin marketplace remove denrei
+claude plugin uninstall denrei@denrei
+codex plugin remove denrei@denrei
 ```
 
 Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup-and-operations.md#removing-the-agent-plugins)).

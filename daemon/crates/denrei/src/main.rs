@@ -220,9 +220,18 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::End(EndArgs { session, .. }) => {
-            // The request older daemons know too: without a session, every one ends.
-            let (output, message) = cli_request(&paths, "off", json!({"session": session}))?;
-            println!("{}", message.unwrap_or_default());
+            // The request older daemons know too: they end every session without a `session`.
+            let args = match &session {
+                Some(s) => json!({"session": s}),
+                None => json!({"all": true}),
+            };
+            let (output, message) = cli_request(&paths, "off", args)?;
+            let text = message.unwrap_or_default();
+            if output.as_ref().and_then(|o| o.get("error")).is_some() {
+                eprintln!("denrei: {text}");
+                return Ok(ExitCode::FAILURE);
+            }
+            println!("{text}");
             let ended = output
                 .as_ref()
                 .and_then(|o| o.get("sessions"))

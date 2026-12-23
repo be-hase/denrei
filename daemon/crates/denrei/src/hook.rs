@@ -4,12 +4,14 @@
 //! denrei doesn't need the plugins, and a Mac may still have them. The hooks they run must
 //! never get in the agent's way, and an exit status of 2 would block every tool call and
 //! prompt. So this reads its input, contacts nothing, prints nothing and exits with 0,
-//! whatever its arguments and input are. The one exception is a prompt that is denrei's own
-//! `on` command: it is blocked, with how to go on from the phone.
+//! whatever its arguments and input are, and within a short time, also when its input
+//! never ends. The one exception is a prompt that is denrei's own `on` command: it is
+//! blocked, with how to go on from the phone.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use denrei_proto::Agent;
 use serde_json::{Value, json};
@@ -18,19 +20,32 @@ use serde_json::{Value, json};
 /// and dropped, so that the agent never writes to a closed pipe.
 const MAX_LOOKED_AT: u64 = 1024 * 1024;
 
+/// How long the whole of it may take. An agent writes a hook's input at once and closes it:
+/// one that isn't through by then is left, and the hook ends with nothing said. Shorter than
+/// any time limit of the plugins' hooks (3 s at the least).
+const DEADLINE: Duration = Duration::from_secs(2);
+
 const HOW_TO_GO_ON: &str = "denrei: remote control isn't turned on inside a session. To go on \
     from your phone, close this conversation here, then resume it in the denrei app; or start a \
     session in the app. denrei doesn't need its plugin: `denrei doctor` shows how to remove it.";
 
 /// `args`: what follows `denrei hook`.
 pub fn run(args: impl Iterator<Item = OsString>) {
-    let mut stdin = std::io::stdin().lock();
-    let mut input = Vec::new();
-    let _ = (&mut stdin).take(MAX_LOOKED_AT).read_to_end(&mut input);
-    let _ = std::io::copy(&mut stdin, &mut std::io::sink());
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-    let root = std::env::var_os("PLUGIN_ROOT").filter(|r| !r.is_empty());
-    if let Some(out) = answer(&args, &input, root.as_deref().map(Path::new)) {
+    let root = std::env::var_os("PLUGIN_ROOT").map(|r| r.to_string_lossy().into_owned());
+    let (tx, rx) = mpsc::channel();
+    // Apart, since a read can't be given up: it ends with the process.
+    let work = move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut input = Vec::new();
+        let _ = (&mut stdin).take(MAX_LOOKED_AT).read_to_end(&mut input);
+        let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+        let _ = tx.send(answer(&args, &input, root.as_deref()));
+    };
+    if std::thread::Builder::new().spawn(work).is_err() {
+        return;
+    }
+    if let Ok(Some(out)) = rx.recv_timeout(DEADLINE) {
         // Nobody may be reading: nothing to do about it.
         let _ = writeln!(std::io::stdout(), "{out}");
     }
@@ -38,7 +53,7 @@ pub fn run(args: impl Iterator<Item = OsString>) {
 
 /// The output for a hook called with `args` (`[--agent <agent>] <event>`) and `input`, if
 /// it has any. `plugin_root`: the plugin Codex runs the hook of (`PLUGIN_ROOT`).
-fn answer(args: &[String], input: &[u8], plugin_root: Option<&Path>) -> Option<Value> {
+fn answer(args: &[String], input: &[u8], plugin_root: Option<&str>) -> Option<Value> {
     let mut agent = Agent::Claude;
     let mut event = None;
     let mut args = args.iter();
@@ -67,7 +82,7 @@ fn answer(args: &[String], input: &[u8], plugin_root: Option<&Path>) -> Option<V
 /// Whether a prompt is denrei's `on` command and nothing else, as each agent gives it: Claude
 /// Code expands `/denrei:on` before it submits it, Codex's terminal has `$denrei:on` as typed,
 /// and Codex's desktop app a link to the skill's file in the plugin.
-fn is_on_command(agent: Agent, event: &str, input: &Value, plugin_root: Option<&Path>) -> bool {
+fn is_on_command(agent: Agent, event: &str, input: &Value, plugin_root: Option<&str>) -> bool {
     let text = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim);
     let prompt = text("prompt");
     match (agent, event) {
@@ -78,13 +93,23 @@ fn is_on_command(agent: Agent, event: &str, input: &Value, plugin_root: Option<&
         }
         (Agent::Claude, _) => prompt == Some("/denrei:on"),
         (Agent::Codex, "UserPromptSubmit") => {
-            prompt == Some("$denrei:on")
-                || prompt.zip(plugin_root).is_some_and(|(p, root)| {
-                    denrei_daemon::codex::denrei_skill(p, root).as_deref() == Some("denrei:on")
-                })
+            prompt.is_some_and(|p| p == "$denrei:on" || links_to_on(p, plugin_root))
         }
         (Agent::Codex, _) => false,
     }
+}
+
+/// Whether `prompt` is a link to the skill `denrei:on`, by its text alone (a path in it may
+/// lead to a disk that doesn't answer): one that is labelled so, or whose path is the
+/// skill's file in the plugin.
+fn links_to_on(prompt: &str, plugin_root: Option<&str>) -> bool {
+    denrei_daemon::codex::skill_link(prompt).is_some_and(|(name, target)| {
+        name == "on"
+            && (prompt.starts_with("[$denrei:on](")
+                || plugin_root.is_some_and(|root| {
+                    target.strip_prefix(root.trim_end_matches('/')) == Some("/skills/on/SKILL.md")
+                }))
+    })
 }
 
 #[cfg(test)]
@@ -92,7 +117,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn blocked(args: &[&str], input: Value, root: Option<&Path>) -> bool {
+    fn blocked(args: &[&str], input: Value, root: Option<&str>) -> bool {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         match answer(&args, input.to_string().as_bytes(), root) {
             Some(out) => {
@@ -155,28 +180,29 @@ mod tests {
 
     #[test]
     fn the_desktop_apps_link_to_the_skill_is_the_on_command() {
-        let dir = tempfile::tempdir().unwrap();
-        for skill in ["on", "off"] {
-            let d = dir.path().join("skills").join(skill);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("SKILL.md"), "x").unwrap();
-        }
-        let submit = |skill: &str, root| {
-            let link = format!(
-                "[$denrei:{skill}]({}/skills/{skill}/SKILL.md)",
-                dir.path().display()
-            );
+        // No path here exists: only the text counts.
+        let root = "/Volumes/gone/plugins/cache/denrei/denrei/0.1.0";
+        let submit = |label: &str, path: &str, root: Option<&str>| {
             blocked(
                 &["--agent", "codex", "UserPromptSubmit"],
-                json!({ "prompt": link }),
+                json!({ "prompt": format!("[{label}]({path})") }),
                 root,
             )
         };
-        assert!(submit("on", Some(dir.path())));
-        assert!(!submit("off", Some(dir.path())));
-        // Not the plugin's own file, as far as is known.
-        assert!(!submit("on", None));
-        assert!(!submit("on", Some(Path::new("/nowhere"))));
+        let on = format!("{root}/skills/on/SKILL.md");
+        assert!(submit("$denrei:on", &on, None));
+        assert!(submit("$denrei:on", &on, Some(root)));
+        assert!(submit("on", &on, Some(root)));
+        let slashed = format!("{root}/");
+        assert!(submit("on", &on, Some(&slashed)));
+        // A skill `on` that isn't said to be denrei's, another of its skills, and more than
+        // the link.
+        assert!(!submit("on", &on, None));
+        assert!(!submit("on", "/w/other/skills/on/SKILL.md", Some(root)));
+        let off = format!("{root}/skills/off/SKILL.md");
+        assert!(!submit("$denrei:off", &off, Some(root)));
+        assert!(!submit("$denrei:on", &off, Some(root)));
+        assert!(!submit("$denrei:on", &format!("{on}) now ("), Some(root)));
     }
 
     proptest! {
@@ -199,7 +225,7 @@ mod tests {
         ) {
             prop_assert_eq!(answer(&args, &raw, None), None);
             let input = json!({"command_name": prompt, "prompt": prompt}).to_string();
-            prop_assert_eq!(answer(&args, input.as_bytes(), Some(Path::new("/x"))), None);
+            prop_assert_eq!(answer(&args, input.as_bytes(), Some("/x")), None);
         }
     }
 }

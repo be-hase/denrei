@@ -737,6 +737,39 @@ fn what_was_listed_counts_until_after_its_time_or_for_a_day() {
     assert!(!still_due(&[], 1000, 1000));
 }
 
+/// A turn of its own begins with the command that starts it, before `init` says so.
+#[tokio::test]
+async fn a_command_started_as_an_idle_process_is_let_go_of_keeps_it() {
+    let (rig, mut p) = begun().await;
+    p.stop(json!([])).await;
+    let command = |id: &str, state: &str| {
+        json!({"type": "command_lifecycle", "command_uuid": id, "state": state,
+            "wakeup_source": "loop_wakeup"})
+    };
+    let m = p.asked().await;
+    p.says(&m, 0, json!([])).await;
+    p.write(command("c1", "started")).await;
+    // Neither goes nor is asked, however long its turn takes to begin.
+    assert!(p.kept().await);
+    p.write(init(&rig.repo)).await;
+    p.stop(json!([])).await;
+    // The turn's end was the command's too: what is said of it later changes nothing.
+    p.write(command("c1", "completed")).await;
+    // One that ends without a turn: idle again from then on.
+    let m = p.asked().await;
+    p.says(&m, 0, json!([])).await;
+    p.write(command("c2", "started")).await;
+    assert!(p.kept().await);
+    p.write(command("c2", "cancelled")).await;
+    // One only queued, or ended without having started here, keeps nothing.
+    let m = p.asked().await;
+    p.write(command("c3", "queued")).await;
+    p.write(command("c4", "completed")).await;
+    p.says(&m, 0, json!([])).await;
+    assert!(p.read().await.is_none());
+    rig.driver.abort();
+}
+
 #[tokio::test]
 async fn what_begins_as_an_idle_process_is_let_go_of_keeps_it() {
     let (rig, mut p) = begun().await;
@@ -1068,7 +1101,8 @@ async fn every_tool_call_goes_through_the_daemons_hook() {
 }
 
 /// An image in a tool's result (as MCP tools give it) reaches devices with the tool's end,
-/// as a copy of its own.
+/// as a copy of its own: from what the model is given, or from what the tool reports beside
+/// it (`tool_use_result`), which may have only metadata.
 #[tokio::test]
 async fn an_image_in_a_tools_result_is_shown() {
     let mut rig = Rig::new(Duration::from_secs(600));
@@ -1078,32 +1112,57 @@ async fn an_image_in_a_tools_result_is_shown() {
     let mut p = rig.proc().await;
     p.read().await.unwrap();
     p.write(init(&rig.repo)).await;
+    let png = |w| data_encoding::BASE64.encode(&crate::attach::tests::png(w, 20, false));
+    let block = |w| {
+        json!({"type": "image", "source": {"type": "base64", "media_type": "image/png",
+            "data": png(w)}})
+    };
+    let taken = json!({"type": "text", "text": "taken"});
     let tool = "mcp__browser__screenshot";
-    p.write(
-        json!({"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "id": "t1", "name": tool, "input": {}}]}}),
-    )
-    .await;
-    p.pre_tool("t1", tool, json!({})).await;
-    let mut events = lock(&rig.engine).subscribe();
-    let data = data_encoding::BASE64.encode(&crate::attach::tests::png(40, 20, false));
-    p.write(json!({"type": "user", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "t1", "content": [
-            {"type": "text", "text": "taken"},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}}))
+    for (id, content, structured, width) in [
+        ("t1", json!([taken, block(40)]), Value::Null, Some(40)),
+        (
+            "t2",
+            json!([taken, block(41)]),
+            json!({"title": "Home", "ms": 12}),
+            Some(41),
+        ),
+        (
+            "t3",
+            json!([taken]),
+            json!({"file": {"type": "image", "source": {"data": png(42)}}}),
+            Some(42),
+        ),
+        ("t4", json!([block(43)]), json!([block(43)]), Some(43)),
+        ("t5", json!("taken"), json!({"title": "Home"}), None),
+    ] {
+        p.write(
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": tool, "input": {}}]}}),
+        )
         .await;
-    let image = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let EventBody::ToolFinished { image, .. } = events.recv().await.unwrap().body {
-                return image;
-            }
+        p.pre_tool(id, tool, json!({})).await;
+        let mut events = lock(&rig.engine).subscribe();
+        let mut msg = json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": content}]}});
+        if !structured.is_null() {
+            msg["tool_use_result"] = structured;
         }
-    })
-    .await
-    .unwrap()
-    .expect("the image");
-    assert_eq!((image.width, image.height), (40, 20));
-    assert!(dir.join(format!("{}.jpg", image.id)).exists());
+        p.write(msg).await;
+        let image = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let EventBody::ToolFinished { image, .. } = events.recv().await.unwrap().body {
+                    return image;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(image.as_ref().map(|i| i.width), width, "{id}");
+        if let Some(i) = image {
+            assert!(dir.join(format!("{}.jpg", i.id)).exists(), "{id}");
+        }
+    }
     rig.driver.abort();
 }
 

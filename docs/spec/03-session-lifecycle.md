@@ -16,7 +16,7 @@ The lifecycle's deadlines and limits are configuration items ([08-setup-and-oper
 | --- | --- | --- | --- | --- |
 | `approvalWait` | `attach.approval_wait` | 7 days | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC (on a Codex thread a terminal shares) |
 | `stopWait` | `attach.stop_wait` | 7 days | 10 s to 7 days | How long devices can answer an approval in a turn started from a device. † How long a `Stop` hook waits for an instruction |
-| `offSessionCloseAfter` | `attach.off_session_close_after` | 7 days | 1 hour to 365 days | How long an ended session (rc off, idle) stays listed before it is closed |
+| `offSessionCloseAfter` | `attach.off_session_close_after` | 7 days | 1 hour to 365 days | How long an ended session (rc off, idle) stays listed before it is closed, from its end on |
 | `closedSessionRetention` | `attach.closed_session_retention` | 7 days | 1 hour to 365 days | How long a closed session is kept before it is purged |
 | `allowUnsafeModes` | `attach.allow_unsafe_modes` | false | | Lets sessions run in unsafe modes ([06-security](06-security.md#unsafe-modes)) |
 | `queueLimit` | `limits.queue_limit` | 5 | 1 to 50 (clamped) | Instructions queued per session |
@@ -203,7 +203,7 @@ The Claude Code processes the daemon runs end with it; Codex's threads go on on 
 2. Keeps sessions that were stopping in Stopping. A session that had `stop_requested` (AwaitingApproval, with its approval handed back to the terminal) becomes Stopping: the approval it waited for expired in step 1.
 3. Discards queued instructions and tells devices why.
 4. Recovers launches, as below.
-5. Ends the sessions of terminals and desktop apps: denrei up to 0.1.4 followed them by the agents' hooks, and its database holds them (`Engine::end_attached_sessions`; the model leaves the step out). They are the sessions with no launch the daemon runs. One that was rc on goes rc off, with "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" (`started_at_mac`). Whatever turn or stop one still showed is over, and it is synced, since no hook comes that would settle it. The agent at the Mac isn't touched. The session stays listed, ended, and its conversation can be resumed once it is closed there.
+5. Ends the sessions of terminals and desktop apps: denrei up to 0.1.4 followed them by the agents' hooks, and its database holds them (`Engine::end_attached_sessions`; the model leaves the step out). They are the sessions with no launch the daemon runs. One that was rc on goes rc off, with "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" (`started_at_mac`). Whatever turn or stop one still showed is over, and it is synced, since no hook comes that would settle it. The agent at the Mac isn't touched. Its end counts from then, however long it was idle before, so it stays listed for `offSessionCloseAfter` as any ended session does, and its conversation can be resumed once it is closed there.
 
 **Launches.**
 
