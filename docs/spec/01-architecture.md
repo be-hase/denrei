@@ -220,7 +220,8 @@ CREATE TABLE sessions (
   transcript_offset   INTEGER NOT NULL DEFAULT 0,
   transcript_file     TEXT,                -- the file transcript_offset is in and the bytes before it (dev:ino:fingerprint)
   check_turn          INTEGER NOT NULL DEFAULT 0,  -- unused (0)
-  transcript_echoes   TEXT                 -- JSON list: keys of delivered instructions the cursor may not have passed
+  transcript_echoes   TEXT,                -- JSON list: keys of delivered instructions the cursor may not have passed
+  transcript_reply_at INTEGER              -- the offset a reply at the Mac goes on from whose prompt devices were shown
 );
 
 -- Instructions from devices (FIFO by arrival order)

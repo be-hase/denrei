@@ -59,16 +59,17 @@ impl Want {
     pub fn read(self) -> Reading {
         match self {
             Want::New { path, offset, mark } => {
-                let (lines, end, mark) = match read_records(&path, offset, mark.as_deref(), None) {
-                    Records::Read(records, _, _) => {
-                        let end = records.last().map_or(offset, |r| r.end);
-                        let mark = records.last().map(|r| r.mark.clone());
-                        let lines = records.into_iter().map(|r| (r.end, r.texts)).collect();
-                        (lines, end, mark)
-                    }
-                    Records::Rewritten(len) => (Vec::new(), len, None),
-                    Records::Gone | Records::Unchanged => (Vec::new(), offset, None),
-                };
+                let (lines, end, mark) =
+                    match read_records(&path, offset, mark.as_deref(), None, None) {
+                        Records::Read(records, _, _) => {
+                            let end = records.last().map_or(offset, |r| r.end);
+                            let mark = records.last().map(|r| r.mark.clone());
+                            let lines = records.into_iter().map(|r| (r.end, r.texts)).collect();
+                            (lines, end, mark)
+                        }
+                        Records::Rewritten(len) => (Vec::new(), len, None),
+                        Records::Gone | Records::Unchanged => (Vec::new(), offset, None),
+                    };
                 Reading::New {
                     path,
                     offset,
@@ -112,7 +113,7 @@ pub fn len(path: &str) -> u64 {
 /// Reads complete lines appended after `offset`. Returns the assistant texts found and the
 /// new offset (just after the last complete line).
 pub fn read_new_assistant_texts(path: &str, offset: u64) -> (Vec<String>, u64) {
-    match read_records(path, offset, None, None) {
+    match read_records(path, offset, None, None, None) {
         Records::Read(records, _, _) => {
             let end = records.last().map_or(offset, |r| r.end);
             (records.into_iter().flat_map(|r| r.texts).collect(), end)
@@ -240,7 +241,8 @@ impl Record {
 }
 
 enum Records {
-    /// Not there, or not a regular file.
+    /// Not there, or not a regular file; or not the conversation's (`owner`), as far as can
+    /// be told.
     Gone,
     /// Its length is `offset`, or the file and length the caller already knows.
     Unchanged,
@@ -254,16 +256,30 @@ enum Records {
 
 /// The complete lines after `offset` (at most 16 MiB): a last line still being written waits
 /// for its newline. `mark`: the place `offset` was, checked before reading on from it.
-/// `known`: a file and length already read, which read as unchanged.
-fn read_records(path: &str, offset: u64, mark: Option<&str>, known: Option<Known>) -> Records {
+/// `known`: a file and length already read, which read as unchanged. `owner`: the agent's id
+/// of the conversation, when the path alone doesn't make the file the conversation's (a
+/// transcript the agent didn't name): read without a mark that names the place, or started
+/// over after a rewrite, the open file must name it (`belongs`).
+fn read_records(
+    path: &str,
+    offset: u64,
+    mark: Option<&str>,
+    known: Option<Known>,
+    owner: Option<&str>,
+) -> Records {
     let Some(mut f) = open(path) else {
         return Records::Gone;
     };
     let Ok(meta) = f.metadata() else {
         return Records::Gone;
     };
+    let fingerprinted = mark.is_some_and(|m| m.split(':').count() == 3);
+    let owned = |f: &mut std::fs::File| owner.is_none_or(|id| belongs(f, id));
     if meta.len() < offset {
         // Rewritten (compaction), or to be read from its end: start over from there.
+        if !owned(&mut f) {
+            return Records::Gone;
+        }
         return Records::Rewritten(last_line_end(&mut f, meta.len()));
     }
     if known == Some(Known::of(&meta)) {
@@ -279,8 +295,18 @@ fn read_records(path: &str, offset: u64, mark: Option<&str>, known: Option<Known
     }
     let Some(before) = at_mark(&mut f, &meta, offset, mark) else {
         // Not where reading stopped: the file was rewritten.
+        if !owned(&mut f) {
+            return Records::Gone;
+        }
         return Records::Rewritten(last_line_end(&mut f, meta.len()));
     };
+    // With no place known to be the conversation's, the file itself names it.
+    if !fingerprinted && !owned(&mut f) {
+        return Records::Gone;
+    }
+    if f.seek(SeekFrom::Start(offset)).is_err() {
+        return Records::Gone;
+    }
     let mut buf = before;
     let lead = buf.len();
     if (&mut f).take(READ_MAX).read_to_end(&mut buf).is_err() {
@@ -373,6 +399,10 @@ pub struct TailWant {
     /// The conversation is open at the Mac: its prompts and replies are read, as turns of
     /// the PC.
     pub mac: bool,
+    /// The agent's id of the conversation, when the file must be checked to be its
+    /// transcript (`read_records`' `owner`): a conversation open at the Mac, whose path the
+    /// daemon worked out rather than heard from the agent.
+    pub conversation: Option<String>,
 }
 
 /// What a [`TailWant`] found.
@@ -381,6 +411,8 @@ pub struct Tail {
     pub path: String,
     pub offset: u64,
     pub turn: (i64, i64),
+    /// Read as a conversation open at the Mac (`TailWant::mac`).
+    pub mac: bool,
     pub found: TailFound,
 }
 
@@ -427,7 +459,14 @@ pub enum TailFound {
 impl TailWant {
     /// Blocking file I/O: call it off the engine lock.
     pub fn read(self) -> Tail {
-        let found = match read_records(&self.path, self.offset, self.mark.as_deref(), self.known) {
+        let owner = self.conversation.as_deref();
+        let found = match read_records(
+            &self.path,
+            self.offset,
+            self.mark.as_deref(),
+            self.known,
+            owner,
+        ) {
             Records::Gone => TailFound::Gone,
             Records::Unchanged => TailFound::Unchanged,
             Records::Rewritten(len) => TailFound::Rewritten(len),
@@ -438,6 +477,7 @@ impl TailWant {
             path: self.path,
             offset: self.offset,
             turn: self.turn,
+            mac: self.mac,
             found,
         }
     }
@@ -516,6 +556,9 @@ pub struct CatchUpWant {
     /// The session's transcript and offset as the want was made: a read that comes back to
     /// others is dropped.
     pub seen: (Option<String>, u64),
+    /// `from` is inside a reply at the Mac whose prompt was mirrored: what follows it, up to
+    /// the next prompt, is the rest of that reply.
+    pub continues: bool,
 }
 
 /// A prompt and the assistant text that answered it, in order.
@@ -537,8 +580,10 @@ pub enum CaughtUp {
     /// any turn still open (Codex), at `mark`. `lost`: the offset was no longer the place
     /// mirroring stopped (the file rewritten), so nothing was shown and mirroring goes on
     /// from the file's last complete line. `ended`: Codex, the last turns read that ended
-    /// (their ids): what is still heard of them live is past.
+    /// (their ids): what is still heard of them live is past. `rest`: with `continues`, the
+    /// texts before the first prompt, the rest of a reply whose prompt was shown.
     Read {
+        rest: Vec<String>,
         exchanges: Vec<Exchange>,
         left_out: usize,
         cut: bool,
@@ -589,9 +634,12 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     let mut end = from + at as u64;
     let mut mark = mark_of(&meta, &buf[..at]);
     let mut exchanges: Vec<Exchange> = Vec::new();
-    // What comes before the first prompt ends a turn shown already; a launch's check turn
-    // (its prompt marked) isn't shown either.
+    // What comes before the first prompt ends a turn shown already: the rest of a reply whose
+    // prompt was shown is shown (`continues`, from where mirroring stopped), others aren't.
+    // A launch's check turn (its prompt marked) isn't shown either.
     let mut skipping = true;
+    let mut in_rest = want.continues && !cut && !lost;
+    let mut rest: Vec<String> = Vec::new();
     // Codex: a turn that started and hasn't ended, from where (its start, and the place
     // and exchanges there). It is followed as it runs, not caught up.
     let mut open_turn: Option<(u64, String, usize)> = None;
@@ -621,6 +669,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             continue;
         }
         if let Some(prompt) = r.prompt {
+            in_rest = false;
             skipping = crate::launch::is_marked(prompt.trim_start());
             if !skipping {
                 exchanges.push(Exchange {
@@ -628,6 +677,8 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
                     texts: Vec::new(),
                 });
             }
+        } else if in_rest {
+            rest.extend(r.texts);
         } else if !skipping && let Some(x) = exchanges.last_mut() {
             x.texts.extend(r.texts);
         }
@@ -640,6 +691,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     let left_out = exchanges.len().saturating_sub(CATCH_UP_EXCHANGES);
     exchanges.drain(..left_out);
     Some(CaughtUp::Read {
+        rest,
         exchanges,
         left_out,
         cut: cut && !lost,
@@ -999,6 +1051,7 @@ mod tests {
             conversation: ID.to_owned(),
             from,
             seen: (Some(path.to_owned()), 0),
+            continues: false,
         }
     }
 
@@ -1214,15 +1267,20 @@ mod tests {
         );
         let end = len(path);
         write(&p, &["{\"type\":".to_owned()]);
-        let tail = TailWant {
-            path: path.to_owned(),
-            offset: at,
-            mark: Some(mark_at(path, at)),
-            known: None,
-            turn: (0, 0),
-            mac: true,
-        }
-        .read();
+        let mac = |offset: u64, mark: Option<String>, conversation: &str| {
+            TailWant {
+                path: path.to_owned(),
+                offset,
+                mark,
+                known: None,
+                turn: (0, 0),
+                mac: true,
+                conversation: Some(conversation.to_owned()),
+            }
+            .read()
+        };
+        let tail = mac(at, Some(mark_at(path, at)), ID);
+        assert!(tail.mac);
         assert_eq!(
             tail.found,
             TailFound::Mac {
@@ -1242,6 +1300,57 @@ mod tests {
                 whole: true,
             }
         );
+        // With no place known to be the conversation's, the file must name it: another
+        // conversation's transcript at that path isn't read.
+        assert!(matches!(mac(0, None, ID).found, TailFound::Mac { .. }));
+        assert_eq!(mac(0, None, "another").found, TailFound::Gone);
+        assert_eq!(mac(at, None, "another").found, TailFound::Gone);
+        // At a place it named, it is read on; rewritten, it is checked again before going on
+        // from its end.
+        assert!(matches!(
+            mac(at, Some(mark_at(path, at)), "another").found,
+            TailFound::Mac { .. }
+        ));
+        assert_eq!(mac(end + 100, None, "another").found, TailFound::Gone);
+        assert_eq!(mac(end + 100, None, ID).found, TailFound::Rewritten(end));
+    }
+
+    #[test]
+    fn a_catch_up_inside_a_reply_whose_prompt_was_shown_shows_the_rest_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(&p, &[user("look")]);
+        let at = len(path);
+        write(
+            &p,
+            &[
+                said("Looking.", "tool_use"),
+                said("Found it.", "end_turn"),
+                user("next"),
+                said("Done.", "end_turn"),
+            ],
+        );
+        let from = Some((at, Some(mark_at(path, at))));
+        let read = |continues: bool| {
+            let mut w = want(path, from.clone());
+            w.continues = continues;
+            w.read()
+        };
+        let CaughtUp::Read {
+            rest, exchanges, ..
+        } = read(true)
+        else {
+            panic!("refused");
+        };
+        assert_eq!(rest, ["Looking.", "Found it."]);
+        assert_eq!(exchanges.len(), 1);
+        assert_eq!(exchanges[0].prompt, "next");
+        // Not inside one: what comes before the first prompt ends a turn shown already.
+        let CaughtUp::Read { rest, .. } = read(false) else {
+            panic!("refused");
+        };
+        assert!(rest.is_empty());
     }
 
     #[test]

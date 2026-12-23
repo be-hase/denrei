@@ -1505,6 +1505,79 @@ fn a_release_or_the_mac_while_an_offer_stood_lets_the_process_go_when_the_claim_
 }
 
 #[test]
+fn an_instruction_is_known_in_the_transcript_by_the_text_the_agent_got() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let tmp = tempfile::tempdir().unwrap();
+    e.set_attachments_dir(crate::attach::ensure_dir(&tmp.path().join("attachments")).unwrap());
+    let (_, w) = idle_owned(&lab, &mut e);
+    let image =
+        super::attachments::upload(&mut e, "dev1", &crate::attach::tests::png(64, 48, false))
+            .expect("uploaded");
+    let send = CommandOp::PromptSend {
+        s: LSID.into(),
+        text: "look".into(),
+        attachments: vec![image],
+        epoch: None,
+        after_seq: None,
+        command: None,
+    };
+    assert!(e.device_command("phone", "dev1", &cmd(send)).ok);
+    let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+        panic!("expected the instruction")
+    };
+    assert!(
+        d.text.starts_with("look") && d.text.len() > "look".len(),
+        "{}",
+        d.text
+    );
+    e.sessions
+        .get_mut(LSID)
+        .unwrap()
+        .rec
+        .transcript_echoes
+        .clear();
+    assert!(e.confirm_delivery(&d).is_some());
+    // The agent writes what it was given, the images' block included.
+    assert_eq!(
+        e.sessions[LSID].rec.transcript_echoes,
+        [crate::transcript::prompt_key(&d.text)]
+    );
+}
+
+#[test]
+fn an_offer_isnt_claimed_once_the_conversation_is_opened_at_the_mac() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, w) = idle_owned(&lab, &mut e);
+    let run = e.launches[&id].run;
+    e.launches.get_mut(&id).unwrap().pid = Some(4242);
+    assert!(lab_send(&mut e, LSID, "one").ok);
+    let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+        panic!("expected the instruction")
+    };
+    e.take_owned_actions();
+    // The offer counts as busy: the watcher keeps the process for the turn it would start.
+    e.owned_mac(LSID, true);
+    assert!(e.launches[&id].mac_open);
+    // The claim fails, and the instruction stays queued; the driver, waiting again, lets the
+    // process go to the Mac.
+    assert!(e.confirm_delivery(&d).is_none());
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+    assert_eq!(e.sessions[LSID].rec.turn, TurnState::Idle);
+    assert!(matches!(e.owned_rewait(LSID, run), HookReply::Done(None)));
+    assert_eq!(e.launches[&id].releasing_to, Held::Mac);
+    assert!(e.take_owned_actions().contains(&OwnedAction::Close {
+        sid: LSID.into(),
+        run,
+        interrupt: false
+    }));
+    e.owned_exited(LSID, run, None);
+    assert_eq!(e.launches[&id].held, Held::Mac);
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+}
+
+#[test]
 fn an_ended_launchs_start_found_open_at_the_mac_leaves_it_the_macs() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
@@ -2193,8 +2266,8 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
         .transcript_echoes
         .push(crate::transcript::prompt_key("from the phone"));
     let said = |text: &str, stop: &str| {
-        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}],
-            "stop_reason": stop}})
+        json!({"type": "assistant", "sessionId": UUID,
+            "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop}})
     };
     {
         use std::io::Write;
@@ -2203,9 +2276,9 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
             .open(&path)
             .unwrap();
         for v in [
-            json!({"type": "user", "message": {"content": "from the phone"}}),
+            json!({"type": "user", "sessionId": UUID, "message": {"content": "from the phone"}}),
             said("replied", "end_turn"),
-            json!({"type": "user", "message": {"content": "at the Mac"}}),
+            json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
             said("Looking.", "tool_use"),
             said("Here.", "end_turn"),
         ] {
@@ -2236,7 +2309,116 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
         std::fs::metadata(&path).unwrap().len()
     );
     assert_eq!(turn_of(&e, LSID), TurnState::Idle);
+    // Rewritten while open there: mirroring goes on there, from where the read says.
+    let (sid, want) = e.tails_wanted().remove(0);
+    let tail = crate::transcript::Tail {
+        path: want.path,
+        offset: want.offset,
+        turn: want.turn,
+        mac: true,
+        found: crate::transcript::TailFound::Rewritten(3),
+    };
+    e.apply_tail(&sid, tail, std::time::Instant::now());
+    assert_eq!(e.sessions[LSID].rec.transcript_offset, 3);
+    assert_eq!(e.sessions[LSID].rec.transcript_file, None);
+    assert_eq!(e.tails_wanted()[0].1.offset, 3);
     // Closed there: no longer followed.
     e.owned_mac(LSID, false);
     assert!(e.tails_wanted().is_empty());
+}
+
+#[test]
+fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (_, _w) = idle_owned(&lab, &mut e);
+    write_transcript(&e);
+    let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_mac(LSID, true);
+    e.owned_exited(LSID, run, None);
+    let append = |lines: &[Value]| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for v in lines {
+            writeln!(f, "{v}").unwrap();
+        }
+    };
+    let follow = |e: &mut Engine| {
+        for (sid, want) in e.tails_wanted() {
+            let tail = want.read();
+            e.apply_tail(&sid, tail, std::time::Instant::now());
+        }
+    };
+    // A reply bound to what the device saw last, queued while the conversation is open at
+    // the Mac.
+    let (epoch, seq) = (e.sessions[LSID].rec.rc_epoch, e.sessions[LSID].rec.last_seq);
+    let reply = CommandOp::PromptSend {
+        s: LSID.into(),
+        text: "yes, that one".into(),
+        attachments: vec![],
+        epoch: Some(epoch),
+        after_seq: Some(seq),
+        command: None,
+    };
+    assert!(e.command("phone", &cmd(reply)).ok);
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+    // A prompt typed there: a turn of the PC, which the reply no longer answers.
+    append(&[json!({"type": "user", "sessionId": UUID, "message": {"content": "q1"}})]);
+    let mut events = e.subscribe();
+    follow(&mut e);
+    let shown = drain(&mut events);
+    assert!(shown.iter().any(
+        |b| matches!(b, EventBody::MessageUser { origin: Origin::Pc, text, .. } if text == "q1")
+    ));
+    assert_eq!(e.session(LSID).unwrap().queue, 0);
+    assert!(shown.iter().any(|b| matches!(
+        b,
+        EventBody::PromptState {
+            state: PromptState::Discarded,
+            ..
+        }
+    )));
+    let at = e.sessions[LSID].rec.transcript_offset;
+    assert_eq!(e.sessions[LSID].rec.transcript_reply_at, Some(at));
+    // A newer reply is taken.
+    let seq = e.sessions[LSID].rec.last_seq;
+    let reply = CommandOp::PromptSend {
+        s: LSID.into(),
+        text: "and then?".into(),
+        attachments: vec![],
+        epoch: Some(epoch),
+        after_seq: Some(seq),
+        command: None,
+    };
+    assert!(e.command("phone", &cmd(reply)).ok);
+    // Its reply is written, and the terminal closes before the next read: the catch-up as
+    // the daemon opens the conversation again shows the rest of it, not the prompt again.
+    append(&[json!({"type": "assistant", "sessionId": UUID,
+        "message": {"content": [{"type": "text", "text": "Answer."}], "stop_reason": "end_turn"}})]);
+    e.owned_mac(LSID, false);
+    let spawn = opened(&mut e);
+    let want = e
+        .catch_up_wanted(LSID, spawn.run, None)
+        .expect("a catch-up");
+    assert!(want.continues);
+    let read = want.read();
+    e.caught_up(LSID, spawn.run, want, Some(read));
+    let shown: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageUser { origin, text, .. } => Some(format!("{origin:?}: {text}")),
+            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+                "{}: {markdown}",
+                if is_final { "final" } else { "text" }
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["final: Answer."]);
+    assert_eq!(e.sessions[LSID].rec.transcript_reply_at, None);
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
 }

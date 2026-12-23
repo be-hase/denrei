@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0032_codex_sent.sql"),
     include_str!("../migrations/0033_transcript_file.sql"),
     include_str!("../migrations/0034_transcript_echoes.sql"),
+    include_str!("../migrations/0035_transcript_open_reply.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -137,6 +138,9 @@ pub struct SessionRec {
     /// The keys of the instructions delivered to the agent that the cursor may not have
     /// passed yet (`transcript::prompt_key`), oldest first.
     pub transcript_echoes: Vec<u64>,
+    /// The offset at which a reply at the Mac goes on whose prompt was mirrored, while the
+    /// cursor is there: a catch-up from it shows the rest of the reply.
+    pub transcript_reply_at: Option<u64>,
     /// The current turn is a launch's check turn: not mirrored, no tools.
     pub check_turn: bool,
     /// The agent's own title for the session (Claude Code's session title, or the launch's
@@ -663,7 +667,7 @@ impl Store {
                     turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
                     transcript_path, transcript_offset, check_turn, title, transcript_file,
-                    transcript_echoes
+                    transcript_echoes, transcript_reply_at
              FROM sessions",
         )?;
         let rows = stmt.query_map([], session_from_row)?;
@@ -1257,8 +1261,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
-           check_turn, title, transcript_file, transcript_echoes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+           check_turn, title, transcript_file, transcript_echoes, transcript_reply_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1268,7 +1272,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
            check_turn = excluded.check_turn, title = excluded.title,
-           transcript_file = excluded.transcript_file, transcript_echoes = excluded.transcript_echoes",
+           transcript_file = excluded.transcript_file, transcript_echoes = excluded.transcript_echoes,
+           transcript_reply_at = excluded.transcript_reply_at",
         params![
             s.id,
             s.agent.as_str(),
@@ -1300,6 +1305,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             s.transcript_file,
             (!s.transcript_echoes.is_empty())
                 .then(|| serde_json::to_string(&s.transcript_echoes).unwrap_or_default()),
+            s.transcript_reply_at.map(|o| o as i64),
         ],
     )?;
     Ok(())
@@ -1340,6 +1346,7 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
             .get::<_, Option<String>>(28)?
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default(),
+        transcript_reply_at: r.get::<_, Option<i64>>(29)?.map(|o| o.max(0) as u64),
     })
 }
 
@@ -1377,6 +1384,7 @@ mod tests {
             transcript_offset: 99,
             transcript_file: Some("1:2".into()),
             transcript_echoes: vec![7, u64::MAX],
+            transcript_reply_at: Some(42),
             check_turn: true,
             title: Some("Fix the build".into()),
         }

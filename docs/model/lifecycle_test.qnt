@@ -532,7 +532,7 @@ module lifecycle_test {
 
   run claudeLaunchTest =
     claudeLaunchStarting
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and not(L1.starting) and st.live.get("s2") == 1 and sess(st, "s2").stopWaiting)
       .then(deliver("s2"))
       .expect(ok and instrState(1) == Delivered and sess(st, "s2").turn == Running)
@@ -641,7 +641,7 @@ module lifecycle_test {
       .then(recordsReadable("s2"))
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Released and L1.unscanned and not(L1.starting) and st.live.get("s2") == 0
               and instrState(2) == Discarded and reachStartUnreadable and not(shownReleased(st, "s2")))
 
@@ -651,7 +651,7 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .expect(ok and instrState(2) == Queued and L1.held == Daemon and L1.runs == 2 and L1.starting
               and L1.latestRun == 2 and L1.firstRun == 1)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered and reachDeliveredAfterRelease)
 
@@ -661,7 +661,7 @@ module lifecycle_test {
     claudeReleasedTest
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, false))
+      .then(ownedObserves(1)).then(ownedStarts(1, false))
       .expect(ok and instrState(2) == Discarded and L1.held == Released and sess(st, "s2").rc
               and st.notices.contains(("s2", "session.exited")) and st.live.get("s2") == 0)
 
@@ -764,7 +764,7 @@ module lifecycle_test {
       .expect(ok and L1.held == Daemon and L1.starting and L1.latestRun == 2
               and st.live.get("s2") == 1 and sess(st, "s2").queue == List(3) and reachStartWhileReleasing)
 
-  run releaseThenInstructionWaitsTest = releaseThenInstruction.then(ownedStarts(1, true).fail())
+  run releaseThenInstructionWaitsTest = releaseThenInstruction.then(ownedObserves(1).fail())
   run releaseThenInstructionNoDeliveryTest = releaseThenInstruction.then(deliver("s2").fail())
 
   // The old run exits while its replacement waits, and the replacement is
@@ -776,7 +776,7 @@ module lifecycle_test {
       .then(macTerminal("s2"))
       .then(ownedExited("s2"))
       .expect(ok and reachStaleExit and st.live.get("s2") == 0)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and not(L1.starting) and instrState(3) == Queued)
       .then(send("d1", End, false, { ...C, launch: 1 }))   // 4
       .then(receiveChannel("d1"))
@@ -792,14 +792,14 @@ module lifecycle_test {
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Daemon and L1.starting and st.live.get("s2") == 0
               and sess(st, "s2").queue == List(3) and reachStaleExit and noReleasedNotice)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(3) == Delivered and st.instrs.get(3).process == 2 and st.live.get("s2") == 2)
 
   // The same after an interrupted release, the interrupted turn still
   // stopping: a release again lets go at once (the turn is the old
-  // process's), and the next process, which hadn't started, starts only to
-  // go. Devices are told when it has exited.
+  // process's), and the next process, which hadn't started, doesn't start:
+  // checked right before, it is no longer to start.
   run releaseTwiceWhileStartingTest =
     claudeLaunchTest
       .then(send("d1", Release, false, { ...C, interrupt: true }))   // 2
@@ -813,20 +813,19 @@ module lifecycle_test {
       .then(stopConfirmed("s2", false, false))
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Releasing and L1.starting and reachStaleExit)
-      .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Releasing and st.live.get("s2") == 2 and not(sess(st, "s2").stopWaiting))
-      .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and noReleasedNotice and st.freeTold == Set())
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0 and not(L1.starting) and reachStartRefused
+              and not(sess(st, "s2").stopWaiting) and noReleasedNotice and st.freeTold == Set())
 
   // Let go of before its process started (the instruction's process was
-  // still to start): it starts only to go, or doesn't start.
+  // still to start): it doesn't start.
   run releaseBeforeStartTest =
     claudeReleasedTest
       .then(send("d1", Prompt, false, C))    // 2
       .then(send("d1", Release, false, C))   // 3
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
       .expect(ok and L1.held == Releasing and L1.starting and st.live.get("s2") == 0)
-      .then(ownedStarts(1, false))
+      .then(ownedObserves(1)).then(ownedStarts(1, false))
       .expect(ok and L1.held == Released and noReleasedNotice and not(L1.starting))
 
   // Opened at the Mac while the process is idle: it goes at once, and what
@@ -855,7 +854,7 @@ module lifecycle_test {
       .then(macTerminal("s2"))
       .then(macCloses("s2"))
       .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterMac)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered and sess(st, "s2").queue == List(3) and L1.runs == 2)
 
@@ -908,7 +907,7 @@ module lifecycle_test {
       .then(send("d1", Prompt, false, C))    // 2
       .then(receiveChannel("d1"))
       .expect(ok and L1.held == Daemon and L1.starting and instrState(2) == Queued)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and instrState(2) == Queued and st.live.get("s2") == 0
               and not(L1.starting) and reachOpenElsewhere)
       .then(macTerminal("s2"))
@@ -922,7 +921,7 @@ module lifecycle_test {
       .then(send("d1", Release, false, C))   // 3
       .then(receiveChannel("d1")).then(receiveChannel("d1"))
       .then(macTerminal("s2"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and noReleasedNotice)
 
   // Opened at the Mac while the next process waits for the one being let go
@@ -939,7 +938,7 @@ module lifecycle_test {
       .then(macOpens("s2"))
       .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and L1.starting and instrState(2) == Queued)
       .then(ownedExited("s2"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and st.live.get("s2") == 0 and instrState(2) == Queued)
 
   // Opened at the Mac during a turn: the turn goes on, devices are told, and
@@ -1019,7 +1018,7 @@ module lifecycle_test {
       .expect(ok and L1.settings == 1 and L1.changes == List())
       .then(send("d1", Prompt, false, C))     // 3
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.taken == 1 and L1.held == Daemon)
 
   // The process ends by itself during a turn: the turn is over, its approval
@@ -1048,7 +1047,7 @@ module lifecycle_test {
       .then(confirm("d1"))
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered and L1.runs == 2)
 
@@ -1123,7 +1122,7 @@ module lifecycle_test {
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
       .expect(ok and L1.unscanned and L1.starting)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and not(L1.unscanned) and st.looked.get("s2") and L1.held == Daemon)
 
   // Found open at the Mac right before a start: nothing starts, the session
@@ -1136,7 +1135,7 @@ module lifecycle_test {
       .then(confirm("d1"))
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and L1.unscanned and st.seenOpen.get("s2"))
       .then(macTerminal("s2"))
       .then(ownedScan("s2"))
@@ -1259,8 +1258,8 @@ module lifecycle_test {
       .then(ownedExited("s2"))
       .expect(ok and L1.held == Mac and noReleasedNotice and st.freeTold == Set())
 
-  // End while the next process waits to start: `releasing` until that one
-  // has started only to go and exited, or didn't start.
+  // End while the next process waits to start: `releasing` until that one,
+  // checked right before its start, doesn't start.
   run claudeEndWhileStarting =
     releaseThenInstruction
       .then(send("d1", End, false, { ...C, launch: 1 }))   // 4
@@ -1271,14 +1270,12 @@ module lifecycle_test {
 
   run claudeEndWhileStartingTest =
     claudeEndWhileStarting
-      .then(ownedStarts(1, true))
-      .expect(ok and L1.held == Releasing and st.live.get("s2") == 2 and not(sess(st, "s2").stopWaiting))
-      .then(ownedExited("s2"))
-      .expect(ok and L1.held == Released and st.live.get("s2") == 0)
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0 and not(L1.starting) and reachStartRefused)
 
   run claudeEndNotStartedTest =
     claudeEndWhileStarting
-      .then(ownedStarts(1, false))
+      .then(ownedObserves(1)).then(ownedStarts(1, false))
       .expect(ok and L1.held == Released and not(L1.starting) and st.live.get("s2") == 0)
 
   // A resume binds the session again at once, in a new epoch; not while
@@ -1301,7 +1298,7 @@ module lifecycle_test {
 
   run claudeResumeTest =
     claudeResumed
-      .then(ownedStarts(2, true))
+      .then(ownedObserves(2)).then(ownedStarts(2, true))
       .then(deliver("s2"))
       .expect(ok and instrState(3) == Delivered)
 
@@ -1440,13 +1437,13 @@ module lifecycle_test {
       .expect(ok and L1.held == Releasing and not(L1.starting) and L1.latestRun == 0 and L1.leftoverDue
               and sess(st, "s2").queue == List(2) and reachQueuedForLeftover)
 
-  run killedRestartInstructionWaitsTest = killedRestartInstruction.then(ownedStarts(1, true).fail())
+  run killedRestartInstructionWaitsTest = killedRestartInstruction.then(ownedObserves(1).fail())
 
   run killedRestartInstructionTest =
     killedRestartInstruction
       .then(leftoverDone(1, true))
       .expect(ok and L1.held == Daemon and L1.starting and reachStartAfterLeftover and noReleasedNotice)
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .then(deliver("s2"))
       .expect(ok and instrState(2) == Delivered)
 
@@ -1493,7 +1490,7 @@ module lifecycle_test {
       .then(confirm("d1"))
       .then(send("d1", Prompt, false, C))   // 2
       .then(receiveChannel("d1"))
-      .then(ownedStarts(1, true))
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
       .expect(ok and L1.held == Mac and instrState(2) == Queued)
 
   // A leftover of a launch that ended (the daemon was killed after End,
@@ -1517,7 +1514,7 @@ module lifecycle_test {
       .then(leftoverDone(1, true))
       .then(send("d1", LaunchStart, false, C))   // 4
       .then(receiveChannel("d1"))
-      .then(ownedStarts(2, true))
+      .then(ownedObserves(2)).then(ownedStarts(2, true))
       .then(deliver("s2"))
       .expect(ok and instrState(4) == Delivered and L1.held == Released)
 
@@ -1586,17 +1583,27 @@ module lifecycle_test {
       .then(ownedRewait("s2"))
       .expect(ok and L1.held == Releasing and not(L1.releaseAfterTurn) and reachReleaseAfterTurn)
 
-  // The conversation opened at the Mac during the offer: the claim still
-  // delivers it, and the process goes to the Mac when that turn ends.
+  // The conversation opened at the Mac during the offer: the claim fails,
+  // the instruction stays queued, and the process goes to the Mac as its
+  // driver waits again; closed there, the instruction starts the next one,
+  // which takes it.
   run claudeMacBeforeClaimTest =
     claudeOffered
       .then(macTerminal("s2"))
       .then(macOpens("s2"))
       .expect(ok and L1.macOpen and L1.held == Daemon)
       .then(ownedClaim("s2"))
-      .expect(ok and instrState(2) == Delivered)
-      .then(finishTurn("s2", false))
-      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac)
+      .expect(ok and instrState(2) == Queued and reachClaimAtMac and sess(st, "s2").turn == Idle)
+      .then(ownedRewait("s2"))
+      .expect(ok and L1.held == Releasing and L1.releasingTo == Mac and sess(st, "s2").queue == List(2))
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Mac and instrState(2) == Queued)
+      .then(macTerminal("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting)
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered and noTurnAtMac)
 
   // ...and if a stop withdrew it, the process goes to the Mac as its driver
   // waits again.
@@ -1660,4 +1667,145 @@ module lifecycle_test {
       .then(ownedSettingsRefusedLiterally(1))
       .then(ownedSettingsTaken(1))
       .expect(not(settingsRollback) and L1.settings == 0 and L1.taken == 2)
+
+  // ---------------------------------------------------------------------------
+  // Handing a conversation to a terminal at the Mac (`denrei resume`)
+  // ---------------------------------------------------------------------------
+
+  // Handed to a terminal while idle: the process goes, and the conversation
+  // is kept for the process that asked for it. An instruction meanwhile
+  // waits, and starts nothing; so it does while that process's agent runs
+  // without its session record, once it is seen open at the Mac, and once it
+  // is closed there, until the process is gone. Then it starts the daemon's
+  // process, which takes it.
+  run handoffHoldsTest =
+    claudeIdleTest
+      .then(handOff("s2", true))
+      .expect(ok and L1.held == Releasing and st.reserved.get("s2") == 1 and st.handTerm.get("s2") == 1
+              and reachHandedOff)
+      .then(ownedExited("s2"))
+      .expect(ok and L1.held == Released and shownReleased(st, "s2") and toldFree(st, "s2"))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and instrState(2) == Queued and reachQueuedForHandoff and not(L1.starting) and L1.held == Released)
+      .then(handedStarts("s2"))
+      // (the hand-off doesn't end: its process lives)
+      .expect(ok and st.handTerm.get("s2") == 2 and st.reserved.get("s2") == 1 and handedAlone)
+      .then(handedRegisters("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Mac and st.reserved.get("s2") == 1)
+      .then(handedExits("s2"))
+      .then(macCloses("s2"))
+      .expect(ok and L1.held == Released and not(L1.starting) and instrState(2) == Queued and handedAlone)
+      .then(handoffEnds("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and reachHandoffTakenUp)
+      .then(ownedObserves(1)).then(ownedStarts(1, true))
+      .then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered)
+
+  // While the agent runs without its session record, the records show
+  // nothing, and a launch that would start a process for the conversation
+  // doesn't start it: the hand-off is checked right before.
+  run handoffBeforeRecordTest =
+    claudeIdleTest
+      .then(handOff("s2", true))
+      .then(ownedExited("s2"))
+      .then(handedStarts("s2"))
+      .expect(ok and not(openElsewhere(st, "s2")) and st.handTerm.get("s2") == 2)
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and not(L1.starting) and st.live.get("s2") == 0 and handedAlone)
+
+  // A hand-off kept for a time: once it is up, `denrei resume` is told
+  // nothing is kept for it, and doesn't run the agent.
+  run handoffTimeUpTest =
+    claudeIdleTest
+      .then(handOff("s2", false))
+      .then(ownedExited("s2"))
+      .then(handoffEnds("s2"))
+      .expect(ok and st.reserved.get("s2") == 0)
+      .then(handedStarts("s2").fail())
+
+  // Kept for a time, a terminal seen open at the Mac ends it.
+  run handoffSeenEndsTimerTest =
+    claudeIdleTest
+      .then(handOff("s2", false))
+      .then(ownedExited("s2"))
+      .then(handedStarts("s2"))
+      .then(handedRegisters("s2"))
+      .then(macOpens("s2"))
+      .expect(ok and L1.held == Mac and st.reserved.get("s2") == 0)
+
+  // During a turn nothing is handed off.
+  run handoffBusyTest =
+    claudeLaunchTest
+      .then(handOff("s2", true).fail())
+
+  // A hand-off while the next process is still to start, after what comes
+  // before the start (the catch-up): the start, checked again right before,
+  // doesn't happen.
+  run handoffDuringCatchUpTest =
+    claudeReleasedTest
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Daemon and L1.starting)
+      .then(ownedObserves(1))
+      .then(handOff("s2", true))
+      .expect(ok and L1.held == Releasing and L1.starting and st.reserved.get("s2") == 1)
+      .then(ownedStarts(1, true))
+      .expect(ok and L1.held == Released and st.live.get("s2") == 0 and not(L1.starting) and reachStartRefused
+              and toldFree(st, "s2"))
+      .then(handedStarts("s2"))
+      .expect(ok and handedAlone)
+
+  // Ended and resumed from a device while the terminal's agent runs without
+  // its session record: the resume binds, but its process, checked right
+  // before, doesn't start.
+  run handoffResumeTest =
+    claudeIdleTest
+      .then(handOff("s2", true))
+      .then(ownedExited("s2"))
+      .then(handedStarts("s2"))
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(send("d1", LaunchStart, false, C))   // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Bound and st.launches.get(2).starting)
+      .then(ownedObserves(2)).then(ownedStarts(2, true))
+      .expect(ok and st.live.get("s2") == 0 and reachStartRefused and handedAlone)
+
+  // Handed off while a leftover of a killed daemon is still to be dealt
+  // with: an instruction waits for the hand-off, and is dropped once the
+  // leftover is found to stay; found gone, it waits on for the hand-off.
+  run handoffLeftover =
+    killedRestart
+      .then(confirm("d1"))
+      .then(handOff("s2", true))
+      .then(send("d1", Prompt, false, C))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Releasing and L1.leftoverDue and reachQueuedForHandoff
+              and sess(st, "s2").queue == List(2))
+
+  run handoffLeftoverStaysTest =
+    handoffLeftover
+      .then(leftoverDone(1, false))
+      .expect(ok and L1.held == Leftover and instrState(2) == Discarded)
+
+  run handoffLeftoverGoneTest =
+    handoffLeftover
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and not(L1.starting) and instrState(2) == Queued)
+      .then(handedExits("s2"))
+      .then(handoffEnds("s2"))
+      .expect(ok and L1.held == Daemon and L1.starting and reachHandoffTakenUp)
+
+  // A daemon restart forgets the hand-off: instructions start the daemon's
+  // process again (which is why `handedAlone` is for one asked for since the
+  // last restart).
+  run handoffRestartTest =
+    claudeIdleTest
+      .then(handOff("s2", true))
+      .then(ownedExited("s2"))
+      .then(restart)
+      .expect(ok and st.reserved.get("s2") == 0)
 }

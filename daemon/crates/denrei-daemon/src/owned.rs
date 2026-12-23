@@ -849,11 +849,24 @@ async fn drive(
     release_after: Duration,
     sessions_dir: Option<PathBuf>,
 ) {
-    // Checked right before the start: where it runs, and that no other process has the
-    // conversation open (what the engine last saw may be up to a look of the watcher old).
+    // Checked before the start: where it runs.
     if let Err(why) = dir_unchanged(&spec.cwd) {
         tracing::warn!(sid = %spec.sid, %why, "not starting Claude Code");
         lock(&engine).owned_exited(&spec.sid, spec.run, Some(why));
+        return;
+    }
+    // What was written while the daemon didn't run the conversation (at the Mac) comes
+    // first, before anything of this process.
+    if spec.resume {
+        catch_up(&engine, &spec.sid, spec.run, None).await;
+    }
+    // Checked after the catch-up, right before the start: still this run's to start (not let
+    // go of, handed to a terminal or replaced meanwhile), and no other process has the
+    // conversation open (what the engine last saw may be up to a look of the watcher old,
+    // and the watcher doesn't tell a process still to start from a terminal's).
+    if !lock(&engine).owned_start_due(&spec.sid, spec.run) {
+        tracing::info!(sid = %spec.sid, run = spec.run, "no longer to start; not starting it");
+        lock(&engine).owned_exited(&spec.sid, spec.run, None);
         return;
     }
     if let Some(dir) = &sessions_dir {
@@ -881,11 +894,6 @@ async fn drive(
                 return;
             }
         }
-    }
-    // What was written while the daemon didn't run the conversation (at the Mac) comes
-    // first, before anything of this process.
-    if spec.resume {
-        catch_up(&engine, &spec.sid, spec.run, None).await;
     }
     let spawned = Instant::now();
     let proc = match spawner.spawn(&spec) {
@@ -2041,8 +2049,15 @@ fn decision_answer(tool: &str, input: &Value, decision: &Value) -> Value {
 pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
-        // Hand-offs to a terminal that no terminal took up: what waited goes on.
+        // Hand-offs to a terminal that no terminal took up: what waited goes on, once the
+        // process that asked for one is gone (or, if it can't be followed, its time is up).
         lock(&engine).mac_handoffs_expire();
+        let holders = lock(&engine).mac_handoff_holders();
+        for (sid, pid, start) in holders {
+            if left_of(pid, &start) == Left::Gone {
+                lock(&engine).mac_handoff_gone(&sid, pid);
+            }
+        }
         // Processes from before a restart that couldn't be ended: gone yet?
         let stuck = lock(&engine).owned_stuck();
         for (launch, pid, start) in stuck {
@@ -2094,8 +2109,13 @@ const RECORD_RETRY: Duration = Duration::from_millis(100);
 /// `None` when that can't be told: the records, or one of another live process, can't be
 /// read.
 pub fn open_elsewhere(dir: &std::path::Path, conversation: &str, ours: &[u32]) -> Option<bool> {
+    open_in(live_records(dir).as_deref(), conversation, ours)
+}
+
+/// `open_elsewhere`, from records read before (`None`: they couldn't be read).
+pub fn open_in(records: Option<&[Live]>, conversation: &str, ours: &[u32]) -> Option<bool> {
     let mut unknown = false;
-    for r in live_records(dir)? {
+    for r in records? {
         match r.conversation.as_deref() {
             Some(c) if c == conversation => return Some(true),
             Some(_) => {}

@@ -916,6 +916,12 @@ async fn handle(
     engine: SharedEngine,
     services: Services,
 ) -> anyhow::Result<()> {
+    // The process at the other end: a hand-off to a terminal is kept while it lives.
+    let peer_pid = stream
+        .peer_cred()
+        .ok()
+        .and_then(|c| c.pid())
+        .and_then(|p| u32::try_from(p).ok());
     let (rd, mut wr) = stream.into_split();
     let mut lines = Lines::new(rd);
     let Some(first) = timeout(FIRST_LINE_TIMEOUT, lines.next())
@@ -967,7 +973,7 @@ async fn handle(
             let reply = if cmd.starts_with("devices.") {
                 devices_cli(&engine, &services, &cmd, &args)
             } else if cmd.starts_with("resume.") {
-                resume_cli(&engine, &cmd, &args).await
+                resume_cli(&engine, &cmd, &args, peer_pid).await
             } else if cmd == "local" {
                 match &services.local {
                     Some(l) => LocalReply::Result {
@@ -1331,16 +1337,39 @@ fn failed(message: impl Into<String>) -> LocalReply {
 /// restart. Shorter than the hand-off is kept while it ends (`engine::mac::HANDOFF_ENDING`).
 const RESUME_WAIT: Duration = Duration::from_secs(15);
 const RESUME_POLL: Duration = Duration::from_millis(100);
+/// How long a request of the Mac's may take to read Claude Code's session records and find
+/// the agents' commands, off the engine lock: what isn't read by then reads as unreadable.
+const MAC_SCAN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `resume.list`, with what it reads read off the lock first.
+async fn mac_list(engine: &SharedEngine) -> Result<Vec<crate::engine::MacConversation>, String> {
+    let seen = mac_seen(engine).await;
+    lock(engine).mac_conversations(&seen)
+}
+
+/// Reads what a request of the Mac's needs off the engine lock (`Engine::mac_scan`).
+async fn mac_seen(engine: &SharedEngine) -> crate::engine::MacSeen {
+    let scan = lock(engine).mac_scan();
+    bounded_read("mac:scan".into(), MAC_SCAN_TIMEOUT, move || scan.read())
+        .await
+        .unwrap_or_default()
+}
 
 /// `resume.list` and `resume.release`: the conversations devices started or resumed, and
-/// handing one to a terminal at the Mac (`denrei resume`, denrei for Mac's menu).
-async fn resume_cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
+/// handing one to a terminal at the Mac (`denrei resume`, denrei for Mac's menu). `peer`:
+/// the pid of the process that asks, which a hand-off is kept for.
+async fn resume_cli(
+    engine: &SharedEngine,
+    cmd: &str,
+    args: &Value,
+    peer: Option<u32>,
+) -> LocalReply {
     let reply = |r: crate::engine::MacRelease| LocalReply::Result {
         message: r.message.clone(),
         output: Some(serde_json::to_value(&r).unwrap_or_default()),
     };
     match cmd {
-        "resume.list" => match lock(engine).mac_conversations() {
+        "resume.list" => match mac_list(engine).await {
             Ok(list) => LocalReply::Result {
                 output: Some(json!({"conversations": list})),
                 message: None,
@@ -1354,8 +1383,15 @@ async fn resume_cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalRepl
             // An interrupt names the turn it was asked for, so it never stops another.
             let interrupt = args.get("interrupt_turn").and_then(Value::as_i64);
             let deadline = tokio::time::Instant::now() + RESUME_WAIT;
+            // By its start time too, so that the pid given to another process later doesn't
+            // keep the conversation.
+            let holder = peer.and_then(|pid| match crate::launch::proc_lookup(pid) {
+                crate::launch::Lookup::Found { start } => Some((pid, start)),
+                _ => None,
+            });
             // Let go of once; then only looked at until the process is gone.
-            let r = match lock(engine).mac_release(key, interrupt) {
+            let seen = mac_seen(engine).await;
+            let r = match lock(engine).mac_release(key, interrupt, holder, &seen) {
                 Ok(r) => r,
                 Err(e) => return failed(e),
             };
@@ -1365,7 +1401,8 @@ async fn resume_cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalRepl
             }
             loop {
                 tokio::time::sleep(RESUME_POLL).await;
-                let r = match lock(engine).mac_handoff_poll(&sid) {
+                let seen = mac_seen(engine).await;
+                let r = match lock(engine).mac_handoff_poll(&sid, &seen) {
                     Ok(r) => r,
                     Err(e) => return failed(e),
                 };
@@ -2969,19 +3006,28 @@ mod tests {
     async fn resume_requests_list_and_name_a_conversation() {
         let fx = Fixture::new();
         let LocalReply::Result { output, .. } =
-            resume_cli(&fx.engine, "resume.list", &json!({})).await
+            resume_cli(&fx.engine, "resume.list", &json!({}), None).await
         else {
             panic!("expected a result")
         };
         assert_eq!(output, Some(json!({"conversations": []})));
         for args in [json!({}), json!({"session": "claude:none"})] {
             let LocalReply::Result { output, .. } =
-                resume_cli(&fx.engine, "resume.release", &args).await
+                resume_cli(&fx.engine, "resume.release", &args, None).await
             else {
                 panic!("expected a result")
             };
             assert!(output.unwrap().get("error").is_some(), "{args}");
         }
+    }
+
+    /// A hand-off is kept for the process at the other end of the connection, which the
+    /// socket names.
+    #[tokio::test]
+    async fn the_peer_of_a_connection_is_named_by_its_pid() {
+        let (near, _far) = UnixStream::pair().unwrap();
+        let pid = near.peer_cred().unwrap().pid();
+        assert_eq!(pid, i32::try_from(std::process::id()).ok());
     }
 
     #[test]

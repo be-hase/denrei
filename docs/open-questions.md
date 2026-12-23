@@ -28,6 +28,7 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q22](#q22-telling-that-codex-runs-a-thread-elsewhere) | Telling that Codex runs a thread elsewhere | Narrowed 2026-12-23: Codex is asked ([ADR-0024](adr/0024-the-daemon-runs-device-sessions.md)); open for a process that writes a thread without holding it |
 | [Q23](#q23-claude-code-session-records-that-cant-be-read) | Claude Code session records that can't be read | Open |
 | [Q24](#q24-starting-a-codex-turn-only-on-an-idle-thread) | Starting a Codex turn only on an idle thread | Open |
+| [Q25](#q25-a-hand-off-to-a-terminal-across-a-daemon-restart) | A hand-off to a terminal across a daemon restart | Open |
 
 ## Questions
 
@@ -251,6 +252,14 @@ Can the daemon start a turn on a shared Codex thread so that Codex refuses it, r
 - **Note (2026-12-23):** two narrow cases are left as they are, both rooted in Codex not saying whose a turn is when it starts:
   - Two devices on one session, one tapping Stop and the other Allow on an approval of a turn not verified yet: if the Allow is handled first, it meets the stop and is declined, though the stop itself is then not sent. The request is declined, never accepted against the user's choice.
   - While a device's `/compact` sets its settings, a terminal starting a turn whose prompt begins like a background notice (`<task-notification>`) is shown under the compaction's generation, so a device's stop of the compaction can interrupt it.
+
+### Q25. A hand-off to a terminal across a daemon restart
+
+Should a Claude Code conversation handed to a terminal (`denrei resume`) stay kept for it when the daemon restarts in between?
+
+- **Impact:** hand-offs are kept in memory ([02-agent-adapters](spec/02-agent-adapters.md#opening-them-at-the-mac)). A daemon that restarts while the terminal's agent has started but not yet written its session record (a fraction of a second as a rule) doesn't see it: an instruction from a device then starts the daemon's process too, and the two may write the conversation at once until the watcher sees the terminal. The model's `handedAlone` holds only for a hand-off asked for since the last restart.
+- **How to check:** whether storing the asking process's pid and start time with the launch, and keeping the hand-off at the next start while that process lives, closes it without keeping conversations from devices for a process that has nothing to do with them.
+- **Status: Open.** Raised on 2026-12-23.
 
 ## Checked behavior
 

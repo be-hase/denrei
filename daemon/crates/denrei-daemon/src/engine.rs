@@ -627,6 +627,12 @@ pub struct Engine {
     /// Claude Code conversations being handed to a terminal at the Mac (`denrei resume`),
     /// by session: no process starts for one meanwhile (`mac.rs`).
     mac_handoffs: HashMap<String, mac::Handoff>,
+    /// Claude Code's session records as a request of the Mac's read them off the lock
+    /// (`mac::MacSeen`), while it is handled: looked at in place of reading them under the
+    /// lock (`owned_check_free`). `Some(None)`: they couldn't be read.
+    records_seen: Option<Option<Vec<crate::owned::Live>>>,
+    /// The agents' commands (Claude Code, Codex) as that request found them.
+    mac_programs: (Option<String>, Option<String>),
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -1031,6 +1037,8 @@ impl Engine {
             owned_tx: None,
             owned_last_run: 0,
             mac_handoffs: HashMap::new(),
+            records_seen: None,
+            mac_programs: (None, None),
             launch_reads: None,
             launch_bins: None,
             command_clock: None,
@@ -1828,6 +1836,28 @@ impl Engine {
                 .is_some_and(|l| l.held == owned::Held::Mac)
     }
 
+    /// Mirrors `prompt`, typed at the Mac in owned session `sid`'s conversation, as a turn
+    /// of the PC: the turn the session shows doesn't change (the daemon doesn't run that
+    /// process), but replies bound to what came before no longer answer the latest turn.
+    pub(super) fn mirror_pc_prompt(&mut self, sid: &str, prompt: &str) {
+        let text = self.clip(prompt, MAX_EVENT_TEXT);
+        self.emit(
+            sid,
+            EventBody::MessageUser {
+                origin: Origin::Pc,
+                device: None,
+                command_id: None,
+                text,
+                attachments: Vec::new(),
+                command: None,
+            },
+        );
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.pc_turn_seq = s.rec.last_seq;
+            self.drop_bound_replies(sid);
+        }
+    }
+
     /// Whether a transcript is to be read between hooks: of a turn that runs, or of a
     /// conversation open at the Mac.
     fn any_tail_followed(&self) -> bool {
@@ -1855,6 +1885,8 @@ impl Engine {
         {
             return;
         }
+        // Whether a reply whose prompt was mirrored goes on from where the read started.
+        let mut open_reply = s.rec.transcript_reply_at == Some(tail.offset) && !s.mac_echo;
         let (items, end, mark, whole) = match tail.found {
             transcript::TailFound::Mac {
                 items,
@@ -1862,8 +1894,15 @@ impl Engine {
                 mark,
                 whole,
             } => (items, end, mark, whole),
+            // Rewritten: read on from its last complete line (checked to be the
+            // conversation's, as a read with no place known is), with nothing open there.
             transcript::TailFound::Rewritten(len) => {
+                tracing::warn!(
+                    sid,
+                    "the transcript open at the Mac was rewritten; going on from its end"
+                );
                 s.mac_echo = false;
+                open_reply = false;
                 (Vec::new(), len, None, false)
             }
             _ => return,
@@ -1888,20 +1927,11 @@ impl Engine {
                     }
                     s.mac_echo = crate::launch::is_marked(p.trim_start());
                     if s.mac_echo {
+                        open_reply = false;
                         continue;
                     }
-                    let text = self.clip(&p, MAX_EVENT_TEXT);
-                    self.emit(
-                        sid,
-                        EventBody::MessageUser {
-                            origin: Origin::Pc,
-                            device: None,
-                            command_id: None,
-                            text,
-                            attachments: Vec::new(),
-                            command: None,
-                        },
-                    );
+                    open_reply = true;
+                    self.mirror_pc_prompt(sid, &p);
                 }
                 transcript::MacItem::Text { text, last } => {
                     if self.sessions.get(sid).is_none_or(|s| s.mac_echo) {
@@ -1918,7 +1948,15 @@ impl Engine {
                     if last && let Some(s) = self.sessions.get_mut(sid) {
                         s.last_final = Some(text);
                     }
+                    open_reply &= !last;
                 }
+            }
+        }
+        if let Some(s) = self.sessions.get_mut(sid) {
+            let reply_at = open_reply.then_some(end);
+            if s.rec.transcript_reply_at != reply_at {
+                s.rec.transcript_reply_at = reply_at;
+                self.dirty.insert(sid.to_owned());
             }
         }
         // Read to the end: an instruction not met was passed before (it was written before
@@ -1970,6 +2008,7 @@ impl Engine {
                         known,
                         turn: (s.rec.turn_gen, s.rec.rc_epoch),
                         mac,
+                        conversation: mac.then(|| s.rec.agent_session_id.clone()),
                     },
                 ))
             })
@@ -1987,7 +2026,8 @@ impl Engine {
         if self.stopped {
             return;
         }
-        if let transcript::TailFound::Mac { .. } = tail.found {
+        // Read as a conversation open at the Mac: its rewrite too goes on there.
+        if tail.mac {
             self.apply_mac_tail(sid, tail);
             return;
         }
@@ -3262,6 +3302,7 @@ impl Engine {
                 transcript_offset: 0,
                 transcript_file: None,
                 transcript_echoes: Vec::new(),
+                transcript_reply_at: None,
                 check_turn: false,
                 title: None,
             };
@@ -4076,11 +4117,20 @@ impl Engine {
             return None;
         }
         let owned = self.is_owned(sid);
+        // Checked again at the claim: a conversation opened at the Mac since the offer (the
+        // offer made the process count as busy, so the watcher kept it for a turn that
+        // never came) takes nothing more. The instruction stays queued until the
+        // conversation is closed there, and the driver, waiting again, lets the process go
+        // (`owned_rewait`).
+        let at_mac = owned && self.owned_queued_for_mac(sid);
         let s = self.sessions.get_mut(sid)?;
         let ours = s.waiter.as_ref().is_some_and(|w| {
             w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
         });
-        if !ours || s.queue.front().map(|p| p.command_id.as_str()) != Some(d.command_id.as_str()) {
+        if at_mac
+            || !ours
+            || s.queue.front().map(|p| p.command_id.as_str()) != Some(d.command_id.as_str())
+        {
             if s.waiter.as_ref().is_some_and(|w| w.id == d.waiter) {
                 s.waiter = None;
             }
@@ -4096,7 +4146,7 @@ impl Engine {
         if owned {
             s.rec
                 .transcript_echoes
-                .push(transcript::prompt_key(&p.text));
+                .push(transcript::prompt_key(&d.text));
             let over = s.rec.transcript_echoes.len().saturating_sub(MAX_ECHOES);
             s.rec.transcript_echoes.drain(..over);
         }
@@ -5824,7 +5874,7 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 mod mac;
-pub use mac::{MacConversation, MacRelease};
+pub use mac::{MacConversation, MacRelease, MacScan, MacSeen};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

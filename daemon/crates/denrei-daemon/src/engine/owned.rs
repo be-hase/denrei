@@ -483,11 +483,14 @@ impl Engine {
         // Another transcript than the session's is one it never mirrored.
         let from = (!l.catch_up_start && s.rec.transcript_path.as_deref() == Some(path.as_str()))
             .then(|| (s.rec.transcript_offset, s.rec.transcript_file.clone()));
+        let continues = s.rec.transcript_reply_at.is_some()
+            && from.as_ref().map(|(o, _)| *o) == s.rec.transcript_reply_at;
         Some(transcript::CatchUpWant {
             path,
             conversation: s.rec.agent_session_id.clone(),
             from,
             seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
+            continues,
         })
     }
 
@@ -519,8 +522,9 @@ impl Engine {
         if let Some(l) = self.owned_launch_mut(sid) {
             l.catch_up_start = false;
         }
-        let (exchanges, left_out, cut, end, mark, ended) = match read {
+        let (rest, exchanges, left_out, cut, end, mark, ended) = match read {
             Some(transcript::CaughtUp::Read {
+                rest,
                 exchanges,
                 left_out,
                 cut,
@@ -540,7 +544,7 @@ impl Engine {
                         "the transcript isn't as it was where mirroring stopped; going on from its end"
                     );
                 }
-                (exchanges, left_out, cut, end, mark, ended)
+                (rest, exchanges, left_out, cut, end, mark, ended)
             }
             Some(transcript::CaughtUp::Refused) => {
                 tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
@@ -588,21 +592,16 @@ impl Engine {
                 ),
             );
         }
-        for x in exchanges {
-            let text = self.clip(&x.prompt, MAX_EVENT_TEXT);
-            self.emit(
-                sid,
-                EventBody::MessageUser {
-                    origin: Origin::Pc,
-                    device: None,
-                    command_id: None,
-                    text,
-                    attachments: Vec::new(),
-                    command: None,
-                },
-            );
-            let n = x.texts.len();
-            for (i, t) in x.texts.into_iter().enumerate() {
+        // The rest of a reply whose prompt was mirrored while the conversation was open at
+        // the Mac, then the exchanges after it.
+        let rest = (!rest.is_empty()).then_some((None, rest));
+        let shown = exchanges.into_iter().map(|x| (Some(x.prompt), x.texts));
+        for (prompt, texts) in rest.into_iter().chain(shown) {
+            if let Some(p) = prompt {
+                self.mirror_pc_prompt(sid, &p);
+            }
+            let n = texts.len();
+            for (i, t) in texts.into_iter().enumerate() {
                 let is_final = i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
                 self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
@@ -617,6 +616,7 @@ impl Engine {
             s.rec.transcript_file = Some(mark);
             // Read to its end: what wasn't met there was passed before.
             s.rec.transcript_echoes.clear();
+            s.rec.transcript_reply_at = None;
             s.tail_hold = None;
             s.tail_gone = false;
             s.mac_echo = false;
@@ -640,6 +640,21 @@ impl Engine {
         let lid = l.rec.id.clone();
         self.launch_changed(&lid);
         self.commit();
+    }
+
+    /// Whether run `run` of owned session `sid` is still to start, checked right before it
+    /// does (after its catch-up): it is its launch's current run, held by the daemon, and
+    /// the conversation isn't kept for a terminal. One let go of, handed to a terminal or
+    /// replaced meanwhile doesn't start.
+    pub fn owned_start_due(&self, sid: &str, run: u64) -> bool {
+        run > 0
+            && !self.mac_handoff_holds(sid)
+            && self.launches.values().any(|l| {
+                l.rec.owned
+                    && l.rec.session_id.as_deref() == Some(sid)
+                    && l.run == run
+                    && l.held == Held::Daemon
+            })
     }
 
     /// Right before run `run` of session `sid` started, another process had the
@@ -1254,8 +1269,9 @@ impl Engine {
                     self.launch_changed(&lid);
                 }
                 // What waited for a terminal's hand-off waits, as anything queued while it
-                // is open at the Mac, until it is closed there.
-                self.mac_handoff_ended(sid);
+                // is open at the Mac, until it is closed there; a hand-off kept for a
+                // process stays while that process lives, whichever terminal this is.
+                self.mac_handoff_seen_open(sid);
             }
             (Held::Mac, false) => {
                 // What was written at the Mac and not followed there is caught up when the
@@ -1795,9 +1811,15 @@ impl Engine {
         else {
             return;
         };
-        let dir = self.locations.claude.join("sessions");
         let ours = self.owned_pids();
-        let open = crate::owned::open_elsewhere(&dir, &conversation, &ours);
+        // As a request of the Mac's read them off the lock, or read now.
+        let open = match &self.records_seen {
+            Some(seen) => crate::owned::open_in(seen.as_deref(), &conversation, &ours),
+            None => {
+                let dir = self.locations.claude.join("sessions");
+                crate::owned::open_elsewhere(&dir, &conversation, &ours)
+            }
+        };
         let l = self.launches.get_mut(lid).expect("checked");
         match open {
             Some(false) => {}

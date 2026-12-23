@@ -9,20 +9,25 @@ use serde::Serialize;
 use super::*;
 
 /// How long a Claude Code conversation stays kept for the terminal it was handed to once it
-/// is free, unless the terminal's process shows up first.
+/// is free, unless the terminal's process shows up first, when the process that asked for
+/// it can't be followed (`Handoff::holder`).
 pub const HANDOFF_KEPT: Duration = Duration::from_secs(30);
-/// How long it is kept while the daemon's process is still ending: longer than
+/// How long it is kept while the daemon's process is still ending, the same way: longer than
 /// `resume.release` waits for it (`control::RESUME_WAIT`).
 pub const HANDOFF_ENDING: Duration = Duration::from_secs(20);
 
 /// A Claude Code conversation being handed to a terminal: from `resume.release` until the
-/// watcher sees the terminal's process (`mac`), or until it expires. Meanwhile no process
-/// starts for it: instructions from devices wait in its queue.
+/// watcher sees the terminal's process (`mac`), or the process that asked for it is gone.
+/// Meanwhile no process starts for it: instructions from devices wait in its queue.
 #[derive(Debug, Clone)]
 pub(super) struct Handoff {
     /// The launch, and the run whose process was let go of for it.
     pub(super) launch: String,
     pub(super) run: u64,
+    /// The process that asked for it (`denrei resume`, by its pid and start time): it runs
+    /// the agent in its place, which keeps both, so the conversation is kept while it
+    /// lives. `None` when it can't be told: kept until `until`.
+    pub(super) holder: Option<(u32, String)>,
     pub(super) until: Instant,
 }
 
@@ -55,6 +60,40 @@ pub struct MacConversation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
     pub last_active_at: i64,
+}
+
+/// What a request of the Mac's reads off the engine lock (`Engine::mac_scan`): Claude Code's
+/// session records, and where the agents' commands are.
+#[derive(Debug, Clone)]
+pub struct MacScan {
+    sessions: std::path::PathBuf,
+    claude: Option<std::path::PathBuf>,
+    codex: Option<std::path::PathBuf>,
+    home: std::path::PathBuf,
+}
+
+/// What a [`MacScan`] found.
+#[derive(Debug, Clone, Default)]
+pub struct MacSeen {
+    /// The live processes Claude Code lists; `None`: they couldn't be read.
+    pub(super) records: Option<Vec<crate::owned::Live>>,
+    pub(super) claude: Option<String>,
+    pub(super) codex: Option<String>,
+}
+
+impl MacScan {
+    /// Blocking file I/O: call it off the engine lock.
+    pub fn read(&self) -> MacSeen {
+        let bin = |agent, configured: &Option<std::path::PathBuf>| {
+            crate::launch::find_bin(agent, configured.as_deref(), &self.home)
+                .map(|p| p.to_string_lossy().into_owned())
+        };
+        MacSeen {
+            records: crate::owned::live_records(&self.sessions),
+            claude: bin(Agent::Claude, &self.claude),
+            codex: bin(Agent::Codex, &self.codex),
+        }
+    }
 }
 
 /// The answer to a request to hand a conversation to a terminal.
@@ -90,10 +129,36 @@ pub struct MacRelease {
 }
 
 impl Engine {
+    /// What a request of the Mac's is to read off the lock before it is handled.
+    pub fn mac_scan(&self) -> MacScan {
+        MacScan {
+            sessions: self.locations.claude.join("sessions"),
+            claude: self.cfg.claude_bin.clone(),
+            codex: self.cfg.codex_bin.clone(),
+            home: self.locations.home.clone(),
+        }
+    }
+
+    /// Handles a request of the Mac's with what was read off the lock for it (`seen`): no
+    /// file is read under the lock. The records were read after the request's state was
+    /// looked at, so they are compared with what the engine has now (a process of the
+    /// daemon's started meanwhile is its own).
+    fn mac_with<T>(&mut self, seen: &MacSeen, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.records_seen = Some(seen.records.clone());
+        self.mac_programs = (seen.claude.clone(), seen.codex.clone());
+        let out = f(self);
+        self.records_seen = None;
+        out
+    }
+
     /// The conversations devices started or resumed that the daemon runs, newest first. A
     /// Claude Code conversation shown free is checked against Claude Code's session records
     /// first, as before an attach hint is given.
-    pub fn mac_conversations(&mut self) -> Result<Vec<MacConversation>, String> {
+    pub fn mac_conversations(&mut self, seen: &MacSeen) -> Result<Vec<MacConversation>, String> {
+        self.mac_with(seen, Self::mac_conversations_now)
+    }
+
+    fn mac_conversations_now(&mut self) -> Result<Vec<MacConversation>, String> {
         let mut sids: Vec<String> = self
             .sessions
             .values()
@@ -162,7 +227,22 @@ impl Engine {
     /// for the terminal from then on (`Handoff`); a second hand-off is refused meanwhile. A
     /// Codex thread needs nothing let go of. `Err`: no such conversation, or the daemon
     /// refused (its English).
-    pub fn mac_release(&mut self, key: &str, interrupt: Option<i64>) -> Result<MacRelease, String> {
+    pub fn mac_release(
+        &mut self,
+        key: &str,
+        interrupt: Option<i64>,
+        holder: Option<(u32, String)>,
+        seen: &MacSeen,
+    ) -> Result<MacRelease, String> {
+        self.mac_with(seen, |e| e.mac_release_now(key, interrupt, holder))
+    }
+
+    fn mac_release_now(
+        &mut self,
+        key: &str,
+        interrupt: Option<i64>,
+        holder: Option<(u32, String)>,
+    ) -> Result<MacRelease, String> {
         let Some(sid) = self.mac_session(key) else {
             return Err(format!(
                 "no conversation a device started or resumed is {key}; `denrei resume` lists them"
@@ -206,6 +286,7 @@ impl Engine {
             let handoff = Handoff {
                 launch: l.rec.id.clone(),
                 run: l.run,
+                holder,
                 until: Instant::now() + if free { HANDOFF_KEPT } else { HANDOFF_ENDING },
             };
             self.mac_handoffs.insert(sid.clone(), handoff);
@@ -227,7 +308,11 @@ impl Engine {
     /// nothing but what the session records say. `free` once its process is gone and no
     /// other process has it open; `superseded` once the hand-off is over, or a process was
     /// started for it after all.
-    pub fn mac_handoff_poll(&mut self, sid: &str) -> Result<MacRelease, String> {
+    pub fn mac_handoff_poll(&mut self, sid: &str, seen: &MacSeen) -> Result<MacRelease, String> {
+        self.mac_with(seen, |e| e.mac_handoff_poll_now(sid))
+    }
+
+    fn mac_handoff_poll_now(&mut self, sid: &str) -> Result<MacRelease, String> {
         let mut out = self.mac_answer(sid);
         let Some(h) = self.mac_handoffs.get(sid).cloned() else {
             out.state = "superseded";
@@ -260,7 +345,7 @@ impl Engine {
                 }
                 self.mac_free(&mut out);
             }
-            "mac" | "leftover" => self.mac_handoff_ended(sid),
+            "mac" | "leftover" => self.mac_handoff_seen_open(sid),
             _ => {}
         }
         self.mac_commit()?;
@@ -273,11 +358,43 @@ impl Engine {
         self.commit();
     }
 
-    /// Whether conversation `sid` is kept for a terminal now.
+    /// Whether conversation `sid` is kept for a terminal now: while the process that asked
+    /// for it lives (the watcher ends it once it is gone, `mac_handoff_gone`), else until
+    /// its time is up.
     pub(super) fn mac_handoff_holds(&self, sid: &str) -> bool {
         self.mac_handoffs
             .get(sid)
-            .is_some_and(|h| h.until > Instant::now())
+            .is_some_and(|h| h.holder.is_some() || h.until > Instant::now())
+    }
+
+    /// The processes hand-offs are kept for: `(session, pid, start time)`, looked up by the
+    /// watcher off the lock.
+    pub fn mac_handoff_holders(&self) -> Vec<(String, u32, String)> {
+        self.mac_handoffs
+            .iter()
+            .filter_map(|(sid, h)| {
+                let (pid, start) = h.holder.clone()?;
+                Some((sid.clone(), pid, start))
+            })
+            .collect()
+    }
+
+    /// The process hand-off `sid` was kept for (`pid`) is gone, and the terminal's agent
+    /// wasn't seen with the conversation open: what waited goes on.
+    pub fn mac_handoff_gone(&mut self, sid: &str, pid: u32) {
+        if self
+            .mac_handoffs
+            .get(sid)
+            .is_some_and(|h| h.holder.as_ref().is_some_and(|(p, _)| *p == pid))
+        {
+            tracing::info!(
+                sid,
+                pid,
+                "the terminal a conversation was handed to is gone"
+            );
+            self.mac_handoff_ended(sid);
+            self.commit();
+        }
     }
 
     /// The hand-off of conversation `sid` is over: an instruction that waited for it starts
@@ -292,13 +409,27 @@ impl Engine {
         }
     }
 
+    /// Another process has conversation `sid` open: a hand-off kept for a time is over. One
+    /// kept for a process stays until that process is gone (`mac_handoff_gone`): the
+    /// process seen may not be its agent, and its agent may not have written its session
+    /// record yet.
+    pub(super) fn mac_handoff_seen_open(&mut self, sid: &str) {
+        if self
+            .mac_handoffs
+            .get(sid)
+            .is_some_and(|h| h.holder.is_none())
+        {
+            self.mac_handoff_ended(sid);
+        }
+    }
+
     /// Ends the hand-offs that have expired (the watcher, every 2 seconds).
     pub fn mac_handoffs_expire(&mut self) {
         let now = Instant::now();
         let over: Vec<String> = self
             .mac_handoffs
             .iter()
-            .filter(|(_, h)| h.until <= now)
+            .filter(|(_, h)| h.holder.is_none() && h.until <= now)
             .map(|(sid, _)| sid.clone())
             .collect();
         if over.is_empty() {
@@ -350,13 +481,12 @@ impl Engine {
         out.command = Some(format!("{} {}", out.agent.as_str(), out.args.join(" ")));
     }
 
+    /// The agent's command, as the request's read off the lock found it.
     fn mac_program(&self, agent: Agent) -> Option<String> {
-        let configured = match agent {
-            Agent::Claude => self.cfg.claude_bin.as_deref(),
-            Agent::Codex => self.cfg.codex_bin.as_deref(),
-        };
-        crate::launch::find_bin(agent, configured, &self.locations.home)
-            .map(|p| p.to_string_lossy().into_owned())
+        match agent {
+            Agent::Claude => self.mac_programs.0.clone(),
+            Agent::Codex => self.mac_programs.1.clone(),
+        }
     }
 
     /// Stores and announces what changed; `Err` once the database has failed.

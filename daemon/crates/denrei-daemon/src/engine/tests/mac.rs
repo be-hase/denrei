@@ -5,8 +5,29 @@ use super::launching::*;
 use super::*;
 use crate::owned::OwnedAction;
 
+// What `control` does: what the Mac's requests need is read off the lock first.
+fn list(e: &mut Engine) -> Result<Vec<crate::engine::MacConversation>, String> {
+    let seen = e.mac_scan().read();
+    e.mac_conversations(&seen)
+}
+
+fn release(
+    e: &mut Engine,
+    key: &str,
+    interrupt: Option<i64>,
+    holder: Option<(u32, String)>,
+) -> Result<crate::engine::MacRelease, String> {
+    let seen = e.mac_scan().read();
+    e.mac_release(key, interrupt, holder, &seen)
+}
+
+fn poll(e: &mut Engine, sid: &str) -> Result<crate::engine::MacRelease, String> {
+    let seen = e.mac_scan().read();
+    e.mac_handoff_poll(sid, &seen)
+}
+
 fn listed(e: &mut Engine, sid: &str) -> crate::engine::MacConversation {
-    e.mac_conversations()
+    list(e)
         .unwrap()
         .into_iter()
         .find(|c| c.session == sid)
@@ -40,31 +61,34 @@ fn a_claude_conversation_is_listed_and_handed_to_a_terminal() {
     assert_eq!(c.title.as_deref(), Some("go"));
 
     // During a turn, nothing changes without an interrupt of that turn.
-    let r = e.mac_release(UUID, None).unwrap();
+    let r = release(&mut e, UUID, None, None).unwrap();
     assert_eq!(r.state, "busy");
     let turn = r.turn.unwrap();
     assert!(r.command.is_none());
-    assert_eq!(e.mac_release(UUID, Some(turn + 1)).unwrap().state, "busy");
+    assert_eq!(
+        release(&mut e, UUID, Some(turn + 1), None).unwrap().state,
+        "busy"
+    );
     assert!(e.take_owned_actions().is_empty());
     assert!(!e.launches.values().next().unwrap().release_after_turn);
 
     // Interrupted: the turn stops and the process goes; free only once it is gone.
-    let r = e.mac_release(LSID, Some(turn)).unwrap();
+    let r = release(&mut e, LSID, Some(turn), None).unwrap();
     assert_eq!(r.state, "releasing");
     assert!(r.command.is_none() && r.program.is_none());
     assert!(matches!(
         e.take_owned_actions().as_slice(),
         [OwnedAction::Interrupt { .. }, OwnedAction::Close { .. }]
     ));
-    assert_eq!(e.mac_handoff_poll(LSID).unwrap().state, "releasing");
+    assert_eq!(poll(&mut e, LSID).unwrap().state, "releasing");
     // Kept for the terminal: an instruction meanwhile waits, and a second hand-off is
     // refused.
     let sent = lab_send(&mut e, LSID, "from the phone");
     assert!(sent.ok, "{sent:?}");
-    assert!(e.mac_release(LSID, None).is_err());
+    assert!(release(&mut e, LSID, None, None).is_err());
     e.owned_exited(LSID, run, None);
     assert_eq!(opens(&e.take_owned_actions()), 0);
-    let r = e.mac_handoff_poll(LSID).unwrap();
+    let r = poll(&mut e, LSID).unwrap();
     assert_eq!(r.state, "free");
     assert_eq!(r.cwd, lab.repo);
     assert_eq!(r.args, ["--resume", UUID]);
@@ -93,10 +117,10 @@ fn a_hand_off_no_terminal_takes_up_expires() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let run = running(&lab, &mut e);
-    let turn = e.mac_release(LSID, None).unwrap().turn;
-    assert!(e.mac_release(LSID, turn).is_ok());
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    assert!(release(&mut e, LSID, turn, None).is_ok());
     e.owned_exited(LSID, run, None);
-    assert_eq!(e.mac_handoff_poll(LSID).unwrap().state, "free");
+    assert_eq!(poll(&mut e, LSID).unwrap().state, "free");
     // No terminal takes it up: once the hand-off expires, the instruction that waited
     // starts the process.
     assert!(lab_send(&mut e, LSID, "still there?").ok);
@@ -105,7 +129,95 @@ fn a_hand_off_no_terminal_takes_up_expires() {
     e.mac_handoffs_expire();
     assert_eq!(opens(&e.take_owned_actions()), 1);
     // Taken up again by the device: a poll of the old hand-off says so.
-    assert_eq!(e.mac_handoff_poll(LSID).unwrap().state, "superseded");
+    assert_eq!(poll(&mut e, LSID).unwrap().state, "superseded");
+}
+
+#[test]
+fn a_hand_off_is_kept_while_the_process_that_asked_for_it_lives() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    // The asking process (`denrei resume`, then the agent in its place).
+    let holder = (std::process::id(), "1.000001".to_owned());
+    assert!(release(&mut e, LSID, turn, Some(holder.clone())).is_ok());
+    e.owned_exited(LSID, run, None);
+    assert_eq!(poll(&mut e, LSID).unwrap().state, "free");
+    assert!(lab_send(&mut e, LSID, "still there?").ok);
+    // However slow the agent is to say it has the conversation open, its time doesn't
+    // run out while that process lives.
+    e.mac_handoffs.get_mut(LSID).unwrap().until = std::time::Instant::now();
+    e.mac_handoffs_expire();
+    assert_eq!(opens(&e.take_owned_actions()), 0);
+    assert!(listed(&mut e, LSID).handoff);
+    assert_eq!(
+        e.mac_handoff_holders(),
+        [(LSID.to_owned(), holder.0, holder.1.clone())]
+    );
+    // Another process's end changes nothing; once it is gone, what waited goes on.
+    e.mac_handoff_gone(LSID, holder.0 + 1);
+    assert_eq!(opens(&e.take_owned_actions()), 0);
+    e.mac_handoff_gone(LSID, holder.0);
+    assert_eq!(opens(&e.take_owned_actions()), 1);
+    assert!(e.mac_handoff_holders().is_empty());
+}
+
+#[test]
+fn a_hand_off_kept_for_a_process_outlasts_a_terminal_seen_open() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    let holder = (std::process::id(), "1.000001".to_owned());
+    assert!(release(&mut e, LSID, turn, Some(holder.clone())).is_ok());
+    e.owned_exited(LSID, run, None);
+    assert!(lab_send(&mut e, LSID, "after the terminal").ok);
+    // Seen open at the Mac, and closed again: the process seen may not have been the
+    // agent the conversation was handed to, which may still write it.
+    e.owned_mac(LSID, true);
+    assert!(listed(&mut e, LSID).handoff);
+    e.owned_mac(LSID, false);
+    assert_eq!(opens(&e.take_owned_actions()), 0);
+    // Gone: what waited goes on.
+    e.mac_handoff_gone(LSID, holder.0);
+    assert_eq!(opens(&e.take_owned_actions()), 1);
+}
+
+#[test]
+fn a_hand_off_kept_for_a_time_ends_when_a_terminal_is_seen_open() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    assert!(release(&mut e, LSID, turn, None).is_ok());
+    e.owned_exited(LSID, run, None);
+    e.owned_mac(LSID, true);
+    assert!(!listed(&mut e, LSID).handoff);
+}
+
+#[test]
+fn a_start_is_checked_again_right_before_it_happens() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    assert!(e.owned_start_due(LSID, run));
+    assert!(!e.owned_start_due(LSID, run + 1));
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    assert!(release(&mut e, LSID, turn, Some((std::process::id(), "1.0".into()))).is_ok());
+    // Let go of, and kept for a terminal: nothing of the daemon's starts.
+    assert!(!e.owned_start_due(LSID, run));
+    e.owned_exited(LSID, run, None);
+    assert!(lab_send(&mut e, LSID, "wait").ok);
+    assert!(!e.owned_start_due(LSID, run));
+    // Over: the instruction's run starts, and is due until something takes it back.
+    e.mac_handoff_gone(LSID, std::process::id());
+    let next = e.launches.values().next().unwrap().run;
+    assert!(next > run && e.owned_start_due(LSID, next));
+    e.owned_mac(LSID, true);
+    assert!(
+        !e.owned_start_due(LSID, next),
+        "the conversation was opened at the Mac meanwhile"
+    );
 }
 
 #[test]
@@ -113,8 +225,8 @@ fn a_conversation_opened_at_the_mac_is_listed_so_and_not_given() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let run = running(&lab, &mut e);
-    let turn = e.mac_release(LSID, None).unwrap().turn;
-    assert!(e.mac_release(LSID, turn).is_ok());
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    assert!(release(&mut e, LSID, turn, None).is_ok());
     e.owned_exited(LSID, run, None);
     e.mac_handoff_cancel(LSID);
     assert_eq!(listed(&mut e, LSID).held, "released");
@@ -128,9 +240,41 @@ fn a_conversation_opened_at_the_mac_is_listed_so_and_not_given() {
     .unwrap();
     assert_eq!(listed(&mut e, LSID).held, "mac");
     assert_eq!(e.session(LSID).unwrap().launch.unwrap().attach_hint, None);
-    let r = e.mac_release(LSID, None).unwrap();
+    let r = release(&mut e, LSID, None, None).unwrap();
     assert_eq!(r.state, "mac");
     assert!(r.command.is_none());
+}
+
+#[test]
+fn what_the_macs_requests_read_is_read_before_they_are_handled() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    assert!(release(&mut e, LSID, turn, None).is_ok());
+    e.owned_exited(LSID, run, None);
+    e.mac_handoff_cancel(LSID);
+    // The records as read off the lock say a terminal has it open (no file says so now):
+    // that is what the request goes by.
+    let seen = crate::engine::MacSeen {
+        records: Some(vec![crate::owned::Live {
+            pid: std::process::id(),
+            conversation: Some(UUID.into()),
+        }]),
+        claude: Some("/opt/claude".into()),
+        codex: None,
+    };
+    let list = e.mac_conversations(&seen).unwrap();
+    assert_eq!(list[0].held, "mac");
+    assert_eq!(list[0].program.as_deref(), Some("/opt/claude"));
+    // Records that couldn't be read: not shown free.
+    e.owned_mac(LSID, false);
+    let unread = crate::engine::MacSeen::default();
+    assert_eq!(e.mac_conversations(&unread).unwrap()[0].held, "releasing");
+    assert_eq!(
+        e.mac_release(LSID, None, None, &unread).unwrap().state,
+        "releasing"
+    );
 }
 
 #[test]
@@ -142,19 +286,19 @@ fn a_codex_thread_opens_at_any_time() {
     e.take_owned_actions();
     let c = listed(&mut e, CSID);
     assert_eq!((c.held, c.id.as_str()), ("shared", THREAD));
-    let r = e.mac_release(THREAD, None).unwrap();
+    let r = release(&mut e, THREAD, None, None).unwrap();
     assert_eq!(r.state, "free");
     assert_eq!(r.command, Some(format!("codex resume {THREAD}")));
     assert!(r.env.contains_key("CODEX_HOME"));
     // Nothing is let go of, and nothing is kept for the terminal.
     assert!(e.take_owned_actions().is_empty());
-    assert_eq!(e.mac_release(THREAD, None).unwrap().state, "free");
+    assert_eq!(release(&mut e, THREAD, None, None).unwrap().state, "free");
 }
 
 #[test]
 fn only_conversations_the_daemon_runs_are_given() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
-    assert!(e.mac_conversations().unwrap().is_empty());
-    assert!(e.mac_release(UUID, None).is_err());
+    assert!(list(&mut e).unwrap().is_empty());
+    assert!(release(&mut e, UUID, None, None).is_err());
 }
