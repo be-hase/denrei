@@ -23,11 +23,14 @@ struct LaunchRequest: Equatable {
     var copy = false
     /// Its title, to show when the request is put back in the form; the Mac isn't sent it.
     var resumeTitle: String?
+    /// With `resume`, for a conversation another Codex has: it is opened to be read. This was
+    /// written in the form, and goes to its session's composer; the Mac isn't sent it.
+    var draft: String?
 
     init(
         agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
         settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil,
-        copy: Bool = false, resumeTitle: String? = nil
+        copy: Bool = false, resumeTitle: String? = nil, draft: String? = nil
     ) {
         self.agent = agent
         self.candidate = candidate
@@ -40,14 +43,15 @@ struct LaunchRequest: Equatable {
         self.takeOver = resume == nil ? nil : takeOver
         self.copy = resume != nil && copy
         self.resumeTitle = resumeTitle
+        self.draft = draft
     }
 
     /// The past conversation it goes on with, for the form to pick again.
     var kept: ConversationChoice.Kept? {
         resume.map {
             var past = PastConversation(id: $0, title: resumeTitle, running: false)
-            if copy {
-                // Still a copy, until the Mac lists the conversation as it is now.
+            if copy || draft != nil {
+                // Still another Codex's, until the Mac lists the conversation as it is now.
                 var mac = AtMac(place: .codex, state: .unknown)
                 mac.copy = true
                 past.mac = mac
@@ -159,7 +163,7 @@ extension LaunchRequest {
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, copy, resumeTitle }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, copy, resumeTitle, draft }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -177,7 +181,8 @@ extension LaunchRequest: Codable {
             resume: try c.decodeIfPresent(String.self, forKey: .resume),
             takeOver: try c.decodeIfPresent(TakeOver.self, forKey: .takeOver),
             copy: try c.decodeIfPresent(Bool.self, forKey: .copy) ?? false,
-            resumeTitle: try c.decodeIfPresent(String.self, forKey: .resumeTitle))
+            resumeTitle: try c.decodeIfPresent(String.self, forKey: .resumeTitle),
+            draft: try c.decodeIfPresent(String.self, forKey: .draft))
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -196,6 +201,7 @@ extension LaunchRequest: Codable {
         try c.encodeIfPresent(takeOver, forKey: .takeOver)
         if copy { try c.encode(true, forKey: .copy) }
         try c.encodeIfPresent(resumeTitle, forKey: .resumeTitle)
+        try c.encodeIfPresent(draft, forKey: .draft)
     }
 }
 
@@ -282,6 +288,8 @@ extension HostConnection {
     /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
     /// say), it starts nothing more and gets the same id.
     ///
+    /// `images`: those written with the request's `draft`, which go with it.
+    ///
     /// A resume goes only to a Mac that takes `resume` (one that doesn't would start a new
     /// conversation instead): this connection is asked first (`launch.models`), and it is
     /// sent only if no other connection came up meanwhile. So does a copy, which an older Mac would
@@ -289,7 +297,7 @@ extension HostConnection {
     /// `unsupported`, and nothing is sent.
     func launch(
         _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false,
-        handedOff: @escaping @MainActor () -> Void = {}
+        images: ImageDraft? = nil, handedOff: @escaping @MainActor () -> Void = {}
     ) async throws -> String {
         var allowed: @MainActor () -> Bool = { true }
         if request.resume != nil {
@@ -308,6 +316,7 @@ extension HostConnection {
             throw CommandFailed(code: "bad_response", message: nil)
         }
         keep(request, of: id, commandID: commandID)
+        giveDraft(request.draft, of: id, images: images)
         acceptedLaunch(
             Launch(id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting),
             resent: resent)

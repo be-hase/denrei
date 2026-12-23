@@ -491,15 +491,19 @@ pub(crate) async fn catch_up(
 }
 
 /// Shows what another Codex wrote in the thread of session `sid` since the last look, from its
-/// rollout `path`.
-pub(crate) async fn follow(engine: &SharedEngine, sid: &str, path: &str) {
-    let Some((run, want)) = lock(engine).follow_wanted(sid, Some(path)) else {
-        return;
+/// rollout `path`. `over`: it has let go of the thread, and nothing more comes. Whether the
+/// rollout was read.
+pub(crate) async fn follow(engine: &SharedEngine, sid: &str, path: &str, over: bool) -> bool {
+    let Some((run, want)) = lock(engine).follow_wanted(sid, Some(path), over) else {
+        return false;
     };
     let read = want.clone();
-    if let Ok(read) = tokio::task::spawn_blocking(move || read.read()).await {
-        lock(engine).caught_up(sid, run, want, Some(read));
-    }
+    let Ok(read) = tokio::task::spawn_blocking(move || read.read()).await else {
+        return false;
+    };
+    let found = read != crate::transcript::CaughtUp::Refused;
+    lock(engine).caught_up(sid, run, want, Some(read));
+    found
 }
 
 /// Settles owned session `sid`'s cursor, for run `run`, at the end of its transcript as it

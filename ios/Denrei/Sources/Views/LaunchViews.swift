@@ -486,15 +486,18 @@ struct NewSessionView: View {
                   let settings = settingsDraft.wrappedValue.settings
             else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Another Codex has it: it is opened to be read, and nothing is sent to the agent, also
+            // if it is free by the time the Mac opens it.
+            let reads = conversation.picked?.mac?.copy == true
             let request = LaunchRequest(
-                agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
+                agent: agent, candidate: selected, worktree: worktree, prompt: reads ? "" : text, settings: settings,
                 resume: conversation.picked?.id, takeOver: takeOver,
-                resumeTitle: conversation.picked?.title)
+                resumeTitle: conversation.picked?.title, draft: reads ? text : nil)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
             }
-            guard !images.isEmpty else {
+            guard !images.isEmpty, !reads else {
                 launch(request)
                 return
             }
@@ -558,7 +561,7 @@ struct NewSessionView: View {
         do {
             let id = try await host.launch(
                 attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent,
-                handedOff: { handed.value = true })
+                images: images, handedOff: { handed.value = true })
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
@@ -644,6 +647,8 @@ struct NewSessionView: View {
                 return
             }
             taken = true
+            // Opened to be read: the images written with it, which the Mac wasn't sent, go along.
+            if host.conversationRead(id) { host.giveDraft("", of: id, images: images) }
             dismiss()
             launched(id)
         } else {
@@ -741,7 +746,7 @@ struct NewSessionView: View {
         agent = attempt.request.agent
         settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings, catalog: host.models[r.agent] ?? [],
                                                       modes: host.permissionModes[r.agent])
-        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.draft ?? attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
         images.keep(attempt.request.attachments, from: host.host.id)
         conversation.keep(r.kept)

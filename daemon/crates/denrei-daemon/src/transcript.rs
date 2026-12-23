@@ -767,6 +767,8 @@ pub struct CatchUpWant {
     /// turn still open is read as far as it is written, but for a last text that may be its
     /// reply; else reading stops before such a turn.
     pub follow: bool,
+    /// With `follow`: nothing has the thread any more, so nothing more comes of a turn left open.
+    pub over: bool,
 }
 
 /// A prompt and the assistant text that answered it, in order.
@@ -799,8 +801,9 @@ pub enum CaughtUp {
         ended: Vec<String>,
         end: u64,
         mark: String,
-        /// With `follow`: the last exchange (or `rest`, with none) is of a turn still open.
-        open: bool,
+        /// With `follow`: how many of the last exchanges are of a turn still open, `rest` counted
+        /// as the one before them.
+        open: usize,
     },
 }
 
@@ -839,6 +842,10 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
     (&mut f).take(len - from).read_to_end(&mut buf).ok()?;
+    // Cut short since: what was there is gone.
+    if (buf.len() as u64) < len - from {
+        return None;
+    }
     let mut at = (begin - from) as usize;
     // A window that starts within a line starts after it.
     if cut || lost {
@@ -854,7 +861,8 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     // prompt was shown is shown (`continues`, from where mirroring stopped), others aren't.
     // A launch's check turn (its prompt marked) isn't shown either.
     let mut skipping = true;
-    let mut in_rest = want.continues && !cut && !lost;
+    // Followed, a turn whose start is before the window has at least what it wrote since.
+    let mut in_rest = !lost && if cut { want.follow } else { want.continues };
     let mut rest: Vec<String> = Vec::new();
     // Codex: a turn that started and hasn't ended, from where (its start, and the place
     // and exchanges there). It is followed as it runs, not caught up.
@@ -862,6 +870,9 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     // Following: whether the place read is inside a turn, and the last text there that nothing
     // of the agent's follows: where it is, and how many texts were there before it.
     let mut in_turn = in_rest;
+    // How many exchanges came before that turn, and whether it has said nothing yet.
+    let mut turn_from: Option<usize> = None;
+    let mut fresh = false;
     let mut last_text: Option<(u64, String, usize)> = None;
     let mut ended: Vec<String> = Vec::new();
     while let Some(nl) = buf[at..].iter().position(|b| *b == b'\n') {
@@ -875,6 +886,9 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
         if r.turn_starts {
             open_turn = Some((line_start, line_mark.clone(), exchanges.len()));
             in_turn = true;
+            turn_from = Some(exchanges.len());
+            fresh = want.follow;
+            in_rest &= !want.follow;
         }
         if r.turn_ends {
             open_turn = None;
@@ -893,6 +907,14 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
         if r.model || r.prompt.is_some() {
             last_text = None;
         }
+        // A turn with no prompt to show (an image alone, or one Codex began by itself).
+        if fresh && r.prompt.is_none() && !r.texts.is_empty() {
+            (fresh, skipping) = (false, false);
+            exchanges.push(Exchange {
+                prompt: String::new(),
+                texts: Vec::new(),
+            });
+        }
         if want.follow && !r.texts.is_empty() && (in_rest || !skipping) {
             let before = match exchanges.last() {
                 Some(x) if !in_rest => x.texts.len(),
@@ -901,7 +923,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             last_text = Some((line_start, line_mark, before));
         }
         if let Some(prompt) = r.prompt {
-            in_rest = false;
+            (in_rest, fresh) = (false, false);
             skipping = crate::launch::is_marked(prompt.trim_start());
             if !skipping {
                 exchanges.push(Exchange {
@@ -915,16 +937,17 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             x.texts.extend(r.texts);
         }
     }
-    let mut open = false;
+    let mut open = 0;
     match open_turn {
         // Its prompt isn't written yet, or it isn't followed here: it is read from its start.
-        Some((at, at_mark, before)) if !want.follow || exchanges.len() == before => {
+        Some((at, at_mark, before)) if !want.follow || want.over || exchanges.len() == before => {
             exchanges.truncate(before);
             end = at;
             mark = at_mark;
         }
-        _ if want.follow && in_turn && !lost => {
-            open = true;
+        _ if want.follow && in_turn && !lost && !want.over => {
+            // One begun before the place read from has `rest` too.
+            open = turn_from.map_or(exchanges.len() + 1, |from| exchanges.len() - from);
             // Told once it is known whether it is the turn's reply.
             if let Some((at, at_mark, before)) = last_text {
                 let texts = match exchanges.last_mut() {
@@ -1425,6 +1448,7 @@ mod tests {
             seen: (Some(path.to_owned()), 0),
             continues: false,
             follow: false,
+            over: false,
         }
     }
 
@@ -1593,6 +1617,46 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_too_long_to_read_from_its_start_shows_what_came_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rollout.jsonl");
+        let path = p.to_str().unwrap();
+        let item = |role: &str, kind: &str, text: &str| {
+            json_line(serde_json::json!({"type": "response_item",
+                "payload": {"type": "message", "role": role,
+                    "content": [{"type": kind, "text": text}]}}))
+        };
+        let event = |kind: &str| {
+            json_line(
+                serde_json::json!({"type": "event_msg", "payload": {"type": kind, "turn_id": "t"}}),
+            )
+        };
+        let output = json_line(serde_json::json!({"type": "response_item",
+            "payload": {"type": "function_call_output", "call_id": "c",
+                "output": "x".repeat(CATCH_UP_WINDOW as usize)}}));
+        write(
+            &p,
+            &[
+                json_line(serde_json::json!({"type": "session_meta", "payload": {"id": ID}})),
+                event("task_started"),
+                item("user", "input_text", "read it all"),
+                output,
+                item("assistant", "output_text", "read"),
+                event("task_complete"),
+            ],
+        );
+        let read = CatchUpWant {
+            follow: true,
+            ..want(path, None)
+        }
+        .read();
+        assert!(
+            matches!(&read, CaughtUp::Read { rest, cut: true, open: 0, .. } if *rest == ["read"]),
+            "{read:?}"
+        );
+    }
+
+    #[test]
     fn a_turn_another_codex_runs_is_read_as_it_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("rollout.jsonl");
@@ -1634,7 +1698,7 @@ mod tests {
                     panic!("{got:?}");
                 };
                 *at = Some((end, Some(mark)));
-                *open = still;
+                *open = still > 0;
                 let all: Vec<String> =
                     rest.into_iter()
                         .chain(exchanges.into_iter().flat_map(|x| {

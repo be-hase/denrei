@@ -170,6 +170,41 @@ struct CopyTests {
         #expect(session.items.count == 1 && session.draft.isEmpty)
     }
 
+    @Test func whatWasWrittenForAConversationOpenedToBeReadGoesToItsComposer() async throws {
+        let hosts = FakeHosts()
+        let (host, asked) = connection(hosts)
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "", resume: "r", draft: "and the docs")
+        let stored = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        #expect(stored == request && stored.kept?.conversation.mac?.copy == true)
+        let images = ImageDraft()
+        images.keep(["img1"], from: host.host.id)
+        _ = try await host.launch(request, images: images)
+        // The Mac is sent nothing of it.
+        guard case let .launchStart(_, _, _, prompt, attachments, _, resume, _, copies)? = asked.ops.first else {
+            Issue.record("not a launch.start"); return
+        }
+        #expect(prompt == nil && attachments.isEmpty && resume == "r" && !copies && images.isEmpty)
+        // Its session is new here, and comes after the launch is bound.
+        let read = "codex:019b2c4d-0000-7000-8000-000000000009"
+        host.demo([launch("bound", #","session":"\#(read)""#)], path: .local)
+        #expect(host.sessions[read] == nil)
+        host.demo([Data(#"{"t":"event","s":"\#(read)","seq":2,"at":2,"kind":"session.updated",\#(summary(read, mac: app).dropFirst())"#.utf8)], path: .local)
+        let session = try #require(host.sessions[read])
+        #expect(session.draft == "and the docs" && session.images.chips.map(\.uploadedID) == ["img1"])
+        // Once.
+        session.draft = ""
+        host.demo([launch("bound", #","session":"\#(read)""#)], path: .local)
+        #expect(session.draft.isEmpty && session.images.chips.count == 1)
+        // Its answer was lost, and the launch's own update tells: the text goes along, and only once.
+        host.unansweredLaunch = UnansweredLaunch(request: request, commandID: "c9")
+        host.demo([Data(#"{"t":"event","s":"","seq":10,"at":10,"kind":"launch.updated","launch":"k9","agent":"codex","path":"/w/app","worktree":false,"state":"bound","device":"d","command_id":"c9","session":"\#(read)"}"#.utf8)], path: .local)
+        #expect(session.draft == "and the docs" && host.unansweredLaunch == nil)
+        session.draft = ""
+        host.giveDraft("and the docs", of: "k9")
+        #expect(session.draft.isEmpty)
+    }
+
     @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {
         let page = PastConversations(data: .object(["conversations": .array([
             .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),

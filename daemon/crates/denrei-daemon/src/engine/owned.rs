@@ -518,21 +518,22 @@ impl Engine {
     ) -> Option<transcript::CatchUpWant> {
         self.owned_launch(sid)
             .filter(|l| l.run == run && l.held == Held::Daemon)?;
-        self.unmirrored_wanted(sid, path, false)
+        self.unmirrored_wanted(sid, path, false, false)
     }
 
     /// The read that follows Codex session `sid`, whose thread another Codex has or had until
-    /// now, by its rollout (`path`), and the launch's run as it is made. None while the daemon has
-    /// the thread itself.
+    /// now, by its rollout (`path`), and the launch's run as it is made. `over`: nothing has the
+    /// thread any more. None while the daemon has the thread itself.
     pub fn follow_wanted(
         &self,
         sid: &str,
         path: Option<&str>,
+        over: bool,
     ) -> Option<(u64, transcript::CatchUpWant)> {
         let l = self
             .owned_launch(sid)
             .filter(|l| l.held == Held::Released && l.rec.state == LaunchState::Bound)?;
-        Some((l.run, self.unmirrored_wanted(sid, path, true)?))
+        Some((l.run, self.unmirrored_wanted(sid, path, true, over)?))
     }
 
     fn unmirrored_wanted(
@@ -540,6 +541,7 @@ impl Engine {
         sid: &str,
         path: Option<&str>,
         follow: bool,
+        over: bool,
     ) -> Option<transcript::CatchUpWant> {
         let l = self.owned_launch(sid)?;
         let s = self.sessions.get(sid)?;
@@ -561,6 +563,7 @@ impl Engine {
             seen: (s.rec.transcript_path.clone(), s.rec.transcript_offset),
             continues,
             follow,
+            over,
         })
     }
 
@@ -671,7 +674,9 @@ impl Engine {
         // The rest of a reply whose prompt was mirrored while the conversation was open at
         // the Mac, then the exchanges after it.
         let rest = (!rest.is_empty()).then_some((None, rest));
-        let shown = exchanges.into_iter().map(|x| (Some(x.prompt), x.texts));
+        let shown = exchanges
+            .into_iter()
+            .map(|x| (Some(x.prompt).filter(|p| !p.is_empty()), x.texts));
         self.mirror_exchanges(sid, rest.into_iter().chain(shown), open);
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
@@ -680,7 +685,7 @@ impl Engine {
             // Read to its end: what wasn't met there was passed before.
             s.rec.transcript_echoes.clear();
             // The rest of an open turn goes on from here.
-            s.rec.transcript_reply_at = open.then_some(end);
+            s.rec.transcript_reply_at = (open > 0).then_some(end);
             s.tail_hold = None;
             s.tail_gone = false;
             s.mac_echo = false;
@@ -691,22 +696,23 @@ impl Engine {
     }
 
     /// Shows exchanges had elsewhere in session `sid`: each prompt as the PC's, then its text, the
-    /// last as the reply. `open`: the turn of the last exchange goes on, so its texts aren't.
+    /// last as the reply. `open`: how many of the last ones are of a turn that goes on, whose
+    /// texts aren't its reply.
     pub(super) fn mirror_exchanges(
         &mut self,
         sid: &str,
         exchanges: impl Iterator<Item = (Option<String>, Vec<String>)>,
-        open: bool,
+        open: usize,
     ) {
-        let mut exchanges = exchanges.peekable();
-        while let Some((prompt, texts)) = exchanges.next() {
-            let over = !open || exchanges.peek().is_some();
+        let exchanges: Vec<_> = exchanges.collect();
+        let over = exchanges.len().saturating_sub(open);
+        for (at, (prompt, texts)) in exchanges.into_iter().enumerate() {
             if let Some(p) = prompt {
                 self.mirror_pc_prompt(sid, &p);
             }
             let n = texts.len();
             for (i, t) in texts.into_iter().enumerate() {
-                let is_final = over && i + 1 == n;
+                let is_final = at < over && i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
                 self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
                 if is_final && let Some(s) = self.sessions.get_mut(sid) {

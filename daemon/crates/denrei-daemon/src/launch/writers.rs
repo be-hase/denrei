@@ -76,6 +76,8 @@ struct Writers {
     found: HashMap<PathBuf, (u64, Holder)>,
     /// Files no process has open, looked for among all of them.
     stale: HashMap<PathBuf, (u64, Instant)>,
+    /// The last turn of each rollout read, as long as the file stays the same.
+    turns: HashMap<String, (Version, LastTurn)>,
 }
 
 impl Writers {
@@ -85,6 +87,7 @@ impl Writers {
             codex: codex.to_owned(),
             found: HashMap::new(),
             stale: HashMap::new(),
+            turns: HashMap::new(),
         }
     }
 
@@ -161,7 +164,7 @@ impl Writers {
             };
             e.busy = path
                 .as_deref()
-                .and_then(|p| last_turn(Path::new(p)))
+                .and_then(|p| last_turn_of(&mut self.turns, p))
                 .map(|(open, at)| open && e.may_run(at));
             out.insert(thread.clone(), e);
         }
@@ -187,8 +190,8 @@ pub async fn watch(engine: crate::control::SharedEngine) {
     let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
     let locations = lock().launch_locations();
     let codex = locations.codex.clone();
-    // The sessions followed: the rollout of each, and its length when it was last read.
-    let mut followed: HashMap<String, (String, u64)> = HashMap::new();
+    // The sessions followed: the rollout of each, and what it was when it was last read.
+    let mut followed: HashMap<String, (String, Version)> = HashMap::new();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let watched = lock().codex_watch_list();
@@ -206,36 +209,53 @@ pub async fn watch(engine: crate::control::SharedEngine) {
             continue;
         };
         for (sid, thread, path) in watched {
-            lock().codex_seen_elsewhere(&sid, None, seen.remove(&thread));
-            let has = lock().codex_has_elsewhere(&sid);
-            if !has && !followed.contains_key(&sid) {
-                continue;
+            let by = seen.remove(&thread);
+            // Let go of (while the daemon was stopped, maybe): the last of it comes before the
+            // session is free, as an instruction opens the thread from then on.
+            let over = by.is_none();
+            let owed = {
+                let e = lock();
+                e.codex_has_elsewhere(&sid) || e.codex_follow_owed(&sid)
+            };
+            if !over {
+                lock().codex_seen_elsewhere(&sid, None, by);
             }
-            let known = followed.get(&sid).map(|(p, _)| p.clone()).or(path);
-            let locations = locations.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                let path = match known {
-                    Some(p) => p,
-                    None => super::history::codex_rollout(&locations, &thread)?
-                        .to_str()?
-                        .to_owned(),
-                };
-                let len = std::fs::metadata(&path).ok()?.len();
-                Some((path, len))
-            })
-            .await;
-            if let Ok(Some((path, len))) = found
-                && followed.get(&sid).is_none_or(|(_, read)| *read != len)
-            {
-                crate::owned::follow(&engine, &sid, &path).await;
-                followed.insert(sid.clone(), (path, len));
+            if !over || owed {
+                let known = followed.get(&sid).map(|(p, _)| p.clone()).or(path);
+                let locations = locations.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    known
+                        .and_then(|p| Some((version(Path::new(&p))?, p)))
+                        .or_else(|| {
+                            let p = super::history::codex_rollout(&locations, &thread)?;
+                            Some((version(&p)?, p.to_str()?.to_owned()))
+                        })
+                })
+                .await;
+                if let Ok(Some((now, path))) = found
+                    && (over || followed.get(&sid).is_none_or(|(_, read)| *read != now))
+                    && crate::owned::follow(&engine, &sid, &path, over).await
+                {
+                    followed.insert(sid.clone(), (path, now));
+                }
             }
-            if !has {
-                // Let go of: that was the last of it.
+            if over {
                 followed.remove(&sid);
+                lock().codex_seen_elsewhere(&sid, None, None);
             }
         }
     }
+}
+
+/// What tells whether a file was written since: its length, and when it was last written.
+type Version = (u64, std::time::SystemTime);
+
+/// Whether the last turn of a rollout is open, and when it began (`last_turn`).
+type LastTurn = Option<(bool, Option<i64>)>;
+
+fn version(path: &Path) -> Option<Version> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// The name of the app executable `exe` is in: that of its outermost bundle.
@@ -263,6 +283,23 @@ fn resident_pid(codex: &Path) -> Option<u32> {
         .and_then(Value::as_u64)
         .or_else(|| v.as_u64())?;
     u32::try_from(pid).ok()
+}
+
+/// The last turn of rollout `path`, read again only once it was written to.
+fn last_turn_of(known: &mut HashMap<String, (Version, LastTurn)>, path: &str) -> LastTurn {
+    let now = version(Path::new(path))?;
+    if let Some((then, turn)) = known.get(path)
+        && *then == now
+    {
+        return *turn;
+    }
+    // Those of threads nothing asks about any more go now and then.
+    if known.len() > 200 {
+        known.clear();
+    }
+    let turn = last_turn(Path::new(path));
+    known.insert(path.to_owned(), (now, turn));
+    turn
 }
 
 /// The last turn of the rollout at `path`: whether it is still open, and when it started

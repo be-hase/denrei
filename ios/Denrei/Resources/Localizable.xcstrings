@@ -1202,6 +1202,36 @@
         }
       }
     },
+    "Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの制限により、Macで開いている間は、ここでは読むだけになります。Macで進んだ内容も表示されます。"
+          }
+        }
+      }
+    },
+    "Because of a limit in Codex, nothing can be sent from here while it's open in another Codex." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの制限により、別のCodexで開いている間は、ここから送信できません。"
+          }
+        }
+      }
+    },
+    "Because of a limit in Codex, nothing can be sent from here while it's open in the %@ app." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの制限により、%@アプリで開いている間は、ここから送信できません。"
+          }
+        }
+      }
+    },
     "Built-in" : {
       "localizations" : {
         "ja" : {
@@ -2644,36 +2674,6 @@
         }
       }
     },
-    "Here you can continue in a copy. The turn that is running won't be in it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中のターンは、分岐先に含まれません。"
-          }
-        }
-      }
-    },
-    "Here you can continue in a copy. To use the original here, close it on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで続けるには、Macで閉じてください。"
-          }
-        }
-      }
-    },
-    "Here you can continue in a copy. To use the original here, quit the %@ app on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで続けるには、Macで%@アプリを終了してください。"
-          }
-        }
-      }
-    },
     "Hide Details" : {
       "localizations" : {
         "ja" : {
@@ -2917,16 +2917,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macではもう実行されていません。"
-          }
-        }
-      }
-    },
-    "It opens here to read, with what goes on at the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "読むだけで開きます。Macで進んだ内容も表示されます。"
           }
         }
       }
@@ -5962,6 +5952,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未完了"
+          }
+        }
+      }
+    },
+    "To go on now, continue in a copy. The turn that is running won't be in it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今すぐ続けるには、チャットを分岐してください。実行中のターンは、分岐先に含まれません。"
+          }
+        }
+      }
+    },
+    "To go on, close it on the Mac, or continue in a copy." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "続けるには、Macで閉じるか、チャットを分岐してください。"
+          }
+        }
+      }
+    },
+    "To go on, quit the %@ app on the Mac, or continue in a copy." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "続けるには、Macで%@アプリを終了するか、チャットを分岐してください。"
           }
         }
       }

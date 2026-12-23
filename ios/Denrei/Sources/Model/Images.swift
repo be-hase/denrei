@@ -164,6 +164,19 @@ final class ImageDraft {
         return true
     }
 
+    /// Its images, for another draft: they stay as they are, uploads included.
+    func handOver() -> [ImageChip] {
+        defer { chips = [] }
+        return chips
+    }
+
+    /// Images another draft handed over, as many as there is room for.
+    func take(_ given: [ImageChip], for host: HostConnection) {
+        guard !given.isEmpty else { return }
+        uploadedTo = host
+        chips += given.prefix(remaining)
+    }
+
     private func add(_ ids: [String], from host: KeyID) {
         for id in ids.prefix(remaining) {
             let chip = ImageChip()

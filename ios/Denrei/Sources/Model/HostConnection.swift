@@ -982,6 +982,7 @@ final class HostConnection: Identifiable {
                 // Replayed, so not in the welcome's list: it has closed.
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
+                giveDrafts()
             }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
@@ -1307,6 +1308,7 @@ final class HostConnection: Identifiable {
         acceptedLaunch(
             Launch(id: id, agent: q.agent, path: q.candidate.path, worktree: q.worktree, state: .starting), resent: true)
         settledLaunch = SettledLaunch(commandID: command, launch: id)
+        giveDraft(q.draft, of: id)
     }
 
     /// What the Mac says of a launch now overrules what was inferred of it: a failure
@@ -1367,6 +1369,7 @@ final class HostConnection: Identifiable {
         else { return }
         if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
         if command == unansweredLaunch?.commandID {
+            giveDraft(unansweredLaunch?.request.draft, of: launch.id)
             unansweredLaunch = nil
             settledLaunch = SettledLaunch(commandID: command, launch: launch.id)
         }
@@ -1414,6 +1417,40 @@ final class HostConnection: Identifiable {
         sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
     }
 
+    /// What was written before a conversation was opened to be read, by its launch, until its session
+    /// is here (`giveDrafts`).
+    private var openedDrafts: [String: (text: String, images: [ImageChip])] = [:]
+
+    /// The launches whose text was taken, by whichever answer came first.
+    private var draftsTaken: Set<String> = []
+
+    /// The Mac opened the conversation as launch `id`: what was written goes to its composer, the
+    /// text once.
+    func giveDraft(_ text: String?, of id: String, images: ImageDraft? = nil) {
+        guard let text else { return }
+        let first = draftsTaken.insert(id).inserted
+        let chips = images?.handOver() ?? []
+        let waiting = openedDrafts[id]
+        let written = (text: waiting?.text ?? (first ? text : ""), images: (waiting?.images ?? []) + chips)
+        guard !written.text.isEmpty || !written.images.isEmpty else { return }
+        openedDrafts[id] = written
+        giveDrafts()
+    }
+
+    /// Launch `id` opened a conversation to be read: what was written with it was taken here.
+    func conversationRead(_ id: String) -> Bool { draftsTaken.contains(id) }
+
+    private func giveDrafts() {
+        for (id, written) in openedDrafts {
+            guard let sid = launches[id]?.session, let session = sessions[sid] else { continue }
+            openedDrafts[id] = nil
+            if !written.text.isEmpty, session.draft.trimmingCharacters(in: .whitespacesAndNewlines) != written.text {
+                session.draft = session.draft.appending(dictation: written.text)
+            }
+            session.images.take(written.images, for: self)
+        }
+    }
+
     /// What was asked for with launch `id`, a copy that couldn't be made: for New Session to begin
     /// from. Nil for any other launch.
     func failedCopy(_ id: String) -> LaunchRequest? {
@@ -1436,6 +1473,7 @@ final class HostConnection: Identifiable {
 
     /// Settles the copies sessions wait for (`SessionModel.copying`), as their launches went.
     func settleCopies() {
+        giveDrafts()
         for session in sessions.values {
             if session.copying == nil, let sent = session.sentCopy,
                let launch = launches.values.first(where: { $0.commandID == sent.commandID }) {

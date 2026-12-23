@@ -128,7 +128,7 @@ struct ReadNote: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
                 Group {
-                    Text("It opens here to read, with what goes on at the Mac.")
+                    Text("Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too.")
                     if written { Text("What you've written isn't sent. It waits in the composer.") }
                 }
                 .font(.footnote)
@@ -156,13 +156,19 @@ struct ElsewhereBanner: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
                     Group {
+                        // Why, before what can be done about it.
+                        if let app = mac.app {
+                            Text("Because of a limit in Codex, nothing can be sent from here while it's open in the \(app) app.")
+                        } else {
+                            Text("Because of a limit in Codex, nothing can be sent from here while it's open in another Codex.")
+                        }
                         if mac.working {
                             // Quitting the app would stop what runs there.
-                            Text("Here you can continue in a copy. The turn that is running won't be in it.")
+                            Text("To go on now, continue in a copy. The turn that is running won't be in it.")
                         } else if let app = mac.app {
-                            Text("Here you can continue in a copy. To use the original here, quit the \(app) app on the Mac.")
+                            Text("To go on, quit the \(app) app on the Mac, or continue in a copy.")
                         } else {
-                            Text("Here you can continue in a copy. To use the original here, close it on the Mac.")
+                            Text("To go on, close it on the Mac, or continue in a copy.")
                         }
                         if written {
                             Text("What you've written is sent to the copy.")

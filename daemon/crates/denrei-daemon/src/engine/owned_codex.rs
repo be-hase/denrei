@@ -318,7 +318,7 @@ impl Engine {
                 EventBody::notice(NoticeLevel::Info, "session.caught_up", text, None),
             );
         }
-        self.mirror_exchanges(sid, c.exchanges.into_iter(), false);
+        self.mirror_exchanges(sid, c.exchanges.into_iter(), 0);
         if c.before_turn {
             let text = Text::copied_before_turn();
             self.emit(
@@ -344,6 +344,13 @@ impl Engine {
     pub fn codex_has_elsewhere(&self, sid: &str) -> bool {
         self.owned_launch(sid)
             .is_some_and(|l| l.elsewhere().is_some())
+    }
+
+    /// Whether session `sid` shows a turn of another Codex that it hasn't seen the end of.
+    pub fn codex_follow_owed(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.transcript_reply_at.is_some())
     }
 
     /// The bound Codex sessions whose thread the daemon hasn't open, for a look at whether

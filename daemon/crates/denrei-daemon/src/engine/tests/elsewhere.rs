@@ -114,8 +114,8 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
         json!({"type": "response_item", "payload": {"type": "message", "role": role,
             "content": [{"type": kind, "text": text}]}})
     };
-    let mut look = |e: &mut Engine| {
-        if let Some((run, want)) = e.follow_wanted(CSID, rollout.to_str()) {
+    let mut look = |e: &mut Engine, over: bool| {
+        if let Some((run, want)) = e.follow_wanted(CSID, rollout.to_str(), over) {
             let read = want.read();
             e.caught_up(CSID, run, want, Some(read));
         }
@@ -137,10 +137,35 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
         said("assistant", "output_text", "looking"),
         said("assistant", "output_text", "fixed"),
     ]);
-    assert_eq!(look(&mut e), ["> fix the build", "looking"]);
+    assert_eq!(look(&mut e, false), ["> fix the build", "looking"]);
     write(&[event("task_complete")]);
-    assert_eq!(look(&mut e), ["fixed."]);
-    assert!(look(&mut e).is_empty());
+    assert_eq!(look(&mut e, false), ["fixed."]);
+    assert!(look(&mut e, false).is_empty());
+    // Two prompts in one turn: neither has its reply yet. The app quits during it: what it said
+    // last is shown.
+    write(&[
+        event("task_started"),
+        said("user", "input_text", "the tests"),
+        said("assistant", "output_text", "running them"),
+        said("user", "input_text", "quickly"),
+        said("assistant", "output_text", "nearly there"),
+    ]);
+    assert_eq!(
+        look(&mut e, false),
+        ["> the tests", "running them", "> quickly"]
+    );
+    assert!(e.codex_follow_owed(CSID));
+    assert_eq!(look(&mut e, true), ["nearly there."]);
+    assert!(!e.codex_follow_owed(CSID));
+    // A turn with nothing but an image isn't shown under the prompt before it.
+    write(&[
+        event("task_started"),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+            "content": [{"type": "input_image", "image_url": "data:"}]}}),
+        said("assistant", "output_text", "a cat"),
+        event("task_complete"),
+    ]);
+    assert_eq!(look(&mut e, false), ["a cat."]);
     // Free: the next instruction opens it here.
     e.codex_seen_elsewhere(CSID, None, None);
     let c = cmd(CommandOp::PromptSend {
@@ -152,7 +177,7 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
         epoch: None,
     });
     assert!(e.command("phone", &c).ok);
-    assert!(e.follow_wanted(CSID, rollout.to_str()).is_none());
+    assert!(e.follow_wanted(CSID, rollout.to_str(), false).is_none());
     assert_eq!(opened(&mut e).conversation, THREAD);
 }
 
