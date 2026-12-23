@@ -382,6 +382,16 @@
         }
       }
     },
+    "Copy Command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドをコピー"
+          }
+        }
+      }
+    },
     "Copy Commands" : {
       "localizations" : {
         "ja" : {
@@ -1031,6 +1041,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ログイン時にdenrei for Macを開きますか？"
+          }
+        }
+      }
+    },
+    "Open in a Terminal" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルで開く"
           }
         }
       }

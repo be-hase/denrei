@@ -86,8 +86,11 @@ struct ConversationItems: View {
 
     var body: some View {
         ForEach(model.conversationLines, id: \.conversation.id) { line in
-            Button(line.text) { model.openInTerminal(line.conversation) }
-                .disabled(!line.conversation.canOpen)
+            Menu(line.text) {
+                Button("Open in a Terminal") { model.openInTerminal(line.conversation) }
+                Button("Copy Command") { model.copyCommand(line.conversation) }
+            }
+            .disabled(!line.conversation.canOpen)
         }
         if let more = model.moreConversations {
             Text(more)

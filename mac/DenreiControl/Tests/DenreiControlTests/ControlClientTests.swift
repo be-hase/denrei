@@ -327,6 +327,15 @@ import Testing
                 """)
     }
 
+    @Test func theCopiedCommandIsShortWhereItCanBe() {
+        #expect(ResumeScript.command(denrei: "denrei", session: "claude:b3372839-fda9", socket: nil) == "denrei resume b3372839-fda9")
+        #expect(
+            ResumeScript.command(
+                denrei: "/Applications/denrei for Mac.app/Contents/Helpers/denrei", session: "codex:019b", socket: "/tmp/a b/c.sock")
+                == "DENREI_CONTROL_SOCK='/tmp/a b/c.sock' '/Applications/denrei for Mac.app/Contents/Helpers/denrei' resume 019b")
+        #expect(ResumeScript.command(denrei: "denrei", session: "claude:a; rm", socket: nil) == "denrei resume 'a; rm'")
+    }
+
     @Test func theResumeScriptIsCreatedTheUsersAloneAndOnce() throws {
         let dir = URL(filePath: NSTemporaryDirectory()).appending(path: "denrei-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

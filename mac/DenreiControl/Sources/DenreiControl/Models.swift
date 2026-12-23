@@ -356,6 +356,17 @@ public enum ResumeScript {
         return url
     }
 
+    /// The command that does the same, to paste into a terminal: `denrei` is what runs it
+    /// there, by name or by path, and `socket` the control socket when it isn't the usual one.
+    /// The directory needn't be said: `denrei resume` goes to the conversation's.
+    public static func command(denrei: String, session: String, socket: String?) -> String {
+        // The agent's own id of the conversation, as the iPhone shows it.
+        let id = session.split(separator: ":", maxSplits: 1).last.map(String.init) ?? session
+        let word = { (s: String) in s.wholeMatch(of: /[A-Za-z0-9_.\/-]+/) == nil ? quoted(s) : s }
+        let run = word(denrei) + " resume " + word(id)
+        return socket.map { "DENREI_CONTROL_SOCK=\(quoted($0)) " + run } ?? run
+    }
+
     /// `s` as one word for `sh`.
     public static func quoted(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"

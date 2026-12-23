@@ -313,6 +313,19 @@ import os
         }
     }
 
+    /// Puts the command that opens `c` in a terminal on the pasteboard, to run wherever the
+    /// user likes.
+    func copyCommand(_ c: DeviceConversation) {
+        let environment = ProcessInfo.processInfo.environment
+        let moved = environment["DENREI_CONTROL_SOCK"] != nil || environment["DENREI_HOME"] != nil
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(
+            ResumeScript.command(
+                denrei: CommandLineTool.word(helper: BuildInfo.helper), session: c.id,
+                socket: moved ? paths.socket.path : nil),
+            forType: .string)
+    }
+
     /// The terminal app conversations open in, by its bundle identifier; nil: macOS's choice.
     var terminal: String? = Terminals.chosen {
         didSet { Terminals.chosen = terminal }
