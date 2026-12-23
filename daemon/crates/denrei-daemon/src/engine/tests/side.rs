@@ -78,7 +78,7 @@ fn a_conversation_at_the_mac_is_read_by_a_fork() {
     let two = asked(&mut e);
     assert!(!e.owned_idle(LSID, two.run.unwrap()));
     e.side_done(&two.command_id, Ok("yes".into()));
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(crate::owned::mac::MacHold::TERMINAL));
     e.owned_exited(LSID, two.run.unwrap(), None);
     e.take_owned_actions();
     assert!(ask(&mut e, LSID, SIDE, "three?").ok);

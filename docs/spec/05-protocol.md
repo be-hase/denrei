@@ -320,7 +320,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (open at the Mac; instructions are refused) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `title?` (the agent's name for the conversation, at most 80 characters: devices show `label`, else `title`, else the last component of `cwd`; [02-agent-adapters](02-agent-adapters.md#titles)), `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude --resume <id>` (only while `held` is `released`: absent while the daemon's process, or one left from before it restarted, runs the conversation, and while it is open at the Mac, so that an app shows no command then) or `codex resume <thread id>`; `settings?`, as in `launch.updated`; `restarting?` and `restart_reason?` (`compact`), which the daemon doesn't set and an app shows while set ([07-ios-app](07-ios-app.md)); `held?`, Claude Code: where the conversation is, `daemon` (the daemon's process runs it), `releasing` (the daemon let go of its process, which hasn't exited yet), `released` (no process runs it; the next instruction starts one), `mac` (something at the Mac has it; instructions wait) or `leftover` (a process the daemon ran before it restarted may still run it, and couldn't be ended; instructions are refused, `leftover_running`), [02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is); `mac?`, while `held` is `mac`: what has it there ([below](#who-has-it-at-the-mac)))), `background?` (the background tasks a turn left running, each with `id`, `kind` (`shell`, `subagent`, `schedule` for a prompt scheduled in a session the daemon runs, which is its `description`, or another the agent names), `description?` and `agent_type?`; for Claude Code, while one of kind `subagent` runs, the agent goes on by itself when it finishes, and an instruction sent meanwhile waits for that turn to end), `subagents?` (the subagents running now, oldest first: `id`, `agent_type?`). Both lists are absent when empty and while rc is off ([02-agent-adapters](02-agent-adapters.md#subagents-and-background-tasks)) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
@@ -336,6 +336,22 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
 | `side.updated` | `side`, `command_id`, `state` (asking, answered, failed, cancelled, cleared), `question?`, `answer?`, `reason?`, `detail?`: how a question of a side chat stands ([Side chats](#side-chats)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
+
+#### Who has it at the Mac
+
+`mac`, in a session's `launch` while `held` is `mac` and in a conversation of `launch.history` with `at_mac`, says what has a Claude Code conversation at the Mac ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). An older daemon doesn't send it.
+
+```json
+{"place": "terminal", "state": "busy", "take_over": true, "hold": "q3ZkX0pXb1mY2tq0b1cJ5g"}
+```
+
+- `place`: `terminal`, `claude_app` (the Claude desktop app), `other` (an editor, a program that uses the Agent SDK) or `unknown`.
+- `state`: `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background` (something it started runs there, or is scheduled), `suspended` (Ctrl-Z in a terminal) or `unknown`.
+- `take_over?`: `true` when the daemon can close it for a device ([session.take_over](#sessiontake_over)). In `launch.history`, not for a conversation denrei has open: that one goes on in its session. `hold?` then names the process: opaque, and good until the daemon restarts.
+- `remote?`: `true` when it is also connected to the Claude app's Remote Control.
+- `when_idle?`, `closing?`, in a session's `launch`: `true` while it is to be closed once it is idle, and while it is being closed.
+
+A value a device doesn't know reads as `unknown`.
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)). What the daemon writes for the user comes with its code ([Text codes](#text-codes)).
 
@@ -427,6 +443,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
 | `session.close` | `s` | Takes an ended session off the list: it closes, and nothing stops. See [session.close](#sessionclose) |
 | `session.release` | `s`, `interrupt?` | Has the daemon let go of a launched Claude Code conversation it runs, to go on at the Mac. See [session.release](#sessionrelease) |
+| `session.take_over` | `s`, `hold`, `interrupt?`, `when_idle?` | Closes the terminal at the Mac that has a launched Claude Code conversation, to go on from the device. See [session.take_over](#sessiontake_over) |
 | `commands.list` | `s` | The slash commands the session offers. Returns `data.commands` ([Slash commands](#slash-commands)) |
 | `session.command` | `s`, `name`, `args?` | Runs a built-in the daemon runs: `context`, `usage`, `btw`, `diff`, `compact`, `review` ([Slash commands](#slash-commands)) |
 | `side.ask` | `s`, `side`, `text` | Asks in a side chat of the session ([Side chats](#side-chats)) |
@@ -435,7 +452,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
-| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?` | `path` must be one of the candidates; `resume` names a conversation to go on with. Returns `data.launch` ([Launching](#launching)) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?`, `take_over?` | `path` must be one of the candidates; `resume` names a conversation to go on with, and `take_over` closes the terminal at the Mac that has it first. Returns `data.launch` ([Launching](#launching)) |
 | `launch.settings` | `s`, `model?`, `effort?`, `mode?` | Changes a launched session's settings (a Codex one only while it is idle); what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
@@ -453,6 +470,26 @@ An ended session (rc off) stays on devices' lists until it is idle for `offSessi
 - A session already closed answers ok ("already closed").
 - A launch that resumes its conversation opens it again ([03](03-session-lifecycle.md#transitions)).
 - Channel only. An older daemon answers `unsupported`.
+
+#### session.take_over
+
+Goes on from the device with a conversation that a terminal at the Mac has open (`launch.held` `mac`, with `mac.take_over`): the daemon closes Claude Code there ([02-agent-adapters](02-agent-adapters.md#closing-a-terminal-for-a-device)), and delivers what is queued.
+
+- `hold`: the process the user was shown, from the session's `launch.mac`. No other is ever closed.
+- `interrupt: true`: also while it isn't idle. What runs there is stopped.
+- `when_idle: true`: once it is idle. `when_idle: false` takes that back ("cancelled").
+
+| Answer | `code` | Text code |
+| --- | --- | --- |
+| It is being closed. `launch.mac.closing` is set until that is over | ok | `taking_over` |
+| It will be once it is idle. `launch.mac.when_idle` is set until then | ok | `take_over_when_idle` |
+| Nothing at the Mac has the conversation | ok | `taken_over` |
+| It isn't idle, and neither `interrupt` nor `when_idle` was given | `busy` | `mac_working` |
+| Another process than `hold` has it | `busy` | `mac_changed` |
+| It is suspended (Ctrl-Z) | `busy` | `mac_suspended` |
+| The daemon can't close what has it | `not_allowed` | `mac_not_closable` |
+
+The refusals but the usual ones (`no_session`, `not_launched`, those of a session that isn't rc on, synced or fresh) carry what has the conversation now, `data.mac`. The answer goes by what the daemon last saw; closing it is checked again and takes up to 5 seconds, so what goes wrong then comes as a `session.take_over_failed` notice. Channel only, from paired devices. An older daemon answers `unsupported`, and sends no `mac.take_over`, so a device doesn't offer it.
 
 #### session.release
 
@@ -577,6 +614,10 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
 | `queued_compacting` | queued; it will be delivered once the conversation is compacted |
 | `queued_at_mac` | queued; it will be delivered once the conversation is closed at the Mac |
+| `queued_for_claude_app` | queued; it will be delivered once the Claude app at the Mac is done |
+| `taking_over` | closing the session at the Mac to continue here |
+| `take_over_when_idle` | it continues here once the Mac is done |
+| `taken_over` | nothing at the Mac has this conversation open any more |
 | `restarting` | restarting |
 | `next_turn` | applies from the next turn |
 | `unchanged` | unchanged |
@@ -644,6 +685,11 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_background` | a background task is running; try again when it has finished |
 | `busy_releasing` | denrei lets go of this conversation when its turn ends; send it again once the conversation is free |
 | `open_at_mac` | the conversation is open at the Mac; close it there, then send again |
+| `mac_working` | the session at the Mac is working |
+| `mac_changed` | another session at the Mac has this conversation open now |
+| `mac_not_closable` | denrei can't close this session at the Mac; close it there |
+| `mac_suspended` | the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there |
+| `mac_not_ended` | the session at the Mac didn't close; close it there |
 | `mode_not_allowed` | this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again |
 | `commands_unavailable` | the agent's commands couldn't be read |
 | `not_an_agent_command` | the agent can't run this command from a device |
@@ -808,6 +854,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_settings_changed` | Claude Code restarted with the new settings. |
 | `claude_settings_taken` | Claude Code runs with the new settings. |
 | `opened_at_mac_waits` | The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there. |
+| `claude_app_answers` | The Claude app at the Mac works in this conversation too. What you send waits until it is done. |
+| `mac_reopened` | It was opened at the Mac again. |
+| `answered_twice` | This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one. |
 | `turn_interrupted` | The turn was interrupted: the denrei daemon restarted. |
 | `codex_settings_changed` | The new settings apply from Codex's next turn. |
 | `compacted_plain` | Compacted the conversation. |
@@ -949,7 +998,8 @@ A launch's `state`:
 - `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. A title that is only the directory's name counts as none. Absent when none is known; the app then says it is untitled.
 - `updated_at` is when it was last written, in ms since the Unix epoch.
 - `running: true` when it may be running: rc on in denrei, a launch of it starting, bound or still stopping what it started, or (Claude Code) something of it that `claude agents` lists as possibly running. Left out, it is `false`. Resuming one that runs is refused.
-- `at_mac: true` (Claude Code) when it is open at the Mac: a launched conversation the daemon let go of that a terminal has open (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has open. Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
+- `at_mac: true` (Claude Code) when it is open at the Mac: a launched conversation the daemon let go of that something at the Mac has (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has. An idle Claude desktop app has none ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
+- `mac?` with `at_mac`: what has it there ([Who has it at the Mac](#who-has-it-at-the-mac)).
 - `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can tell they are the same. The app doesn't show it.
 - A page holds at most 25, and may hold fewer, or none, with a `cursor`: the daemon looks at so many conversations a request. `cursor` is present when there may be more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
 - `path` must be a candidate of the agent, where it leads (`not_found`, `not_a_candidate`). When the agent's list can't be read, or for Claude Code whether its conversations run (`claude agents`), the answer is `unavailable` (`history_unreadable`, or `history_slow`).
@@ -1192,7 +1242,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `approval.decide` | `digest` |
 | `turn.stop` | `gen` |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, `session.release`, launch commands (`launch.candidates`, `launch.history`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, `session.release`, `session.take_over`, launch commands (`launch.candidates`, `launch.history`, `launch.models`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 

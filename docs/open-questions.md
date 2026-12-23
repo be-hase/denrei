@@ -268,9 +268,10 @@ Should a Claude Code conversation handed to a terminal (`denrei resume`) stay ke
 
 How does a Claude Code conversation move between a device and the Claude desktop app?
 
-- **Impact:** the desktop app keeps the conversation in the same transcripts as the terminal but has a session list of its own, so one a device started doesn't show there. While its Claude Code process has the conversation, denrei reads it as open at the Mac. The app ends an idle one on its own after 15 to 30 minutes, as its log says ("Idle timeout reached", then "Pausing session … (idle_timeout)"), but not always: one was still there 10 hours after its timeout. Until then a device can't resume the conversation meanwhile, and what it sends to one it launched waits on the queue.
+- **Impact:** the desktop app keeps the conversation in the same transcripts as the terminal but has a session list of its own, so one a device started doesn't show there. Its Claude Code process for a conversation doesn't keep a device from it while it is idle ([ADR-0027](adr/0027-going-on-with-what-the-mac-has-open.md)); while it answers, or has background work or a schedule of its own, what a device sends waits. The app ends an idle one on its own after 15 to 30 minutes, as its log says ("Idle timeout reached", then "Pausing session … (idle_timeout)"), but not always: one was still there 10 hours after its timeout, and one with a schedule keeps the conversation that long.
 - **How to check:** whether `claude --desktop --resume <id>` (documented by Claude Code) opens a conversation made with `-p`, so that the Mac app's menu could offer it; and what ends the desktop app's process for a conversation (archiving it, closing it, quitting the app), so that a device can say what to do.
-- **Status: Open.** Raised on 2026-12-23, from Claude Code's documentation and the records on one Mac; the moves themselves aren't tried yet.
+- **Status: Open.** Raised on 2026-12-23, from Claude Code's documentation and the records on one Mac.
+- **Note (2026-12-23):** using a conversation from a device while the app shows it is settled by [ADR-0027](adr/0027-going-on-with-what-the-mac-has-open.md), checked with a process started as the app starts it (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`, stream-json), not with the app itself. A schedule made with `CronCreate` goes on in the next process that resumes the conversation, whichever program starts it, with nothing written to the transcript about it (Claude Code 2.1.357). What is left: whether the app's process shows `busy` and `waiting` in its record as that one did.
 
 ## Checked behavior
 
@@ -439,3 +440,14 @@ With denrei's plugins installed in a temporary `CLAUDE_CONFIG_DIR` and `CODEX_HO
 ### 2026-12-23, Claude Code 2.1.328 to 2.1.353: compaction appends
 
 - Read from existing transcripts only (71 under `~/.claude/projects` with a `compact_boundary` record: 9 of conversations, 62 of subagents; versions 2.1.328, 2.1.346 and 2.1.353): each keeps the records from before its first `compact_boundary`, and each record's `uuid` appears once. Compaction appends a boundary and a summary, and doesn't rewrite the file. No compacted transcript of 2.1.356 was there to read (9 transcripts of it, none compacted).
+
+### 2026-12-23, Claude Code 2.1.357: a conversation open at the Mac
+
+Checked with sessions of our own: a terminal in a pseudo-terminal, and a stream-json process started with `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, as the desktop app starts its own.
+
+- `sessions/<pid>.json` has `entrypoint` (`cli`, `claude-desktop`, `sdk-cli`), `status` (`idle`, `busy`, `waiting`; in a terminal also `shell`, idle while a background command runs), `statusUpdatedAt`, `startedAt` and `procStart` (the start time as `ps -o lstart` gives it, in UTC).
+- A stream-json process shows `idle` while a background command or a `Monitor` of its own runs, and `busy` while a background subagent does.
+- The transcript has what each tool answered as `toolUseResult`: `backgroundTaskId` (a background command), `taskId` with `timeoutMs` and `persistent` (`Monitor`), `task_id` (`TaskStop`), `id` with `nextFireAt`, `recurring` and `maxAgeMs` (`CronCreate`), `id` alone (`CronDelete`), `scheduledFor` (`ScheduleWakeup`). A task's end is a `<task-notification>` with a `<status>`.
+- A process that resumes a conversation takes over its schedules, and writes nothing about it. One that resumes a conversation whose background command didn't end takes a turn of its own at once, to tell the model.
+- `SIGTERM` ends a terminal's Claude Code in 0.8 to 0.9 seconds with exit status 143, idle, during a turn, while an approval waits (what waited doesn't run) and with a background command, which ends too. It removes the session record and prints "Resume this session with: claude … --resume <id>". The next `--resume` has what was said, an interrupted turn's prompt included.
+- Suspended with Ctrl-Z (`SSTOP`), it goes on after `fg` as before. Its record keeps the status it had.

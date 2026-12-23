@@ -617,6 +617,7 @@ impl Rig {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         });
         let loc = lock(&self.engine).locations();
         let reads = Engine::launch_reads_wanted(&c)
@@ -640,6 +641,7 @@ impl Rig {
             effort: None,
             mode: mode.map(str::to_owned),
             resume: resume.then(|| THREAD.to_owned()),
+            take_over: None,
         });
         assert!(r.ok, "{r:?}");
         r.data.unwrap()["launch"].as_str().unwrap().to_owned()

@@ -3,11 +3,12 @@
 //! which `crate::owned` drives and reports back through the methods here. The conversation
 //! is in one place at a time: the daemon's process (`Held::Daemon`, and `Releasing` while
 //! that process ends), nowhere (`Released`: the next instruction starts the process again),
-//! or the Mac (`Mac`: instructions are refused until it is closed there).
+//! or the Mac (`Mac`: instructions wait until the Mac is done with it).
 
 use denrei_proto::{LaunchSettings, LaunchState, Text};
 
 use super::*;
+use crate::owned::mac::{Closing, Doing, MacHold, Place, Seen};
 use crate::owned::{OwnedAction, Spawn};
 
 /// Where an owned conversation is (`LaunchRef::held`).
@@ -27,6 +28,10 @@ pub enum Held {
     /// it, and nothing opens it at the Mac, until that process is gone.
     Leftover,
 }
+
+/// Opened at the Mac this soon after it was closed there for a device, the user is told: a
+/// wrapper that starts Claude Code again, say.
+const REOPENED_WITHIN: Duration = Duration::from_secs(10);
 
 impl Held {
     pub fn as_str(self) -> &'static str {
@@ -50,6 +55,8 @@ pub struct Watched {
     /// The engine has it open at the Mac (held `Mac`, or opened there during a turn or
     /// while its process ends).
     pub at_mac: bool,
+    /// Who the engine has it with there.
+    pub mac: Option<MacHold>,
     /// Not looked for since a restart (`owned_scanned`).
     pub unscanned: bool,
 }
@@ -148,6 +155,15 @@ impl Engine {
         self.owned_waits_for_mac(sid) || self.mac_handoff_holds(sid)
     }
 
+    /// What a device is told of an instruction queued for owned session `sid` that waits for
+    /// the Mac (`owned_queued_for_mac`).
+    pub(super) fn queued_for_mac_text(&self, sid: &str) -> Text {
+        match self.owned_launch(sid).and_then(|l| l.mac.as_ref()) {
+            Some(h) if h.place == Place::ClaudeApp => Text::queued_for_claude_app(),
+            _ => Text::queued_at_mac(),
+        }
+    }
+
     /// Where owned session `sid`'s conversation is.
     pub(super) fn held(&self, sid: &str) -> Option<Held> {
         self.owned_launch(sid).map(|l| l.held)
@@ -156,12 +172,14 @@ impl Engine {
     /// `launch.start` of Claude Code: launch `lid` (stored, starting) is bound at once to
     /// the session of its conversation, a new one or the one it resumes, its instruction is
     /// queued there, and its process starts. `title`: the session's name. `resumed`: the
-    /// transcript of the conversation it resumes, as the command's reads found it.
+    /// transcript of the conversation it resumes, as the command's reads found it. `take`: a
+    /// terminal at the Mac has that conversation, and is closed for it first (`session_take_over`).
     pub(super) fn owned_launch_start(
         &mut self,
         lid: &str,
         title: Option<String>,
         resumed: Option<&std::path::Path>,
+        take: Option<(MacHold, &denrei_proto::TakeOver)>,
     ) {
         let rec = self.launches[lid].rec.clone();
         let conversation = rec.resume.clone().unwrap_or_else(new_conversation);
@@ -207,6 +225,11 @@ impl Engine {
         l.catch_up_start = from_start;
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.clone());
+        if let Some((hold, _)) = &take {
+            l.held = Held::Mac;
+            l.mac = Some(hold.clone());
+            l.opens_once_free = true;
+        }
         let r = launches::launch_ref(&l.rec, l.held);
         let s = self.sessions.get_mut(&sid).expect("connected");
         s.rec.transcript_offset = offset;
@@ -221,7 +244,13 @@ impl Engine {
         self.launches.get_mut(lid).expect("stored").bind_epoch = epoch;
         tracing::info!(sid, launch = %lid, "launch bound");
         self.queue_launch_prompt(lid);
-        self.owned_open(&sid);
+        match take {
+            Some((_, t)) => {
+                let device = rec.device_name.clone();
+                self.take_over(&sid, t, device);
+            }
+            None => self.owned_open(&sid),
+        }
         // Said bound once its process is starting (held by the daemon, so with no command
         // for the Mac), or as it is if none starts.
         if self
@@ -277,6 +306,8 @@ impl Engine {
         }
         l.release_after_turn = false;
         l.mac_open = false;
+        l.mac = None;
+        l.opens_once_free = false;
         // A conversation Claude Code has begun is resumed, never started anew under its id:
         // if it can't be resumed, the process says so.
         // A bound Codex session's thread exists already.
@@ -382,6 +413,7 @@ impl Engine {
         }
         l.release_after_turn = false;
         l.mac_open = false;
+        l.close_when_idle = None;
         // A new Codex thread's run has no session yet: it goes by its launch's key, whatever
         // state the launch was just given (a cancel sets it first).
         let key = l.rec.session_id.clone().or_else(|| {
@@ -669,9 +701,9 @@ impl Engine {
             })
     }
 
-    /// Right before run `run` of session `sid` started, another process had the
-    /// conversation open (a terminal at the Mac): it is the Mac's, and what is queued goes.
-    pub fn owned_open_elsewhere(&mut self, sid: &str, run: u64) {
+    /// Right before run `run` of session `sid` started, another process had the conversation
+    /// (`hold`: a terminal at the Mac, say): it is the Mac's, and what is queued waits.
+    pub fn owned_open_elsewhere(&mut self, sid: &str, run: u64, hold: MacHold) {
         // The launch the run was of, bound or since ended.
         let Some(l) = self.launches.values_mut().find(|l| {
             l.rec.owned
@@ -682,6 +714,8 @@ impl Engine {
         }) else {
             return;
         };
+        l.mac = Some(hold);
+        let again = l.closed.take();
         // Nothing started: what is stored of an earlier run's process (gone before this
         // start was tried) is gone too.
         if l.exec_run != run {
@@ -707,6 +741,7 @@ impl Engine {
         let lid = l.rec.id.clone();
         self.release_waiter(sid);
         self.launch_changed(&lid);
+        self.tell_reopened(sid, again);
         self.commit();
     }
 
@@ -1251,19 +1286,32 @@ impl Engine {
                     at_mac: l.held == Held::Mac
                         || l.mac_open
                         || (l.held == Held::Releasing && l.releasing_to == Held::Mac),
+                    mac: l.mac.clone(),
                     unscanned: l.unscanned,
                 })
             })
             .collect()
     }
 
-    /// The watcher saw owned session `sid`'s conversation open at the Mac (`open`), or no
-    /// longer.
-    pub fn owned_mac(&mut self, sid: &str, open: bool) {
+    /// The watcher saw that a process at the Mac has owned session `sid`'s conversation
+    /// (`hold`), or that none has any longer.
+    pub fn owned_mac(&mut self, sid: &str, hold: Option<MacHold>) {
         let Some(l) = self.owned_place_mut(sid) else {
             return;
         };
+        // Seen before it was closed for a device.
+        let gone = l.closed.as_ref().map(|(name, _)| name);
+        if gone.is_some() && hold.as_ref().and_then(MacHold::name).as_ref() == gone {
+            return;
+        }
+        let open = hold.is_some();
+        let changed = l.mac != hold;
+        l.mac = hold.clone();
         let (held, mac_open) = (l.held, l.mac_open);
+        if open {
+            let again = l.closed.take();
+            self.tell_reopened(sid, again);
+        }
         match (held, open) {
             (Held::Daemon, true) if !mac_open => {
                 let busy = self.owned_busy(sid);
@@ -1273,14 +1321,13 @@ impl Engine {
                     if let Some(l) = self.owned_launch_mut(sid) {
                         l.mac_open = true;
                     }
+                    let text = match hold {
+                        Some(h) if h.place == Place::ClaudeApp => Text::claude_app_answers(),
+                        _ => Text::opened_at_mac_waits(),
+                    };
                     self.emit(
                         sid,
-                        EventBody::notice(
-                            NoticeLevel::Warn,
-                            "session.at_mac",
-                            Text::opened_at_mac_waits(),
-                            None,
-                        ),
+                        EventBody::notice(NoticeLevel::Warn, "session.at_mac", text, None),
                     );
                 } else {
                     tracing::info!(sid, "opened at the Mac");
@@ -1325,11 +1372,343 @@ impl Engine {
                     let lid = l.rec.id.clone();
                     self.launch_changed(&lid);
                 }
-                if self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
+                let opens = self.owned_launch(sid).is_some_and(|l| l.opens_once_free);
+                if opens || self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty()) {
                     self.owned_queued(sid);
                 }
             }
+            (Held::Mac, true) if changed => {
+                // What it does there changed: devices are shown it.
+                if let Some(lid) = self.owned_place_mut(sid).map(|l| l.rec.id.clone()) {
+                    self.launch_changed(&lid);
+                }
+            }
             _ => {}
+        }
+        self.close_if_idle(sid);
+        self.commit();
+    }
+
+    /// `session.take_over`: a device goes on with session `sid`'s conversation, which a terminal
+    /// at the Mac has open: the terminal's Claude Code is closed, if it is still the one the
+    /// device saw (`t.hold`), at once when it is idle or with `interrupt`, or once it is idle
+    /// (`when_idle`; `cancel` takes that back). What is queued then goes to the daemon's process,
+    /// as when the user closes it there.
+    pub(super) fn session_take_over(
+        &mut self,
+        id: &str,
+        sid: &str,
+        device: &str,
+        t: &denrei_proto::TakeOver,
+        cancel: bool,
+        sent_at: i64,
+    ) -> CommandResult {
+        if !self.sessions.contains_key(sid) {
+            return CommandResult::err(id, "no_session", Text::unknown_session());
+        }
+        if self.owned_launch(sid).is_none() {
+            return CommandResult::err(id, "not_launched", Text::end_not_launched());
+        }
+        if let Err(mut r) = self.check_live(sid, sent_at) {
+            r.command_id = id.to_owned();
+            return r;
+        }
+        let l = self.owned_launch_mut(sid).expect("checked");
+        if cancel {
+            l.close_when_idle = None;
+            let lid = l.rec.id.clone();
+            self.launch_changed(&lid);
+            return CommandResult::ok(id, Some(Text::cancelled()));
+        }
+        if l.held != Held::Mac {
+            return CommandResult::ok(id, Some(Text::taken_over()));
+        }
+        if l.closing {
+            return CommandResult::ok(id, Some(Text::taking_over()));
+        }
+        let hold = l.mac.clone();
+        match hold.as_ref().map(|h| launches::take_over_check(h, t)) {
+            Some(Ok(())) => {}
+            Some(Err((code, why))) => {
+                return launches::not_taken_over(id, code, why, hold.as_ref());
+            }
+            None => return CommandResult::err(id, "not_allowed", Text::mac_not_closable()),
+        }
+        let now = self.take_over(sid, t, device.to_owned());
+        CommandResult::ok(
+            id,
+            Some(if now {
+                Text::taking_over()
+            } else {
+                Text::take_over_when_idle()
+            }),
+        )
+    }
+
+    /// Closes the terminal at the Mac that has session `sid`'s conversation, for `device`: now
+    /// (whether it does), or once it is idle.
+    fn take_over(&mut self, sid: &str, t: &denrei_proto::TakeOver, device: String) -> bool {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return false;
+        };
+        l.close_for = device;
+        let idle = l.mac.as_ref().is_some_and(|h| h.doing == Doing::Idle);
+        let now = idle || t.interrupt;
+        if now {
+            self.close_now(sid, t.hold.clone(), t.interrupt);
+        } else {
+            l.close_when_idle = Some(t.hold.clone());
+            let lid = l.rec.id.clone();
+            tracing::info!(
+                sid,
+                "to be closed at the Mac for a device once it is idle there"
+            );
+            self.launch_changed(&lid);
+        }
+        now
+    }
+
+    fn close_now(&mut self, sid: &str, hold: String, interrupt: bool) {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        l.closing = true;
+        l.close_when_idle = None;
+        let lid = l.rec.id.clone();
+        tracing::info!(sid, interrupt, "closing it at the Mac for a device");
+        self.owned_actions.push(OwnedAction::CloseAtMac {
+            launch: lid.clone(),
+            sid: sid.to_owned(),
+            conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
+            hold,
+            interrupt,
+        });
+        self.launch_changed(&lid);
+    }
+
+    /// What a terminal at the Mac does with session `sid`'s conversation changed: one to be
+    /// closed once it is idle is, and nothing else ever in its place.
+    fn close_if_idle(&mut self, sid: &str) {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        let Some(name) = l.close_when_idle.clone() else {
+            return;
+        };
+        let hold = l.mac.as_ref().filter(|_| l.held == Held::Mac);
+        match hold {
+            Some(h) if h.name().as_ref() == Some(&name) => {
+                if h.doing == Doing::Idle {
+                    self.close_now(sid, name, false);
+                }
+            }
+            // (suspended for a while, it is still there)
+            Some(h) if h.doing == Doing::Suspended => {}
+            _ => {
+                l.close_when_idle = None;
+                let lid = l.rec.id.clone();
+                self.launch_changed(&lid);
+            }
+        }
+    }
+
+    /// How closing the terminal at the Mac (`hold`) that had the conversation of launch `lid` went.
+    /// Closed, the conversation goes on as when the user closes it there; else devices are told
+    /// why it didn't.
+    pub fn owned_closed_at_mac(&mut self, lid: &str, hold: &str, how: Closing) {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        let Some(sid) = l.rec.session_id.clone() else {
+            return;
+        };
+        l.closing = false;
+        let device = l.close_for.clone();
+        let gone = matches!(
+            how,
+            Closing::Closed | Closing::ClosedUnread | Closing::Reopened(_)
+        );
+        if gone {
+            l.closed = Some((hold.to_owned(), Instant::now()));
+            self.note_continued(&sid, device);
+        }
+        // Ended meanwhile, and the conversation resumed by another launch: that one's isn't
+        // this one's to change.
+        if self.owned_place_mut(&sid).is_none_or(|l| l.rec.id != lid) {
+            self.commit();
+            return;
+        }
+        let why = match how {
+            Closing::Closed | Closing::Free => {
+                self.owned_mac(&sid, None);
+                None
+            }
+            // The watcher takes it up once it can read the records.
+            Closing::ClosedUnread => None,
+            // (the watcher saw it closed first, and the daemon's process has it since: whatever
+            // the Mac has open now is the watcher's to see)
+            Closing::Reopened(h) => {
+                if self
+                    .owned_place_mut(&sid)
+                    .is_some_and(|l| l.held == Held::Mac)
+                {
+                    self.owned_mac(&sid, Some(h));
+                }
+                None
+            }
+            Closing::Kept(h) => {
+                let why = if h.doing == Doing::Suspended {
+                    Text::mac_suspended()
+                } else if h.process.is_none() {
+                    Text::mac_not_closable()
+                } else if h.doing == Doing::Idle {
+                    Text::mac_changed()
+                } else {
+                    Text::mac_working()
+                };
+                self.owned_mac(&sid, Some(h));
+                Some(why)
+            }
+            Closing::NotEnded => Some(Text::mac_not_ended()),
+            Closing::Unreadable => Some(Text::records_unreadable()),
+        };
+        self.launch_changed(lid);
+        if let Some(why) = why {
+            tracing::warn!(sid, %why, "not closed at the Mac");
+            self.emit(
+                &sid,
+                EventBody::notice(NoticeLevel::Warn, "session.take_over_failed", why, None),
+            );
+        }
+        self.commit();
+    }
+
+    /// Session `sid`'s conversation is open at the Mac: right after it was closed there for a
+    /// device (`closed`), devices are told. It isn't closed a second time by itself.
+    fn tell_reopened(&mut self, sid: &str, closed: Option<(String, Instant)>) {
+        if closed.is_some_and(|(_, at)| at.elapsed() < REOPENED_WITHIN) {
+            tracing::info!(
+                sid,
+                "opened at the Mac again right after it was closed there"
+            );
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "session.reopened_at_mac",
+                    Text::mac_reopened(),
+                    None,
+                ),
+            );
+        }
+    }
+
+    /// The transcript of owned session `sid`, for the driver of its run `run`.
+    pub fn owned_transcript(&self, sid: &str, run: u64) -> Option<String> {
+        self.owned_launch(sid).filter(|l| l.run == run)?;
+        self.sessions.get(sid)?.rec.transcript_path.clone()
+    }
+
+    /// How much of its transcript run `run` of owned session `sid` was caught up with as it
+    /// opened, and the mark of that place. `None`: it wasn't.
+    pub fn owned_caught_up(&self, sid: &str, run: u64) -> Option<(u64, Option<String>)> {
+        self.owned_launch(sid).filter(|l| l.caught_up_run == run)?;
+        let s = self.sessions.get(sid)?;
+        Some((s.rec.transcript_offset, s.rec.transcript_file.clone()))
+    }
+
+    /// Right before the instruction offered to run `run` of owned session `sid` was written,
+    /// the driver found that the process can't take it: the Mac has the conversation
+    /// (`hold`), or had it since the process last knew all of it, which would have the
+    /// process go on without what was said there. The process goes; the instruction stays
+    /// queued, and waits for the Mac or starts the next process, which knows it all.
+    pub fn owned_replace(&mut self, sid: &str, run: u64, hold: Option<MacHold>) {
+        let current = self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon);
+        if !current {
+            return;
+        }
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.waiter = None;
+        }
+        match hold {
+            Some(hold) => {
+                tracing::info!(sid, run, "taken up at the Mac before a write");
+                if let Some(l) = self.owned_launch_mut(sid) {
+                    l.mac = Some(hold);
+                    let again = l.closed.take();
+                    self.tell_reopened(sid, again);
+                }
+                self.owned_close(sid, Held::Mac, false);
+                self.tell_queued_for_mac(sid);
+            }
+            None => {
+                tracing::info!(
+                    sid,
+                    run,
+                    "the Mac went on with the conversation since; starting anew"
+                );
+                self.owned_close(sid, Held::Released, false);
+                self.owned_queued(sid);
+            }
+        }
+        self.commit();
+    }
+
+    /// Tells devices of each instruction queued for owned session `sid` that it waits for the
+    /// Mac.
+    fn tell_queued_for_mac(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let ids: Vec<String> = s.queue.iter().map(|p| p.command_id.clone()).collect();
+        for (i, id) in ids.into_iter().enumerate() {
+            let text = self.queued_for_mac_text(sid);
+            self.emit(
+                sid,
+                EventBody::prompt_state(id, PromptState::Queued, Some(text), Some(i + 1)),
+            );
+        }
+    }
+
+    /// A process at the Mac wrote to owned session `sid`'s conversation beside run `run`
+    /// (`since`). What it said that the mirroring of the run's turn passed is shown as the
+    /// PC's, and devices are told when both answered at once: the conversation split, and
+    /// Claude Code goes on from what was written last.
+    pub fn owned_beside(&mut self, sid: &str, run: u64, since: transcript::Since) {
+        if self.owned_launch(sid).is_none_or(|l| l.run != run) || !self.rc_is_on(sid) {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let passed = s.rec.transcript_offset;
+        s.mac_echo = false;
+        let items: Vec<_> = since
+            .items
+            .into_iter()
+            .filter(|(end, _)| *end <= passed)
+            .map(|(_, i)| i)
+            .collect();
+        if !items.is_empty() {
+            let open = self.mirror_mac_items(sid, items, false);
+            if let Some(s) = self.sessions.get_mut(sid) {
+                s.rec.transcript_reply_at = open.then_some(passed);
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        if since.split {
+            tracing::warn!(sid, run, "answered here and at the Mac at the same time");
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "session.answered_twice",
+                    Text::answered_twice(),
+                    None,
+                ),
+            );
         }
         self.commit();
     }
@@ -1780,13 +2159,15 @@ impl Engine {
         }
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Prompt(p));
-        let at_mac = self.owned_queued_for_mac(sid);
+        let at_mac = self
+            .owned_queued_for_mac(sid)
+            .then(|| self.queued_for_mac_text(sid));
         self.emit(
             sid,
             EventBody::prompt_state(
                 id.to_owned(),
                 PromptState::Queued,
-                at_mac.then(Text::queued_at_mac),
+                at_mac.clone(),
                 Some(position),
             ),
         );
@@ -1794,14 +2175,7 @@ impl Engine {
             self.owned_queued(sid);
         }
         tracing::info!(sid, "compacting an owned session");
-        CommandResult::ok(
-            id,
-            Some(if at_mac {
-                Text::queued_at_mac()
-            } else {
-                Text::compacting()
-            }),
-        )
+        CommandResult::ok(id, Some(at_mac.unwrap_or_else(Text::compacting)))
     }
 
     /// Daemon restart, for owned launch `lid` (bound or not): a process the previous daemon
@@ -1862,22 +2236,23 @@ impl Engine {
         };
         let ours = self.owned_pids();
         // As a request of the Mac's read them off the lock, or read now.
-        let open = match &self.records_seen {
-            Some(seen) => crate::owned::open_in(seen.as_deref(), &conversation, &ours),
+        let seen = match &self.records_seen {
+            Some(seen) => crate::owned::mac::held_in(seen.as_deref(), &conversation, &ours),
             None => {
                 let dir = self.locations.claude.join("sessions");
-                crate::owned::open_elsewhere(&dir, &conversation, &ours)
+                crate::owned::mac::held_elsewhere(&dir, &conversation, &ours)
             }
         };
         let l = self.launches.get_mut(lid).expect("checked");
-        match open {
-            Some(false) => {}
-            Some(true) => {
+        match seen {
+            Seen::Free => {}
+            Seen::Held(hold) => {
                 tracing::info!(launch = %lid, "the conversation is open at the Mac");
                 l.held = Held::Mac;
                 l.mac_open = false;
+                l.mac = Some(hold);
             }
-            None => l.unscanned = true,
+            Seen::Unreadable => l.unscanned = true,
         }
     }
 

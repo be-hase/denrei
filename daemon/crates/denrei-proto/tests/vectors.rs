@@ -869,12 +869,12 @@ fn relay_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, AgentModel, AppInfo, BackgroundTask, ClientMessage, Command, CommandOp,
+        Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
         CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
         ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState, SlashCommand,
-        Subagent, Surface, Text, TurnState, Want, Welcome,
+        Subagent, Surface, TakeOver, Text, TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1021,6 +1021,7 @@ fn message_vectors() -> Value {
             effort: chosen.effort.clone(),
             mode: chosen.mode.clone(),
             resume: None,
+            take_over: None,
         }),
         "launch_start_defaults": cmd(CommandOp::LaunchStart {
             agent: Agent::Codex,
@@ -1032,6 +1033,7 @@ fn message_vectors() -> Value {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         }),
         // Continues a past conversation (`id` of a `launch.history` entry).
         "launch_start_resume": cmd(CommandOp::LaunchStart {
@@ -1044,6 +1046,11 @@ fn message_vectors() -> Value {
             effort: None,
             mode: None,
             resume: Some("b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
+            take_over: Some(TakeOver {
+                hold: "q3ZkX0pXb1mY2tq0b1cJ5g".into(),
+                interrupt: false,
+                when_idle: true,
+            }),
         }),
         "launch_history": cmd(CommandOp::LaunchHistory {
             agent: Agent::Codex,
@@ -1060,6 +1067,7 @@ fn message_vectors() -> Value {
                         updated_at: 1_765_700_000_000,
                         running: false,
                         at_mac: false,
+                        mac: None,
                         session: Some("codex:019b2c4d-0000-7000-8000-000000000002".into()),
                     },
                     Conversation {
@@ -1068,6 +1076,11 @@ fn message_vectors() -> Value {
                         updated_at: 1_765_600_000_000,
                         running: true,
                         at_mac: true,
+                        mac: Some(AtMac {
+                            place: "claude_app".into(),
+                            state: "busy".into(),
+                            ..Default::default()
+                        }),
                         session: None,
                     },
                 ],
@@ -1172,6 +1185,7 @@ fn message_vectors() -> Value {
             restarting: true,
             restart_reason: Some("settings".into()),
             held: Some("daemon".into()),
+            mac: None,
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1180,6 +1194,7 @@ fn message_vectors() -> Value {
             restarting: true,
             restart_reason: Some("compact".into()),
             held: Some("daemon".into()),
+            mac: None,
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1188,6 +1203,23 @@ fn message_vectors() -> Value {
             restarting: false,
             restart_reason: None,
             held: Some("released".into()),
+            mac: None,
+        }),
+        "session_at_mac": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: None,
+            settings: LaunchSettings::default(),
+            restarting: false,
+            restart_reason: None,
+            held: Some("mac".into()),
+            mac: Some(AtMac {
+                place: "terminal".into(),
+                state: "waiting".into(),
+                take_over: true,
+                hold: Some("q3ZkX0pXb1mY2tq0b1cJ5g".into()),
+                remote: true,
+                ..Default::default()
+            }),
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.
@@ -1342,6 +1374,18 @@ fn message_vectors() -> Value {
         }))
         .unwrap(),
         // Takes a disconnected session off the list; refused while its launch runs.
+        "session_take_over": cmd(CommandOp::SessionTakeOver {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            hold: "q3ZkX0pXb1mY2tq0b1cJ5g".into(),
+            interrupt: true,
+            when_idle: None,
+        }),
+        "session_take_over_when_idle": cmd(CommandOp::SessionTakeOver {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            hold: "q3ZkX0pXb1mY2tq0b1cJ5g".into(),
+            interrupt: false,
+            when_idle: Some(true),
+        }),
         "session_release": cmd(CommandOp::SessionRelease {
             s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
             interrupt: true,

@@ -36,6 +36,23 @@ public struct DaemonStatus: Sendable, Equatable {
     public var outdated: [Outdated]
     /// denrei's agent plugins that are still installed. denrei doesn't use them.
     public var installedPlugins: [Plugin]
+    /// The conversations that were open in a terminal at this Mac and went on on a device in the
+    /// last minutes.
+    public var continued: [Continued]
+
+    /// A conversation the daemon closed in a terminal for a device to go on with.
+    public struct Continued: Sendable, Equatable {
+        public var id: String
+        /// The session's name, if it has one.
+        public var title: String?
+        public var device: String
+
+        public init(id: String, title: String?, device: String) {
+            self.id = id
+            self.title = title
+            self.device = device
+        }
+    }
 
     /// An installed plugin of denrei's.
     public struct Plugin: Sendable, Equatable {
@@ -70,7 +87,7 @@ public struct DaemonStatus: Sendable, Equatable {
     public init(
         version: String? = nil, localPath: LocalPath = .unknown, devices: Int? = nil,
         pairingOpen: Bool? = nil, relay: Relay = .unknown, internetNoAddress: Bool = false,
-        outdated: [Outdated] = [], installedPlugins: [Plugin] = []
+        outdated: [Outdated] = [], installedPlugins: [Plugin] = [], continued: [Continued] = []
     ) {
         self.version = version
         self.localPath = localPath
@@ -80,6 +97,7 @@ public struct DaemonStatus: Sendable, Equatable {
         self.internetNoAddress = internetNoAddress
         self.outdated = outdated
         self.installedPlugins = installedPlugins
+        self.continued = continued
     }
 
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
@@ -94,6 +112,10 @@ public struct DaemonStatus: Sendable, Equatable {
         internetNoAddress = o["internet"]?["no_address"]?.boolValue == true
         outdated = Self.outdated(o["outdated"])
         installedPlugins = Self.installedPlugins(o["installed_plugins"])
+        continued = (o["continued"]?.arrayValue ?? []).compactMap { entry in
+            guard let id = entry["id"]?.stringValue, let device = entry["device"]?.stringValue else { return nil }
+            return Continued(id: id, title: entry["title"]?.stringValue, device: device)
+        }
     }
 
     /// One without the commands that remove it is left out.

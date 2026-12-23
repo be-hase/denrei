@@ -98,6 +98,7 @@ The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection
 ```json
 {"version": "0.1.0", "local": {"port": 51234}, "devices": 2,
  "outdated": [{"device": "My iPhone", "too_old": "device"}],
+ "continued": [{"id": "01a2a381-…", "title": "Fix the build", "device": "iPhone", "at": 1798039486455}],
  "installed_plugins": [{"agent": "codex", "plugin": "denrei@denrei",
    "remove": ["codex plugin remove denrei@denrei"]}],
  "pairing": false,
@@ -108,6 +109,7 @@ The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection
 
 - `local` is `null` when the local path isn't running. `devices` counts paired devices that aren't revoked.
 - `outdated` lists the paired devices last refused for their protocol revisions: a channel whose `hello` doesn't fit, or a sealed command written in a revision the daemon doesn't speak ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in the database, so it outlasts a restart of the daemon; revoking a device, or pairing it anew, takes it off too.
+- `continued` lists the conversations that were open in a terminal at the Mac and went on on a device in the last 5 minutes ([02-agent-adapters](02-agent-adapters.md#closing-a-terminal-for-a-device)), each with an `id`, `title?`, `device` and `at` (ms). The app posts a notification for each it hasn't seen.
 - `installed_plugins` lists denrei's agent plugins that are still installed, with the shell commands that uninstall each ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). While there is one, the menu has **denrei's Plugins Aren't Needed Anymore…**, which shows the commands.
 - `relay` is the relay connection's state: `connected` with `since` (Unix seconds), `connecting` with the `reason` the last try ended, if any, or `off` with a `reason`: `local network only`, `no relay gateway` (none given) or `this Mac has no host keys`.
 - `internet.enabled` is false, with one of the same reasons, when there is no relay.

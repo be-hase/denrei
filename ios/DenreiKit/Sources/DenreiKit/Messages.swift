@@ -466,10 +466,11 @@ public struct Command: Encodable, Sendable {
         case launchModels(agent: Agent)
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it. With
         /// `resume` (a `launch.history` entry's `id`), the session continues that
-        /// conversation instead of starting a new one.
+        /// conversation instead of starting a new one, and with `takeOver` the Mac closes the
+        /// terminal that has it open first.
         case launchStart(
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
-            settings: LaunchSettings = LaunchSettings(), resume: String? = nil)
+            settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil)
         /// The agent's past conversations in `path` (a candidate), newest first: `data` has
         /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `at_mac?`,
         /// `session?`) and
@@ -507,6 +508,9 @@ public struct Command: Encodable, Sendable {
         /// with an interrupt (`interrupt`). The result's `data.attach_hint` continues it. A
         /// Mac that doesn't know it answers `unsupported`.
         case sessionRelease(session: String, interrupt: Bool = false)
+        /// Has the Mac close the terminal that has a launched session's Claude Code
+        /// conversation, so it goes on here. `cancel` takes back a wait for it to be idle.
+        case sessionTakeOver(session: String, TakeOver, cancel: Bool = false)
         /// Asks in a side chat of the session, whose id this device makes: answered beside the
         /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
         /// so (`Welcome.Host.sideChat`).
@@ -534,7 +538,7 @@ public struct Command: Encodable, Sendable {
         public var channelOnly: Bool {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
-                 .sessionRelease, .attachBegin, .attachChunk,
+                 .sessionRelease, .sessionTakeOver, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
                  .sideAsk, .sideCancel, .sideClear:
                 true
@@ -549,7 +553,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
-        "session.release", "side.ask", "side.cancel", "side.clear",
+        "session.release", "session.take_over", "side.ask", "side.cancel", "side.clear",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -607,6 +611,12 @@ public struct Command: Encodable, Sendable {
             try c.put("session.release", "op")
             try c.put(s, "s")
             if interrupt { try c.put(true, "interrupt") }
+        case .sessionTakeOver(let s, let how, let cancel):
+            try c.put("session.take_over", "op")
+            try c.put(s, "s")
+            try c.put(how.hold, "hold")
+            if how.interrupt { try c.put(true, "interrupt") }
+            if how.whenIdle || cancel { try c.put(!cancel, "when_idle") }
         case .launchCandidates(let agent, let query, let cursor):
             try c.put("launch.candidates", "op")
             try c.put(agent, "agent")
@@ -615,7 +625,7 @@ public struct Command: Encodable, Sendable {
         case .launchModels(let agent):
             try c.put("launch.models", "op")
             try c.put(agent, "agent")
-        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
@@ -626,6 +636,7 @@ public struct Command: Encodable, Sendable {
             try c.put(settings.effort, "effort")
             try c.put(settings.mode, "mode")
             try c.put(resume, "resume")
+            try c.put(takeOver?.json, "take_over")
         case .launchHistory(let agent, let path, let cursor):
             try c.put("launch.history", "op")
             try c.put(agent, "agent")
@@ -886,6 +897,90 @@ struct Lenient<T: Decodable>: Decodable {
     init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
 }
 
+/// What has a Claude Code conversation at the Mac (`mac` of a session's `launch`, and of a
+/// conversation of `launch.history`).
+public struct AtMac: Sendable, Equatable {
+    public enum Place: String, Sendable {
+        case terminal
+        /// The Claude desktop app.
+        case claudeApp = "claude_app"
+        case other
+        case unknown
+    }
+
+    public enum State: String, Sendable {
+        case idle
+        /// A turn runs there.
+        case busy
+        /// A turn waits for the user there.
+        case waiting
+        /// Something it started runs there, or is scheduled.
+        case background
+        /// Suspended in its terminal (Ctrl-Z).
+        case suspended
+        case unknown
+    }
+
+    public var place: Place
+    public var state: State
+    /// Names the terminal's process, when the Mac can close it for this device to go on
+    /// (`TakeOver`); nil when it can't.
+    public var hold: String?
+    /// It is also connected to the Claude app's Remote Control.
+    public var remote = false
+    /// The Mac closes it there once it is idle, as a device asked.
+    public var whenIdle = false
+    /// The Mac is closing it now.
+    public var closing = false
+
+    public init(place: Place, state: State, hold: String? = nil) {
+        self.place = place
+        self.state = state
+        self.hold = hold
+    }
+
+    /// Values this app doesn't know read as `unknown`.
+    public init?(_ json: JSONValue?) {
+        guard case .object(let o)? = json else { return nil }
+        func text(_ key: String) -> String {
+            if case .string(let s)? = o[key] { s } else { "" }
+        }
+        place = Place(rawValue: text("place")) ?? .unknown
+        state = State(rawValue: text("state")) ?? .unknown
+        if o["take_over"] == .bool(true), !text("hold").isEmpty { hold = text("hold") }
+        remote = o["remote"] == .bool(true)
+        whenIdle = o["when_idle"] == .bool(true)
+        closing = o["closing"] == .bool(true)
+    }
+
+    /// A turn is under way there.
+    public var working: Bool { state == .busy || state == .waiting }
+}
+
+/// Going on with a conversation a terminal at the Mac has open: the Mac closes it there first
+/// (`session.take_over`, and `take_over` of `launch.start`).
+public struct TakeOver: Sendable, Equatable, Codable {
+    /// The process the user was shown (`AtMac.hold`): no other is closed.
+    public var hold: String
+    /// Also while it works there: what runs is stopped.
+    public var interrupt: Bool
+    /// While it works there: once it is done.
+    public var whenIdle: Bool
+
+    public init(hold: String, interrupt: Bool = false, whenIdle: Bool = false) {
+        self.hold = hold
+        self.interrupt = interrupt
+        self.whenIdle = whenIdle
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = ["hold": .string(hold)]
+        if interrupt { o["interrupt"] = .bool(true) }
+        if whenIdle { o["when_idle"] = .bool(true) }
+        return .object(o)
+    }
+}
+
 /// A session's state, in `welcome` and in `session.updated` events.
 public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var id: String
@@ -909,9 +1004,12 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var attachHint: String?
     /// For a launched Claude Code session: where its conversation is. `daemon` (the Mac's
     /// denrei runs it), `released` (nothing runs it; the next instruction starts it again)
-    /// or `mac` (it is open at the Mac, and instructions are refused). Nil for Codex, and
-    /// from a Mac that doesn't say.
+    /// or `mac` (it is open at the Mac, and instructions wait). Nil for Codex, and from a Mac
+    /// that doesn't say.
     public var launchHeld: String?
+    /// While `launchHeld` is `mac`: what has the conversation there. Nil from a Mac that doesn't
+    /// say.
+    public var launchMac: AtMac?
     /// For launched sessions: the launch id.
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
@@ -948,6 +1046,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
         if case .string(let id) = launch?["id"] { launchID = id }
         if case .string(let held) = launch?["held"] { launchHeld = held }
+        launchMac = AtMac(launch?["mac"])
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }

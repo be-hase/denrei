@@ -36,6 +36,16 @@ enum Demo: String {
     /// The shop session open at the Mac, so instructions wait for it to be closed there; one
     /// ended while it is; and two sessions of one name.
     case atMac = "at-mac"
+    /// It works in the terminal; it is to be closed there once it is done; it is suspended there;
+    /// it is open in two terminals.
+    case atMacBusy = "at-mac-busy"
+    case atMacWaits = "at-mac-waits"
+    case atMacSuspended = "at-mac-suspended"
+    case atMacSeveral = "at-mac-several"
+    /// The shop session while the Claude app at the Mac answers in it, or has something of its
+    /// own under way.
+    case atMacApp = "at-mac-app"
+    case atMacAppBackground = "at-mac-app-background"
     /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
     /// one of them disconnected, and one started from the app.
     case oldMac = "old-mac"
@@ -67,7 +77,7 @@ enum Demo: String {
         default: break
         }
         let studio = host("Studio Mac", keys)
-        studio.demo(studioMessages(shopHeld: demo == .atMac ? "mac" : "daemon"), path: .local)
+        studio.demo(studioMessages(shop: demo.shopAtMac), path: .local)
         studio.demoAnswer = answer
         let mini = host("Mac mini", keys)
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
@@ -154,7 +164,7 @@ enum Demo: String {
                       "markdown": say("Done: `total()` now adds the tax rate of the invoice's region.",
                                       "対応しました。`total()` が請求書の地域の税率を加えるようにしました。")]),
             ])
-        case .atMac:
+        case .atMac, .atMacBusy, .atMacWaits, .atMacSuspended, .atMacSeveral, .atMacApp, .atMacAppBackground:
             // A turn said in the terminal at the Mac, shown as the Mac's, then an instruction
             // from here that waits for the conversation to be closed there.
             guard let session = studio.sessions[shop] else { return }
@@ -165,7 +175,8 @@ enum Demo: String {
             let more = [
                 summary("claude:fix-work", "claude", "work/api", title: say("Fix the tests", "テストを直す")),
                 summary("claude:fix-oss", "claude", "oss/api", title: say("Fix the tests", "テストを直す")),
-                summary(left, "claude", "report", title: say("Monthly report", "月次レポート"), rc: false, held: "mac"),
+                summary(left, "claude", "report", title: say("Monthly report", "月次レポート"), rc: false, held: "mac",
+                        mac: ["place": "terminal", "state": "idle", "take_over": true, "hold": "h4"]),
             ]
             studio.demo(more.map { s in
                 json(s.merging(["t": "event", "s": s["id"] ?? "", "seq": 1, "at": now - 5_400_000, "kind": "session.updated"]) { a, _ in a })
@@ -181,8 +192,8 @@ enum Demo: String {
                                       "税の前です。`total()` が割引を引き、残りに `tax()` が税をかけます。")]),
                 json(["t": "event", "s": shop, "seq": 702, "at": now - 60_000, "kind": "prompt.state",
                       "command_id": queued.commandID, "state": "queued", "position": 1,
-                      "reason": "queued; it will be delivered once the conversation is closed at the Mac",
-                      "detail": ["code": "queued_at_mac"]]),
+                      "reason": "queued; it waits for the Mac",
+                      "detail": ["code": demo == .atMacApp || demo == .atMacAppBackground ? "queued_for_claude_app" : "queued_at_mac"]]),
             ])
         case .pairing, .voice, .connections, .empty:
             break
@@ -254,7 +265,7 @@ enum Demo: String {
     private static func summary(
         _ id: String, _ agent: String, _ dir: String, turn: String = "idle", surface: String = "launched",
         label: String? = nil, title: String? = nil, rc: Bool = true, more: [String: Any] = [:], settings: [String: Any]? = nil,
-        restart: String? = nil, held: String? = "daemon"
+        restart: String? = nil, held: String? = "daemon", mac: [String: Any]? = nil
     ) -> [String: Any] {
         var s: [String: Any] = [
             "id": id, "agent": agent, "cwd": "/Users/me/src/\(dir)", "surface": surface, "rc": rc, "status": "active",
@@ -266,12 +277,27 @@ enum Demo: String {
             var launch: [String: Any] = ["id": "k3v9q2xa-\(dir)", "attach_hint": hint(agent)]
             // Where a Claude Code conversation is: the Mac's denrei runs it, as a rule.
             if agent == "claude", let held { launch["held"] = held }
+            if let mac { launch["mac"] = mac }
             if let settings { launch["settings"] = settings }
             if let restart { launch["restarting"] = true; launch["restart_reason"] = restart }
             s["launch"] = launch
         }
         s.merge(more) { a, _ in a }
         return s
+    }
+
+    /// What has the shop session at the Mac, if anything does.
+    private var shopAtMac: [String: Any]? {
+        switch self {
+        case .atMac: ["place": "terminal", "state": "idle", "take_over": true, "hold": "h1"]
+        case .atMacBusy: ["place": "terminal", "state": "busy", "take_over": true, "hold": "h1"]
+        case .atMacWaits: ["place": "terminal", "state": "busy", "take_over": true, "hold": "h1", "when_idle": true]
+        case .atMacSuspended: ["place": "terminal", "state": "suspended"]
+        case .atMacSeveral: ["place": "terminal", "state": "idle"]
+        case .atMacApp: ["place": "claude_app", "state": "busy"]
+        case .atMacAppBackground: ["place": "claude_app", "state": "background"]
+        default: nil
+        }
     }
 
     /// The command that continues a launched session at the Mac.
@@ -286,7 +312,7 @@ enum Demo: String {
         return json(["t": "welcome", "clock": now, "host": host, "sessions": sessions])
     }
 
-    private static func studioMessages(shopHeld: String) -> [Data] {
+    private static func studioMessages(shop atMac: [String: Any]?) -> [Data] {
         let sessions = [
             summary("claude:login", "claude", "my-app", turn: "awaiting_approval", label: say("Login screen", "ログイン画面")),
             summary("codex:site", "codex", "website", turn: "awaiting_approval", title: say("Shorter page title", "ページタイトルの短縮")),
@@ -295,8 +321,8 @@ enum Demo: String {
                 "subagents": [["id": "s1", "agent_type": "Explore"]],
             ]),
             summary(shop, "claude", "shop", title: say("Cart total with a discount", "割引があるときの合計"),
-                    more: ["queue": shopHeld == "mac" ? 1 : 0],
-                    settings: ["model": "claude-opus-5-5", "effort": "high"], held: shopHeld),
+                    more: ["queue": atMac == nil ? 0 : 1],
+                    settings: ["model": "claude-opus-5-5", "effort": "high"], held: atMac == nil ? "daemon" : "mac", mac: atMac),
             // Named after its directory, as an older denrei for Mac did: its instruction shows.
             summary("claude:docs", "claude", "docs", title: "docs"),
             summary("codex:notes", "codex", "notes", title: say("Notes by date", "メモの日付順")),
@@ -695,7 +721,15 @@ enum Demo: String {
             let first: [Past] = [
                 (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, ["running": true]),
                 // One the user went on with in a terminal at the Mac.
-                (say("Speed up the image upload", "画像のアップロードを速くする"), 0.5, ["running": true, "at_mac": true]),
+                (say("Speed up the image upload", "画像のアップロードを速くする"), 0.5,
+                 ["running": true, "at_mac": true,
+                  "mac": ["place": "terminal", "state": "idle", "take_over": true, "hold": "h2"]]),
+                (say("Test the retry of failed payments", "支払いの再試行をテストする"), 0.55,
+                 ["running": true, "at_mac": true,
+                  "mac": ["place": "terminal", "state": "busy", "take_over": true, "hold": "h3"]]),
+                // One the Claude app answers in.
+                (say("Name the settings by what they do", "設定の名前を内容に合わせる"), 0.6,
+                 ["running": true, "at_mac": true, "mac": ["place": "claude_app", "state": "busy"]]),
                 (say("Add a dark mode toggle to Settings, and keep the choice across restarts of the app",
                      "設定にダークモードの切り替えを追加し、選んだ内容をアプリの再起動後も保持する"), 0.7, [:]),
                 (say("Why is the build slow on CI?", "CIでビルドが遅いのはなぜ？"), 25, [:]),

@@ -61,6 +61,8 @@ struct NewSessionView: View {
     @State private var worktrees: [String: Bool] = [:]
     /// The settings as set for each agent, by its raw value: from those last launched with.
     @State private var settings: [String: SettingsDraft] = [:]
+    /// What the past conversation picked does at the Mac, while what becomes of that is asked.
+    @State private var asking: AtMac?
     /// The past conversations of the directory picked (`launch.history`), and the one picked to
     /// go on with.
     @State private var conversation = ConversationChoice()
@@ -105,6 +107,12 @@ struct NewSessionView: View {
                                 Text(conversation.picked?.name ?? String(localized: "New Conversation"))
                                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                             }
+                        }
+                    } footer: {
+                        if let mac = conversation.picked?.mac, mac.hold != nil {
+                            Text(mac.state == .idle
+                                 ? "It's open at the Mac. Launch closes it in the terminal there."
+                                 : "It's working at the Mac. Launch asks whether to wait for that.")
                         }
                     }
                     .disabled(locked)
@@ -206,6 +214,7 @@ struct NewSessionView: View {
                     } else {
                         Button("Launch") { launch() }
                             .buttonStyle(.glassProminent)
+                            .takeOverQuestion($asking) { launch(taking: $0) }
                     }
                 }
             }
@@ -444,6 +453,13 @@ struct NewSessionView: View {
     /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
     /// it), then sends it.
     private func launch() {
+        let resending = host.unansweredLaunch != nil && !editing
+        guard !resending, let mac = conversation.picked?.mac, let hold = mac.hold else { return launch(taking: nil) }
+        // A terminal at the Mac has the conversation: closed there for this, or once it is done.
+        if mac.state == .idle { launch(taking: TakeOver(hold: hold)) } else { asking = mac }
+    }
+
+    private func launch(taking takeOver: TakeOver?) {
         guard !launching else { return }
         // Answered just before the tap: the tap meant sending it again, so it opens instead.
         if !editing, host.unansweredLaunch == nil, let settled = host.settledLaunch, settled.launch != nil {
@@ -462,7 +478,7 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
-                resume: conversation.picked?.id, resumeTitle: conversation.picked?.title)
+                resume: conversation.picked?.id, takeOver: takeOver, resumeTitle: conversation.picked?.title)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
@@ -554,6 +570,11 @@ struct NewSessionView: View {
             if failed.code == "bad_attachment" {
                 host.refusedAttachments.formUnion(attempt.request.attachments)
                 images.forgetUploads()
+            }
+            if attempt.request.takeOver != nil {
+                // What has the conversation at the Mac isn't as it was shown.
+                let resumed = attempt.request.resume
+                await loadHistory(more: false) { $0.id == resumed }
             }
             if failed.code == "not_found" {
                 // No longer a candidate, or no such conversation: show the list as it is now.
