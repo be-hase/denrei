@@ -182,6 +182,52 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
 }
 
 #[test]
+fn a_session_whose_thread_is_archived_says_so_and_takes_nothing() {
+    let lab = lab();
+    let mut e = lab.engine(Config::default());
+    launch_id(&command(&lab, &mut e, &start(&lab, false), None));
+    let run = opened(&mut e).run;
+    let mut events = e.subscribe();
+    // Codex refuses to open it.
+    e.codex_seen_archived(CSID, Some(run), true);
+    e.owned_exited(CSID, run, Some(Text::codex_archived()));
+    assert!(e.session(CSID).unwrap().launch.unwrap().archived);
+    let mut told = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        match ev.body {
+            EventBody::PromptState { state, detail, .. } => {
+                told.push(format!("{state:?} {}", detail.unwrap()["code"]))
+            }
+            EventBody::Notice { code, .. } => told.push(code),
+            _ => {}
+        }
+    }
+    // The instruction comes back with why, and nothing else is said of it.
+    assert_eq!(told, ["Discarded \"codex_archived\""]);
+    let send = cmd(CommandOp::PromptSend {
+        s: CSID.into(),
+        text: "and the docs".into(),
+        attachments: vec![],
+        command: None,
+        after_seq: None,
+        epoch: None,
+    });
+    let r = e.command("phone", &send);
+    assert_eq!(r.detail.unwrap()["code"], "codex_archived");
+    // Out of the archive again, it goes on.
+    assert_eq!(e.unarchive_wanted(CSID).unwrap(), THREAD);
+    assert!(e.unarchive_wanted("codex:none").is_err());
+    e.codex_seen_archived(CSID, None, false);
+    assert!(!e.session(CSID).unwrap().launch.unwrap().archived);
+    let send = Command {
+        command_id: "again".into(),
+        ..send
+    };
+    assert!(e.command("phone", &send).ok);
+    assert_eq!(opened(&mut e).conversation, THREAD);
+}
+
+#[test]
 fn an_archived_thread_says_so() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());

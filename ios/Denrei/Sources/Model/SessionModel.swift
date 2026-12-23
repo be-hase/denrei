@@ -290,11 +290,11 @@ final class SessionModel: Identifiable {
 
     /// Whether an instruction the Mac dropped for `reason` goes back into the composer, rather than
     /// staying as a row that wasn't delivered: an image of it was gone, or another app had just
-    /// opened the conversation, which the card above the composer says. With the latter its images
+    /// opened the conversation or archived it, which the card above the composer says. With the latter its images
     /// come back too, and it stays as a row if the composer has no room for them.
     private func comesBack(_ commandID: String, _ state: PromptState, _ reason: MacText?) -> Bool {
         if state == .rejected { return reason?.code == "attachment_gone" }
-        guard state == .discarded, reason?.code == "codex_open_in_app",
+        guard state == .discarded, ["codex_open_in_app", "codex_archived"].contains(reason?.code),
               let sent = handed.first(where: { $0.id == commandID })
         else { return false }
         guard !sent.attachments.isEmpty else { return true }

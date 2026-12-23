@@ -5189,6 +5189,7 @@ impl Engine {
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
             | CommandOp::CommandsList { .. }
+            | CommandOp::SessionUnarchive { .. }
             | CommandOp::TasksList { .. }
             | CommandOp::TaskOutput { .. }
             | CommandOp::TaskStop { .. }

@@ -135,6 +135,22 @@ struct CopyTests {
         #expect(session.draft.isEmpty && session.items.count == 1)
     }
 
+    @Test func anArchivedSessionSaysSo() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        #expect(!session.archived)
+        let archived = summary(original).replacingOccurrences(of: #""launch":{"#, with: #""launch":{"archived":true,"#)
+        host.demo([Data(#"{"t":"event","s":"\#(original)","seq":2,"at":2,"kind":"session.updated",\#(archived.dropFirst())"#.utf8)], path: .local)
+        #expect(session.archived && session.elsewhere == nil)
+        // One sent just before comes back.
+        let sent = session.promptAttempt(text: "go on", attachments: [])
+        session.promptHanded(sent)
+        session.promptSettled(sent)
+        host.demo([Data(#"{"t":"event","s":"\#(original)","seq":3,"at":3,"kind":"prompt.state","command_id":"\#(sent.commandID)","state":"discarded","reason":"r","detail":{"code":"codex_archived"}}"#.utf8)], path: .local)
+        #expect(session.draft == "go on" && session.items.isEmpty)
+    }
+
     @Test func imagesComeBackToTheComposerWithTheirInstruction() throws {
         let hosts = FakeHosts()
         let (host, _) = connection(hosts)

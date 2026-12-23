@@ -486,6 +486,12 @@ elif AGENT == "codex" and a == ["app-server", "--disable", "hooks"]:
                 {"id": t["id"], "name": None, "preview": "add a test", "updatedAt": 1797898867,
                  "cwd": t["cwd"], "ephemeral": False} for t in threads if t["cwd"] in dirs],
                 "nextCursor": None}})
+        elif m.get("method") == "thread/unarchive":
+            t = m["params"]["threadId"]
+            record(unarchive=t)
+            rollout = json.load(open(os.path.join(STATE, t)))["rollout"]
+            os.rename(os.path.join(os.environ["CODEX_HOME"], "archived_sessions", os.path.basename(rollout)), rollout)
+            say({"id": m["id"], "result": {}})
         elif m.get("method") == "thread/start":
             record(review_thread=m["params"])
             say({"id": m["id"], "result": {"thread": {"id": "review-thread"}}})

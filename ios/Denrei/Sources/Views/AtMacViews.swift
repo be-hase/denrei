@@ -113,6 +113,60 @@ struct AtMacBanner: View {
     }
 }
 
+/// Above the composer while the session's Codex thread is archived, in the ChatGPT app say: it goes on
+/// once it is taken out of the archive, here or there.
+struct ArchivedBanner: View {
+    let host: HostConnection
+    let session: SessionModel
+    @State private var sending = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "archivebox")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Archived").font(.subheadline.weight(.semibold))
+                    Text("To go on, unarchive it. It's back in the list at the Mac too then.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let error {
+                        Text(error).font(.footnote).foregroundStyle(Color.warningText)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Group {
+                if sending {
+                    ProgressView().accessibilityLabel("Unarchiving")
+                } else {
+                    Button("Unarchive") { unarchive() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(host.state != .online)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal)
+    }
+
+    private func unarchive() {
+        guard !sending else { return }
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            do { _ = try await host.send(.sessionUnarchive(session: session.id)) } catch { self.error = error.userText }
+        }
+    }
+}
+
 /// Where a conversation that another Codex at the Mac has is about to be opened: it is only read here
 /// until it is free, or goes on in a copy (`ElsewhereBanner`).
 struct ReadNote: View {

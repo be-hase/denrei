@@ -453,6 +453,10 @@ pub struct LaunchRef {
     /// another Codex than the one denrei shares has the thread. An older daemon sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<Box<AtMac>>,
+    /// Codex: the thread is archived, so nothing goes on in it until it no longer is
+    /// (`session.unarchive`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// What has a conversation at the Mac
@@ -1113,6 +1117,10 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when_idle: Option<bool>,
     },
+    /// Takes a launched session's Codex thread out of the archive, for the session to go on
+    /// (docs/spec/05-protocol.md#sessionunarchive). Channels only.
+    #[serde(rename = "session.unarchive")]
+    SessionUnarchive { s: String },
     /// Ends a launched session (`s`) or a launch (`launch`).
     #[serde(rename = "session.end")]
     SessionEnd {
@@ -1283,6 +1291,7 @@ impl CommandOp {
         "session.close",
         "session.release",
         "session.take_over",
+        "session.unarchive",
         "session.end",
         "launch.candidates",
         "launch.models",

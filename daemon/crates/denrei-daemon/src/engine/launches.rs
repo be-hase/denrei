@@ -98,6 +98,8 @@ pub(super) struct Launch {
     /// Codex: another Codex than the one denrei shares has the thread, as last looked for or as
     /// Codex said. Nothing can be sent to it meanwhile.
     pub elsewhere: Option<Elsewhere>,
+    /// Codex: the thread is archived, as was seen while the daemon hadn't it open.
+    pub archived: bool,
     /// Codex: the thread it is started as a copy of.
     pub copy_of: Option<String>,
     /// Codex, being ended (`LaunchRec::stop_pending`): who asked.
@@ -233,6 +235,7 @@ pub(super) fn launch_ref(rec: &LaunchRec, held: super::Held) -> LaunchRef {
         // Only a Claude Code conversation is in one place at a time.
         held: (rec.owned && rec.agent == Agent::Claude).then(|| held.as_str().to_owned()),
         mac: None,
+        archived: false,
     }
 }
 
@@ -254,6 +257,11 @@ impl Launch {
             .filter(|_| self.held == super::Held::Released)
     }
 
+    /// Codex: the thread is archived, while the daemon hasn't it open itself.
+    pub(super) fn archived(&self) -> bool {
+        self.archived && self.held == super::Held::Released
+    }
+
     /// What its session's summary says of it.
     pub(super) fn shown_ref(&self) -> LaunchRef {
         let held = self.shown_held();
@@ -261,6 +269,14 @@ impl Launch {
             return LaunchRef {
                 mac: Some(Box::new(codex_elsewhere(e))),
                 // A terminal can't open it either.
+                attach_hint: None,
+                ..launch_ref(&self.rec, held)
+            };
+        }
+        if self.archived() {
+            return LaunchRef {
+                archived: true,
+                // Nor does a terminal.
                 attach_hint: None,
                 ..launch_ref(&self.rec, held)
             };
@@ -313,6 +329,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         knew: None,
         opens_once_free: false,
         elsewhere: None,
+        archived: false,
         copy_of: None,
         end_by: Origin::Device,
         end_owed: false,

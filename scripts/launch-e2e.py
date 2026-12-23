@@ -824,6 +824,25 @@ def main(work):
         got = wait_for(log, lambda r: r.get("delivered") == "more tests", "the resumed instruction")
         assert got["sid"] == thread, got
         assert codex_runs("read")[-1] == {"threadId": thread, "includeTurns": False}
+
+        # Archived at the Mac once the daemon let go of it: the session says so, takes nothing, and
+        # goes on when the device takes it out of the archive.
+        time.sleep(6)
+        rollout = json.load(open(os.path.join(work, "fake-state", thread)))["rollout"]
+        away = os.path.join(codex_home, "archived_sessions")
+        os.makedirs(away, exist_ok=True)
+        os.rename(rollout, os.path.join(away, os.path.basename(rollout)))
+        until(lambda l: "held: archived" in l, "the session said to be archived")
+        send("into the archive")
+        until(lambda l: "error (busy)" in l and "archived in Codex" in l, "the instruction refused")
+        send("/unarchive")
+        until(lambda l: f"] launch {resumed_id} " in l and "at the PC: codex resume" in l,
+              "the conversation out of the archive")
+        assert os.path.exists(rollout) and [r for r in records(log) if r.get("unarchive") == thread]
+        send("back again")
+        wait_for(log, lambda r: r.get("delivered") == "back again", "the instruction after the archive")
+        assert "into the archive" not in [r.get("delivered") for r in records(log)]
+        print("an archived Codex session said so, and went on once taken out of the archive")
         send(f"/end {resumed_id}")
         until(lambda l: f"] launch {resumed_id} " in l and " ended:" in l, "the resumed launch's end")
         print("a closed Codex session was listed and resumed as the same session, and got its instruction")

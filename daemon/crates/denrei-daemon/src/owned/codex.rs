@@ -1701,7 +1701,13 @@ impl Thread {
                 );
                 self.fail(Text::codex_open_in_app());
             }
-            (Call::Resume, Err(why)) => self.fail(open_error("thread/resume", &why)),
+            (Call::Resume, Err(why)) => {
+                if why.contains("is archived") {
+                    self.e()
+                        .codex_seen_archived(&self.sid, Some(self.run), true);
+                }
+                self.fail(open_error("thread/resume", &why));
+            }
             (Call::Source, Ok(r)) => self.source_read(&r),
             (Call::Source, Err(why)) => self.fail(open_error("thread/read", &why)),
             (Call::SourceTurns, Ok(r)) => self.source_turns(&r).await,

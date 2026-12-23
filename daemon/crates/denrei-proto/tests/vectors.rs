@@ -1224,6 +1224,7 @@ fn message_vectors() -> Value {
             restart_reason: Some("settings".into()),
             held: Some("daemon".into()),
             mac: None,
+            archived: false,
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1233,6 +1234,7 @@ fn message_vectors() -> Value {
             restart_reason: Some("compact".into()),
             held: Some("daemon".into()),
             mac: None,
+            archived: false,
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1242,6 +1244,7 @@ fn message_vectors() -> Value {
             restart_reason: None,
             held: Some("released".into()),
             mac: None,
+            archived: false,
         }),
         "session_at_mac": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1258,6 +1261,17 @@ fn message_vectors() -> Value {
                 remote: true,
                 ..Default::default()
             })),
+            archived: false,
+        }),
+        "session_archived": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: None,
+            settings: LaunchSettings::default(),
+            restarting: false,
+            restart_reason: None,
+            held: None,
+            mac: None,
+            archived: true,
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.
@@ -1517,6 +1531,7 @@ fn message_vectors() -> Value {
             interrupt: false,
             when_idle: Some(true),
         }),
+        "session_unarchive": cmd(CommandOp::SessionUnarchive { s: "codex:5e0d".into() }),
         "session_release": cmd(CommandOp::SessionRelease {
             s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
             interrupt: true,

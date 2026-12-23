@@ -390,6 +390,41 @@ impl Engine {
         self.commit();
     }
 
+    /// The thread of owned session `sid` is archived (`archived`), or isn't any more. `run`: the run
+    /// that was refused for it; else it was looked at while the daemon hadn't the thread open.
+    pub fn codex_seen_archived(&mut self, sid: &str, run: Option<u64>, archived: bool) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| match run {
+            Some(run) => l.run == run,
+            None => l.held == Held::Released,
+        }) else {
+            return;
+        };
+        if l.archived == archived {
+            return;
+        }
+        tracing::info!(
+            sid,
+            archived,
+            "whether the Codex thread is archived changed"
+        );
+        l.archived = archived;
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// `session.unarchive` of session `sid`: its thread, to take out of the archive.
+    pub fn unarchive_wanted(&self, sid: &str) -> Result<String, (&'static str, Text)> {
+        if !self.sessions.contains_key(sid) {
+            return Err(("no_session", Text::unknown_session()));
+        }
+        self.owned_launch(sid)
+            .filter(|l| l.rec.state == LaunchState::Bound)
+            .and_then(|_| sid.strip_prefix("codex:"))
+            .map(str::to_owned)
+            .ok_or_else(|| ("not_launched", Text::command_launched_only()))
+    }
+
     /// Run `run` of new launch `lid` ended before its thread was bound: the launch fails
     /// with `why` (if it is still starting), and nothing of it is held.
     pub fn codex_launch_failed(&mut self, lid: &str, run: u64, why: Option<Text>) {

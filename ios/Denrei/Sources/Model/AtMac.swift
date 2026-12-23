@@ -53,6 +53,10 @@ extension SessionModel {
         return mac
     }
 
+    /// Its Codex thread is archived: nothing goes on in it until it is taken out of the archive,
+    /// which this device can do.
+    var archived: Bool { summary.launchArchived && summary.section != .ended }
+
     /// The command that opens its conversation in a terminal at the Mac.
     ///
     /// A launched Claude Code session from a Mac that says where the conversation is

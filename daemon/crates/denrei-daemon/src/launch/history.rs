@@ -730,6 +730,45 @@ pub async fn codex_threads(
     }
 }
 
+/// Takes Codex thread `id` out of the archive (`thread/unarchive`), with an app-server of its own
+/// that ends with it. Whether Codex did.
+pub async fn codex_unarchive(bin: &Path, id: &str) -> bool {
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"clientInfo": super::codex::client(), "capabilities": null}});
+    let mut done = false;
+    let ran = super::slash::run_lines(
+        bin,
+        &["app-server", "--disable", "hooks"].map(str::to_owned),
+        Path::new("/"),
+        vec![init.to_string()],
+        THREADS_TIMEOUT,
+        None,
+        None,
+        |v| match v.get("id").and_then(Value::as_u64) {
+            Some(0) if v.get("error").is_none() => super::slash::Flow::Send(vec![
+                json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
+                json!({"jsonrpc": "2.0", "id": 1, "method": "thread/unarchive",
+                    "params": {"threadId": id}})
+                .to_string(),
+            ]),
+            Some(0) => super::slash::Flow::Done,
+            Some(1) => {
+                match v.get("error") {
+                    Some(e) => tracing::warn!(error = %e, "codex thread/unarchive was refused"),
+                    None => done = true,
+                }
+                super::slash::Flow::Done
+            }
+            _ => super::slash::Flow::Next,
+        },
+    )
+    .await;
+    if let Err(e) = ran {
+        tracing::warn!(error = %e, "codex thread/unarchive failed");
+    }
+    done
+}
+
 // ----------------------------------------------------------------------------- both
 
 /// Where a conversation that ran in `recorded` goes on, for a launch in candidate `dir`

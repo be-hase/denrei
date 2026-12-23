@@ -179,6 +179,7 @@ fixed! {
     codex_no_answer = "Codex didn't answer";
     codex_open_in_app = "the conversation is open in another app at the Mac; quit that app there, or continue in a copy";
     codex_archived = "the conversation is archived in Codex; unarchive it at the Mac first";
+    codex_not_unarchived = "Codex couldn't unarchive the conversation; try it at the Mac";
     copy_nothing_yet = "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done";
     copied_before_turn = "A turn is still running in the original. This copy goes on from before it.";
     codex_connection_lost = "the connection to Codex's app-server was lost";

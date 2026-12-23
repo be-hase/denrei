@@ -1012,6 +1012,16 @@
         }
       }
     },
+    "Archived" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アーカイブされています"
+          }
+        }
+      }
+    },
     "Arguments: %@" : {
       "localizations" : {
         "en" : {
@@ -5986,6 +5996,16 @@
         }
       }
     },
+    "To go on, unarchive it. It's back in the list at the Mac too then." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "続けるには、アーカイブを解除してください。Macの一覧にも戻ります。"
+          }
+        }
+      }
+    },
     "Today" : {
       "localizations" : {
         "ja" : {
@@ -6103,6 +6123,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ウルトラ"
+          }
+        }
+      }
+    },
+    "Unarchive" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アーカイブを解除"
+          }
+        }
+      }
+    },
+    "Unarchiving" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アーカイブを解除しています"
           }
         }
       }

@@ -849,6 +849,29 @@
       "t": "cmd",
       "task": "402d7b4d"
     },
+    "session_archived": {
+      "agent": "claude",
+      "at": 1765700000456,
+      "cwd": "/Users/u/src/my-repo",
+      "id": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "kind": "session.updated",
+      "last_seq": 12,
+      "launch": {
+        "archived": true,
+        "id": "k3v7q2xa"
+      },
+      "queue": 1,
+      "rc": true,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 12,
+      "status": "active",
+      "surface": "launched",
+      "synced": true,
+      "t": "event",
+      "title": "write the release notes",
+      "turn": "idle",
+      "turn_gen": 41
+    },
     "session_at_mac": {
       "agent": "claude",
       "at": 1765700000456,
@@ -1083,6 +1106,14 @@
       "sent_at": 1765700000123,
       "t": "cmd",
       "when_idle": true
+    },
+    "session_unarchive": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "session.unarchive",
+      "s": "codex:5e0d",
+      "sent_at": 1765700000123,
+      "t": "cmd"
     },
     "side_answered": {
       "answer": "`parses_dates` in `date.rs`.",
@@ -2351,6 +2382,12 @@
         "code": "codex_archived"
       },
       "english": "the conversation is archived in Codex; unarchive it at the Mac first"
+    },
+    {
+      "detail": {
+        "code": "codex_not_unarchived"
+      },
+      "english": "Codex couldn't unarchive the conversation; try it at the Mac"
     },
     {
       "detail": {

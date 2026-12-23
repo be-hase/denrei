@@ -25,6 +25,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's choice of Conversation: 会話; its first row New Conversation: 新しい会話 |
 | Open on Mac (a session) | Macで開く | Shows the command that opens its conversation in a terminal at the Mac. What older Macs say of letting go of a conversation: 手放す |
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
+| Archived, Unarchive (a Codex conversation) | アーカイブされています、アーカイブを解除 | Put away in the ChatGPT app or with `codex archive` |
 | Working at the Mac (a conversation) | Macで作業中 | A turn of it runs there |
 | Continue Here (a conversation open at the Mac) | ここで続ける | Closes it in the terminal there. While it works: Stop and Continue Here 停止してここで続ける, When It's Done 終わったら続ける |
 | Continue in a Copy, Make a Copy (a Codex conversation another app has open) | チャットを分岐 | The ChatGPT app's own word for it. Goes on in a copy (分岐先); the original (元の会話) stays there. Open in the ChatGPT App: ChatGPTアプリで開いています, Working in it: ChatGPTアプリで作業中, Open in Another Codex: 別のCodexで開いています. Open (to read it here): 開く |

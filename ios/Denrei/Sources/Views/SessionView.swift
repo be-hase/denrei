@@ -116,6 +116,8 @@ struct SessionView: View {
                 }
                 if let mac = session.elsewhere {
                     ElsewhereBanner(host: host, session: session, mac: mac)
+                } else if session.archived {
+                    ArchivedBanner(host: host, session: session)
                 }
                 if session.resumable(in: host) {
                     // Ended: in place of the composer, what goes on with its conversation.

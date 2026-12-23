@@ -187,6 +187,10 @@ What runs in the session besides its turn, and what did ([05-protocol](05-protoc
 - A resume, from the sheet or from New session (an unanswered one sent again included), is sent only to a Mac that says it takes `resume`: right before, the app asks this connection's Mac (`launch.models`), and sends it only if no other connection came up meanwhile. A Mac that doesn't take it would start a new conversation instead, so the request is refused in the app as `unsupported`, and an unanswered one is given up. The launch then opens as New session's do.
 - Refusals: `unsupported`, to update denrei for Mac. `busy` (open elsewhere), `not_found` (no such conversation, or its directory gone), `bad_request` and `unavailable` (its history unreadable) show the Mac's own words; without them, `busy` reads "This conversation is open on the Mac. Close it there to resume it here." The others read as a launch's.
 
+### Archived conversations
+
+A Codex session whose conversation was archived at the Mac says "Archived" in its row, and has a card above the composer with **Unarchive**, which takes it out of the archive at the Mac (`session.unarchive`). Until then Send is off; what is written stays. An instruction sent just before comes back to the composer, images included.
+
 ### Going on in a copy
 
 A Codex conversation that another app at the Mac has open can be read here but not go on; a copy of it can (`mac.copy`, [05-protocol](05-protocol.md#copying)).

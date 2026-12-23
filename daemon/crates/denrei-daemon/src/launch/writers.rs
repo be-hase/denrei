@@ -184,8 +184,8 @@ impl Writers {
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Watches for the threads of bound Codex sessions that another Codex opens or lets go of while
-/// the daemon hasn't them open, so that a device is told before it sends anything. What another
-/// Codex writes in one is shown as it comes.
+/// the daemon hasn't them open, or that are archived, so that a device is told before it sends
+/// anything. What another Codex writes in one is shown as it comes.
 pub async fn watch(engine: crate::control::SharedEngine) {
     let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
     let locations = lock().launch_locations();
@@ -210,6 +210,7 @@ pub async fn watch(engine: crate::control::SharedEngine) {
         };
         for (sid, thread, path) in watched {
             let by = seen.remove(&thread);
+            let (kept, id) = (path.clone(), thread.clone());
             // Let go of (while the daemon was stopped, maybe): the last of it comes before the
             // session is free, as an instruction opens the thread from then on.
             let over = by.is_none();
@@ -242,6 +243,16 @@ pub async fn watch(engine: crate::control::SharedEngine) {
             if over {
                 followed.remove(&sid);
                 lock().codex_seen_elsewhere(&sid, None, None);
+                // Archived, the rollout is no longer where it was.
+                let locations = locations.clone();
+                let archived = tokio::task::spawn_blocking(move || {
+                    let there = kept.as_ref().is_some_and(|p| Path::new(p).exists());
+                    !there && super::history::codex_archived(&locations, &id)
+                })
+                .await;
+                if let Ok(archived) = archived {
+                    lock().codex_seen_archived(&sid, None, archived);
+                }
             }
         }
     }

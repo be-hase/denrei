@@ -572,6 +572,8 @@ public struct MacText: Hashable, Sendable {
         case "codex_archived":
             LocalizedStringResource(
                 "the conversation is archived in Codex; unarchive it at the Mac first", bundle: kit)
+        case "codex_not_unarchived":
+            LocalizedStringResource("Codex couldn't unarchive the conversation; try it at the Mac", bundle: kit)
         case "copy_nothing_yet":
             LocalizedStringResource(
                 "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done",

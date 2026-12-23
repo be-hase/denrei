@@ -525,6 +525,8 @@ public struct Command: Encodable, Sendable {
         /// Has the Mac close the terminal that has a launched session's Claude Code
         /// conversation, so it goes on here. `cancel` takes back a wait for it to be idle.
         case sessionTakeOver(session: String, TakeOver, cancel: Bool = false)
+        /// Takes a launched session's Codex thread out of the archive.
+        case sessionUnarchive(session: String)
         /// Asks in a side chat of the session, whose id this device makes: answered beside the
         /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
         /// so (`Welcome.Host.sideChat`).
@@ -552,7 +554,7 @@ public struct Command: Encodable, Sendable {
         public var channelOnly: Bool {
             switch self {
             case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
-                 .sessionRelease, .sessionTakeOver, .attachBegin, .attachChunk,
+                 .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
                  .sideAsk, .sideCancel, .sideClear,
                  .tasksList, .taskOutput, .taskStop, .scheduleCancel:
@@ -568,7 +570,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
-        "session.release", "session.take_over", "side.ask", "side.cancel", "side.clear",
+        "session.release", "session.take_over", "session.unarchive", "side.ask", "side.cancel", "side.clear",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
     ]
 
@@ -633,6 +635,9 @@ public struct Command: Encodable, Sendable {
             try c.put(how.hold, "hold")
             if how.interrupt { try c.put(true, "interrupt") }
             if how.whenIdle || cancel { try c.put(!cancel, "when_idle") }
+        case .sessionUnarchive(let s):
+            try c.put("session.unarchive", "op")
+            try c.put(s, "s")
         case .launchCandidates(let agent, let query, let cursor):
             try c.put("launch.candidates", "op")
             try c.put(agent, "agent")
@@ -1058,6 +1063,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     /// What has the conversation at the Mac: Claude Code, while `launchHeld` is `mac`; Codex, while
     /// another Codex than the one the Mac's denrei shares has it. Nil from a Mac that doesn't say.
     public var launchMac: AtMac?
+    /// For a launched Codex session: its thread is archived, so nothing goes on in it.
+    public var launchArchived = false
     /// For launched sessions: the launch id.
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
@@ -1097,6 +1104,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let id) = launch?["id"] { launchID = id }
         if case .string(let held) = launch?["held"] { launchHeld = held }
         launchMac = AtMac(launch?["mac"])
+        if case .bool(true) = launch?["archived"] { launchArchived = true }
         launchSettings = LaunchSettings(json: launch?["settings"])
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }

@@ -1124,7 +1124,7 @@ impl Engine {
             let elsewhere = !opened
                 && self
                     .owned_launch(sid)
-                    .is_some_and(|l| l.elsewhere.is_some());
+                    .is_some_and(|l| l.elsewhere.is_some() || l.archived);
             let mut at_mac = false;
             if let Some(l) = self.owned_launch_mut(sid) {
                 // Nothing is left to let go of after the turn; a conversation already open
@@ -1149,7 +1149,7 @@ impl Engine {
                 } else {
                     Text::claude_not_started(&why)
                 };
-                // Another Codex has the thread: its session says so (`Launch::elsewhere`), and
+                // Another Codex has the thread, or it is archived: its session says so, and
                 // the instruction that it wasn't delivered.
                 let reason = if elsewhere { why.clone() } else { reason };
                 self.discard_queue(sid, reason);
@@ -2201,6 +2201,13 @@ impl Engine {
             let mut r = CommandResult::err(command_id, "busy", Text::codex_open_in_app());
             r.data = Some(json!({"mac": launches::codex_elsewhere(e)}));
             return Some(r);
+        }
+        if l.archived() {
+            return Some(CommandResult::err(
+                command_id,
+                "busy",
+                Text::codex_archived(),
+            ));
         }
         if l.release_after_turn {
             return Some(CommandResult::err(

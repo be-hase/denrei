@@ -770,6 +770,14 @@ final class Screens: XCTestCase {
         tapSession(app, "RSS")
         sleep(1)
 
+        app = launch("archived")
+        openMac(app, "Studio Mac")
+        _ = sessionRow(app, "RSS")
+        try check(app, "39l-sessions-archived")
+        tapSession(app, "RSS")
+        sleep(1)
+        try check(app, "39m-session-archived")
+
         app = launch("in-app-busy")
         open(app, "RSS")
         sleep(1)

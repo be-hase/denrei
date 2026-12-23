@@ -203,6 +203,10 @@ The session then shows a `session.copied` notice, what was said in the original 
 
 A copy that Codex refuses fails the launch with why, and leaves the original's session as it was. An archived conversation is neither resumed nor copied (`codex_archived`).
 
+#### Archived
+
+A thread archived in the ChatGPT app, or with `codex archive`, is refused by Codex until it is taken out of the archive. For a bound session whose thread the daemon hasn't open, each look for who has it also finds whether its rollout moved to `$CODEX_HOME/archived_sessions`; Codex's refusal of a resume says it too. The session stays, its `launch.archived` says so, it has no `attach_hint`, and an instruction is refused (`busy`, `codex_archived`) or, sent just before, dropped with the same. `session.unarchive` asks Codex (`thread/unarchive`, on an app-server started for it) to take it out again, on the user's word only: the thread is back in the app's list then too.
+
 ### Settings
 
 A device can choose a launched session's model, effort and permission mode: in `launch.start`, and later with `launch.settings` ([05-protocol](05-protocol.md#launching)). A setting left out is the agent's own default (its configuration). Sessions not launched from a device have none (`not_launched`).

@@ -911,6 +911,16 @@
         }
       }
     },
+    "Codex couldn't unarchive the conversation; try it at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexで会話のアーカイブを解除できませんでした。Macでお試しください"
+          }
+        }
+      }
+    },
     "Codex didn't answer" : {
       "localizations" : {
         "ja" : {

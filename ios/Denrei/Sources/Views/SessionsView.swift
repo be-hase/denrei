@@ -457,6 +457,8 @@ private struct SessionRow: View {
             parts.append(AtMac.label(session.atMac))
         } else if let mac = session.elsewhere {
             parts.append(AtMac.label(mac))
+        } else if session.archived {
+            parts.append(String(localized: "Archived"))
         }
         return parts.joined(separator: " · ")
     }

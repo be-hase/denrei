@@ -55,6 +55,8 @@ enum Demo: String {
     case inApp = "in-app"
     case inAppBusy = "in-app-busy"
     case inAppFails = "in-app-fails"
+    /// The same session, its conversation archived.
+    case archived = "archived"
     /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
     /// one of them disconnected, and one started from the app.
     case oldMac = "old-mac"
@@ -206,9 +208,9 @@ enum Demo: String {
                       "reason": "queued; it waits for the Mac",
                       "detail": ["code": demo == .atMacApp || demo == .atMacAppBackground ? "queued_for_claude_app" : "queued_at_mac"]]),
             ])
-        case .inApp, .inAppBusy, .inAppFails:
+        case .inApp, .inAppBusy, .inAppFails, .archived:
             let busy = demo == .inAppBusy
-            studio.demo(feedMessages(state: busy ? "busy" : "idle", other: busy))
+            studio.demo(feedMessages(state: demo == .archived ? nil : busy ? "busy" : "idle", other: busy))
             studio.demoAnswer = { [weak studio] op in
                 guard case .launchStart(_, _, _, let prompt, _, _, _, _, true) = op else { return answer(op) }
                 Task {
@@ -241,11 +243,17 @@ enum Demo: String {
 
     /// The blog session, whose conversation the ChatGPT app has open, and with `other` one that
     /// another Codex has.
-    private static func feedMessages(state: String, other: Bool) -> [Data] {
-        var out = [json(summary(feed, "codex", "blog", title: feedTitle,
+    /// `state`: what the ChatGPT app does in it; nil, archived.
+    private static func feedMessages(state: String?, other: Bool) -> [Data] {
+        let app: [String: Any]? = state.map { ["place": "codex_app", "state": $0, "app": "ChatGPT", "copy": true] }
+        var blog = summary(feed, "codex", "blog", title: feedTitle,
                                 settings: ["model": "gpt-5.2-codex", "effort": "medium", "mode": "manual"],
-                                mac: ["place": "codex_app", "state": state, "app": "ChatGPT", "copy": true])
-            .merging(["t": "event", "s": feed, "seq": 1, "at": now - 5_000_000, "kind": "session.updated"]) { a, _ in a })]
+                                mac: app)
+        if state == nil, var launch = blog["launch"] as? [String: Any] {
+            launch["archived"] = true
+            blog["launch"] = launch
+        }
+        var out = [json(blog.merging(["t": "event", "s": feed, "seq": 1, "at": now - 5_000_000, "kind": "session.updated"]) { a, _ in a })]
         out += feedTurns(feed, 2, origin: "device")
         if other {
             let s = "codex:019b2c4d-0000-7000-8000-00000000beef"

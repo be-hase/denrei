@@ -418,8 +418,8 @@ struct Composer: View {
 
     private var canSend: Bool {
         // While another Codex has the conversation, what is written goes with a copy of it
-        // (`ElsewhereBanner`).
-        online && (session.elsewhere == nil || runsNow) && !sending && images.sendable && (!text.isEmpty || !images.isEmpty)
+        // (`ElsewhereBanner`). An archived one takes nothing.
+        online && (session.elsewhere == nil && !session.archived || runsNow) && !sending && images.sendable && (!text.isEmpty || !images.isEmpty)
     }
 
     /// Sends the composer's instruction. Sent again unchanged after an unknown outcome, it

@@ -1899,6 +1899,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
         op,
         denrei_proto::CommandOp::LaunchModels { .. }
             | denrei_proto::CommandOp::CommandsList { .. }
+            | denrei_proto::CommandOp::SessionUnarchive { .. }
             | denrei_proto::CommandOp::AttachChunk { .. }
             | denrei_proto::CommandOp::AttachEnd { .. }
             | denrei_proto::CommandOp::AttachDiscard { .. }
@@ -1962,6 +1963,38 @@ async fn offlock_command(
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();
             r
+        }
+        CommandOp::SessionUnarchive { s } => {
+            let (thread, locations, bins) = {
+                let e = lock(engine);
+                match e.unarchive_wanted(s) {
+                    Ok(t) => (t, e.launch_locations(), e.launch_bins()),
+                    Err((code, why)) => {
+                        return denrei_proto::CommandResult::err(id, code, why);
+                    }
+                }
+            };
+            let archived = {
+                let thread = thread.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::launch::history::codex_archived(&locations, &thread)
+                })
+                .await
+                .unwrap_or(true)
+            };
+            // Unarchived meanwhile, at the Mac or by another device: nothing is left to do.
+            if archived {
+                let done = match bins.and_then(|b| b.get(Agent::Codex)) {
+                    Some(bin) => crate::launch::history::codex_unarchive(&bin, &thread).await,
+                    None => false,
+                };
+                if !done {
+                    let why = Text::codex_not_unarchived();
+                    return denrei_proto::CommandResult::err(id, "unavailable", why);
+                }
+            }
+            lock(engine).codex_seen_archived(s, None, false);
+            denrei_proto::CommandResult::ok(id, None)
         }
         CommandOp::CommandsList { s } => {
             let (lists, target) = {

@@ -265,6 +265,7 @@ impl State {
                             let held = l.held.as_deref().unwrap_or("elsewhere");
                             format!("{held} ({}, {})", m.place, m.state)
                         }
+                        None if l.archived => "archived".into(),
                         None => l.held.clone()?,
                     })
                 };
@@ -1202,6 +1203,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 interrupt: rest == "interrupt",
             })
         }),
+        "/unarchive" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionUnarchive { s })),
         "/take" => need_session(st).and_then(|s| {
             let launch = st.sessions.get(&s).and_then(|s| s.launch.as_ref());
             let Some(hold) = launch.and_then(|l| l.mac.as_ref()?.hold.clone()) else {
