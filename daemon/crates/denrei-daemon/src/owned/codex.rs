@@ -11,6 +11,8 @@
 
 mod work;
 
+pub use work::Unsure;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -767,10 +769,10 @@ async fn end_only(
                     Ok(left) if left.unsure.is_empty() => e.codex_ended(sid, run, left.mac),
                     Ok(left) => {
                         let mut work = spec.work.clone();
-                        work::tell(&mut work, &left.unsure);
+                        let (named, more) = left.named();
+                        work::tell(&mut work, named);
                         e.codex_work(sid, run, &work);
-                        let (turn, what) = unsure(&left);
-                        e.codex_end_unsure(sid, run, turn, &what, false);
+                        e.codex_end_unsure(sid, run, named, more, false);
                     }
                     Err(why) => e.codex_end_failed(sid, run, why, false),
                 }
@@ -784,14 +786,6 @@ async fn end_only(
         }
     }
     lock(&engine).owned_exited(sid, run, None);
-}
-
-/// What End left without knowing whose it is, for the engine: whether a turn, and the commands
-/// and subagents.
-fn unsure(left: &work::Left) -> (bool, Vec<String>) {
-    let turn = left.unsure.iter().any(|u| u.turn);
-    let what = left.unsure.iter().filter(|u| !u.turn);
-    (turn, what.map(|u| u.what.clone()).collect())
 }
 
 /// The next message of a connection, if there is one.
@@ -3514,11 +3508,11 @@ impl Thread {
                 return self.e().codex_ended(&self.sid, self.run, left.mac);
             }
             Ok(left) => {
-                work::tell(&mut self.work, &left.unsure);
+                let (named, more) = left.named();
+                work::tell(&mut self.work, named);
                 self.sync_work();
-                let (turn, what) = unsure(&left);
                 self.e()
-                    .codex_end_unsure(&self.sid, self.run, turn, &what, follows);
+                    .codex_end_unsure(&self.sid, self.run, named, more, follows);
             }
             Err(why) => self.e().codex_end_failed(&self.sid, self.run, why, follows),
         }
@@ -3629,10 +3623,27 @@ impl Thread {
             .map_or(WorkOwner::Unsure, |w| w.owner)
     }
 
-    /// Turn `turn` started command or subagent `id`.
+    /// Turn `turn` started command or subagent `id`. Seen to start, it is known: that replaces
+    /// what was taken from finding it running (`BEFORE`, or as End left it), unless less is
+    /// known of the turn.
     fn began(&mut self, id: &str, turn: &str, agent: bool) {
-        if id.is_empty() || self.work.iter().any(|w| w.id == id) {
+        if id.is_empty() {
             return;
+        }
+        if let Some(at) = self.work.iter().position(|w| w.id == id) {
+            let was = &self.work[at];
+            let guessed = was.turn == work::BEFORE || was.turn.is_empty();
+            let runs = self
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.id.as_deref() == Some(turn));
+            if !guessed
+                || turn == work::BEFORE
+                || (!runs && self.work_owner(turn) == WorkOwner::Unsure)
+            {
+                return;
+            }
+            self.work.remove(at);
         }
         // The subagents stay listed, idle or not: the oldest go (their ids are UUIDv7).
         if self.work.len() >= MAX_WORK
@@ -3645,6 +3656,7 @@ impl Thread {
             turn: turn.to_owned(),
             owner: self.work_owner(turn),
             agent,
+            given: None,
             told: false,
         });
     }
@@ -3705,10 +3717,13 @@ impl Thread {
                     // Work given to one another's turn started is of both.
                     Some("interacted") if agent != self.thread => {
                         let owner = self.work_owner(turn);
-                        if let Some(w) = self.work.iter_mut().find(|w| w.id == agent)
-                            && w.owner != owner
-                        {
-                            w.owner = WorkOwner::Unsure;
+                        if let Some(w) = self.work.iter_mut().find(|w| w.id == agent) {
+                            if w.turn != turn {
+                                w.given = Some(turn.to_owned());
+                            }
+                            if w.owner != owner {
+                                w.owner = WorkOwner::Unsure;
+                            }
                         }
                     }
                     _ => {}
@@ -3755,8 +3770,10 @@ impl Thread {
                 if first && !self.known {
                     // Nothing of the session's ran as the thread was opened: it is the Mac's.
                     for t in &list {
-                        let agent = t.get("type").and_then(Value::as_str) == Some("subagent");
-                        self.began(&id(t).unwrap_or_default(), work::BEFORE, agent);
+                        match t.get("top").and_then(Value::as_str) {
+                            Some(top) => self.began(top, work::BEFORE, true),
+                            None => self.began(&id(t).unwrap_or_default(), work::BEFORE, false),
+                        }
                     }
                 }
                 self.known = true;
@@ -3767,8 +3784,13 @@ impl Thread {
                     self.work
                         .retain(|w| w.agent || w.id == w.turn || listed(&w.id));
                 }
-                for w in &mut self.work {
-                    w.told &= !w.agent || list.iter().any(|t| id(t).as_ref() == Some(&w.id));
+                // One runs while it or a subagent under it does.
+                let tops: Vec<&str> = list
+                    .iter()
+                    .filter_map(|t| t.get("top").and_then(Value::as_str))
+                    .collect();
+                for w in self.work.iter_mut().filter(|w| w.agent) {
+                    w.told &= tops.contains(&w.id.as_str());
                 }
                 self.sync_work();
                 // During a turn its own commands are listed too: devices see those as its

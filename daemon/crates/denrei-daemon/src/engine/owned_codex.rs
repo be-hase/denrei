@@ -9,6 +9,7 @@ use denrei_proto::{LaunchSettings, LaunchState, Text};
 
 use super::owned::Held;
 use super::*;
+use crate::owned::codex::Unsure;
 use crate::owned::{OwnedAction, Spawn};
 
 /// What a thread the driver has just opened does first (`codex_started`).
@@ -626,27 +627,26 @@ impl Engine {
     }
 
     /// Run `run` of owned Codex session `sid`, which is being ended, ended what is known to be
-    /// the session's, and left what may be the Mac's: a turn (`turn`), or the commands and
-    /// subagents `what`. The session goes on, devices are told, and the next End ends those too
-    /// (`CodexWork::told`). The thread is opened again if the run doesn't follow it: Codex ends
+    /// the session's, and left what may be the Mac's: the turn, or the commands and
+    /// subagents, `named` (`more`: it left others). The session goes on, devices are told, and
+    /// the next End ends those named, and no others (`CodexWork::told`). The thread is opened again if the run doesn't follow it: Codex ends
     /// the commands of one no client has open.
     pub fn codex_end_unsure(
         &mut self,
         sid: &str,
         run: u64,
-        turn: bool,
-        what: &[String],
+        named: &[Unsure],
+        more: bool,
         follows: bool,
     ) {
-        let text = if turn {
+        let text = if named.iter().any(|u| u.turn) {
             Text::codex_unsure_turn()
         } else {
-            let mut names: Vec<String> = what
+            let mut names: Vec<String> = named
                 .iter()
-                .take(3)
-                .map(|w| format!("`{}`", self.clip(w, MAX_RUNNING_TEXT)))
+                .map(|u| format!("`{}`", self.clip(&u.what, MAX_RUNNING_TEXT)))
                 .collect();
-            if what.len() > names.len() {
+            if more {
                 names.push("…".to_owned());
             }
             Text::codex_unsure_work(&names.join(", "))

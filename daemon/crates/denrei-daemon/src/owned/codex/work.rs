@@ -348,7 +348,7 @@ impl Whose {
 
 /// What End couldn't tell whose it is, and left: a turn, or a command or subagent.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Unsure {
+pub struct Unsure {
     pub id: String,
     pub turn: bool,
     pub agent: bool,
@@ -364,6 +364,23 @@ pub(super) struct Left {
     pub unsure: Vec<Unsure>,
 }
 
+/// How many commands and subagents one notice names.
+const NAMED: usize = 3;
+
+impl Left {
+    /// What the notice of an End that left something names, and whether there is more: a turn
+    /// alone, or a few of the commands and subagents. The next End ends these and no others;
+    /// what is left then is named by its notice.
+    pub fn named(&self) -> (&[Unsure], bool) {
+        // The turn, if one is left, was found first.
+        let n = match self.unsure.first() {
+            Some(u) if u.turn => 1,
+            _ => self.unsure.len().min(NAMED),
+        };
+        (&self.unsure[..n], self.unsure.len() > n)
+    }
+}
+
 /// Devices are told of `unsure`: the next End ends it.
 pub(super) fn tell(work: &mut Vec<CodexWork>, unsure: &[Unsure]) {
     for u in unsure {
@@ -374,6 +391,7 @@ pub(super) fn tell(work: &mut Vec<CodexWork>, unsure: &[Unsure]) {
                 turn: if u.turn { u.id.clone() } else { String::new() },
                 owner: WorkOwner::Unsure,
                 agent: u.agent,
+                given: None,
                 told: true,
             }),
         }
@@ -432,6 +450,7 @@ struct Kid {
     runs: bool,
     commands: Vec<Value>,
     name: String,
+    role: String,
 }
 
 /// The subagents of `thread` that run something.
@@ -464,19 +483,20 @@ async fn busy_kids(rpc: &Rpc, thread: &str) -> Result<Vec<Kid>, Fault> {
             runs,
             commands,
             name: name_of(kid),
+            role: kid
+                .pointer("/source/subAgent/thread_spawn/agent_role")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         });
     }
     Ok(out)
 }
 
-/// Ends subagent `kid`: its turn, and the commands it was found with. `still`: asked right
-/// before each request whether it is still to end.
-async fn end_kid(
-    rpc: &Rpc,
-    known: &mut Known,
-    kid: &Kid,
-    still: impl Fn(&Whose, &str) -> bool,
-) -> Result<(), Fault> {
+/// Ends subagent `kid`, the session's: its turn, and the commands it was found with. Asked
+/// right before each request whether it still is.
+async fn end_kid(rpc: &Rpc, known: &mut Known, kid: &Kid) -> Result<(), Fault> {
+    let still = |w: &Whose, id: &str| w.of(id) == WorkOwner::Ours;
     if kid.runs
         && let Some(turn) = rpc.turn(&kid.id).await?
         && still(known.now().await, &kid.top)
@@ -495,7 +515,6 @@ async fn end_kid(
 /// One look at what runs: what is the session's is told to end (whether anything was), and
 /// what is left is said.
 async fn look(rpc: &Rpc, known: &mut Known) -> Result<(bool, Left), Fault> {
-    let ours = |w: &Whose, id: &str| w.of(id) == WorkOwner::Ours;
     let thread = known.last.thread.clone();
     let (mut ended, mut left) = (false, Left::default());
     let read = rpc
@@ -534,7 +553,7 @@ async fn look(rpc: &Rpc, known: &mut Known) -> Result<(bool, Left), Fault> {
     for kid in busy_kids(rpc, &thread).await? {
         match known.now().await.of(&kid.top) {
             WorkOwner::Ours => {
-                end_kid(rpc, known, &kid, ours).await?;
+                end_kid(rpc, known, &kid).await?;
                 ended = true;
             }
             WorkOwner::Mac => left.mac = true,
@@ -569,6 +588,46 @@ async fn look(rpc: &Rpc, known: &mut Known) -> Result<(bool, Left), Fault> {
     Ok((ended, left))
 }
 
+/// Ends what subagent `kid` does for stopped turn `turn`, if it is known to do it for that one:
+/// whether anything was ended. Codex says which turn's work the turn it runs came of
+/// (`rootTurnId`); one another turn gave work since does both's, and is left.
+async fn stop_kid(rpc: &Rpc, known: &mut Known, kid: &Kid, turn: &str) -> Result<bool, Fault> {
+    let only_its = |w: &Whose| {
+        w.entry(&kid.top)
+            .is_none_or(|w| w.given.as_deref().is_none_or(|g| g == turn))
+    };
+    // Its commands say nothing of whose work they are: they are the turn's if all it did is.
+    let its = |w: &Whose| {
+        w.entry(&kid.top)
+            .is_some_and(|w| w.turn == turn && w.given.is_none())
+    };
+    let mut ended = false;
+    if kid.runs {
+        let Some(t) = rpc.turn(&kid.id).await? else {
+            // It ended just now: looked at again.
+            return Ok(true);
+        };
+        let id = str_of(&t, "id").unwrap_or_default();
+        let whose = known.now().await;
+        let do_it = match str_of(&t, "rootTurnId").filter(|root| *root != id) {
+            Some(root) => root == turn && only_its(whose),
+            None => its(whose),
+        };
+        if !do_it {
+            return Ok(false);
+        }
+        rpc.interrupt(&kid.id, id).await?;
+        ended = true;
+    }
+    for c in &kid.commands {
+        if its(known.now().await) {
+            rpc.terminate(&kid.id, c).await?;
+            ended = true;
+        }
+    }
+    Ok(ended)
+}
+
 /// Ends what stopped turn `turn` left running: the commands and subagents known to be its own,
 /// and nothing else, whoever's the turn was. What another turn started stays, one that began
 /// meanwhile included.
@@ -579,10 +638,7 @@ pub(super) async fn after_stop(rpc: Rpc, known: &mut Known, turn: String) -> Res
     loop {
         let mut found = false;
         for kid in busy_kids(&rpc, &thread).await? {
-            if its(known.now().await, &kid.top) {
-                end_kid(&rpc, known, &kid, its).await?;
-                found = true;
-            }
+            found |= stop_kid(&rpc, known, &kid, &turn).await?;
         }
         for t in rpc.terminals(&thread).await? {
             if let Some(item) = str_of(&t, "itemId")
@@ -609,6 +665,8 @@ fn name_of(kid: &Value) -> String {
         .and_then(Value::as_str)
         .and_then(|p| p.rsplit('/').next())
         .or(str_of(kid, "name"))
+        .filter(|n| !n.is_empty())
+        .or(str_of(kid, "id"))
         .unwrap_or_default()
         .to_owned()
 }
@@ -630,22 +688,15 @@ pub(super) async fn running(rpc: &Rpc, thread: &str) -> Result<Vec<Value>, Text>
             }))
         })
         .collect();
-    for kid in rpc.subagents(thread).await? {
-        let Some(id) = str_of(&kid, "id") else {
-            continue;
-        };
-        if status(&kid) != Some("active") && rpc.terminals(id).await?.is_empty() {
-            continue;
-        }
-        let role = kid
-            .pointer("/source/subAgent/thread_spawn/agent_role")
-            .and_then(Value::as_str);
+    for kid in busy_kids(rpc, thread).await? {
         out.push(json!({
-            "id": id,
+            "id": kid.id,
+            // The one the thread started, which it is or is under (`Whose::work` knows that one).
+            "top": kid.top,
             "type": "subagent",
             "status": "running",
-            "description": name_of(&kid),
-            "agent_type": role.unwrap_or_default(),
+            "description": kid.name,
+            "agent_type": kid.role,
         }));
     }
     Ok(out)

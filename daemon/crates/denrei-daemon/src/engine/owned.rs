@@ -2133,6 +2133,11 @@ impl Engine {
             .map_or_else(Vec::new, |s| s.approvals.iter().map(|a| a.key).collect())
     }
 
+    pub fn stored_codex_work(&self, sid: &str) -> Vec<crate::store::CodexWork> {
+        self.owned_launch(sid)
+            .map_or_else(Vec::new, |l| l.rec.codex_work.clone())
+    }
+
     pub fn session_turn_gen(&self, sid: &str) -> i64 {
         self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen)
     }

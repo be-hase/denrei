@@ -313,7 +313,7 @@ CREATE TABLE launches (
   turn_ran       INTEGER NOT NULL,         -- Codex: a turn has run in the thread (one was seen, or Codex resumed it), so Codex can open it again; a new thread without one is asked of Codex at a restart
   codex_open     INTEGER NOT NULL,         -- Codex: the daemon has the thread open, or last had it, and something of the session may run in it; a restart opens it again, and End asks Codex
   codex_check    INTEGER NOT NULL,         -- Codex: a daemon that didn't look at what the thread ran let go of it: End asks Codex
-  codex_work     TEXT NOT NULL,            -- Codex: the commands and subagents the thread's turns started, as a JSON array: id, turn, owner (ours | mac | unsure), agent, told (devices know that End left it)
+  codex_work     TEXT NOT NULL,            -- Codex: the commands and subagents the thread's turns started, as a JSON array: id, turn, owner (ours | mac | unsure), agent, given? (a subagent: another turn that gave it work since), told (devices know that End left it)
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );

@@ -302,6 +302,9 @@ pub struct CodexWork {
     pub owner: WorkOwner,
     #[serde(default)]
     pub agent: bool,
+    /// A subagent: the turn that gave it work last, if another than the one that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
     /// Devices were told that it may be the Mac's, so End left it: the next End ends it.
     #[serde(default)]
     pub told: bool,
@@ -1788,6 +1791,7 @@ mod shown_tests {
                 turn: "t1".into(),
                 owner: WorkOwner::Mac,
                 agent: false,
+                given: None,
                 told: true,
             }];
             store
