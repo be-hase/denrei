@@ -5,6 +5,17 @@ import Testing
 
 @MainActor
 struct VoiceTests {
+    @Test func theWaveformShowsWhatIsAboveTheRoom() {
+        #expect(VoiceActivity.height(-50, room: -50) == 0 && VoiceActivity.height(-44, room: -50) == 0)
+        #expect(VoiceActivity.height(-29, room: -50) == 0.5)
+        #expect(VoiceActivity.height(0, room: -50) == 1)
+        // In a silent room, what is below any voice stays a dot.
+        #expect(VoiceActivity.height(-65, room: -90) == 0)
+        var meter = VoiceActivity.Meter()
+        for i in 0..<200 { meter.add(Float(i), at: .now, length: .milliseconds(85)) }
+        #expect(meter.levels.count == VoiceActivity.Meter.kept && meter.levels.last == 199)
+    }
+
     @Test func repliesAreReadWithoutMarkdownAndWithCodeSummarized() {
         let markdown = """
             # Done

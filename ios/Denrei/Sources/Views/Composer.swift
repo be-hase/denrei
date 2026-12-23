@@ -179,19 +179,36 @@ struct Composer: View {
                 modelChip
             }
             HStack(spacing: 2) {
-                ImageAddMenu(draft: images, commands: pristine ? { session.draft = "/"; focused = true } : nil)
-                    .disabled(sending)
-                if session.hasSettings, !PermissionModes.offered(agent, listed: host.permissionModes[agent]).isEmpty {
-                    ModeButton(agent: agent, mode: session.summary.launchSettings.mode, action: openModes)
-                        .disabled(session.summary.launchRestarting)
+                if voice.active {
+                    // While dictating, the row is the dictation's: drop it, the voice, stop, send.
+                    Button { voice.cancel() } label: { RoundAction(symbol: "xmark", active: false, second: true) }
+                        .accessibilityLabel("Discard dictation")
+                    DictationWave(voice: voice).padding(.horizontal, 6)
+                } else {
+                    ImageAddMenu(draft: images, commands: pristine ? { session.draft = "/"; focused = true } : nil)
+                        .disabled(sending)
+                    if session.hasSettings, !PermissionModes.offered(agent, listed: host.permissionModes[agent]).isEmpty {
+                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode, action: openModes)
+                            .disabled(session.summary.launchRestarting)
+                    }
+                    if !large, session.hasSettings {
+                        modelChip
+                    }
+                    Spacer(minLength: 0)
                 }
-                if !large, session.hasSettings {
-                    modelChip
-                }
-                Spacer(minLength: 0)
-                MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
+                // One view all along: held down, it sees its release.
+                MicButton(voice: voice, said: { take($0, sendIfSure: false) },
+                          released: { take($0, sendIfSure: Settings.shared.sendAfterDictation) }, stops: true)
                     .disabled(sending)
-                trailingButton
+                if voice.active {
+                    Button(action: sendDictation) {
+                        RoundAction(symbol: "arrow.up", active: online && voice.state == .listening)
+                    }
+                    .disabled(!online || voice.state != .listening)
+                    .accessibilityLabel("Stop dictation and send")
+                } else {
+                    trailingButton
+                }
             }
             .font(.title3)
             .foregroundStyle(.secondary)
@@ -341,6 +358,15 @@ struct Composer: View {
         }
     }
 
+    /// Send while dictating: stops, and sends what was said with what was written.
+    private func sendDictation() {
+        Task {
+            let text = await voice.stop()
+            if !text.isEmpty { session.draft = session.draft.appending(dictation: text) }
+            if canSend { submit() }
+        }
+    }
+
     /// A send that happens by itself may still go: checked again as it is handed to the channel.
     private func eligible() -> Bool {
         UIApplication.shared.applicationState == .active && !lock.locked && shown.value
@@ -480,15 +506,17 @@ struct Composer: View {
 
 /// The composer's Send or Stop: a circle filled with the accent color while it can act, and
 /// a quiet one while it can't (nothing written yet).
-private struct RoundAction: View {
+struct RoundAction: View {
     let symbol: String
     let active: Bool
+    /// Not the main action, but one that can be used: plain on the quiet circle.
+    var second = false
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
 
     var body: some View {
         Image(systemName: symbol)
             .font(.body.weight(.bold))
-            .foregroundStyle(active ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+            .foregroundStyle(active ? AnyShapeStyle(.white) : second ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
             .frame(width: size, height: size)
             .background(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary), in: Circle())
             .iconButtonSize()

@@ -6,7 +6,12 @@ struct MicButton: View {
     let voice: VoiceInput
     /// What was said, once listening stops.
     let said: (String) -> Void
+    /// The same, when it stops as a held button is released; nil: `said`.
+    var released: ((String) -> Void)?
     var watchSilence = false
+    /// Shown as a stop button while listening, beside a waveform that says the microphone is
+    /// on (`DictationWave`).
+    var stops = false
 
     @State private var pressedAt: Date?
     @State private var startedByPress = false
@@ -18,11 +23,15 @@ struct MicButton: View {
                 ProgressView()
             } else {
                 // The microphone is on: plain to see at any moment, not only by its color.
-                Image(systemName: listening ? "mic.fill" : "mic")
-                    // Quiet beside Send, the one control in the accent color.
-                    .foregroundStyle(listening ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                    .padding(8)
-                    .background(listening ? AnyShapeStyle(.red) : AnyShapeStyle(.clear), in: Circle())
+                if listening, stops {
+                    RoundAction(symbol: "stop.fill", active: false, second: true)
+                } else {
+                    Image(systemName: listening ? "mic.fill" : "mic")
+                        // Quiet beside Send, the one control in the accent color.
+                        .foregroundStyle(listening ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                        .padding(8)
+                        .background(listening ? AnyShapeStyle(.red) : AnyShapeStyle(.clear), in: Circle())
+                }
             }
         }
         .iconButtonSize()
@@ -40,7 +49,7 @@ struct MicButton: View {
                     // A tap that started it keeps listening; a hold stops on release, and a
                     // tap while listening stops.
                     if startedByPress, held < 0.5 { return }
-                    stop()
+                    stop(released: startedByPress)
                 }
         )
         .accessibilityElement()
@@ -66,10 +75,10 @@ struct MicButton: View {
         Task { await voice.start(language: Settings.shared.voiceLanguage, watchSilence: watchSilence) }
     }
 
-    private func stop() {
+    private func stop(released byRelease: Bool = false) {
         Task {
             let text = await voice.stop()
-            if !text.isEmpty { said(text) }
+            if !text.isEmpty { (byRelease ? released ?? said : said)(text) }
         }
     }
 }
@@ -102,6 +111,41 @@ struct VoiceDraftView: View {
     }
 }
 
+/// The voice as it is heard: a bar for each moment, coming in at the right and moving left, a
+/// dot where nothing is said.
+struct DictationWave: View {
+    let voice: VoiceInput
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    private static let step: CGFloat = 6
+    private static let width: CGFloat = 3
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: still ? 0.25 : nil, paused: voice.state != .listening)) { _ in
+            let meter = voice.meter, now = ContinuousClock.now
+            Canvas { context, size in
+                // Between two buffers it moves on by the time since the last.
+                let since = meter.at.map { (now - $0) / meter.length } ?? 0
+                let moved = still ? 0 : min(max(since, 0), 1)
+                for (n, level) in meter.levels.reversed().enumerated() {
+                    let x = size.width - Self.width - (CGFloat(n) + moved) * Self.step
+                    guard x > -Self.width else { break }
+                    let height = max(Self.width, CGFloat(level) * size.height)
+                    let bar = CGRect(x: x, y: (size.height - height) / 2, width: Self.width, height: height)
+                    context.fill(Path(roundedRect: bar, cornerRadius: Self.width / 2),
+                                 with: level > 0 ? .style(.tint) : .style(.tertiary))
+                }
+            }
+        }
+        .frame(height: 24)
+        .frame(maxWidth: .infinity)
+        // Old ones fade out rather than being cut off.
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12)],
+                             startPoint: .leading, endPoint: .trailing))
+        .accessibilityHidden(true)
+    }
+}
+
 /// What is being said, in the composer's field as it is heard: after what is written there, the
 /// words that may still change in the secondary colour. The end stays in view.
 struct LiveDictation: View {
@@ -124,6 +168,9 @@ struct LiveDictation: View {
         }
         .frame(maxHeight: 180)
         .fixedSize(horizontal: false, vertical: true)
+        // New words fade in.
+        .contentTransition(.opacity)
+        .animation(.easeOut(duration: 0.2), value: voice.draft)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Dictation")
         .accessibilityValue(voice.draft.isEmpty ? voice.waiting : voice.draft)

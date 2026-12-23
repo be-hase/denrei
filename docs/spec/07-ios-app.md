@@ -192,7 +192,7 @@ Settings are stored in the App Group's `UserDefaults` suite (`ios/Denrei/Sources
 | Security | Lock the app: Face ID (or the passcode) on open and after some time in the background | Off | Lock after: immediately, 1, 5 (default) or 15 minutes |
 | | Face ID for approvals | Off | On or off |
 | Voice | Language | Automatic | Automatic, Japanese, English |
-| | After dictation | Review first | Review first, Send directly ([Voice input](#voice-input)) |
+| | After holding the mic | Review first | Review first, Send directly ([Voice input](#voice-input)) |
 | | Read replies aloud | Off | On or off |
 | | Hands-free with headphones | Off | On or off; shown only with Read replies aloud |
 | Images | Maximum size (long edge) | 2048 px | 1024, 2048 or 4096 px |
@@ -224,14 +224,11 @@ Besides the table, Settings covers these:
 
 On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 26) ([ADR-0007](../adr/0007-on-device-speech.md)):
 
-- The mic button starts recording. The words appear in the composer's field as they are said, after what is written there, the latest ones in the secondary colour while they may still change (`volatileResults` with `fastResults`: without the second, Japanese comes only once the speech ends). In New session they show in a box of their own. The user stops by tapping again, or by holding the button and releasing it.
-- **Review first** (default): the draft goes into the composer for editing.
-- **Send directly**: the draft is sent when recording stops, but only when all of these hold:
-  - the composer was empty when dictation started;
-  - recognition finished cleanly with no audio lost;
-  - at the moment it is handed to the channel, the app is in front, unlocked, with the session shown.
-
-  Otherwise it stays in the composer, which says it wasn't sent by itself.
+- The mic button starts recording. The words appear in the composer's field as they are said, after what is written there, the latest ones in the secondary colour while they may still change (`volatileResults` with `fastResults`: without the second, Japanese comes only once the speech ends).
+- While dictating, the composer's bottom row is the dictation's: **✕** drops what was said; a waveform shows the voice, a bar for each buffer of the microphone (about 85 ms), coming in at the right, a dot where nothing louder than the room is heard; **■** stops and leaves the words in the field for editing; **↑** stops and sends them with what was written. With Reduce Motion the waveform moves in steps. In New session the words show in a box of their own, and the mic button, red meanwhile, stops.
+- Holding the mic button records until it is released. What happens then is the setting **After holding the mic**:
+  - **Review first** (default): the words stay in the field for editing.
+  - **Send directly**: they are sent, but only when the composer was empty when dictation started, recognition finished cleanly with no audio lost, and at the moment they are handed to the channel the app is in front, unlocked, with the session shown. Otherwise they stay in the composer, which says they weren't sent by itself.
 - An interruption (a call, the input route lost, a microphone connected or disconnected, the audio engine reconfigured) ends dictation: what was heard goes into the composer for review, and the reason is shown.
 - An instruction whose result was lost (the channel dropped after it was handed over) is sent again, unchanged, with the same `command_id` and `sent_at`, so the Mac runs it once.
 - Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), for prompts that mix Japanese and code terms.

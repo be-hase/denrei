@@ -39,7 +39,7 @@ struct SettingsView: View {
                         Text("Japanese").tag(VoiceLanguage.japanese)
                         Text("English").tag(VoiceLanguage.english)
                     }
-                    Picker("After dictation", selection: $sendAfterDictation) {
+                    Picker("After holding the mic", selection: $sendAfterDictation) {
                         Text("Review first").tag(false)
                         Text("Send directly").tag(true)
                     }

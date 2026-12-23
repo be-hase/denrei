@@ -73,16 +73,30 @@ final class VoiceInput {
     static let silence: Duration = .seconds(2)
 
     #if DEBUG
+    @ObservationIgnored private var demoMeter = VoiceActivity.Meter()
+
     init() {
         guard Demo.current == .voice else { return }
         state = .listening
         // The last words may still change.
         finalized = String(Demo.dictated.dropLast(6))
         volatile = String(Demo.dictated.suffix(6))
+        for i in 0..<60 {
+            let level = i % 23 < 14 ? 0.25 + 0.6 * abs(sin(Float(i) * 0.9)) : 0
+            demoMeter.add(level, at: .now, length: .milliseconds(85))
+        }
     }
     #endif
 
     var active: Bool { state != .idle }
+
+    /// How loud it was lately, for the waveform.
+    var meter: VoiceActivity.Meter {
+        #if DEBUG
+        if Demo.current == .voice { return demoMeter }
+        #endif
+        return voiceHeard.meter
+    }
 
     /// Starts listening in `language`, unless already. Hands-free (`watchSilence`), it calls
     /// `onSilence` after a pause, and listens only through headphones.
@@ -392,6 +406,34 @@ final class VoiceActivity: Sendable {
         var nextSample: Int64?
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
+        var meter = Meter()
+    }
+
+    /// How loud the last buffers were, for the waveform.
+    nonisolated struct Meter: Equatable, Sendable {
+        /// Oldest first, 0 (the room) to 1 (loud).
+        var levels: [Float] = []
+        /// When the last one came, and how much time each stands for.
+        var at: ContinuousClock.Instant?
+        var length: Duration = .milliseconds(85)
+
+        /// As many as the widest composer shows.
+        static let kept = 160
+
+        nonisolated mutating func add(_ level: Float, at now: ContinuousClock.Instant, length: Duration) {
+            levels.append(level)
+            if levels.count > Self.kept { levels.removeFirst(levels.count - Self.kept) }
+            at = now
+            self.length = length
+        }
+    }
+
+    nonisolated var meter: Meter { lock.withLock { $0.meter } }
+
+    /// A level in dBFS as the waveform shows it: nothing up to where a voice begins, all of it
+    /// 30 dB above that.
+    nonisolated static func height(_ level: Float, room: Float) -> Float {
+        min(max((level - max(room + margin, least)) / 30, 0), 1)
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: Heard())
@@ -449,6 +491,7 @@ final class VoiceActivity: Sendable {
             }
             let voice = $0.last
             let room = $0.floor ?? level
+            $0.meter.add(Self.height(level, room: room), at: now, length: length)
             Self.hear(level, at: now, in: &$0.floor, last: &$0.last)
             // A voice, or anything clearly above the room (soft speech), isn't quiet.
             let near = level > room + Self.quietMargin

@@ -786,11 +786,22 @@
       }
     },
     "After dictation" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "音声入力のあと"
+          }
+        }
+      }
+    },
+    "After holding the mic" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "マイクを長押ししたあと"
           }
         }
       }
@@ -1966,6 +1977,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "破棄"
+          }
+        }
+      }
+    },
+    "Discard dictation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声入力を破棄"
           }
         }
       }
@@ -4410,6 +4431,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "音声入力を停止"
+          }
+        }
+      }
+    },
+    "Stop dictation and send" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声入力を停止して送信"
           }
         }
       }
