@@ -7,6 +7,9 @@
 //! fork that is never written does. Codex answers on an ephemeral fork of the thread (`codex`).
 
 pub mod codex;
+mod server;
+
+pub use server::Server;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

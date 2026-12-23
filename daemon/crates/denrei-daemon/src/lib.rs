@@ -99,19 +99,19 @@ pub async fn run(
         engine.clone(),
         owned_rx,
         spawner,
-        connector.clone(),
+        connector,
         release_after,
         Some(claude_sessions.clone()),
         sides_rx,
     ));
-    // Side chats: asked in those processes, and on that app-server.
+    // Side chats: asked in those processes, and on app-servers of their own.
     let (side_tx, side_rx) = tokio::sync::mpsc::unbounded_channel();
     let sides = tokio::spawn(side::run(
         engine.clone(),
         side_rx,
         bins.clone(),
         sides_tx,
-        connector,
+        Arc::new(side::Server { bins: bins.clone() }),
     ));
     let mac_watch = tokio::spawn(owned::watch_mac(engine.clone(), claude_sessions));
     let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));

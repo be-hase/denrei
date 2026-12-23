@@ -137,7 +137,7 @@ Times are ms since the Unix epoch unless a field says otherwise. Binary values a
 | `app` | `version` (string) and `build` (integer, optional) of the app |
 | `clock` | The device's clock when it sent `hello` |
 | `resume` | Cursors: the last `seq` the device has, for the host-wide stream (`host`, optional) and per session (`sessions`). Absent means none |
-| `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none. `side.updated` events don't count: those among the ones sent come on top, so side chats don't take the conversation's place |
+| `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none. `side.updated` events don't count: those among the ones sent come on top, so side chats don't take the conversation's place. Before them come the `side.updated` events of the last 20 questions asked earlier, each question with all that was said of it by then, but for side chats cleared since |
 | `rev`, `min_rev` | The revisions the app speaks: its own, and the oldest it still speaks ([Revisions](#revisions)). Absent means 1 |
 
 Daemon → device:

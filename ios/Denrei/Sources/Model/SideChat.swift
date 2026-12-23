@@ -41,8 +41,15 @@ final class SideChat {
     var draft = ""
     /// The sheet is on screen: what comes in the side chat it shows is seen.
     var shown = false {
-        didSet { if shown { seen() } }
+        didSet {
+            if shown { return seen() }
+            // One opened for its answer was a visit: next time the latest shows again.
+            if visiting { current = all.last?.side }
+            visiting = false
+        }
     }
+    /// The sheet shows a side chat for its answer (`openUnread`), not the latest one.
+    private var visiting = false
     /// The side chats an answer came in that hasn't been seen, the latest last.
     private var unseen: [String] = []
     /// An answer came that hasn't been seen.
@@ -53,8 +60,9 @@ final class SideChat {
     private var current: String?
     /// The side chats cleared here: what still comes of one is past.
     private var cleared: Set<String> = []
-    /// The questions asked here, since the app started.
-    private var own: Set<String> = []
+    /// The questions whose answer is news also when the replay brings it: those asked here
+    /// since the app started, and those on their way as the connection was lost.
+    private var awaited: Set<String> = []
 
     /// What the sheet shows.
     var exchanges: [Exchange] { all.filter { $0.side == current } }
@@ -64,6 +72,7 @@ final class SideChat {
     /// Shows the side chat that was answered last and hasn't been seen, if there is one.
     func openUnread() {
         guard let side = unseen.last else { return }
+        visiting = side != all.last?.side
         current = side
         if shown { seen() }
     }
@@ -78,7 +87,7 @@ final class SideChat {
         current = side
         let exchange = Exchange(id: UUIDv7.make(), side: side, question: question, state: .sending)
         all.append(exchange)
-        own.insert(exchange.id)
+        awaited.insert(exchange.id)
         return exchange
     }
 
@@ -108,6 +117,11 @@ final class SideChat {
         unseen.removeAll { $0 == side }
     }
 
+    /// A replay begins: what is on its way now may have been answered meanwhile.
+    func catchingUp() {
+        awaited.formUnion(all.filter { !$0.state.over }.map(\.id))
+    }
+
     /// Another history (`SessionModel.noteGap`).
     func reset() {
         all = []
@@ -131,8 +145,8 @@ final class SideChat {
             if !shown || current == nil { current = update.side }
         case .answered:
             self.update(update.commandID) { $0 = .answered(update.answer ?? "") }
-            // One asked here may have been answered while the Mac wasn't connected.
-            guard live || own.contains(update.commandID), !(shown && update.side == current),
+            // It may have been answered while the Mac wasn't connected.
+            guard live || awaited.contains(update.commandID), !(shown && update.side == current),
                   all.contains(where: { $0.id == update.commandID }) else { return }
             unseen.removeAll { $0 == update.side }
             unseen.append(update.side)

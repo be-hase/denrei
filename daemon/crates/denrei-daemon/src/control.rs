@@ -2339,7 +2339,7 @@ pub async fn serve_client<I: ClientIo>(
     let mut host_rx;
     // The discovery key this channel has: only a change is sent.
     let mut sent_key: Option<DiscoveryKey>;
-    let (mut rx, mut partials, welcome, bounds, mut cursors) = {
+    let (mut rx, mut partials, welcome, beside, bounds, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
         // all (its connection is being ended).
@@ -2363,6 +2363,7 @@ pub async fn serve_client<I: ClientIo>(
         } else {
             sent_key = None;
         }
+        let beside = e.side_history(&hello, &r);
         let bounds: Vec<(String, i64)> = r
             .into_iter()
             .map(|(sid, _)| {
@@ -2370,9 +2371,13 @@ pub async fn serve_client<I: ClientIo>(
                 (sid, upto)
             })
             .collect();
-        (rx, partials, w, bounds, c)
+        (rx, partials, w, beside, bounds, c)
     };
     io.send(&ServerMessage::Welcome(welcome)).await?;
+    // Before the replay, whose events are all later: a device takes a session's in order.
+    for ev in beside {
+        io.send(&ServerMessage::Event(ev)).await?;
+    }
     for (sid, upto) in bounds {
         replay(
             &engine,

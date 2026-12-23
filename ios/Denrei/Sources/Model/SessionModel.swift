@@ -409,6 +409,7 @@ final class SessionModel: Identifiable {
         self.summary = summary
         gone = false
         catchingUp = true
+        side.catchingUp()
         if summary.turn != .awaitingApproval { approval = nil }
         noteTurnSeen()
     }

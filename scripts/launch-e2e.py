@@ -588,7 +588,7 @@ def main(work):
         assert codex_runs("fork")[-1]["threadId"] == thread, codex_runs("fork")
         assert os.path.exists(os.path.join(work, "fake-state", thread + ".turn")), "the turn was ended"
         send("/side-clear")
-        wait_for(log, lambda r: str(r.get("unsubscribe")).startswith("fork-"), "the fork let go of")
+        wait_for(log, lambda r: r.get("side_server_ended"), "the side chat's app-server ended")
         finish(work)
         until(lambda l: "turn: Idle" in l, "the turn's own end", 10)
         print("a Codex side chat ran on a fork of its own, beside a turn")

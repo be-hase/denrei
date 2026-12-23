@@ -110,6 +110,48 @@ fn chat_of(sid: &str, side: Option<&str>, command_id: &str) -> Chat {
     }
 }
 
+/// How many questions `before` gives.
+const SIDE_HISTORY: usize = 20;
+
+/// Of a session's `side.updated` events, those up to `after` that belong to its last
+/// `SIDE_HISTORY` questions asked by then, in order. What is still to come of one of them comes
+/// after `after`.
+pub(super) fn before(events: Vec<Event>, after: i64) -> Vec<Event> {
+    let mut asked: Vec<String> = Vec::new();
+    let mut kept: Vec<Event> = Vec::new();
+    for ev in events.into_iter().filter(|ev| ev.seq <= after) {
+        let EventBody::SideUpdated {
+            side,
+            command_id,
+            state,
+            ..
+        } = &ev.body
+        else {
+            continue;
+        };
+        match state {
+            SideState::Cleared => {
+                let over = |k: &Event| matches!(&k.body, EventBody::SideUpdated { side: s, .. } if s == side);
+                kept.retain(|k| !over(k));
+                continue;
+            }
+            SideState::Asking => asked.push(command_id.clone()),
+            // One whose question the log no longer has says nothing.
+            _ if !asked.contains(command_id) => continue,
+            _ => {}
+        }
+        kept.push(ev);
+    }
+    let id = |ev: &Event| match &ev.body {
+        EventBody::SideUpdated { command_id, .. } => command_id.clone(),
+        _ => String::new(),
+    };
+    asked.retain(|a| kept.iter().any(|k| id(k) == *a));
+    let last = &asked[asked.len().saturating_sub(SIDE_HISTORY)..];
+    kept.retain(|k| last.contains(&id(k)));
+    kept
+}
+
 /// The event of question `command_id` in state `state`.
 fn updated(side: &str, command_id: &str, state: SideState) -> EventBody {
     EventBody::SideUpdated {

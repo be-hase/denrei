@@ -5721,6 +5721,21 @@ impl Engine {
         (welcome, replay, cursors)
     }
 
+    /// What the replay of `welcome` leaves out of the side chats of the sessions the device has
+    /// no cursor for (`replay`: where each starts): the last `SIDE_HISTORY` questions before it
+    /// with all that was said of them, but for side chats cleared since. They go before it.
+    pub fn side_history(&self, hello: &Hello, replay: &[(String, i64)]) -> Vec<Event> {
+        let mut out = Vec::new();
+        for (sid, after) in replay {
+            if sid.is_empty() || hello.resume.sessions.contains_key(sid) {
+                continue;
+            }
+            let all = self.store.events_of_kind(sid, "side.updated");
+            out.extend(side::before(all.unwrap_or_default(), *after));
+        }
+        out
+    }
+
     /// Up to `BACKLOG_PAGE` events after `after`. An empty page ends a replay.
     pub fn events_page(&self, sid: &str, after: i64) -> Vec<Event> {
         match self.store.events_after(sid, after, BACKLOG_PAGE) {

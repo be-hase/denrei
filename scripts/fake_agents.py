@@ -360,6 +360,62 @@ elif AGENT == "claude" and a[:1] == ["-p"]:
         result("Current session: 12% used")
     else:
         sys.exit(2)
+elif AGENT == "codex" and a[:2] == ["app-server", "-c"]:
+    # The app-server of a side chat: JSON-RPC on stdio, one ephemeral fork with turns of its own
+    # and nothing but commands, as its arguments limit it. It ends with its input.
+    record(argv=a, cwd=os.getcwd(), side_server=os.getpid())
+    off = [f for flag, f in zip(a, a[1:]) if flag == "--disable"]
+    profile = "denrei-side"
+    assert 'web_search="disabled"' in a and f'default_permissions="{profile}"' in a, a
+    config = {"web_search": "disabled", "notify": [], "agents": {"enabled": False},
+              "default_permissions": profile, "features": {f: False for f in off},
+              "permissions": {profile: {
+                  "filesystem": {":root": "read", "/private/var/empty/denrei-side": "deny"},
+                  "network": {"enabled": False}}},
+              "mcp_servers": {"toy": {"command": "toy"}}}
+    note = lambda method, **params: say({"method": method, "params": params})
+    fork = "fork-" + str(uuid.uuid4())
+    for line in sys.stdin:
+        m = json.loads(line)
+        method, mid, p = m.get("method"), m.get("id"), m.get("params") or {}
+        if mid is None:
+            continue
+        lists = {"experimentalFeature/list": [{"name": f, "enabled": False} for f in off],
+                 "hooks/list": [{"cwd": "/", "hooks": []}],
+                 "mcpServerStatus/list": [{"name": "toy", "runtimeStatus": "disabled"}],
+                 "thread/backgroundTerminals/list": []}
+        if method == "initialize":
+            say({"id": mid, "result": {"userAgent": "codex_cli_rs/0.179.0 (fake)"}})
+        elif method == "thread/read":
+            say({"id": mid, "result": {"thread": {"id": p["threadId"], "model": "gpt-test"}}})
+        elif method == "config/read":
+            say({"id": mid, "result": {"config": config}})
+        elif method == "thread/fork":
+            record(fork=p)
+            assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
+            assert p["config"]["mcp_servers"] == {"toy": {"enabled": False}}, p
+            say({"id": mid, "result": {
+                "thread": {"id": fork, "ephemeral": True}, "approvalPolicy": "never",
+                "sandbox": {"type": "readOnly", "networkAccess": False},
+                "activePermissionProfile": {"id": p["config"]["default_permissions"]}}})
+        elif method in lists:
+            say({"id": mid, "result": {"data": lists[method], "nextCursor": None}})
+        elif method == "turn/start":
+            record(side=p, sid=fork)
+            assert p["approvalPolicy"] == "never" and p["permissions"] == profile, p
+            t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
+            say({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
+            note("turn/started", threadId=fork, turn={"id": t, "status": "inProgress"})
+            for word in said.split(" "):
+                note("item/agentMessage/delta", threadId=fork, turnId=t, itemId="m", delta=word + " ")
+                time.sleep(0.15)
+            note("item/completed", threadId=fork, turnId=t,
+                 item={"type": "agentMessage", "id": "m", "text": said})
+            note("turn/completed", threadId=fork, turn={"id": t, "status": "completed"})
+        else:
+            record(rpc=method, unknown=True)
+            say({"id": mid, "error": {"code": -32601, "message": "unknown method"}})
+    record(side_server_ended=os.getpid())
 elif AGENT == "codex" and a == ["app-server"]:
     # JSON-RPC on stdio: initialize, then skills/list.
     record(argv=a, cwd=os.getcwd())
@@ -467,7 +523,7 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 "model": "gpt-test", "reasoningEffort": "low", "cwd": info["cwd"],
                 "approvalPolicy": "on-request",
                 "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False}}
-    thread, turn, side, ask_id = None, None, False, [1000]
+    thread, turn, ask_id = None, None, [1000]
     # What the thread runs with, as the last turn or settings update named it.
     current = {"model": "gpt-test", "effort": "low"}
     def end_turn(status="completed", said=None):
@@ -558,35 +614,6 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             with open(state(thread), "w") as f:
                 json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
             send({"id": mid, "result": answer_of(thread, "idle")})
-        elif method == "thread/fork":
-            # A side chat: an ephemeral fork, with turns of its own and nothing but commands.
-            record(fork=p)
-            assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
-            assert p["config"]["mcp_servers"] == {"toy": {"enabled": False}}, p
-            thread, side = "fork-" + str(uuid.uuid4()), True
-            send({"id": mid, "result": {
-                "thread": {"id": thread, "ephemeral": True}, "approvalPolicy": "never",
-                "sandbox": {"type": "readOnly", "networkAccess": False},
-                "activePermissionProfile": {"id": p["config"]["default_permissions"]}}})
-        elif method == "config/read":
-            send({"id": mid, "result": {"config": {"mcp_servers": {"toy": {"command": "toy"}}}}})
-        elif side and method in ("experimentalFeature/list", "hooks/list", "mcpServerStatus/list"):
-            data = {"experimentalFeature/list": [{"name": f, "enabled": False} for f in p.get("names", [])],
-                    "hooks/list": [{"cwd": "/", "hooks": []}],
-                    "mcpServerStatus/list": [{"name": "toy", "runtimeStatus": "disabled"}]}[method]
-            send({"id": mid, "result": {"data": data, "nextCursor": None}})
-        elif method == "turn/start" and side:
-            record(side=p, sid=thread)
-            assert p["approvalPolicy"] == "never" and p["permissions"] == "denrei-side", p
-            t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
-            send({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
-            note("turn/started", threadId=thread, turn={"id": t, "status": "inProgress"})
-            for word in said.split(" "):
-                note("item/agentMessage/delta", threadId=thread, turnId=t, itemId="m", delta=word + " ")
-                time.sleep(0.15)
-            note("item/completed", threadId=thread, turnId=t,
-                 item={"type": "agentMessage", "id": "m", "text": said})
-            note("turn/completed", threadId=thread, turn={"id": t, "status": "completed"})
         elif method == "thread/read":
             record(read=p)
             t = p["threadId"]

@@ -85,6 +85,39 @@ struct SideChatTests {
         #expect(side.exchanges.map(\.question) == ["In s1?"] && !side.unread)
         side.openUnread()
         #expect(side.exchanges.map(\.question) == ["In s1?"])
+        // The next time, the latest shows again; and stays, once asked in.
+        side.shown = false
+        side.shown = true
+        #expect(side.exchanges.map(\.question) == ["In s2?"])
+    }
+
+    @Test func whatIsAskedInAnOlderOneMakesItTheLatest() throws {
+        let side = SideChat()
+        for (chat, id) in [("s1", "c1"), ("s2", "c2")] {
+            try side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
+        }
+        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        side.openUnread()
+        side.shown = true
+        #expect(side.begin("More?").side == "s1")
+        side.shown = false
+        #expect(side.exchanges.map(\.question) == ["In s1?", "More?"])
+    }
+
+    @Test func anAnswerThatCameWhileAwayToAQuestionOnItsWayIsNews() throws {
+        let side = SideChat()
+        // Another device's question, known to be on its way as the connection is lost.
+        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        side.catchingUp()
+        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: false)
+        #expect(side.unread)
+        side.shown = true
+        side.shown = false
+        // One both asked and answered meanwhile isn't: nothing here waited for it.
+        side.catchingUp()
+        try side.apply(update("s1", "c2", "asking", #","question":"Two?""#), live: false)
+        try side.apply(update("s1", "c2", "answered", #","answer":"2""#), live: false)
+        #expect(!side.unread)
     }
 
     @Test func aClearedOneIsPast() throws {
