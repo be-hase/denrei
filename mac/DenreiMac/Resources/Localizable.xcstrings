@@ -170,12 +170,12 @@
         }
       }
     },
-    "Being let go of" : {
+    "Being opened in a terminal" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "手放し中"
+            "value" : "ターミナルで開いています"
           }
         }
       }
@@ -186,6 +186,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デーモンをビルドしてから、アプリをもう一度ビルドしてください。詳しくはmac/README.mdを参照してください。"
+          }
+        }
+      }
+    },
+    "Can be opened at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開けます"
           }
         }
       }
@@ -513,16 +523,6 @@
         }
       }
     },
-    "In use on your iPhone" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneで使用中"
-          }
-        }
-      }
-    },
     "Install" : {
       "localizations" : {
         "ja" : {
@@ -749,6 +749,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答なし：%@"
+          }
+        }
+      }
+    },
+    "No app opens shell scripts (.command files) on this Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacにはシェルスクリプト（.commandファイル）を開くアプリがありません。"
           }
         }
       }
@@ -1210,12 +1220,12 @@
         }
       }
     },
-    "Running a turn on your iPhone" : {
+    "Running on your iPhone" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iPhoneでターン実行中"
+            "value" : "iPhoneで実行中"
           }
         }
       }

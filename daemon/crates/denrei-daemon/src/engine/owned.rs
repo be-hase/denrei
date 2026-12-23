@@ -209,7 +209,7 @@ impl Engine {
         let Some(l) = self.owned_launch(sid) else {
             return;
         };
-        if !matches!(l.held, Held::Released | Held::Releasing) {
+        if !matches!(l.held, Held::Released | Held::Releasing) || self.mac_handoff_holds(sid) {
             return;
         }
         // Started in the mode the launch has, always named: never the one Claude Code's
@@ -1009,6 +1009,9 @@ impl Engine {
                     let lid = l.rec.id.clone();
                     self.launch_changed(&lid);
                 }
+                // What waited for a terminal's hand-off goes as for any opened at the Mac.
+                self.mac_handoff_ended(sid);
+                self.discard_queue(sid, Text::open_at_mac());
             }
             (Held::Mac, false) => {
                 // What was written at the Mac isn't the next turn's to mirror.
@@ -1411,8 +1414,11 @@ impl Engine {
     /// An instruction was queued for owned session `sid`: a process that isn't running
     /// starts. Whether one was started.
     pub(super) fn owned_queued(&mut self, sid: &str) -> bool {
-        // One whose process is still ending starts again once it is gone.
-        if !matches!(self.held(sid), Some(Held::Released | Held::Releasing)) {
+        // One whose process is still ending starts again once it is gone. One being handed
+        // to a terminal waits for that (`mac_handoff_ended`).
+        if !matches!(self.held(sid), Some(Held::Released | Held::Releasing))
+            || self.mac_handoff_holds(sid)
+        {
             return false;
         }
         // A process left from before a restart is dealt with first: the instruction waits

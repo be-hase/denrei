@@ -278,15 +278,17 @@ import os
 
     /// Where a device's conversation is, as its menu item says it.
     static func placeName(_ c: DeviceConversation) -> String? {
+        if c.handoff, c.place == .releasing || c.place == .released {
+            return String(localized: "Being opened in a terminal")
+        }
         switch c.place {
         case .daemon:
-            c.busy ? String(localized: "Running a turn on your iPhone") : String(localized: "In use on your iPhone")
-        case .releasing: String(localized: "Being let go of")
-        case .released: nil
-        case .mac: String(localized: "Open at the Mac")
-        case .leftover: String(localized: "In use by a process from before denrei restarted")
-        case .shared: c.busy ? String(localized: "Running a turn") : nil
-        case .other(let word): word
+            return c.busy ? String(localized: "Running on your iPhone") : String(localized: "Can be opened at the Mac")
+        case .releasing, .released: return String(localized: "Can be opened at the Mac")
+        case .mac: return String(localized: "Open at the Mac")
+        case .leftover: return String(localized: "In use by a process from before denrei restarted")
+        case .shared: return c.busy ? String(localized: "Running a turn") : nil
+        case .other(let word): return word
         }
     }
 
@@ -296,8 +298,8 @@ import os
     /// The window comes from a `.command` file opened through Launch Services, not from an
     /// AppleScript to Terminal: opening a file needs no permission to control another app
     /// (Automation), which a script would ask for, and it goes to the app the user picked for
-    /// `.command` files. The file is the user's alone, in the app's temporary directory, and
-    /// removes itself as it runs.
+    /// `.command` files. The file is created the user's alone, in the app's temporary
+    /// directory, and removes itself as it runs.
     func openInTerminal(_ c: DeviceConversation) {
         let helper = BuildInfo.helper
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
@@ -308,16 +310,24 @@ import os
         }
         let script = ResumeScript.text(
             denrei: helper.path, session: c.id, directory: c.cwd, socket: paths.socket.path)
-        let file = FileManager.default.temporaryDirectory.appending(path: "denrei-resume-\(UUID().uuidString).command")
-        do {
-            try Data(script.utf8).write(to: file, options: [.withoutOverwriting])
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        let file: URL
+        do throws(ControlError) {
+            file = try ResumeScript.create(
+                script, named: "denrei-resume-\(UUID().uuidString).command",
+                in: FileManager.default.temporaryDirectory)
         } catch {
-            log.error("cannot write \(file.path, privacy: .public): \(error, privacy: .public)")
+            log.error("cannot write the script: \(error.description, privacy: .public)")
             Alerts.show(String(localized: "The conversation couldn't be opened"), error.localizedDescription)
             return
         }
-        NSWorkspace.shared.open(file)
+        guard NSWorkspace.shared.open(file) else {
+            try? FileManager.default.removeItem(at: file)
+            log.error("cannot open \(file.path, privacy: .public)")
+            Alerts.show(
+                String(localized: "The conversation couldn't be opened"),
+                String(localized: "No app opens shell scripts (.command files) on this Mac."))
+            return
+        }
     }
 
     static func agentName(_ agent: String) -> String {

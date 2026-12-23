@@ -309,15 +309,17 @@ import Testing
                      "device": "My iPhone", "held": "mac", "busy": false],
                     ["session": "codex:t", "agent": "codex", "id": "t", "cwd": "/work/web",
                      "device": "My iPad", "held": "shared", "busy": false],
+                    ["session": "claude:u3", "agent": "claude", "id": "u3", "cwd": "/work/doc",
+                     "held": "released", "handoff": true],
                     ["agent": "claude"],
                 ]
             ])
         }
         let list = try await daemon.client.deviceConversations()
-        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t"])
-        #expect(list.map(\.name) == ["Fix the build", "lib", "web"])
-        #expect(list.map(\.place) == [.daemon, .mac, .shared])
-        #expect(list.map(\.place.canOpen) == [true, false, true])
+        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t", "claude:u3"])
+        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc"])
+        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released])
+        #expect(list.map(\.canOpen) == [true, false, true, false])
         #expect(list.first?.busy == true)
     }
 
@@ -342,6 +344,18 @@ import Testing
                 exec '/Applications/denrei for Mac.app/Contents/Helpers/denrei' resume 'claude:u1'
 
                 """)
+    }
+
+    @Test func theResumeScriptIsCreatedTheUsersAloneAndOnce() throws {
+        let dir = URL(filePath: NSTemporaryDirectory()).appending(path: "denrei-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try ResumeScript.create("#!/bin/sh\n", named: "a.command", in: dir)
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(mode.map { $0 & 0o077 } == 0)
+        #expect(mode.map { $0 & 0o100 } == 0o100)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "#!/bin/sh\n")
+        #expect(throws: ControlError.self) { _ = try ResumeScript.create("x", named: "a.command", in: dir) }
     }
 
     @Test func devicesAreListedWithoutRevokedOnes() async throws {

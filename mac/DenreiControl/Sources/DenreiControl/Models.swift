@@ -290,14 +290,6 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
             }
         }
 
-        /// Whether `denrei resume` can open it: not while a terminal has it, or a process
-        /// from before a restart may.
-        public var canOpen: Bool {
-            switch self {
-            case .mac, .leftover: false
-            default: true
-            }
-        }
     }
 
     /// The session's id (`claude:<id>`), which `denrei resume` takes.
@@ -309,9 +301,12 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
     public var place: Place
     /// A turn runs (or stops, or waits for an approval).
     public var busy: Bool
+    /// Being opened in a terminal already (`denrei resume`).
+    public var handoff: Bool
 
     public init(
-        id: String, agent: String, title: String?, cwd: String, device: String, place: Place, busy: Bool
+        id: String, agent: String, title: String?, cwd: String, device: String, place: Place, busy: Bool,
+        handoff: Bool = false
     ) {
         self.id = id
         self.agent = agent
@@ -320,6 +315,7 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         self.device = device
         self.place = place
         self.busy = busy
+        self.handoff = handoff
     }
 
     public init?(_ v: JSONValue) {
@@ -331,6 +327,16 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         device = v["device"]?.stringValue ?? ""
         place = Place(v["held"]?.stringValue ?? "")
         busy = v["busy"]?.boolValue ?? false
+        handoff = v["handoff"]?.boolValue ?? false
+    }
+
+    /// Whether `denrei resume` can open it: not while a terminal has it or is opening it, or
+    /// a process from before a restart may have it.
+    public var canOpen: Bool {
+        switch place {
+        case .mac, .leftover: false
+        default: !handoff
+        }
     }
 
     /// The title, or the last part of the directory.
@@ -352,6 +358,35 @@ public enum ResumeScript {
         DENREI_CONTROL_SOCK=\(quoted(socket)) exec \(quoted(denrei)) resume \(quoted(session))
 
         """
+    }
+
+    /// Writes `text` to a new file named `name` in `directory`, made the user's alone and
+    /// executable as it is created (never an existing file, nor through a link). A file it
+    /// couldn't finish is removed.
+    public static func create(_ text: String, named name: String, in directory: URL) throws(ControlError) -> URL {
+        let url = directory.appending(path: name)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o700)
+        guard fd >= 0 else {
+            throw .io("cannot create \(url.path): \(String(cString: strerror(errno)))")
+        }
+        let bytes = Array(text.utf8)
+        var written = 0
+        while written < bytes.count {
+            let n = bytes[written...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                let why = String(cString: strerror(errno))
+                close(fd)
+                unlink(url.path)
+                throw .io("cannot write \(url.path): \(why)")
+            }
+            written += n
+        }
+        if close(fd) != 0 {
+            unlink(url.path)
+            throw .io("cannot write \(url.path)")
+        }
+        return url
     }
 
     /// `s` as one word for `sh`.

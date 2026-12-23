@@ -69,11 +69,12 @@ enum Cmd {
     Status,
     /// Turn rc off for a session (by its id, with or without the agent prefix), or for all connected sessions.
     Off { session: Option<String> },
-    /// List the conversations your devices started or resumed, or open one in this terminal
-    /// (by its number in the list or its id): denrei lets go of it first.
+    /// List the conversations your devices started or resumed (in a terminal, choose one by
+    /// its number), or open one in this terminal by its id.
     Resume {
         conversation: Option<String>,
-        /// Stop a turn that is running for the device, then open the conversation here.
+        /// Claude Code: stop a turn that is running for the device, then open the
+        /// conversation here.
         #[arg(long)]
         interrupt: bool,
     },
@@ -231,12 +232,22 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Resume {
             conversation,
             interrupt,
-        } => resume::run(
-            conversation.as_deref(),
-            interrupt,
-            &|cmd, args, timeout| cli_request_waiting(&paths, cmd, args, timeout),
-            &resume::ask_interrupt,
-        ),
+        } => {
+            let prompts = resume::Prompts {
+                choose: &resume::choose,
+                interrupt: &resume::ask_interrupt,
+                terminal: resume::in_terminal(),
+            };
+            match resume::run(
+                conversation.as_deref(),
+                interrupt,
+                &|cmd, args, timeout| cli_request_waiting(&paths, cmd, args, timeout),
+                &prompts,
+            )? {
+                Ok((c, opening)) => resume::open(&c, &opening),
+                Err(code) => Ok(code),
+            }
+        }
         #[cfg(feature = "dev-client")]
         Cmd::DevClient {
             history,

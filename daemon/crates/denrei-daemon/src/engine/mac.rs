@@ -1,10 +1,30 @@
 //! The conversations devices started or resumed, as the Mac lists them (`denrei resume`,
-//! denrei for Mac's menu), and letting one go to open it in a terminal there
+//! denrei for Mac's menu), and handing one to a terminal there
 //! (docs/spec/02-agent-adapters.md#opening-them-at-the-mac).
+
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
 use super::*;
+
+/// How long a Claude Code conversation stays kept for the terminal it was handed to once it
+/// is free, unless the terminal's process shows up first.
+pub const HANDOFF_KEPT: Duration = Duration::from_secs(30);
+/// How long it is kept while the daemon's process is still ending: longer than
+/// `resume.release` waits for it (`control::RESUME_WAIT`).
+pub const HANDOFF_ENDING: Duration = Duration::from_secs(20);
+
+/// A Claude Code conversation being handed to a terminal: from `resume.release` until the
+/// watcher sees the terminal's process (`mac`), or until it expires. Meanwhile no process
+/// starts for it: instructions from devices wait in its queue.
+#[derive(Debug, Clone)]
+pub(super) struct Handoff {
+    /// The launch, and the run whose process was let go of for it.
+    pub(super) launch: String,
+    pub(super) run: u64,
+    pub(super) until: Instant,
+}
 
 /// A conversation the daemon runs for a device (a bound launch it owns), as the Mac lists
 /// it.
@@ -28,29 +48,42 @@ pub struct MacConversation {
     pub held: &'static str,
     /// A turn runs or stops (an open approval is part of a turn).
     pub busy: bool,
-    pub last_active_at: i64,
-}
-
-/// The answer to a request to let a conversation go for the Mac.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct MacRelease {
-    pub session: String,
-    pub agent: Agent,
-    /// `free`: open it with `program` and `args` in `cwd` now. `releasing`: the daemon's
-    /// process is still ending; ask again. `busy`: a turn runs and no interrupt was asked
-    /// for, so nothing was changed. `mac`, `leftover`: as `held` says; nothing opens it.
-    pub state: &'static str,
-    pub cwd: String,
-    /// The command that opens it (`claude --resume <id>`, `codex resume <id>`), only while
-    /// it is `free`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    /// Being handed to a terminal already.
+    pub handoff: bool,
     /// The agent's command, as launches find it (`launch.claude`, `launch.codex`, else the
     /// usual places); `None` when none is found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    pub last_active_at: i64,
+}
+
+/// The answer to a request to hand a conversation to a terminal.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct MacRelease {
+    pub session: String,
+    pub agent: Agent,
+    /// `free`: open it with `program` and `args` in `cwd`, with `env`, now. `releasing`: the
+    /// daemon's process is still ending; ask again (`mac_handoff_poll`). `busy`: a turn
+    /// runs (`turn`), and its interrupt wasn't asked for, so nothing was changed.
+    /// `superseded`: a device took the conversation up again, or the hand-off expired.
+    /// `mac`, `leftover`: as `held` says; nothing opens it.
+    pub state: &'static str,
+    pub cwd: String,
+    /// While `busy`: the turn's generation, which an interrupt names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<i64>,
+    /// The command that opens it (`claude --resume <id>`, `codex resume <id>`), only while
+    /// it is `free`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// The agent's directory as the daemon has it (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), where
+    /// the conversation is: a path, or `None` to leave the variable unset.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, Option<String>>,
     /// What the daemon said, in English.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -60,7 +93,7 @@ impl Engine {
     /// The conversations devices started or resumed that the daemon runs, newest first. A
     /// Claude Code conversation shown free is checked against Claude Code's session records
     /// first, as before an attach hint is given.
-    pub fn mac_conversations(&mut self) -> Vec<MacConversation> {
+    pub fn mac_conversations(&mut self) -> Result<Vec<MacConversation>, String> {
         let mut sids: Vec<String> = self
             .sessions
             .values()
@@ -69,9 +102,12 @@ impl Engine {
             .filter(|sid| self.owned_launch(sid).is_some())
             .collect();
         sids.sort_by_key(|sid| std::cmp::Reverse(self.sessions[sid].rec.last_active_at));
-        sids.iter()
+        let list = sids
+            .iter()
             .filter_map(|sid| self.mac_conversation(sid))
-            .collect()
+            .collect();
+        self.mac_commit()?;
+        Ok(list)
     }
 
     fn mac_conversation(&mut self, sid: &str) -> Option<MacConversation> {
@@ -79,8 +115,7 @@ impl Engine {
             let l = self.owned_launch(sid)?;
             (l.rec.id.clone(), l.rec.device_name.clone())
         };
-        let s = self.sessions.get(sid)?;
-        let agent = s.rec.agent;
+        let agent = self.sessions.get(sid)?.rec.agent;
         let held = match agent {
             Agent::Claude => {
                 self.mac_check_free(&lid);
@@ -102,6 +137,8 @@ impl Engine {
             device,
             held,
             busy,
+            handoff: self.mac_handoff_holds(sid),
+            program: self.mac_program(agent),
             last_active_at: s.rec.last_active_at,
         })
     }
@@ -119,71 +156,220 @@ impl Engine {
         }
     }
 
-    /// Lets conversation `key` (a session id, or the agent's id of it) go so that it can be
-    /// opened at the Mac: `session.release` as a device asks it, but that during a turn
-    /// nothing is changed unless `interrupt` is asked for. A Codex thread needs nothing let
-    /// go of. `Err`: no such conversation, or the daemon refused (its English).
-    pub fn mac_release(&mut self, key: &str, interrupt: bool) -> Result<MacRelease, String> {
+    /// Hands conversation `key` (a session id, or the agent's id of it) to a terminal at the
+    /// Mac: `session.release` as a device asks it, but that during a turn nothing is changed
+    /// unless `interrupt` names that turn's generation. A Claude Code conversation is kept
+    /// for the terminal from then on (`Handoff`); a second hand-off is refused meanwhile. A
+    /// Codex thread needs nothing let go of. `Err`: no such conversation, or the daemon
+    /// refused (its English).
+    pub fn mac_release(&mut self, key: &str, interrupt: Option<i64>) -> Result<MacRelease, String> {
         let Some(sid) = self.mac_session(key) else {
             return Err(format!(
                 "no conversation a device started or resumed is {key}; `denrei resume` lists them"
             ));
         };
-        let s = &self.sessions[&sid];
-        let agent = s.rec.agent;
-        let id = s.rec.agent_session_id.clone();
-        let mut out = MacRelease {
-            session: sid.clone(),
-            agent,
-            state: "free",
-            cwd: s.rec.cwd.clone(),
+        let mut out = self.mac_answer(&sid);
+        if out.agent == Agent::Codex {
+            out.state = "free";
+            self.mac_free(&mut out);
+            return Ok(out);
+        }
+        if self.mac_handoff_holds(&sid) {
+            return Err("this conversation is being opened in another terminal already".into());
+        }
+        let busy = self
+            .owned_launch(&sid)
+            .is_some_and(|l| l.shown_held() == Held::Daemon)
+            && self.owned_busy(&sid);
+        let turn = self.sessions[&sid].rec.turn_gen;
+        if busy && interrupt != Some(turn) {
+            out.state = "busy";
+            out.turn = Some(turn);
+            return Ok(out);
+        }
+        let command_id = format!("mac-{}", self.next_id());
+        let r = self.session_release(&command_id, &sid, busy, now_ms());
+        if !r.ok {
+            self.mac_commit()?;
+            return Err(r.message.unwrap_or_else(|| "the daemon refused".into()));
+        }
+        out.message = r.message;
+        let held = r
+            .data
+            .as_ref()
+            .and_then(|d| d.get("held"))
+            .and_then(Value::as_str);
+        if matches!(held, Some("releasing" | "released"))
+            && let Some(l) = self.owned_launch(&sid)
+        {
+            let free = held == Some("released");
+            let handoff = Handoff {
+                launch: l.rec.id.clone(),
+                run: l.run,
+                until: Instant::now() + if free { HANDOFF_KEPT } else { HANDOFF_ENDING },
+            };
+            self.mac_handoffs.insert(sid.clone(), handoff);
+        }
+        out.state = match held {
+            Some("released") => "free",
+            Some("mac") => "mac",
+            Some("leftover") => "leftover",
+            _ => "releasing",
+        };
+        if out.state == "free" {
+            self.mac_free(&mut out);
+        }
+        self.mac_commit()?;
+        Ok(out)
+    }
+
+    /// Where conversation `sid`, handed to a terminal by `mac_release`, is now: changes
+    /// nothing but what the session records say. `free` once its process is gone and no
+    /// other process has it open; `superseded` once the hand-off is over, or a process was
+    /// started for it after all.
+    pub fn mac_handoff_poll(&mut self, sid: &str) -> Result<MacRelease, String> {
+        let mut out = self.mac_answer(sid);
+        let Some(h) = self.mac_handoffs.get(sid).cloned() else {
+            out.state = "superseded";
+            return Ok(out);
+        };
+        let Some(l) = self.launches.get(&h.launch) else {
+            out.state = "superseded";
+            return Ok(out);
+        };
+        if l.run != h.run
+            || l.held == Held::Daemon
+            || l.rec.state != denrei_proto::LaunchState::Bound
+        {
+            self.mac_handoff_ended(sid);
+            out.state = "superseded";
+            self.mac_commit()?;
+            return Ok(out);
+        }
+        self.mac_check_free(&h.launch);
+        out.state = match self.launches[&h.launch].shown_held() {
+            Held::Released => "free",
+            Held::Mac => "mac",
+            Held::Leftover => "leftover",
+            Held::Releasing | Held::Daemon => "releasing",
+        };
+        match out.state {
+            "free" => {
+                if let Some(h) = self.mac_handoffs.get_mut(sid) {
+                    h.until = Instant::now() + HANDOFF_KEPT;
+                }
+                self.mac_free(&mut out);
+            }
+            "mac" | "leftover" => self.mac_handoff_ended(sid),
+            _ => {}
+        }
+        self.mac_commit()?;
+        Ok(out)
+    }
+
+    /// `resume.release` gave up waiting for conversation `sid`: what waited goes on.
+    pub fn mac_handoff_cancel(&mut self, sid: &str) {
+        self.mac_handoff_ended(sid);
+        self.commit();
+    }
+
+    /// Whether conversation `sid` is kept for a terminal now.
+    pub(super) fn mac_handoff_holds(&self, sid: &str) -> bool {
+        self.mac_handoffs
+            .get(sid)
+            .is_some_and(|h| h.until > Instant::now())
+    }
+
+    /// The hand-off of conversation `sid` is over: an instruction that waited for it starts
+    /// the process, as one sent now would.
+    pub(super) fn mac_handoff_ended(&mut self, sid: &str) {
+        if self.mac_handoffs.remove(sid).is_none() {
+            return;
+        }
+        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
+        if queued && matches!(self.held(sid), Some(Held::Released | Held::Releasing)) {
+            self.owned_open(sid);
+        }
+    }
+
+    /// Ends the hand-offs that have expired (the watcher, every 2 seconds).
+    pub fn mac_handoffs_expire(&mut self) {
+        let now = Instant::now();
+        let over: Vec<String> = self
+            .mac_handoffs
+            .iter()
+            .filter(|(_, h)| h.until <= now)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        if over.is_empty() {
+            return;
+        }
+        for sid in over {
+            self.mac_handoff_ended(&sid);
+        }
+        self.commit();
+    }
+
+    /// What every answer to a hand-off of session `sid` says.
+    fn mac_answer(&self, sid: &str) -> MacRelease {
+        let s = self.sessions.get(sid);
+        MacRelease {
+            session: sid.to_owned(),
+            agent: s.map_or(Agent::Claude, |s| s.rec.agent),
+            state: "releasing",
+            cwd: s.map(|s| s.rec.cwd.clone()).unwrap_or_default(),
+            turn: None,
             command: None,
             program: None,
             args: vec![],
+            env: BTreeMap::new(),
             message: None,
-        };
-        if agent == Agent::Claude {
-            let busy = self
-                .owned_launch(&sid)
-                .is_some_and(|l| l.shown_held() == Held::Daemon)
-                && self.owned_busy(&sid);
-            if busy && !interrupt {
-                out.state = "busy";
-                return Ok(out);
-            }
-            let command_id = format!("mac-{}", self.next_id());
-            let r = self.session_release(&command_id, &sid, interrupt, now_ms());
-            if !r.ok {
-                return Err(r.message.unwrap_or_else(|| "the daemon refused".into()));
-            }
-            let data = r.data.unwrap_or_default();
-            out.state = match data.get("held").and_then(Value::as_str) {
-                Some("released") => "free",
-                Some("mac") => "mac",
-                Some("leftover") => "leftover",
-                _ => "releasing",
-            };
-            out.message = r.message;
-            if out.state != "free" {
-                return Ok(out);
-            }
         }
+    }
+
+    /// Fills in how a terminal opens the conversation.
+    fn mac_free(&self, out: &mut MacRelease) {
+        let Some(s) = self.sessions.get(&out.session) else {
+            return;
+        };
+        let id = s.rec.agent_session_id.clone();
+        out.program = self.mac_program(out.agent);
+        let (var, dir, default) = match out.agent {
+            Agent::Claude => ("CLAUDE_CONFIG_DIR", &self.locations.claude, ".claude"),
+            Agent::Codex => ("CODEX_HOME", &self.locations.codex, ".codex"),
+        };
+        // Named only when it isn't the default: Claude Code keeps its sign-in apart for a
+        // configuration directory named so.
+        let named =
+            (*dir != self.locations.home.join(default)).then(|| dir.to_string_lossy().into_owned());
+        out.env.insert(var.to_owned(), named);
+        out.args = match out.agent {
+            Agent::Claude => vec!["--resume".into(), id],
+            Agent::Codex => vec!["resume".into(), id],
+        };
+        out.command = Some(format!("{} {}", out.agent.as_str(), out.args.join(" ")));
+    }
+
+    fn mac_program(&self, agent: Agent) -> Option<String> {
         let configured = match agent {
             Agent::Claude => self.cfg.claude_bin.as_deref(),
             Agent::Codex => self.cfg.codex_bin.as_deref(),
         };
-        out.program = crate::launch::find_bin(agent, configured, &self.locations.home)
-            .map(|p| p.to_string_lossy().into_owned());
-        out.args = match agent {
-            Agent::Claude => vec!["--resume".into(), id.clone()],
-            Agent::Codex => vec!["resume".into(), id.clone()],
-        };
-        out.command = Some(format!("{} {}", agent.as_str(), out.args.join(" ")));
-        Ok(out)
+        crate::launch::find_bin(agent, configured, &self.locations.home)
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    /// Stores and announces what changed; `Err` once the database has failed.
+    fn mac_commit(&mut self) -> Result<(), String> {
+        self.commit();
+        if self.store_failed {
+            return Err("the daemon's database failed; see its log".into());
+        }
+        Ok(())
     }
 
     /// The session of a conversation the Mac lists, by its session id or the agent's id.
-    fn mac_session(&self, key: &str) -> Option<String> {
+    pub fn mac_session(&self, key: &str) -> Option<String> {
         self.sessions
             .values()
             .filter(|s| s.rec.status == SessionStatus::Active)

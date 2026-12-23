@@ -26,10 +26,10 @@ The app's questions and messages (opening at login on the first start, installin
 
 Claude Code's `--resume` picker leaves out the conversations the daemon runs for devices, so the menu lists them (**Conversations from your iPhone**, from `resume.list`, [02-agent-adapters](../docs/spec/02-agent-adapters.md#opening-them-at-the-mac)).
 
-- **What an item does.** It writes a `.command` file, a shell script that runs the bundled `denrei resume <session id>` in the conversation's directory, with `DENREI_CONTROL_SOCK` set to the socket the app uses, and opens the file with `NSWorkspace`. `denrei resume` has the daemon let go of the conversation (asking first during a turn), then runs `claude --resume` or `codex resume` in its place.
+- **What an item does.** It writes a `.command` file, a shell script that runs the bundled `denrei resume <session id>` in the conversation's directory, with `DENREI_CONTROL_SOCK` set to the socket the app uses, and opens the file with `NSWorkspace`. `denrei resume` has the daemon hand a Claude Code conversation over (asking first during a Claude Code turn), then runs `claude --resume` or `codex resume` in its place; a Codex thread opens at once.
 - **Why a `.command` file.** Opening a file needs no permission: an AppleScript to Terminal would make macOS ask the user to let denrei for Mac control Terminal (Automation), and the app would need the Apple Events entitlement. A `.command` file also opens in the app the user chose for them, not only in Terminal.
-- **The file** is the user's alone (`0700`, in the app's temporary directory) and removes itself as it starts.
-- **Disabled items.** A conversation open at the Mac already, or held by a Claude Code process from before the daemon restarted, says so and can't be chosen.
+- **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
+- **Disabled items.** A conversation open at the Mac already, being opened in a terminal, or held by a Claude Code process from before the daemon restarted, says so and can't be chosen.
 
 ## Updates
 

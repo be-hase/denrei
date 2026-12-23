@@ -98,7 +98,7 @@ struct ConversationItems: View {
     var body: some View {
         ForEach(model.conversationLines, id: \.conversation.id) { line in
             Button(line.text) { model.openInTerminal(line.conversation) }
-                .disabled(!line.conversation.place.canOpen)
+                .disabled(!line.conversation.canOpen)
         }
     }
 }

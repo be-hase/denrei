@@ -615,6 +615,9 @@ pub struct Engine {
     /// The last process number given (`crate::owned::Spawn::run`): unique among all the
     /// daemon's processes while it runs, which is as long as any of them is driven.
     owned_last_run: u64,
+    /// Claude Code conversations being handed to a terminal at the Mac (`denrei resume`),
+    /// by session: no process starts for one meanwhile (`mac.rs`).
+    mac_handoffs: HashMap<String, mac::Handoff>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -1018,6 +1021,7 @@ impl Engine {
             owned_actions: Vec::new(),
             owned_tx: None,
             owned_last_run: 0,
+            mac_handoffs: HashMap::new(),
             launch_reads: None,
             launch_bins: None,
             command_clock: None,

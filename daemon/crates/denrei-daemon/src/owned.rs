@@ -1987,6 +1987,8 @@ fn decision_answer(tool: &str, input: &Value, decision: &Value) -> Value {
 pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
+        // Hand-offs to a terminal that no terminal took up: what waited goes on.
+        lock(&engine).mac_handoffs_expire();
         // Processes from before a restart that couldn't be ended: gone yet?
         let stuck = lock(&engine).owned_stuck();
         for (launch, pid, start) in stuck {

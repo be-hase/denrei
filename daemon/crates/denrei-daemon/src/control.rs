@@ -1328,44 +1328,53 @@ fn failed(message: impl Into<String>) -> LocalReply {
 
 /// How long `resume.release` waits for the daemon's process to be gone: it exits in a
 /// fraction of a second when idle, and the watcher looks again every 2 seconds after a
-/// restart.
+/// restart. Shorter than the hand-off is kept while it ends (`engine::mac::HANDOFF_ENDING`).
 const RESUME_WAIT: Duration = Duration::from_secs(15);
 const RESUME_POLL: Duration = Duration::from_millis(100);
 
 /// `resume.list` and `resume.release`: the conversations devices started or resumed, and
-/// letting one go for a terminal at the Mac (`denrei resume`, denrei for Mac's menu).
+/// handing one to a terminal at the Mac (`denrei resume`, denrei for Mac's menu).
 async fn resume_cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
+    let reply = |r: crate::engine::MacRelease| LocalReply::Result {
+        message: r.message.clone(),
+        output: Some(serde_json::to_value(&r).unwrap_or_default()),
+    };
     match cmd {
-        "resume.list" => {
-            let list = lock(engine).mac_conversations();
-            LocalReply::Result {
+        "resume.list" => match lock(engine).mac_conversations() {
+            Ok(list) => LocalReply::Result {
                 output: Some(json!({"conversations": list})),
                 message: None,
-            }
-        }
+            },
+            Err(e) => failed(e),
+        },
         "resume.release" => {
             let Some(key) = args.get("session").and_then(Value::as_str) else {
                 return failed("resume.release needs a session");
             };
-            let interrupt = args.get("interrupt").and_then(Value::as_bool) == Some(true);
+            // An interrupt names the turn it was asked for, so it never stops another.
+            let interrupt = args.get("interrupt_turn").and_then(Value::as_i64);
             let deadline = tokio::time::Instant::now() + RESUME_WAIT;
-            // Asked again until the process is gone: only an answer of `free` was checked
-            // against Claude Code's session records right then. The interrupt is asked once.
-            let mut first = true;
+            // Let go of once; then only looked at until the process is gone.
+            let r = match lock(engine).mac_release(key, interrupt) {
+                Ok(r) => r,
+                Err(e) => return failed(e),
+            };
+            let sid = r.session.clone();
+            if r.state != "releasing" {
+                return reply(r);
+            }
             loop {
-                let r = lock(engine).mac_release(key, interrupt && first);
-                first = false;
-                match r {
-                    Ok(r) if r.state == "releasing" && tokio::time::Instant::now() < deadline => {
-                        tokio::time::sleep(RESUME_POLL).await;
-                    }
-                    Ok(r) => {
-                        return LocalReply::Result {
-                            message: r.message.clone(),
-                            output: Some(serde_json::to_value(&r).unwrap_or_default()),
-                        };
-                    }
+                tokio::time::sleep(RESUME_POLL).await;
+                let r = match lock(engine).mac_handoff_poll(&sid) {
+                    Ok(r) => r,
                     Err(e) => return failed(e),
+                };
+                if r.state != "releasing" {
+                    return reply(r);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    lock(engine).mac_handoff_cancel(&sid);
+                    return reply(r);
                 }
             }
         }
