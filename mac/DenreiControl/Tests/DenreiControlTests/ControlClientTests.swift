@@ -260,6 +260,16 @@ import Testing
                     ["agent": "claude", "plugin": "denrei@denrei"], ["agent": "claude", "remove": []],
                 ]
             ]).installedPlugins == [.init(agent: "codex", remove: remove)])
+        #expect(DaemonStatus(appStatus: [:]).continued == [])
+        #expect(
+            DaemonStatus(appStatus: [
+                "continued": [
+                    ["id": "1", "title": "Fix the build", "device": "iPhone", "at": 1_798_039_486_455],
+                    ["id": "2", "device": "iPhone"], ["title": "no id"],
+                ]
+            ]).continued == [
+                .init(id: "1", title: "Fix the build", device: "iPhone"), .init(id: "2", title: nil, device: "iPhone"),
+            ])
         // As the daemon writes it: the local path's port or null, the relay's connection time
         // in Unix seconds.
         let s = DaemonStatus(appStatus: [

@@ -351,6 +351,16 @@
         }
       }
     },
+    "Continued on %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@で続けています"
+          }
+        }
+      }
+    },
     "Conversations from your iPhone: %lld" : {
       "localizations" : {
         "ja" : {
@@ -674,6 +684,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "すぐに接続が解除され、再接続できなくなります。もう一度使うには、ペアリングし直してください。"
+          }
+        }
+      }
+    },
+    "It was closed in the terminal, which shows the command that opens it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルでは閉じました。もう一度開くコマンドはターミナルに表示されています。"
           }
         }
       }

@@ -535,6 +535,8 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Knows {
     pub end: u64,
+    /// The place `end` is (`mark_of`), if it is known.
+    mark: Option<String>,
     said: Option<String>,
     /// The records that follow it, each with the one it follows.
     after: Vec<(String, String)>,
@@ -557,8 +559,15 @@ pub struct Since {
 impl Knows {
     /// All of transcript `path` as it is now.
     pub fn all_of(path: Option<&str>) -> Self {
+        let end = path.and_then(end_of);
+        Self::up_to(end.map(|(end, mark)| (end, Some(mark))).unwrap_or_default())
+    }
+
+    /// All of a transcript up to a place in it.
+    pub fn up_to((end, mark): (u64, Option<String>)) -> Self {
         Self {
-            end: path.map_or(0, len),
+            end,
+            mark,
             ..Self::default()
         }
     }
@@ -570,8 +579,9 @@ impl Knows {
             // Not written yet.
             return (self.end == 0).then(Since::default);
         };
-        let len = f.metadata().ok()?.len();
-        if len < self.end || len - self.end > READ_MAX {
+        let meta = f.metadata().ok()?;
+        let before = at_mark(&mut f, &meta, self.end, self.mark.as_deref())?;
+        if meta.len() - self.end > READ_MAX {
             return None;
         }
         f.seek(SeekFrom::Start(self.end)).ok()?;
@@ -628,8 +638,10 @@ impl Knows {
             let kept = follows.iter().filter(|(id, _)| after.contains(id.as_str()));
             kept.cloned().collect()
         });
+        let read = [&before[..], &buf[..(end - self.end) as usize]].concat();
         out.known = Knows {
             end,
+            mark: Some(mark_of(&meta, &read)),
             after: kept.unwrap_or_default(),
             said: own,
         };

@@ -1462,7 +1462,7 @@ fn app(
 ) -> LocalReply {
     match cmd {
         "status" => {
-            let (devices, outdated) = {
+            let (devices, outdated, continued) = {
                 let e = lock(engine);
                 let devices = e
                     .devices()
@@ -1474,7 +1474,7 @@ fn app(
                     .into_iter()
                     .map(|(name, too_old)| json!({"device": name, "too_old": too_old}))
                     .collect();
-                (devices, outdated)
+                (devices, outdated, e.continued())
             };
             LocalReply::Result {
                 output: Some(json!({
@@ -1482,6 +1482,7 @@ fn app(
                     "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
                     "devices": devices,
                     "outdated": outdated,
+                    "continued": continued,
                     "installed_plugins": plugins,
                     "pairing": services.pairing.is_open(),
                     "relay": serde_json::to_value(relay_status(engine, services)).unwrap_or_default(),
@@ -2119,6 +2120,7 @@ fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
         | denrei_proto::CommandOp::LaunchStart { .. }
         | denrei_proto::CommandOp::LaunchHistory { .. }
         | denrei_proto::CommandOp::LaunchSettings { .. }
+        | denrei_proto::CommandOp::SessionTakeOver { .. }
         | denrei_proto::CommandOp::SessionEnd { .. } => true,
         denrei_proto::CommandOp::SessionCommand { name, .. } => name == "compact",
         _ => false,

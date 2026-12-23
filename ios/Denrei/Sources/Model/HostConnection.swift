@@ -1388,9 +1388,9 @@ final class HostConnection: Identifiable {
         var description: String { message?.english ?? code ?? "refused" }
         /// What the user is told: by the code, with the Mac's own words when they add something.
         var errorDescription: String? {
+            // Words that say all there is, in the Mac's own terms.
+            if let message, let said = message.code, Self.standalone.contains(said) { return message.userText }
             guard let known else {
-                // Words that say all there is, in the Mac's own terms.
-                if let message, let said = message.code, Self.standalone.contains(said) { return message.userText }
                 return message.map { String(localized: "The Mac refused: \($0.userText)") }
                     ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
             }
@@ -1425,7 +1425,9 @@ final class HostConnection: Identifiable {
 
         /// The texts (by their codes) the Mac gives that are shown as they are, whatever the
         /// code: they say why and what to do.
-        private static let standalone: Set<String> = ["busy_releasing"]
+        private static let standalone: Set<String> = [
+            "busy_releasing", "mac_working", "mac_changed", "mac_not_closable", "mac_suspended",
+        ]
 
         private var known: String? {
             switch code {

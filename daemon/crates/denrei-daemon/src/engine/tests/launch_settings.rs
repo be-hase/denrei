@@ -28,6 +28,7 @@ fn start_with(lab: &Lab, e: &mut Engine, agent: Agent, s: &LaunchSettings) -> Co
             effort: s.effort.clone(),
             mode: s.mode.clone(),
             resume: None,
+            take_over: None,
         }),
     )
 }

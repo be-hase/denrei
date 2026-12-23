@@ -55,6 +55,15 @@ pub enum OwnedAction {
         pid: u32,
         start: String,
     },
+    /// Close the terminal at the Mac that has the conversation, for a device
+    /// (`mac::close_terminal`). Reported back with `owned_closed_at_mac`.
+    CloseAtMac {
+        launch: String,
+        sid: String,
+        conversation: String,
+        hold: String,
+        interrupt: bool,
+    },
     /// Run `run`, started under key `from` (a new Codex thread's launch), is session `to`
     /// from now on: a later start for `to` waits until it has exited, and its end is
     /// reported as `to`'s.
@@ -652,6 +661,12 @@ pub async fn run(
                             running.insert(to, r);
                         }
                     }
+                    OwnedAction::CloseAtMac { launch, sid, conversation, hold, interrupt } => {
+                        let (engine, dir) = (engine.clone(), sessions_dir.clone());
+                        tasks.spawn(async move {
+                            close_at_mac(engine, dir, (launch, sid), conversation, hold, interrupt).await
+                        });
+                    }
                     OwnedAction::Leftover { launch, pid, start } => {
                         // Before anything later of the driver's: a start waits for it.
                         let gone = end_leftover(&launch, pid, &start).await;
@@ -689,6 +704,27 @@ pub async fn run(
     })
     .await;
     tasks.abort_all();
+}
+
+/// Closes the terminal at the Mac that has session `sid`'s conversation, for the device that
+/// asked for it. What was said there and not shown yet comes first, before anything queued
+/// meanwhile starts the daemon's process.
+async fn close_at_mac(
+    engine: SharedEngine,
+    dir: Option<PathBuf>,
+    (launch, sid): (String, String),
+    conversation: String,
+    hold: String,
+    interrupt: bool,
+) {
+    let Some(dir) = dir else { return };
+    let pids = engine.clone();
+    let ours = move || lock(&pids).owned_pids();
+    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours).await;
+    if matches!(how, mac::Closing::Closed | mac::Closing::Free) {
+        crate::control::drain_mac_tail(&engine, &sid).await;
+    }
+    lock(&engine).owned_closed_at_mac(&launch, &hold, how);
 }
 
 /// What is left of a process of a daemon that was killed (`pid`, started at `start`), as
@@ -1014,8 +1050,15 @@ async fn drive(
         return;
     }
     // What it knows of the conversation: all that is written by now.
-    let path = lock(&engine).owned_transcript(&spec.sid, spec.run);
-    let known = Knows::all_of(path.as_deref());
+    // What was caught up, or else all of it: what the Mac writes from here on is looked for.
+    let (path, caught_up) = {
+        let e = lock(&engine);
+        (
+            e.owned_transcript(&spec.sid, spec.run),
+            e.owned_caught_up(&spec.sid, spec.run),
+        )
+    };
+    let known = caught_up.map_or_else(|| Knows::all_of(path.as_deref()), Knows::up_to);
     if let Some(dir) = &sessions_dir {
         // What can't be read may be a record of the Mac's: looked at again a few times, then
         // not started.
@@ -1649,10 +1692,22 @@ impl Driver {
         let dir = self.sessions_dir.clone().filter(|_| who);
         let (conversation, known) = (self.conversation.clone(), self.known.clone());
         let read = tokio::task::spawn_blocking(move || {
+            // The records first: a turn that is over in them is in the transcript.
+            let seen = dir.map(|d| {
+                let mut seen = Seen::Unreadable;
+                for _ in 0..RECORD_TRIES {
+                    seen = held_elsewhere(&d, &conversation, &ours);
+                    if seen != Seen::Unreadable {
+                        break;
+                    }
+                    std::thread::sleep(RECORD_RETRY);
+                }
+                seen
+            });
             let since = path
                 .as_deref()
                 .map(|p| (known.since(p), Knows::all_of(Some(p))));
-            (since, dir.map(|d| held_elsewhere(&d, &conversation, &ours)))
+            (since, seen)
         });
         let (since, seen) = match tokio::time::timeout(CATCH_UP_WAIT, read).await {
             Ok(Ok(r)) => r,
@@ -2497,14 +2552,15 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
                 tokio::task::spawn_blocking(move || held_in(Some(&look), &conversation, &ours))
                     .await
                     .unwrap_or(Seen::Unreadable);
+            let unread = seen == Seen::Unreadable;
             let hold = match seen {
                 Seen::Held(h) => Some(h),
                 Seen::Free => None,
                 // A record that can't be read now keeps a conversation known to be open there.
-                Seen::Unreadable if w.at_mac => w.mac,
+                Seen::Unreadable if w.at_mac => w.mac.clone(),
                 Seen::Unreadable => None,
             };
-            let open = hold.is_some() || (seen == Seen::Unreadable && w.at_mac);
+            let open = hold.is_some() || (unread && w.at_mac);
             // The process a hand-off is kept for (or one it runs: a wrapper the configured
             // command may be) has the conversation open: it is the Mac's as any terminal's,
             // and the hand-off is over (`mac_handoff_taken`).
@@ -2531,7 +2587,7 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
                 lock(&engine).mac_handoff_taken(&w.sid, pid);
             }
             // Looked for once since a restart, and told: shown where it is from now on.
-            if w.unscanned && (open || seen != Seen::Unreadable) {
+            if w.unscanned && (open || !unread) {
                 lock(&engine).owned_scanned(&w.sid);
             }
         }

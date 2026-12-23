@@ -96,6 +96,13 @@ impl Roster {
         self
     }
 
+    /// As if the session records said that `hold` has conversation `uuid`.
+    #[cfg(test)]
+    pub fn held(mut self, uuid: &str, hold: MacHold) -> Self {
+        self.holds.insert(uuid.to_owned(), hold);
+        self
+    }
+
     /// Whether something of conversation `uuid` may run, or is there. One not listed runs
     /// nothing.
     pub fn in_use(&self, uuid: &str) -> bool {
@@ -103,9 +110,15 @@ impl Roster {
         self.unnamed || self.in_use.contains_key(&id) || self.holds.contains_key(&id)
     }
 
+    /// Whether process `pid` is all that has conversation `uuid`.
+    pub fn only(&self, uuid: &str, pid: u32) -> bool {
+        let listed = self.in_use.get(&uuid.to_ascii_lowercase());
+        !self.unnamed && listed.is_none_or(|pids| pids.iter().all(|p| *p == Some(pid)))
+    }
+
     /// Who has conversation `uuid` at the Mac, as far as the session records say.
     pub fn hold(&self, uuid: &str) -> Option<MacHold> {
-        self.holds.get(&uuid.to_ascii_lowercase()).copied()
+        self.holds.get(&uuid.to_ascii_lowercase()).cloned()
     }
 }
 
@@ -227,7 +240,7 @@ mod tests {
         let me = std::process::id();
         let out = format!(
             r#"[{{"pid":{me},"kind":"interactive","sessionId":"{UUID}","status":"idle"}},
-                {{"pid":7,"kind":"interactive","sessionId":"{OTHER}","status":"idle"}}]"#
+                {{"pid":1,"kind":"interactive","sessionId":"{OTHER}","status":"idle"}}]"#
         );
         let live = |pid: u32, id: &str, entrypoint: &str, status: &str| Live {
             pid,
@@ -243,7 +256,7 @@ mod tests {
                 .unwrap()
                 .with_records(records, &ids, ours)
         };
-        let terminal = live(7, OTHER, "cli", "idle");
+        let terminal = live(1, OTHER, "cli", "idle");
         let idle = [live(me, UUID, "claude-desktop", "idle"), terminal.clone()];
         let r = read(Some(&idle), &[]);
         assert!(!r.in_use(UUID) && r.hold(UUID).is_none());

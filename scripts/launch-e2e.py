@@ -27,7 +27,8 @@ the Mac) has the daemon show the turns written to the transcript meanwhile as th
 keep instructions queued until it goes, then start its process and deliver them; it lets go
 of the process when a turn under way ends. A record of the Claude desktop app's process, idle,
 keeps nothing from the device; while it answers, instructions wait, and a process that missed
-what was said there is replaced before the next one. `denrei resume`
+what was said there is replaced before the next one. A terminal that has it open is closed for
+the device (`/take`), at once or when it is done, and never twice. `denrei resume`
 lists the conversation, hands it over during a turn only with `--interrupt`, and runs `claude
 --resume` in its directory once the process has exited. Codex launches a
 thread; instructions sent during a turn follow it in order; an approval is answered from the
@@ -400,6 +401,53 @@ def main(work):
         close()
         print("an idle Claude app held nothing; its turns were waited for, shown, and known afterwards")
 
+        # Q. Open in a terminal at the Mac, and gone on with from the device: the terminal's
+        # Claude Code is closed, and what waited is delivered. While it works, only once it is
+        # done, or with what runs there stopped.
+        close = at_mac(uuid_)
+        until(lambda l: "held: mac (terminal, idle)" in l, "the terminal seen", 10)
+        send("take it here")
+        until(lambda l: "delivered once the conversation is closed" in l, "the instruction queued", 10)
+        send("/take")
+        until(lambda l: l.strip() == "ok: closing the session at the Mac to continue here", "the take-over", 10)
+        assert close.holder.wait(timeout=10) == 143
+        pid = delivered("take it here", "the instruction once the terminal was closed")["pid"]
+        until(lambda l: l.rstrip().endswith("◆ done: take it here"), "its answer", 10)
+        told = daemon.control({"type": "app", "cmd": "status", "args": {}})["output"]["continued"]
+        assert [c["device"] for c in told] == ["e2e-device"] and "release notes" in told[0]["title"], told
+        time.sleep(10)  # opened again sooner, it would be told as coming back
+        close = at_mac(uuid_, status="busy")
+        until(lambda l: "held: mac (terminal, busy)" in l, "the terminal at work", 10)
+        send("once it is done")
+        send("/take")
+        until(lambda l: "the session at the Mac is working" in l, "the refusal", 10)
+        send("/take idle")
+        until(lambda l: l.strip() == "ok: it continues here once the Mac is done", "the wait for it", 10)
+        time.sleep(2.5)
+        assert close.holder.poll() is None
+        close.status("idle")
+        assert close.holder.wait(timeout=10) == 143
+        pid = delivered("once it is done", "the instruction once the terminal was done")["pid"]
+        until(lambda l: l.rstrip().endswith("◆ done: once it is done"), "its answer", 10)
+        # One that a wrapper starts again is told, and not closed twice; one that doesn't end is
+        # left as it is.
+        close = at_mac(uuid_)
+        until(lambda l: "held: mac (terminal, idle)" in l, "the terminal seen", 10)
+        send("/take")
+        assert close.holder.wait(timeout=10) == 143
+        close = at_mac(uuid_, stubborn=True)
+        until(lambda l: l.rstrip().endswith("It was opened at the Mac again."), "it came back", 10)
+        time.sleep(1)  # the session names the new terminal by now, not the one that was closed
+        send("/take interrupt")
+        until(lambda l: l.rstrip().endswith("the session at the Mac didn't close; close it there"),
+              "one that doesn't end", 10)
+        assert close.holder.poll() is None
+        close()
+        until(lambda l: "held: released" in l, "closed there after all", 10)
+        send("free again")
+        pid = delivered("free again", "the instruction after the stubborn one")["pid"]
+        print("a conversation open in a terminal was taken over: idle, once done; one that stayed was left")
+
         # J. `denrei resume` at the Mac lists the conversation; during a turn it lets go of
         # nothing unless asked to interrupt, and then runs `claude --resume` in the
         # conversation's directory once the process has exited.
@@ -700,17 +748,24 @@ def main(work):
         line = until(lambda l: f" {uuid_} " in l, "the first conversation in the history")
         n = line.strip().split(".", 1)[0]
         assert "write the release notes" in line and "running" not in line and "at the Mac" not in line, line
+        # A terminal at the Mac opened it since: it is resumed by closing it there.
+        close = at_mac(uuid_)
+        send("/history claude 1")
+        until(lambda l: uuid_ in l and "at the Mac: terminal, idle" in l, "it open at the Mac")
         send(f"/resume claude 1 {n} pick it up")
+        until(lambda l: "the conversation is open elsewhere" in l, "the refusal of a resume that doesn't ask")
+        send(f"/resume claude 1 {n} take=now pick it up")
         line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Claude resume's launch")
         resumed_id = line.split()[1]
         line = until(lambda l: f"] launch {resumed_id} " in l and " bound:" in l, "the Claude resume binding")
-        assert line.rstrip().endswith(f"→ {claude_session}"), line
+        assert f"→ {claude_session}" in line, line
         got = delivered("pick it up", "the resumed Claude instruction")
         run = owned_runs()[-1]
         assert run["argv"][8:] == ["--resume", uuid_, "--permission-mode", "default"] and run["sid"] == uuid_, run
         send(f"/end {resumed_id}")
         until(lambda l: f"] launch {resumed_id} " in l and " ended:" in l, "the resumed Claude launch's end")
-        print("a closed Claude conversation was listed with its title and resumed, and got its instruction")
+        assert close.holder.wait(timeout=10) == 143
+        print("a closed Claude conversation, open in a terminal since, was resumed by closing it there")
 
         send("/end abcdefgh")
         until(lambda l: "error (no_session)" in l, "an unknown launch refused")

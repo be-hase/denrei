@@ -33,6 +33,12 @@ enum Demo: String {
     /// The shop session open at the Mac, so instructions wait for it to be closed there; one
     /// ended while it is; and two sessions of one name.
     case atMac = "at-mac"
+    /// It works in the terminal; it is to be closed there once it is done; it is suspended there;
+    /// it is open in two terminals.
+    case atMacBusy = "at-mac-busy"
+    case atMacWaits = "at-mac-waits"
+    case atMacSuspended = "at-mac-suspended"
+    case atMacSeveral = "at-mac-several"
     /// The shop session while the Claude app at the Mac answers in it, or has something of its
     /// own under way.
     case atMacApp = "at-mac-app"
@@ -153,7 +159,7 @@ enum Demo: String {
                       "markdown": say("Done: `total()` now adds the tax rate of the invoice's region.",
                                       "対応しました。`total()` が請求書の地域の税率を加えるようにしました。")]),
             ])
-        case .atMac, .atMacApp, .atMacAppBackground:
+        case .atMac, .atMacBusy, .atMacWaits, .atMacSuspended, .atMacSeveral, .atMacApp, .atMacAppBackground:
             // A turn said in the terminal at the Mac, shown as the Mac's, then an instruction
             // from here that waits for the conversation to be closed there.
             guard let session = studio.sessions[shop] else { return }
@@ -164,7 +170,8 @@ enum Demo: String {
             let more = [
                 summary("claude:fix-work", "claude", "work/api", title: say("Fix the tests", "テストを直す")),
                 summary("claude:fix-oss", "claude", "oss/api", title: say("Fix the tests", "テストを直す")),
-                summary(left, "claude", "report", title: say("Monthly report", "月次レポート"), rc: false, held: "mac"),
+                summary(left, "claude", "report", title: say("Monthly report", "月次レポート"), rc: false, held: "mac",
+                        mac: ["place": "terminal", "state": "idle", "take_over": true, "hold": "h4"]),
             ]
             studio.demo(more.map { s in
                 json(s.merging(["t": "event", "s": s["id"] ?? "", "seq": 1, "at": now - 5_400_000, "kind": "session.updated"]) { a, _ in a })
@@ -181,7 +188,7 @@ enum Demo: String {
                 json(["t": "event", "s": shop, "seq": 702, "at": now - 60_000, "kind": "prompt.state",
                       "command_id": queued.commandID, "state": "queued", "position": 1,
                       "reason": "queued; it waits for the Mac",
-                      "detail": ["code": demo == .atMac ? "queued_at_mac" : "queued_for_claude_app"]]),
+                      "detail": ["code": demo == .atMacApp || demo == .atMacAppBackground ? "queued_for_claude_app" : "queued_at_mac"]]),
             ])
         case .pairing, .voice, .connections, .empty:
             break
@@ -277,7 +284,11 @@ enum Demo: String {
     /// What has the shop session at the Mac, if anything does.
     private var shopAtMac: [String: Any]? {
         switch self {
-        case .atMac: ["place": "terminal", "state": "idle"]
+        case .atMac: ["place": "terminal", "state": "idle", "take_over": true, "hold": "h1"]
+        case .atMacBusy: ["place": "terminal", "state": "busy", "take_over": true, "hold": "h1"]
+        case .atMacWaits: ["place": "terminal", "state": "busy", "take_over": true, "hold": "h1", "when_idle": true]
+        case .atMacSuspended: ["place": "terminal", "state": "suspended"]
+        case .atMacSeveral: ["place": "terminal", "state": "idle"]
         case .atMacApp: ["place": "claude_app", "state": "busy"]
         case .atMacAppBackground: ["place": "claude_app", "state": "background"]
         default: nil
@@ -661,7 +672,11 @@ enum Demo: String {
                 (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, ["running": true]),
                 // One the user went on with in a terminal at the Mac.
                 (say("Speed up the image upload", "画像のアップロードを速くする"), 0.5,
-                 ["running": true, "at_mac": true, "mac": ["place": "terminal", "state": "idle"]]),
+                 ["running": true, "at_mac": true,
+                  "mac": ["place": "terminal", "state": "idle", "take_over": true, "hold": "h2"]]),
+                (say("Test the retry of failed payments", "支払いの再試行をテストする"), 0.55,
+                 ["running": true, "at_mac": true,
+                  "mac": ["place": "terminal", "state": "busy", "take_over": true, "hold": "h3"]]),
                 // One the Claude app answers in.
                 (say("Name the settings by what they do", "設定の名前を内容に合わせる"), 0.6,
                  ["running": true, "at_mac": true, "mac": ["place": "claude_app", "state": "busy"]]),

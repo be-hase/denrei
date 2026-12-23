@@ -251,6 +251,14 @@ module lifecycle {
     // (02, Who has it at the Mac), and is left out but for the turns it takes
     // (`macAnswers`).
     terminal: str -> bool,
+    // The world: a turn, or a command it started, runs in that terminal.
+    terminalWorks: str -> bool,
+    // A device asked to go on with the conversation once that terminal is idle
+    // (`session.take_over` `when_idle`). Kept in memory only.
+    closeWhenIdle: str -> bool,
+    // ghost: each terminal closed for a device: (whether it worked then,
+    // whether that device, or none, asked to stop what runs in it).
+    closed: Set[(bool, bool)],
     // The world: something was said at the Mac that the daemon's process of the
     // conversation doesn't know of, having started before. The daemon learns of
     // it only by reading the transcript, right before it writes an instruction.
@@ -294,7 +302,7 @@ module lifecycle {
     // "startAfterLeftover", "claimFailed", "rewaited", "releaseUnscanned",
     // "scanned", "scanReleased", "unreadable", "foundOpen", "startUnreadable",
     // "claimAtMac", "deliveredAtMac", "handedOff", "handedRegistered",
-    // "deliveredMissing", "split", "queuedForHandoff", "handoffTakenUp", "startRefused", "handoffTaken")
+    // "deliveredMissing", "split", "tookOver", "queuedForHandoff", "handoffTakenUp", "startRefused", "handoffTaken")
     events: Set[str],
   }
 
@@ -1732,7 +1740,50 @@ module lifecycle {
     placeOf(st, s) > 0,
     // (closed, it may have said something the daemon's process missed)
     st' = { ...st, terminal: st.terminal.set(s, not(st.terminal.get(s))),
+                   terminalWorks: st.terminalWorks.set(s, false),
+                   closeWhenIdle: st.closeWhenIdle.set(s, false),
                    missed: st.missed.set(s, st.missed.get(s) or (st.terminal.get(s) and st.live.get(s) > 0)) },
+  }
+
+  // The terminal starts to work, or is done.
+  action terminalTurn(s: str): bool = all {
+    st.terminal.get(s),
+    st' = { ...st, terminalWorks: st.terminalWorks.set(s, not(st.terminalWorks.get(s))) },
+  }
+
+  // A device goes on with a conversation a terminal at the Mac has open
+  // (`session.take_over`): the daemon closes that terminal, one it can't be
+  // wrong about, and what waited is taken up as when its user closes it.
+  // While it works, only when the device asks to stop what runs there
+  // (`interrupt`), or once it is idle (`closeWhenIdle`). The daemon reads what
+  // the terminal does right before it signals it. (In the model the terminal is
+  // gone at once. One the daemon can't tell for sure, a suspended one, one
+  // that doesn't go and one that is started again are left out: nothing changes
+  // for them but what the watcher sees.)
+  pure def terminalCloses(st: State, s: str, interrupt: bool): State = {
+    val l = ownedOf(st, s)
+    val st1 = { ...setL(st, l, { ...st.launches.get(l), held: Released }),
+                terminal: st.terminal.set(s, false), terminalWorks: st.terminalWorks.set(s, false),
+                closeWhenIdle: st.closeWhenIdle.set(s, false),
+                seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true),
+                closed: st.closed.union(Set((st.terminalWorks.get(s), interrupt))),
+                events: st.events.union(Set("tookOver")) }
+    takeUpQueued(st1, s)
+  }
+  pure def closable(st: State, s: str): bool = and {
+    ownedOf(st, s) > 0,
+    getOr(st.launches, ownedOf(st, s), UNUSED_LAUNCH).held == Mac,
+    st.terminal.get(s), st.handTerm.get(s) != 3, not(leftoverStuck(st, s)), not(st.unreadable.get(s)),
+  }
+  action takeOver(s: str, interrupt: bool, whenIdle: bool): bool = all {
+    closable(st, s), sess(st, s).rc,
+    PAIRED.exists(d => authorized(st, d)),
+    if (not(st.terminalWorks.get(s)) or interrupt) st' = terminalCloses(st, s, interrupt)
+    else all { whenIdle, st' = { ...st, closeWhenIdle: st.closeWhenIdle.set(s, true) } },
+  }
+  action takesOverWhenIdle(s: str): bool = all {
+    st.closeWhenIdle.get(s), closable(st, s), not(st.terminalWorks.get(s)),
+    st' = terminalCloses(st, s, false),
   }
 
   // The Claude desktop app, which had the conversation idle, answers in it
@@ -2224,6 +2275,7 @@ module lifecycle {
                  sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
                  live: SESSIONS.mapBy(s => 0),
                  missed: SESSIONS.mapBy(s => false),
+                 closeWhenIdle: SESSIONS.mapBy(s => false),
                  terminal: SESSIONS.mapBy(s => st2.terminal.get(s) or foreign.contains(s)),
                  looked: SESSIONS.mapBy(s => false),
                  reserved: SESSIONS.mapBy(s => 0),
@@ -2336,6 +2388,9 @@ module lifecycle {
     live: SESSIONS.mapBy(s => 0),
     terminal: SESSIONS.mapBy(s => false),
     missed: SESSIONS.mapBy(s => false),
+    terminalWorks: SESSIONS.mapBy(s => false),
+    closeWhenIdle: SESSIONS.mapBy(s => false),
+    closed: Set(),
     unreadable: SESSIONS.mapBy(s => false),
     reserved: SESSIONS.mapBy(s => 0),
     handTerm: SESSIONS.mapBy(s => 0),
@@ -2415,7 +2470,7 @@ module lifecycle {
       // launches, and where a Claude conversation is
       any {
         launchBind(l, s), launchFail(l), codexEnds(l), codexEndFails(l),
-        ownedObserves(l), ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), macAnswers(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
+        ownedObserves(l), ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), terminalTurn(s), takeOver(s, flag, true), takesOverWhenIdle(s), macAnswers(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
         leftoverDone(l, flag),
       },
       // handing a conversation to a terminal at the Mac
@@ -2449,7 +2504,7 @@ module lifecycle {
       step,
       any {
         ownedObserves(l), ownedStarts(l, true), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s), ownedIdle(s),
-        macAnswers(s), ownedOffer(s), ownedClaim(s), ownedRewait(s), leftoverDone(l, true),
+        macAnswers(s), terminalTurn(s), takeOver(s, false, true), takesOverWhenIdle(s), ownedOffer(s), ownedClaim(s), ownedRewait(s), leftoverDone(l, true),
       },
       any { handOff(s, true), handedStarts(s), handedRegisters(s), handedExits(s), handoffEnds(s), handoffTaken(s) },
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
@@ -2833,6 +2888,10 @@ module lifecycle {
   // what was said at the Mac before: the conversation would split.
   val knowsWhatTheMacSaid: bool = not(st.events.contains("deliveredMissing"))
 
+  // What runs in a terminal at the Mac is stopped only when a device asks for
+  // that.
+  val stopsAtMacOnlyWhenAsked: bool = st.closed.forall(c => c._1 implies c._2)
+
   // Every invariant 03 lists, and those of launched sessions.
   // A Codex launch being ended is still bound, its session connected, with
   // nothing queued: it isn't shown as ended while its agent may run on.
@@ -2854,7 +2913,7 @@ module lifecycle {
     knownWriterNotReleased,
     releasingEnds,
     lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, knowsWhatTheMacSaid,
-    endingStaysBound,
+    stopsAtMacOnlyWhenAsked, endingStaysBound,
   }
 
   // ---------------------------------------------------------------------------
@@ -2967,6 +3026,9 @@ module lifecycle {
   val reachMacAtWrite: bool = st.letGoBy.contains("macAtWrite")
   val reachMissed: bool = st.letGoBy.contains("missed")
   val reachSplit: bool = st.events.contains("split")
+  // A terminal closed for a device to go on; one that worked.
+  val reachTookOver: bool = st.events.contains("tookOver")
+  val reachStoppedAtMac: bool = st.closed.exists(c => c._1)
   val reachHandedOff: bool = st.events.contains("handedOff")
   val reachHandedRegistered: bool = st.events.contains("handedRegistered")
   val reachQueuedForHandoff: bool = st.events.contains("queuedForHandoff")

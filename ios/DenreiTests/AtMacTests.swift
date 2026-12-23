@@ -121,6 +121,28 @@ struct AtMacTests {
         #expect(HostConnection.CommandFailed(code: "busy", message: releasing).userText == releasing.userText)
     }
 
+    @Test func aRequestKeepsWhatItDoesAboutTheTerminalThatHasItsConversation() throws {
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let take = TakeOver(hold: "h", whenIdle: true)
+        let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", resume: "6f1e", takeOver: take)
+        guard case let .launchStart(_, _, _, _, _, _, resume, takeOver) = HostConnection.command(request) else {
+            Issue.record("not a launch.start"); return
+        }
+        #expect(resume == "6f1e" && takeOver == take)
+        // Kept across a restart of the app, to be sent again as it was.
+        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        #expect(kept.takeOver == take && kept.same(as: request))
+        var other = request
+        other.takeOver = TakeOver(hold: "h", interrupt: true)
+        #expect(!other.same(as: request))
+        // A new conversation has none.
+        #expect(LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", takeOver: take).takeOver == nil)
+        // Why the Mac wouldn't close it reads as it is, whatever the code.
+        let refused = MacText("denrei can't close this session at the Mac; close it there",
+                              detail: .object(["code": .string("mac_not_closable")]))
+        #expect(HostConnection.CommandFailed(code: "not_allowed", message: refused).userText == refused.userText)
+    }
+
     @Test func pastConversationsOpenAtTheMacCantBePicked() {
         let page = PastConversations(data: .object([
             "conversations": .array([
@@ -128,11 +150,17 @@ struct AtMacTests {
                          "mac": .object(["place": .string("claude_app"), "state": .string("busy")])]),
                 .object(["id": .string("b"), "running": .bool(true)]),
                 .object(["id": .string("c")]),
+                // A terminal the Mac can close for it.
+                .object(["id": .string("d"), "running": .bool(true), "at_mac": .bool(true),
+                         "mac": .object(["place": .string("terminal"), "state": .string("idle"),
+                                         "take_over": .bool(true), "hold": .string("h")])]),
             ]),
         ]))
-        #expect(page.conversations.map(\.atMac) == [true, false, false])
-        #expect(page.conversations.map(\.available) == [false, false, true])
-        #expect(page.conversations.map(\.mac) == [AtMac(place: .claudeApp, state: .busy), nil, nil])
+        #expect(page.conversations.map(\.atMac) == [true, false, false, true])
+        #expect(page.conversations.map(\.available) == [false, false, true, true])
+        #expect(page.conversations.map(\.mac) == [
+            AtMac(place: .claudeApp, state: .busy), nil, nil, AtMac(place: .terminal, state: .idle, hold: "h"),
+        ])
         #expect(AtMac.label(page.conversations[0].mac) == String(localized: "Working at the Mac"))
         #expect(AtMac.label(nil) == String(localized: "Open at the Mac"))
     }

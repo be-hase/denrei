@@ -10,6 +10,7 @@ use denrei_proto::{LaunchInfo, LaunchRef, LaunchSettings, LaunchState};
 
 use super::*;
 use crate::launch::{self, Action, settings};
+use crate::owned::mac::{Doing, MacHold};
 
 pub(super) struct Launch {
     pub rec: LaunchRec,
@@ -76,7 +77,20 @@ pub(super) struct Launch {
     /// Opened at the Mac during a turn: the process goes when it ends.
     pub mac_open: bool,
     /// Claude Code, owned: who has the conversation at the Mac, while somebody does.
-    pub mac: Option<crate::owned::mac::MacHold>,
+    pub mac: Option<MacHold>,
+    /// Claude Code, owned: the terminal that has it is being closed for a device
+    /// (`Engine::take_over_now`).
+    pub closing: bool,
+    /// ...or is to be once it is idle: its name (`MacHold::name`).
+    pub close_when_idle: Option<String>,
+    /// The device that asked for either.
+    pub close_for: String,
+    /// The one closed last, by its name, and when: opened there again right after, devices are
+    /// told.
+    pub closed: Option<(String, Instant)>,
+    /// It resumes a conversation a terminal has, and hasn't opened it yet: opened once the
+    /// terminal is closed, also with nothing queued.
+    pub opens_once_free: bool,
     /// Codex, being ended (`LaunchRec::stop_pending`): who asked.
     pub end_by: Origin,
     /// Codex: devices were told that ending it failed, or it was still to do at a restart:
@@ -112,12 +126,48 @@ fn attach_hint(rec: &LaunchRec, held: super::Held) -> Option<String> {
 
 /// What a launched session's summary says of who has its conversation at the Mac, while it is
 /// held there.
-pub(super) fn at_mac(hold: Option<crate::owned::mac::MacHold>) -> Option<denrei_proto::AtMac> {
+pub(super) fn at_mac(hold: Option<&MacHold>) -> Option<denrei_proto::AtMac> {
     let h = hold?;
+    let name = h.name();
     Some(denrei_proto::AtMac {
         place: h.place.as_str().to_owned(),
         state: h.doing.as_str().to_owned(),
+        take_over: name.is_some(),
+        hold: name,
+        remote: h.remote,
+        when_idle: false,
+        closing: false,
     })
+}
+
+/// The refusal `why` of a take-over: `data` says what has the conversation at the Mac now.
+pub(super) fn not_taken_over(
+    id: &str,
+    code: &str,
+    why: Text,
+    hold: Option<&MacHold>,
+) -> CommandResult {
+    let mut r = err(id, code, why);
+    r.data = at_mac(hold).map(|mac| json!({"mac": mac}));
+    r
+}
+
+/// Why a conversation isn't resumed: the code, the text, and what has it at the Mac.
+type NotResumed = (&'static str, Text, Option<MacHold>);
+
+/// Whether the terminal that has a conversation (`hold`) can be closed for a device that saw it
+/// as `t` says, if not why.
+pub(super) fn take_over_check(
+    hold: &MacHold,
+    t: &denrei_proto::TakeOver,
+) -> Result<(), (&'static str, Text)> {
+    match hold.name() {
+        _ if hold.doing == Doing::Suspended => Err(("busy", Text::mac_suspended())),
+        None => Err(("not_allowed", Text::mac_not_closable())),
+        Some(name) if name != t.hold => Err(("busy", Text::mac_changed())),
+        Some(_) if hold.doing == Doing::Idle || t.interrupt || t.when_idle => Ok(()),
+        Some(_) => Err(("busy", Text::mac_working())),
+    }
 }
 
 fn info(rec: &LaunchRec, held: super::Held) -> LaunchInfo {
@@ -170,8 +220,13 @@ impl Launch {
     /// What its session's summary says of it.
     pub(super) fn shown_ref(&self) -> LaunchRef {
         let held = self.shown_held();
+        let mac = at_mac(self.mac.as_ref().filter(|_| held == super::Held::Mac));
         LaunchRef {
-            mac: at_mac(self.mac.filter(|_| held == super::Held::Mac)),
+            mac: mac.map(|m| denrei_proto::AtMac {
+                when_idle: self.close_when_idle.is_some(),
+                closing: self.closing,
+                ..m
+            }),
             ..launch_ref(&self.rec, held)
         }
     }
@@ -204,6 +259,11 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         caught_up_run: 0,
         mac_open: false,
         mac: None,
+        closing: false,
+        close_when_idle: None,
+        close_for: String::new(),
+        closed: None,
+        opens_once_free: false,
         end_by: Origin::Device,
         end_owed: false,
     }
@@ -649,6 +709,7 @@ impl Engine {
                 effort,
                 mode,
                 resume,
+                take_over,
             } => self.launch_start(
                 device,
                 device_id,
@@ -656,7 +717,7 @@ impl Engine {
                 reads,
                 (*agent, path, *worktree, prompt.as_deref(), attachments),
                 settings::of(model, effort, mode),
-                resume.as_deref(),
+                (resume.as_deref(), take_over.as_ref()),
             ),
             CommandOp::LaunchHistory { agent, .. } => self.launch_history(id, *agent, reads),
             CommandOp::SessionEnd { s, launch } => {
@@ -687,7 +748,7 @@ impl Engine {
             &Vec<String>,
         ),
         chosen: LaunchSettings,
-        resume: Option<&str>,
+        (resume, take_over): (Option<&str>, Option<&denrei_proto::TakeOver>),
     ) -> CommandResult {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
@@ -708,11 +769,13 @@ impl Engine {
             return err(id, "bad_request", Text::worktree_needs_git());
         }
         let mut cwd = candidate.path.clone();
+        // What at the Mac has the conversation it resumes, to be closed there for it.
+        let mut hold = None;
         if let Some(conv) = resume {
             self.forget_ended_exec(agent, conv);
-            match self.resume_check(agent, conv, worktree, &reads) {
-                Ok(dir) => cwd = dir,
-                Err((code, why)) => return err(id, code, why),
+            match self.resume_check(agent, conv, worktree, &reads, take_over) {
+                Ok((dir, at_mac)) => (cwd, hold) = (dir, at_mac),
+                Err((code, why, at_mac)) => return not_taken_over(id, code, why, at_mac.as_ref()),
             }
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
@@ -808,7 +871,8 @@ impl Engine {
         match agent {
             Agent::Claude => {
                 let transcript = reads.resume_transcript.as_deref();
-                self.owned_launch_start(&launch_id, title, transcript);
+                let take = hold.zip(take_over);
+                self.owned_launch_start(&launch_id, title, transcript, take);
             }
             Agent::Codex => self.codex_launch_start(&launch_id, title),
         }
@@ -828,30 +892,44 @@ impl Engine {
         conv: &str,
         worktree: bool,
         reads: &launch::Reads,
-    ) -> Result<String, (&'static str, Text)> {
+        take_over: Option<&denrei_proto::TakeOver>,
+    ) -> Result<(String, Option<MacHold>), NotResumed> {
+        let no = |code, why| Err((code, why, None));
         if !launch::is_uuid(conv) {
-            return Err(("bad_request", Text::resume_bad_id()));
+            return no("bad_request", Text::resume_bad_id());
         }
         if worktree {
-            return Err(("bad_request", Text::resume_no_worktree()));
+            return no("bad_request", Text::resume_no_worktree());
         }
         let dir = match &reads.resume {
-            None => return Err(("unavailable", Text::history_slow())),
-            Some(Err(why)) => return Err(("not_found", why.clone())),
+            None => return no("unavailable", Text::history_slow()),
+            Some(Err(why)) => return no("not_found", why.clone()),
             Some(Ok(dir)) => dir.clone(),
         };
         if self.conversation_held(agent, conv, None) {
-            return Err(("busy", Text::resume_running()));
+            return no("busy", Text::resume_running());
         }
         if agent == Agent::Claude {
             let Some(Some(roster)) = &reads.agents else {
-                return Err(("unavailable", Text::history_unreadable()));
+                return no("unavailable", Text::history_unreadable());
             };
             if roster.in_use(conv) {
-                return Err(("busy", Text::resume_running()));
+                // A terminal at the Mac has it, and nothing else does: closed there for the
+                // device, if it asked for that.
+                let hold = roster.hold(conv);
+                return match (take_over, hold) {
+                    (Some(t), Some(h)) => match take_over_check(&h, t) {
+                        Ok(()) if h.process.as_ref().is_some_and(|p| roster.only(conv, p.pid)) => {
+                            Ok((dir, Some(h)))
+                        }
+                        Ok(()) => no("busy", Text::resume_running()),
+                        Err((code, why)) => Err((code, why, Some(h))),
+                    },
+                    _ => no("busy", Text::resume_running()),
+                };
             }
         }
-        Ok(dir)
+        Ok((dir, None))
     }
 
     /// Right before a resume of Codex thread `conv`: a `codex exec` an earlier version of
@@ -978,8 +1056,13 @@ impl Engine {
                 let hold = roster
                     .as_ref()
                     .and_then(|r| r.hold(&p.id))
-                    .or_else(|| self.owned_launch(&sid).and_then(|l| l.mac))
-                    .filter(|_| at_mac);
+                    .or_else(|| self.owned_launch(&sid).and_then(|l| l.mac.clone()))
+                    .filter(|_| at_mac)
+                    // One denrei runs goes on in its session, not from here.
+                    .map(|h| MacHold {
+                        process: h.process.filter(|_| !held),
+                        ..h
+                    });
                 // Masked, as the session's summary is: a title may be made of a prompt.
                 let title = s
                     .and_then(|s| s.rec.label.as_deref())
@@ -996,7 +1079,7 @@ impl Engine {
                     updated_at: p.updated_at,
                     running,
                     at_mac,
-                    mac: self::at_mac(hold),
+                    mac: self::at_mac(hold.as_ref()),
                 }
             })
             .collect();

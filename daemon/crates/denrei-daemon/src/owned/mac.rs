@@ -51,6 +51,9 @@ pub enum Doing {
     Waiting,
     /// No turn runs, but something it started does, or is scheduled in it.
     Background,
+    /// It was suspended in its terminal (Ctrl-Z): it takes no signal but one that can't be
+    /// caught.
+    Suspended,
     Unknown,
 }
 
@@ -61,16 +64,53 @@ impl Doing {
             Self::Busy => "busy",
             Self::Waiting => "waiting",
             Self::Background => "background",
+            Self::Suspended => "suspended",
             Self::Unknown => "unknown",
         }
     }
 }
 
 /// A process at the Mac that has a conversation: nothing of the daemon's runs it meanwhile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacHold {
     pub place: Place,
     pub doing: Doing,
+    /// It is also connected to the Claude app's Remote Control.
+    pub remote: bool,
+    /// The process, when the daemon may close it (`close_terminal`): Claude Code in a terminal,
+    /// surely the one its record is of, and the only one with the conversation.
+    pub process: Option<Process>,
+}
+
+impl MacHold {
+    /// Names the process to devices, when the daemon may close it.
+    pub fn name(&self) -> Option<String> {
+        self.process.as_ref().map(Process::name)
+    }
+}
+
+/// A process, by its pid and start time (as `crate::launch::proc_start` gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    pub start: String,
+}
+
+impl Process {
+    /// What devices name it by: nothing of the process can be told from it, and none can be
+    /// made up. Good for this run of the daemon.
+    fn name(&self) -> String {
+        use hmac::{Hmac, Mac};
+        use rand_core::RngCore;
+        static SECRET: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+            let mut secret = [0; 32];
+            rand_core::OsRng.fill_bytes(&mut secret);
+            secret
+        });
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&*SECRET).expect("any length is a key");
+        mac.update(format!("{} {}", self.pid, self.start).as_bytes());
+        data_encoding::BASE64URL_NOPAD.encode(&mac.finalize().into_bytes()[..16])
+    }
 }
 
 #[cfg(test)]
@@ -79,12 +119,28 @@ impl MacHold {
     pub const TERMINAL: Self = Self {
         place: Place::Terminal,
         doing: Doing::Idle,
+        remote: false,
+        process: None,
     };
     /// The desktop app, in a turn.
     pub const APP: Self = Self {
         place: Place::ClaudeApp,
         doing: Doing::Busy,
+        remote: false,
+        process: None,
     };
+
+    /// Claude Code in a terminal that the daemon may close, as process `pid`.
+    pub fn closable(pid: u32, doing: Doing) -> Self {
+        Self {
+            doing,
+            process: Some(Process {
+                pid,
+                start: "1.000000".into(),
+            }),
+            ..Self::TERMINAL
+        }
+    }
 }
 
 /// Who has a conversation besides the daemon, as the records say.
@@ -111,13 +167,18 @@ pub fn held_in(records: Option<&[Live]>, conversation: &str, ours: &[u32]) -> Se
     };
     let mut unreadable = false;
     let mut held: Option<MacHold> = None;
-    for r in records.iter().filter(|r| !ours.contains(&r.pid)) {
+    let mut holders = 0;
+    // (the command the daemon runs may be a wrapper, with Claude Code under it)
+    let is_ours = |pid: u32| ours.iter().any(|o| *o == pid || runs_under(pid, *o));
+    let about = |r: &&Live| r.conversation.as_deref().is_none_or(|c| c == conversation);
+    for r in records.iter().filter(about).filter(|r| !is_ours(r.pid)) {
         match r.conversation.as_deref() {
             Some(c) if c == conversation => {
-                if let Some(h) = r.hold()
-                    && held.is_none_or(|was| was.place < h.place)
-                {
-                    held = Some(h);
+                if let Some(h) = r.hold() {
+                    holders += 1;
+                    if held.as_ref().is_none_or(|was| was.place < h.place) {
+                        held = Some(h);
+                    }
                 }
             }
             Some(_) => {}
@@ -125,7 +186,11 @@ pub fn held_in(records: Option<&[Live]>, conversation: &str, ours: &[u32]) -> Se
         }
     }
     match held {
-        Some(h) => Seen::Held(h),
+        Some(mut h) => {
+            // Closing one of several leaves the others.
+            h.process = h.process.filter(|_| holders == 1 && !unreadable);
+            Seen::Held(h)
+        }
         None if unreadable => Seen::Unreadable,
         None => Seen::Free,
     }
@@ -146,6 +211,10 @@ pub struct Live {
     /// When the status last changed, and when the process started (ms since the epoch).
     pub status_at: i64,
     pub started_at: i64,
+    /// When the process started, as `ps` says it, in UTC (`Wed Dec 23 13:55:34 2026`).
+    pub proc_start: Option<String>,
+    /// Connected to Remote Control.
+    pub remote: bool,
     /// Claude Code's directory, where the conversation's transcript is.
     pub(crate) config: PathBuf,
 }
@@ -176,15 +245,54 @@ impl Live {
     /// app, which reads the conversation again first: it holds nothing, unless something it
     /// runs or has scheduled would have it go on by itself.
     pub fn hold(&self) -> Option<MacHold> {
+        // It ended since its record was read.
+        if matches!(look(self.pid), Look::Gone) {
+            return None;
+        }
         let place = self.place();
         let mut doing = self.doing();
-        if place == Place::ClaudeApp && doing == Doing::Idle {
+        // (its record has no status yet in the moment it starts)
+        if place == Place::ClaudeApp && (doing == Doing::Idle || self.status.is_none()) {
             if !self.goes_on() {
                 return None;
             }
             doing = Doing::Background;
         }
-        Some(MacHold { place, doing })
+        let mut process = None;
+        if place == Place::Terminal
+            && let Look::Found(p) = look(self.pid)
+        {
+            if p.stopped {
+                doing = Doing::Suspended;
+            } else if self.is(&p) {
+                process = Some(Process {
+                    pid: self.pid,
+                    start: p.start,
+                });
+            }
+        }
+        Some(MacHold {
+            place,
+            doing,
+            remote: self.remote,
+            process,
+        })
+    }
+
+    /// Whether process `p`, which has the record's pid, is surely the one that wrote the
+    /// record: it is the user's own and started in the second the record says. A record that
+    /// outlived its process names a pid that may be anyone's.
+    fn is(&self, p: &Looked) -> bool {
+        p.uid == unsafe { libc::getuid() }
+            && self
+                .proc_start
+                .as_deref()
+                .and_then(utc_seconds)
+                .is_some_and(|at| {
+                    p.start
+                        .split_once('.')
+                        .is_some_and(|(s, _)| s == at.to_string())
+                })
     }
 
     /// Whether the idle process may start a turn by itself, as the transcript tells
@@ -247,7 +355,10 @@ impl Work {
             return false;
         };
         if self.path.is_none() {
-            self.path = transcript_of(&live.config, conversation);
+            let Ok(path) = transcript_of(&live.config, conversation) else {
+                return false;
+            };
+            self.path = path;
         }
         // Nothing was said yet in a new conversation.
         let Some(path) = &self.path else {
@@ -385,16 +496,26 @@ fn ms_of(time: &str) -> Option<i64> {
     i64::try_from(since.as_millis()).ok()
 }
 
-/// The transcript of `conversation` under Claude Code's directory `config`.
-fn transcript_of(config: &Path, conversation: &str) -> Option<PathBuf> {
-    crate::launch::history::claude_transcript(
-        &crate::launch::Locations {
-            claude: config.to_owned(),
-            codex: PathBuf::new(),
-            home: PathBuf::new(),
-        },
-        conversation,
-    )
+/// The transcript of `conversation` under Claude Code's directory `config`, if it has one yet.
+/// `Err`: it can't be told.
+fn transcript_of(config: &Path, conversation: &str) -> std::io::Result<Option<PathBuf>> {
+    let projects = match std::fs::read_dir(config.join("projects")) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !crate::launch::is_uuid(conversation) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    for project in projects {
+        let path = project?.path().join(format!("{conversation}.jsonl"));
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 /// Opens `path` to read: a regular file (never followed through a link, nor a pipe waited
@@ -429,41 +550,251 @@ pub fn live_records(dir: &Path) -> Option<Vec<Live>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,
     };
-    let config = dir.parent().unwrap_or(dir);
     let mut out = Vec::new();
     for e in entries {
         let path = e.ok()?.path();
-        if path.extension().is_none_or(|x| x != "json") {
-            continue;
+        if path.extension().is_some_and(|x| x == "json") {
+            out.extend(live_record(&path, dir)?);
         }
-        let named = path
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.parse::<u32>().ok());
-        let record = read_record(&path).unwrap_or(Value::Null);
-        // A record that says nothing of whose it is may be anyone's.
-        let pid = record
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|p| u32::try_from(p).ok())
-            .or(named)?;
-        if !pid_alive(pid) {
-            continue;
-        }
-        let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
-        let time = |k: &str| record.get(k).and_then(Value::as_i64).unwrap_or(0);
-        out.push(Live {
-            pid,
-            conversation: text("sessionId"),
-            kind: text("kind"),
-            entrypoint: text("entrypoint"),
-            status: text("status"),
-            status_at: time("statusUpdatedAt"),
-            started_at: time("startedAt"),
-            config: config.to_owned(),
-        });
     }
     Some(out)
+}
+
+/// The process session record `path` (in `dir`) is of, while it lives. `None`: it names no
+/// process, so it may be anyone's.
+fn live_record(path: &Path, dir: &Path) -> Option<Option<Live>> {
+    let named = path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.parse::<u32>().ok());
+    let record = read_record(path).unwrap_or(Value::Null);
+    let pid = record
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .or(named)?;
+    if !pid_alive(pid) {
+        return Some(None);
+    }
+    let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
+    let time = |k: &str| record.get(k).and_then(Value::as_i64).unwrap_or(0);
+    Some(Some(Live {
+        pid,
+        conversation: text("sessionId"),
+        kind: text("kind"),
+        entrypoint: text("entrypoint"),
+        status: text("status"),
+        status_at: time("statusUpdatedAt"),
+        started_at: time("startedAt"),
+        proc_start: text("procStart"),
+        remote: text("bridgeSessionId").is_some(),
+        config: dir.parent().unwrap_or(dir).to_owned(),
+    }))
+}
+
+/// How closing a terminal's Claude Code went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    /// It is gone, and nothing at the Mac has the conversation.
+    Closed,
+    /// Nothing had it: nothing was signalled.
+    Free,
+    /// Nothing was signalled: what has the conversation isn't that process, or isn't idle and
+    /// isn't to be interrupted, or can't be closed.
+    Kept(MacHold),
+    /// It was closed, and something at the Mac has the conversation again.
+    Reopened(MacHold),
+    /// It is gone, and whether something else has the conversation can't be read now.
+    ClosedUnread,
+    /// It took the signal and is still there.
+    NotEnded,
+    /// The session records can't be read.
+    Unreadable,
+}
+
+/// How long a terminal's Claude Code has to go after `SIGTERM`: it takes under a second.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Closes the Claude Code in a terminal that has `conversation` open, if it is still the
+/// process a device was shown (`hold`, `MacHold::name`): with `SIGTERM`, to that process alone,
+/// never its group. What runs in it ends with it, so one that isn't idle is closed only with
+/// `interrupt`. Everything is read anew right before the signal: the record, and the process
+/// it names. In doubt, nothing is signalled, and nobody's process is ever killed (`SIGKILL`).
+/// `ours`: the daemon's own processes, as they are after each read of the records: one may start
+/// for the conversation as soon as the terminal's is gone.
+pub async fn close_terminal(
+    dir: PathBuf,
+    conversation: String,
+    hold: String,
+    interrupt: bool,
+    ours: impl Fn() -> Vec<u32> + Clone + Send + 'static,
+) -> Closing {
+    let first = {
+        let (dir, conversation, ours) = (dir.clone(), conversation.clone(), ours.clone());
+        // One step, so that nothing comes between what is read and the signal.
+        tokio::task::spawn_blocking(move || {
+            let records = live_records(&dir);
+            let h = match held_in(records.as_deref(), &conversation, &ours()) {
+                Seen::Held(h) => h,
+                Seen::Free => return Err(Closing::Free),
+                Seen::Unreadable => return Err(Closing::Unreadable),
+            };
+            let allowed = |doing| interrupt || doing == Doing::Idle;
+            let p = match h.process.clone() {
+                Some(p) if p.name() == hold && allowed(h.doing) => p,
+                _ => return Err(Closing::Kept(h)),
+            };
+            // Its own record once more, last: a turn may have begun while the others were read,
+            // or the terminal have gone to another conversation (`/clear`).
+            let path = dir.join(format!("{}.json", p.pid));
+            let now = live_record(&path, &dir).flatten();
+            let same = now.filter(|r| r.conversation.as_deref() == Some(conversation.as_str()));
+            match same.and_then(|r| r.hold()) {
+                Some(n) if n.process.as_ref() == Some(&p) && allowed(n.doing) && signal(&p) => {
+                    Ok(p)
+                }
+                Some(n) => Err(Closing::Kept(n)),
+                None => Err(Closing::Kept(MacHold { process: None, ..h })),
+            }
+        })
+        .await
+    };
+    let p = match first {
+        Ok(Ok(p)) => p,
+        Ok(Err(how)) => return how,
+        Err(_) => return Closing::Unreadable,
+    };
+    tracing::info!(pid = p.pid, "closing Claude Code at the Mac for a device");
+    let end = Instant::now() + CLOSE_WAIT;
+    while there(&p) {
+        if Instant::now() >= end {
+            tracing::warn!(pid = p.pid, "it didn't close");
+            return Closing::NotEnded;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for _ in 0..3 {
+        let (dir, conversation, ours) = (dir.clone(), conversation.clone(), ours.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let records = live_records(&dir);
+            held_in(records.as_deref(), &conversation, &ours())
+        });
+        match read.await {
+            Ok(Seen::Free) => return Closing::Closed,
+            Ok(Seen::Held(h)) => return Closing::Reopened(h),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    Closing::ClosedUnread
+}
+
+/// Sends `SIGTERM` to process `p`, looked up once more right before. `false`: it isn't that
+/// process any more, or can't be told; it is suspended; or it runs the daemon, or is run by it.
+fn signal(p: &Process) -> bool {
+    let me = std::process::id();
+    let Ok(pid) = libc::pid_t::try_from(p.pid) else {
+        return false;
+    };
+    if pid <= 1 || p.pid == me || runs_under(me, p.pid) || runs_under(p.pid, me) {
+        return false;
+    }
+    match look(p.pid) {
+        Look::Found(l)
+            if l.start == p.start && !l.stopped && l.uid == unsafe { libc::getuid() } =>
+        unsafe { libc::kill(pid, libc::SIGTERM) == 0 },
+        _ => false,
+    }
+}
+
+/// Whether process `p` still runs. One that can't be looked up may.
+fn there(p: &Process) -> bool {
+    match look(p.pid) {
+        Look::Found(l) => l.start == p.start,
+        Look::Gone => false,
+        Look::Unknown => true,
+    }
+}
+
+/// Whether process `pid` runs under process `above`: as its child, or a child's child.
+fn runs_under(pid: u32, above: u32) -> bool {
+    let mut p = pid;
+    for _ in 0..64 {
+        match crate::launch::proc_parent(p) {
+            Some(parent) if parent == above => return true,
+            Some(parent) if parent > 1 && parent != p => p = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A process as the system has it right now.
+struct Looked {
+    /// When it started, as `crate::launch::proc_start` gives it.
+    start: String,
+    uid: u32,
+    /// Suspended (`SIGSTOP`, `SIGTSTP`).
+    stopped: bool,
+}
+
+enum Look {
+    Found(Looked),
+    /// No process has the pid, or one that has exited and isn't reaped.
+    Gone,
+    Unknown,
+}
+
+#[cfg(target_os = "macos")]
+fn look(pid: u32) -> Look {
+    // `SSTOP` of <sys/proc.h>.
+    const SSTOP: u32 = 4;
+    let Some(pid) = i32::try_from(pid).ok().filter(|p| *p > 1) else {
+        return Look::Unknown;
+    };
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if n == size {
+        return Look::Found(Looked {
+            start: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
+            uid: info.pbi_uid,
+            stopped: info.pbi_status == SSTOP,
+        });
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => Look::Gone,
+        _ => Look::Unknown,
+    }
+}
+
+/// Only macOS gives a start time that a session record's can be compared with.
+#[cfg(not(target_os = "macos"))]
+fn look(_: u32) -> Look {
+    Look::Unknown
+}
+
+/// A time as `ps -o lstart` writes it, in UTC (`Wed Dec 23 13:55:34 2026`), in seconds since the
+/// epoch.
+fn utc_seconds(text: &str) -> Option<i64> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let [_, month, day, time, year] = words[..] else {
+        return None;
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS.iter().position(|m| *m == month)? + 1;
+    let day: u32 = day.parse().ok()?;
+    let year: u32 = year.parse().ok()?;
+    ms_of(&format!("{year:04}-{month:02}-{day:02}T{time}Z")).map(|ms| ms / 1000)
 }
 
 /// The processes of the desktop app that hold nothing, idle as they are, among `records`,

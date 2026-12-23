@@ -963,6 +963,31 @@ module lifecycle_test {
       .then(ownedOffer("s2")).then(ownedClaim("s2"))
       .expect(ok and instrState(2) == Delivered)
 
+  // A terminal at the Mac has it and works: it is closed for the device once it
+  // is done, and what waited starts the daemon's process; or at once, stopping
+  // what runs, when the device asks for that.
+  run atMacWorking =
+    claudeIdleTest
+      .then(macTerminal("s2")).then(terminalTurn("s2"))
+      .then(macOpens("s2")).then(ownedExited("s2"))
+      .then(send("d1", Prompt, false, C))    // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.held == Mac and instrState(2) == Queued)
+  run takeOverWhenIdleTest =
+    atMacWorking
+      .then(takeOver("s2", false, true))
+      .expect(ok and L1.held == Mac and st.terminal.get("s2") and not(reachTookOver))
+      .then(terminalTurn("s2")).then(takesOverWhenIdle("s2"))
+      .expect(ok and not(st.terminal.get("s2")) and L1.held == Daemon and L1.starting and not(reachStoppedAtMac))
+      .then(ownedObserves(1)).then(ownedStarts(1, true)).then(deliver("s2"))
+      .expect(ok and instrState(2) == Delivered)
+  run takeOverInterruptTest =
+    atMacWorking
+      .then(takeOver("s2", true, false))
+      .expect(ok and L1.held == Daemon and L1.starting and reachStoppedAtMac and stopsAtMacOnlyWhenAsked)
+  run takeOverOnlyWhenAskedTest =
+    atMacWorking.then(takeOver("s2", false, false)).fail()
+
   // Something at the Mac has it, which the watcher hasn't seen: found right
   // before the instruction is written, which waits for it.
   run macAtWriteTest =

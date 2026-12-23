@@ -159,7 +159,53 @@ pub struct MacRelease {
     pub message: Option<String>,
 }
 
+/// A conversation a device went on with that was open in a terminal at the Mac, which was closed
+/// for it: denrei for Mac tells the user of it there.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Continued {
+    /// Unique among them, also across daemons.
+    pub id: String,
+    /// The session's name, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub device: String,
+    /// When (ms since the epoch).
+    pub at: i64,
+}
+
+/// How long one is told of, and how many at most: denrei for Mac asks every 30 seconds.
+const CONTINUED_KEPT: i64 = 5 * 60 * 1000;
+const CONTINUED_MAX: usize = 20;
+
 impl Engine {
+    /// The conversations that went on on a device lately (`Continued`), for the Mac app's
+    /// `status`.
+    pub fn continued(&self) -> Vec<Continued> {
+        let since = now_ms() - CONTINUED_KEPT;
+        self.continued
+            .iter()
+            .filter(|c| c.at >= since)
+            .cloned()
+            .collect()
+    }
+
+    /// Session `sid` was closed in a terminal at the Mac, for `device`.
+    pub(super) fn note_continued(&mut self, sid: &str, device: String) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let title = s.rec.label.as_deref().or(s.own_title()).map(str::to_owned);
+        self.continued.push_back(Continued {
+            id: uuid::Uuid::now_v7().to_string(),
+            title,
+            device,
+            at: now_ms(),
+        });
+        if self.continued.len() > CONTINUED_MAX {
+            self.continued.pop_front();
+        }
+    }
+
     /// What a request of the Mac's is to read off the lock before it is handled.
     pub fn mac_scan(&self) -> MacScan {
         MacScan {

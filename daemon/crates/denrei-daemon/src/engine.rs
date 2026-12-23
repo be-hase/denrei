@@ -636,6 +636,9 @@ pub struct Engine {
     /// Claude Code's session records as a request of the Mac's read them off the lock
     /// (`mac::MacSeen`), while it is handled: looked at in place of reading them under the
     /// lock (`owned_check_free`). `Some(None)`: they couldn't be read.
+    /// The conversations a device went on with that a terminal at the Mac had open, lately: denrei
+    /// for Mac says so there (`continued`).
+    continued: std::collections::VecDeque<mac::Continued>,
     records_seen: Option<Option<Vec<crate::owned::mac::Live>>>,
     /// The agents' commands (Claude Code, Codex) as that request found them.
     mac_programs: (Option<String>, Option<String>),
@@ -1038,6 +1041,7 @@ impl Engine {
             owned_tx: None,
             owned_last_run: 0,
             mac_handoffs: HashMap::new(),
+            continued: Default::default(),
             records_seen: None,
             mac_programs: (None, None),
             launch_reads: None,
@@ -1327,7 +1331,7 @@ impl Engine {
                 );
             }
         }
-        self.ops.push(StoreOp::Event(ev.clone()));
+        self.ops.push(StoreOp::Event(Box::new(ev.clone())));
         self.pending_events.push(ev);
     }
 
@@ -1884,9 +1888,10 @@ impl Engine {
             && !s.turn_active()
             && s.rec.turn != TurnState::Stopping
             && s.rec.transcript_path.is_some()
+            // (one never read is caught up whole once the daemon opens it)
             && self
                 .owned_launch(sid)
-                .is_some_and(|l| l.held == owned::Held::Mac)
+                .is_some_and(|l| l.held == owned::Held::Mac && !l.catch_up_start)
     }
 
     /// Mirrors `prompt`, typed at the Mac in owned session `sid`'s conversation, as a turn
@@ -5297,6 +5302,19 @@ impl Engine {
             CommandOp::SessionRelease { s: sid, interrupt } => {
                 self.session_release(id, sid, *interrupt, cmd.sent_at)
             }
+            CommandOp::SessionTakeOver {
+                s: sid,
+                hold,
+                interrupt,
+                when_idle,
+            } => {
+                let t = denrei_proto::TakeOver {
+                    hold: hold.clone(),
+                    interrupt: *interrupt,
+                    when_idle: *when_idle == Some(true),
+                };
+                self.session_take_over(id, sid, device, &t, *when_idle == Some(false), cmd.sent_at)
+            }
         }
     }
 
@@ -5959,7 +5977,7 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 mod mac;
-pub use mac::{MacConversation, MacRelease, MacScan, MacSeen};
+pub use mac::{Continued, MacConversation, MacRelease, MacScan, MacSeen};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

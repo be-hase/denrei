@@ -629,7 +629,11 @@
       "prompt": "now the changelog",
       "resume": "b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
       "sent_at": 1765700000123,
-      "t": "cmd"
+      "t": "cmd",
+      "take_over": {
+        "hold": "q3ZkX0pXb1mY2tq0b1cJ5g",
+        "when_idle": true
+      }
     },
     "launch_updated": {
       "agent": "claude",
@@ -820,8 +824,11 @@
         "held": "mac",
         "id": "k3v7q2xa",
         "mac": {
+          "hold": "q3ZkX0pXb1mY2tq0b1cJ5g",
           "place": "terminal",
-          "state": "waiting"
+          "remote": true,
+          "state": "waiting",
+          "take_over": true
         }
       },
       "queue": 1,
@@ -1014,6 +1021,26 @@
       "synced": true,
       "t": "event",
       "turn": "idle"
+    },
+    "session_take_over": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "hold": "q3ZkX0pXb1mY2tq0b1cJ5g",
+      "id": "7",
+      "interrupt": true,
+      "op": "session.take_over",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "session_take_over_when_idle": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "hold": "q3ZkX0pXb1mY2tq0b1cJ5g",
+      "id": "7",
+      "op": "session.take_over",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "when_idle": true
     },
     "welcome_local_only": {
       "clock": 1765700000456,
@@ -1813,6 +1840,60 @@
         "code": "queued_for_claude_app"
       },
       "english": "queued; it will be delivered once the Claude app at the Mac is done"
+    },
+    {
+      "detail": {
+        "code": "taking_over"
+      },
+      "english": "closing the session at the Mac to continue here"
+    },
+    {
+      "detail": {
+        "code": "take_over_when_idle"
+      },
+      "english": "it continues here once the Mac is done"
+    },
+    {
+      "detail": {
+        "code": "taken_over"
+      },
+      "english": "nothing at the Mac has this conversation open any more"
+    },
+    {
+      "detail": {
+        "code": "mac_working"
+      },
+      "english": "the session at the Mac is working"
+    },
+    {
+      "detail": {
+        "code": "mac_changed"
+      },
+      "english": "another session at the Mac has this conversation open now"
+    },
+    {
+      "detail": {
+        "code": "mac_not_closable"
+      },
+      "english": "denrei can't close this session at the Mac; close it there"
+    },
+    {
+      "detail": {
+        "code": "mac_suspended"
+      },
+      "english": "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there"
+    },
+    {
+      "detail": {
+        "code": "mac_not_ended"
+      },
+      "english": "the session at the Mac didn't close; close it there"
+    },
+    {
+      "detail": {
+        "code": "mac_reopened"
+      },
+      "english": "It was opened at the Mac again."
     },
     {
       "detail": {

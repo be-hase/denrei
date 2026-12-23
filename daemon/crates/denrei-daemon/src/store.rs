@@ -309,7 +309,7 @@ pub enum StoreOp {
     DeleteAttachment(String),
     Prompt(PromptRec),
     Approval(ApprovalRec),
-    Event(Event),
+    Event(Box<Event>),
     CommandSeen {
         command_id: String,
         /// The sender's name.
@@ -1536,7 +1536,7 @@ mod tests {
         store
             .apply(&[
                 StoreOp::Session(Box::new(rec())),
-                StoreOp::Event(ev.clone()),
+                StoreOp::Event(Box::new(ev.clone())),
             ])
             .unwrap();
         assert_eq!(store.load_sessions().unwrap(), vec![rec()]);
@@ -1561,7 +1561,7 @@ mod tests {
             },
         };
         let mut ops = vec![StoreOp::Session(Box::new(rec()))];
-        ops.extend((1..=150).map(|n| StoreOp::Event(resolved(n, n))));
+        ops.extend((1..=150).map(|n| StoreOp::Event(Box::new(resolved(n, n)))));
         store.apply(&ops).unwrap();
         assert_eq!(
             store.approval_resolution("claude:1", 1).unwrap(),

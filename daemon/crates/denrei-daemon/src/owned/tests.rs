@@ -179,6 +179,7 @@ impl Rig {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         });
         assert!(r.ok, "{r:?}");
     }

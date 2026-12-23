@@ -111,6 +111,7 @@ impl Lab {
                 effort: None,
                 mode: None,
                 resume: None,
+                take_over: None,
             }),
         )
     }
@@ -257,6 +258,7 @@ fn launch_start_checks() {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         })
     };
     assert_eq!(
@@ -277,6 +279,7 @@ fn launch_start_checks() {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         })
     };
     // Without a place for them, then without them.
@@ -537,6 +540,7 @@ fn the_same_command_starts_one_launch() {
         effort: None,
         mode: None,
         resume: None,
+        take_over: None,
     });
     let first = launch_id(&lab.command(&mut e, &c));
     e.take_launch_actions();
@@ -616,6 +620,7 @@ fn staleness_is_measured_on_the_daemon_clock() {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         });
         c.sent_at = sent_at;
         c

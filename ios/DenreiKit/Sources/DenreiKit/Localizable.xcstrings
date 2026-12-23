@@ -3670,6 +3670,96 @@
           }
         }
       }
+    },
+    "closing the session at the Mac to continue here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるため、Macのセッションを閉じています"
+          }
+        }
+      }
+    },
+    "it continues here once the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macの作業が終わると、ここで続きます"
+          }
+        }
+      }
+    },
+    "nothing at the Mac has this conversation open any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はもうMacで開かれていません"
+          }
+        }
+      }
+    },
+    "the session at the Mac is working" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは作業中です"
+          }
+        }
+      }
+    },
+    "another session at the Mac has this conversation open now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話は、Macの別のセッションで開かれています"
+          }
+        }
+      }
+    },
+    "denrei can't close this session at the Mac; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはMacのこのセッションを閉じられません。Macで閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは一時停止しています（Ctrl-Z）。fgで戻してから閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac didn't close; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションが閉じませんでした。Macで閉じてください"
+          }
+        }
+      }
+    },
+    "It was opened at the Mac again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacでもう一度開かれました。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

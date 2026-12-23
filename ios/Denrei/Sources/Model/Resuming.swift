@@ -20,8 +20,9 @@ struct PastConversation: Identifiable, Equatable {
     /// With `atMac`: what has it there. Nil from a Mac that doesn't say.
     var mac: AtMac?
 
-    /// Whether it may be picked to resume.
-    var available: Bool { !running && !atMac }
+    /// Whether it may be picked to resume: nothing has it, or the Mac can close the terminal that
+    /// does.
+    var available: Bool { !running && !atMac || mac?.hold != nil }
 
     /// Whether its title has `query`, or there is none.
     func matches(_ query: String) -> Bool {
@@ -116,8 +117,8 @@ final class ConversationChoice {
                 let new = page.conversations.filter { !known.contains($0.id) }
                 list.conversations += new
                 list.cursor = page.cursor
-                // One kept without its title.
-                if let picked, picked.title == nil, let listed = new.first(where: { $0.id == picked.id }) {
+                // As it is now: one kept has no title, and what has it at the Mac may have changed.
+                if let picked, let listed = new.first(where: { $0.id == picked.id }) {
                     self.picked = listed
                 }
                 if page.cursor == nil || page.cursor == cursor || new.contains(where: shows) { return }
@@ -269,13 +270,13 @@ extension SessionModel {
     }
 
     /// What a resumption of it sends: its agent and directory, with `settings`.
-    func resumeRequest(settings: LaunchSettings) -> LaunchRequest? {
+    func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil) -> LaunchRequest? {
         guard let conversation = conversationID else { return nil }
         let cwd = summary.cwd
         return LaunchRequest(
             agent: summary.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: cwd).lastPathComponent, path: cwd, lastUsed: 0, git: false),
-            worktree: false, prompt: "", settings: settings, resume: conversation)
+            worktree: false, prompt: "", settings: settings, resume: conversation, takeOver: takeOver)
     }
 }
 

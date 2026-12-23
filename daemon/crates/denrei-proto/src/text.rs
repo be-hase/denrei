@@ -128,6 +128,16 @@ fixed! {
     queued_compacting = "queued; it will be delivered once the conversation is compacted";
     queued_at_mac = "queued; it will be delivered once the conversation is closed at the Mac";
     queued_for_claude_app = "queued; it will be delivered once the Claude app at the Mac is done";
+    // Going on with a conversation a terminal at the Mac has open.
+    taking_over = "closing the session at the Mac to continue here";
+    take_over_when_idle = "it continues here once the Mac is done";
+    taken_over = "nothing at the Mac has this conversation open any more";
+    mac_working = "the session at the Mac is working";
+    mac_changed = "another session at the Mac has this conversation open now";
+    mac_not_closable = "denrei can't close this session at the Mac; close it there";
+    mac_suspended = "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there";
+    mac_not_ended = "the session at the Mac didn't close; close it there";
+    mac_reopened = "It was opened at the Mac again.";
     restarting = "restarting";
     next_turn = "applies from the next turn";
     command_running = "running; what it says follows in the session";

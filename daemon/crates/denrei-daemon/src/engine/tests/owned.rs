@@ -10,11 +10,11 @@ use crate::owned::OwnedAction;
 use crate::owned::mac::MacHold;
 use denrei_proto::{LaunchSettings, LaunchState};
 
-fn held(e: &Engine) -> Option<String> {
+pub(super) fn held(e: &Engine) -> Option<String> {
     e.session(LSID).unwrap().launch.and_then(|l| l.held)
 }
 
-fn notices(evs: &[EventBody], code: &str) -> Vec<String> {
+pub(super) fn notices(evs: &[EventBody], code: &str) -> Vec<String> {
     evs.iter()
         .filter_map(|b| match b {
             EventBody::Notice { code: c, text, .. } if c == code => Some(text.clone()),
@@ -24,20 +24,20 @@ fn notices(evs: &[EventBody], code: &str) -> Vec<String> {
 }
 
 /// The turn of the process ends: its `Stop`, made of the stream's `result`.
-fn turn_ends(e: &mut Engine) -> HookReply {
+pub(super) fn turn_ends(e: &mut Engine) -> HookReply {
     claude_hook(e, UUID, "Stop", json!({"last_assistant_message": "done"}))
 }
 
 /// Writes the conversation's transcript where Claude Code keeps it, so a later start
 /// resumes it.
-fn write_transcript(e: &Engine) {
+pub(super) fn write_transcript(e: &Engine) {
     let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
     std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
     std::fs::write(&path, "").unwrap();
 }
 
 /// A launch whose first turn ran and ended: the process waits.
-fn idle_owned(lab: &Lab, e: &mut Engine) -> (String, StopWait) {
+pub(super) fn idle_owned(lab: &Lab, e: &mut Engine) -> (String, StopWait) {
     let id = bound_claude(lab, e, "go");
     let HookReply::StopWait(w) = turn_ends(e) else {
         panic!("expected a wait")

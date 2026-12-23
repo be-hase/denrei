@@ -871,6 +871,24 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource(
                 "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.",
                 bundle: kit)
+        // Going on with a conversation a terminal at the Mac has open.
+        case "taking_over":
+            LocalizedStringResource("closing the session at the Mac to continue here", bundle: kit)
+        case "take_over_when_idle":
+            LocalizedStringResource("it continues here once the Mac is done", bundle: kit)
+        case "taken_over":
+            LocalizedStringResource("nothing at the Mac has this conversation open any more", bundle: kit)
+        case "mac_working": LocalizedStringResource("the session at the Mac is working", bundle: kit)
+        case "mac_changed":
+            LocalizedStringResource("another session at the Mac has this conversation open now", bundle: kit)
+        case "mac_not_closable":
+            LocalizedStringResource("denrei can't close this session at the Mac; close it there", bundle: kit)
+        case "mac_suspended":
+            LocalizedStringResource(
+                "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there", bundle: kit)
+        case "mac_not_ended":
+            LocalizedStringResource("the session at the Mac didn't close; close it there", bundle: kit)
+        case "mac_reopened": LocalizedStringResource("It was opened at the Mac again.", bundle: kit)
         case "claude_app_answers":
             LocalizedStringResource(
                 "The Claude app at the Mac works in this conversation too. What you send waits until it is done.",

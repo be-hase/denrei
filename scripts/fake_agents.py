@@ -761,11 +761,30 @@ def said(text, end=False):
         "content": [{"type": "text", "text": text}]}}
 
 
-def open_at_mac(conversation, cwd, entrypoint="cli", status="idle"):
+# Claude Code in a terminal: asked to end (SIGTERM), it removes its session record and goes, or
+# (STUBBORN) stays.
+HOLDER = """import os, signal, sys, time
+def end(*_):
+    os.remove(sys.argv[1])
+    os._exit(143)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2:] else end)
+print(flush=True)
+time.sleep(600)
+"""
+
+
+def open_at_mac(conversation, cwd, entrypoint="cli", status="idle", stubborn=False):
     """Has Claude Code at the Mac open a conversation, in a terminal or (`entrypoint`) in the
     Claude desktop app, by its session record. Returns what closes it there, once however
-    often it is called; its `status` sets what it does there."""
-    holder = subprocess.Popen(["/bin/sleep", "600"])
+    often it is called; its `status` sets what it does there, and its `holder` is its process.
+    A `stubborn` one doesn't end when it is asked to."""
+    sessions = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions")
+    holder = subprocess.Popen(
+        ["/bin/sh", "-c", f'exec "{sys.executable}" -c "$0" "{sessions}/$$.json" "$@"', HOLDER]
+        + ["stubborn"] * stubborn, stdout=subprocess.PIPE)
+    holder.stdout.readline()  # it is set up
+    started = subprocess.run(["ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True, text=True,
+                             env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.strip()
     path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions", f"{holder.pid}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     now = int(time.time() * 1000)
@@ -773,7 +792,7 @@ def open_at_mac(conversation, cwd, entrypoint="cli", status="idle"):
     def set_status(status):
         with open(path + ".new", "w") as f:
             json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
-                       "entrypoint": entrypoint, "status": status, "startedAt": now,
+                       "entrypoint": entrypoint, "status": status, "startedAt": now, "procStart": started,
                        "statusUpdatedAt": int(time.time() * 1000)}, f)
         os.rename(path + ".new", path)
 
@@ -783,7 +802,7 @@ def open_at_mac(conversation, cwd, entrypoint="cli", status="idle"):
         holder.kill()
         holder.wait()
 
-    close.status = set_status
+    close.status, close.holder = set_status, holder
     set_status(status)
     return close
 

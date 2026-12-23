@@ -2,49 +2,134 @@ import DenreiKit
 import SwiftUI
 
 /// Above the composer while something at the Mac has a launched Claude Code conversation: what
-/// it does there, and what the instructions sent here wait for
-/// (docs/spec/07-ios-app.md#opening-it-at-the-mac).
+/// it does there, what the instructions sent here wait for, and Continue Here, which has the Mac
+/// close a terminal that has it (docs/spec/07-ios-app.md#opening-it-at-the-mac).
 struct AtMacBanner: View {
-    /// Nil: an older Mac, which doesn't say.
-    let mac: AtMac?
+    let host: HostConnection
+    let session: SessionModel
+    @State private var sending = false
+    @State private var asking: AtMac?
+    @State private var error: String?
 
-    private var text: LocalizedStringKey {
-        switch (mac?.place, mac?.state) {
-        case (.claudeApp, .background):
-            "Something still runs or is scheduled there. What you send here is delivered once that is over."
-        case (.claudeApp, _):
-            "The Claude app is answering. What you send here is delivered once it's done."
-        case (.other, _):
-            "Another program has it open. What you send here is delivered once it's closed there."
-        default:
-            "What you send here is delivered once it's closed there."
-        }
-    }
+    /// Nil: an older Mac, which doesn't say.
+    private var mac: AtMac? { session.atMac }
 
     private var title: String {
-        mac?.place == .claudeApp && mac?.state == .background
+        if mac?.whenIdle == true, mac?.state != .suspended { return String(localized: "Continues Here Once the Mac Is Done") }
+        return mac?.place == .claudeApp && mac?.state == .background
             ? String(localized: "Open in the Claude App") : AtMac.label(mac)
     }
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "desktopcomputer")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
+    private var text: LocalizedStringKey {
+        guard let mac else { return "What you send here is delivered once it's closed there." }
+        switch (mac.place, mac.state) {
+        case (.claudeApp, .background):
+            return "Something still runs or is scheduled there. What you send here is delivered once that is over."
+        case (.claudeApp, _):
+            return "The Claude app is answering. What you send here is delivered once it's done."
+        case (.other, _):
+            return "Another program has it open. What you send here is delivered once it's closed there."
+        case (.terminal, .suspended):
+            return "It's suspended in the terminal (Ctrl-Z). To continue here, bring it back with fg and close it there."
+        case (.terminal, _) where mac.hold == nil:
+            return "It can't be closed from here. It may be open in more than one terminal. Close it there to continue here."
+        case (.terminal, _) where mac.whenIdle:
+            return "The terminal at the Mac is closed then, and what you send here is delivered."
+        case (.terminal, .idle):
+            return "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost."
+        case (.terminal, .waiting):
+            return "It waits for your answer in the terminal. What you send here waits too."
+        case (.terminal, .background):
+            return "Something it started still runs there. What you send here waits."
+        case (.terminal, .busy):
+            return "What you send here waits."
+        default:
+            return "What you send here is delivered once it's closed there."
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "desktopcomputer")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if let mac, mac.hold != nil || mac.whenIdle {
+                button(mac, mac.hold ?? "")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal)
         .padding(.top, 8)
-        .accessibilityElement(children: .combine)
+        .takeOverQuestion($asking) { take($0) }
+        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(error ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func button(_ mac: AtMac, _ hold: String) -> some View {
+        if sending || mac.closing {
+            ProgressView()
+                .accessibilityLabel("Closing it at the Mac")
+        } else if mac.whenIdle {
+            Button("Cancel") { take(TakeOver(hold: hold), cancel: true) }
+                .buttonStyle(.bordered)
+                .disabled(host.state != .online)
+        } else {
+            Button(mac.state == .idle ? "Continue Here" : "Continue Here…") {
+                if mac.state == .idle { take(TakeOver(hold: hold)) } else { asking = mac }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(host.state != .online)
+        }
+    }
+
+    private func take(_ how: TakeOver, cancel: Bool = false) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                _ = try await host.send(.sessionTakeOver(session: session.id, how, cancel: cancel))
+            } catch {
+                self.error = error.userText
+            }
+        }
+    }
+}
+
+extension View {
+    /// Asks what becomes of what a terminal at the Mac does with a conversation (`mac`, while it
+    /// isn't idle), and gives the answer.
+    func takeOverQuestion(_ mac: Binding<AtMac?>, choose: @escaping (TakeOver) -> Void) -> some View {
+        confirmationDialog("Stop what runs at the Mac?",
+                           isPresented: Binding(get: { mac.wrappedValue != nil }, set: { if !$0 { mac.wrappedValue = nil } }),
+                           titleVisibility: .visible, presenting: mac.wrappedValue) { mac in
+            let hold = mac.hold ?? ""
+            Button("Stop and Continue Here", role: .destructive) { choose(TakeOver(hold: hold, interrupt: true)) }
+            Button("When It's Done") { choose(TakeOver(hold: hold, whenIdle: true)) }
+        } message: { mac in
+            if mac.remote {
+                Text("Either way it is closed in the terminal at the Mac. It is also connected to the Claude app.")
+            } else {
+                Text("Either way it is closed in the terminal at the Mac.")
+            }
+        }
     }
 }
 
