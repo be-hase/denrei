@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_transcript_file.sql"),
     include_str!("../migrations/0034_transcript_echoes.sql"),
     include_str!("../migrations/0035_transcript_open_reply.sql"),
+    include_str!("../migrations/0036_codex_open.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -223,7 +224,9 @@ pub struct LaunchRec {
     pub exec_pid: Option<i64>,
     pub exec_start: Option<String>,
     pub exec_path: Option<String>,
-    /// What was started is to be stopped; cleared once the runner has done it.
+    /// What was started is to be stopped; cleared once it was, or couldn't be. A Codex
+    /// launch still bound with it is being ended (`Engine::codex_end`): `reason` is then the
+    /// one its session ends with.
     pub stop_pending: bool,
     /// Unused: launches have no marker, so it is empty.
     pub secret: String,
@@ -263,6 +266,10 @@ pub struct LaunchRec {
     pub codex_sent: Option<String>,
     /// Codex: a turn has run in the thread (Codex has a rollout of it).
     pub turn_ran: bool,
+    /// Codex: the daemon has the thread open, or last had it, and something the session
+    /// started may run in it: not once it was let go of with nothing running, or its End was
+    /// confirmed.
+    pub codex_open: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -436,10 +443,10 @@ impl Store {
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
                            waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
                            dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
-                           codex_sent)
+                           codex_sent, codex_open)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36,
-                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46)
+                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -457,7 +464,7 @@ impl Store {
                            dir_ino = excluded.dir_ino, dir_path = excluded.dir_path,
                            codex_turn = excluded.codex_turn, codex_turn_gen = excluded.codex_turn_gen,
                            codex_turn_owner = excluded.codex_turn_owner, turn_ran = excluded.turn_ran,
-                           codex_sent = excluded.codex_sent",
+                           codex_sent = excluded.codex_sent, codex_open = excluded.codex_open",
                         params![
                             l.id,
                             l.device_id,
@@ -509,7 +516,8 @@ impl Store {
                             l.codex_turn.as_ref().map(|t| t.1),
                             l.codex_turn.as_ref().map(|t| t.2.as_str()),
                             l.turn_ran,
-                            l.codex_sent
+                            l.codex_sent,
+                            l.codex_open
                         ],
                     )?;
                 }
@@ -682,7 +690,7 @@ impl Store {
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
                     restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
                     dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
-                    codex_sent
+                    codex_sent, codex_open
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -757,6 +765,7 @@ impl Store {
                 },
                 turn_ran: r.get(44)?,
                 codex_sent: r.get(45)?,
+                codex_open: r.get(46)?,
             })
         })?;
         rows.collect()

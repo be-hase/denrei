@@ -140,8 +140,9 @@ def main(work, swift):
         assert started["cwd"].startswith(worktrees + "/" + cid + "/") and started["cwd"].endswith("/repo"), started
         wait_for(log, lambda r: r.get("delivered") == "add a test", "the Codex instruction")
         send(f"/end launch {cid}")
-        update(lambda m: m.get("launch") == cid and m["state"] in ("ended", "cancelled"), "the Codex launch ended")
+        # Answered once it is under way: the launch ends once Codex has ended what it ran.
         assert result("End of the Codex launch")["ok"]
+        update(lambda m: m.get("launch") == cid and m["state"] in ("ended", "cancelled"), "the Codex launch ended")
         print("a Codex launch in a worktree is bound, and ended")
 
         send("/quit")

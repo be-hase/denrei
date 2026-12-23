@@ -131,6 +131,9 @@ module lifecycle {
     // since, Codex has no rollout of the thread and can't open it again.
     fresh: bool,
     bindGen: int,
+    // Codex: End was asked for, and what the thread runs isn't known to have
+    // ended yet (`codexEnds`, `codexEndFails`): the launch is still bound.
+    ending: bool,
     // launch.settings (02, Settings)
     settings: int,       // the settings stored with the launch and shown
     taken: int,          // ghost: the settings the agent last took (the process's, the thread's)
@@ -310,7 +313,7 @@ module lifecycle {
   pure val UNUSED_LAUNCH: Launch = {
     state: Unused, session: "", device: "", requestOk: false,
     everBound: false, boundEpoch: 0, prompt: 0,
-    claude: true, fresh: false, bindGen: 0, settings: 0, taken: 0,
+    claude: true, fresh: false, bindGen: 0, ending: false, settings: 0, taken: 0,
     owned: false, held: Released, macOpen: false, releaseAfterTurn: false,
     releasingTo: Released, latestRun: 0, firstRun: 0, starting: false, observed: false, leftover: false, leftoverDue: false, unscanned: false, runs: 0,
     changes: List(), midTurn: false,
@@ -688,6 +691,8 @@ module lifecycle {
                        releasingTo: if (L1.held == Daemon) (if (L1.macOpen) Mac else Released)
                                     else L1.releasingTo,
                        macOpen: false, releaseAfterTurn: false, changes: List() })
+      else if (launchOf(st1, s) > 0)
+        setL(st1, launchOf(st1, s), { ...st1.launches.get(launchOf(st1, s)), ending: false })
       else st1
     setS(st2, s, { ...sess(st2, s), rc: false, stopWaiting: false })
   }
@@ -759,10 +764,12 @@ module lifecycle {
     // while a turn under way when it was opened there ends, and while it goes
     // there once its process has exited), it is queued and waits until it is
     // closed there (`macCloses`); kept for a terminal it was handed to, until
-    // that hand-off ends (`handoffEnds`).
+    // that hand-off ends (`handoffEnds`). A Codex session being ended takes
+    // none (`busy`).
     val l = ownedOf(st, c.session)
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
-    val away = l > 0 and (L.held == Leftover or L.releaseAfterTurn)
+    val away = (l > 0 and (L.held == Leftover or L.releaseAfterTurn))
+      or getOr(st.launches, launchOf(st, c.session), UNUSED_LAUNCH).ending
     val atMac = l > 0 and (L.held == Mac or L.macOpen or (L.held == Releasing and L.releasingTo == Mac)
                            or st.reserved.get(c.session) > 0)
     if (otherwiseOk and stopped) { ...st, stoppedRefusals: st.stoppedRefusals + 1 }
@@ -839,17 +846,43 @@ module lifecycle {
     }
   }
 
+  // On a Codex session it is End's, below.
   pure def handleRcOff(st: State, c: Cmd): State = {
     val ss = sess(st, c.session)
-    if (ss.status == Active and ss.rc and inEpoch(ss, c)) recordEffect(doRcOff(st, c.session), c)
-    else st
+    val l = codexOf(st, c.session)
+    if (not(ss.status == Active and ss.rc and inEpoch(ss, c))) st
+    else if (l > 0) recordEffect(codexEnd(st, l), c)
+    else recordEffect(doRcOff(st, c.session), c)
+  }
+
+  // The bound Codex launch of session s, with rc on, 0 for none.
+  pure def codexOf(st: State, s: str): int = {
+    val l = launchOf(st, s)
+    if (l > 0 and st.launches.get(l).state == Bound and not(st.launches.get(l).claude)
+        and sess(st, s).status == Active and sess(st, s).rc) l else 0
+  }
+
+  // End of Codex launch l: its thread is on the resident app-server, where
+  // what it runs outlives the daemon's connection, so the session ends only
+  // once that is known to have ended (`codexEnds`). Until then the launch is
+  // `ending`: what is queued is dropped, approvals close, and a turn under way
+  // is stopping. Asked again meanwhile, it changes nothing.
+  pure def codexEnd(st: State, l: int): State = {
+    val s = st.launches.get(l).session
+    if (st.launches.get(l).ending) st
+    else {
+      val st1 = expireApprovals(discardQueue(setL(st, l, { ...st.launches.get(l), ending: true }), s), s)
+      val ss = sess(st1, s)
+      setS(st1, s, { ...ss, stopRequested: false, turn: if (ss.turn == Idle) Idle else Stopping })
+    }
   }
 
   // End (session.end): launched sessions only, by launch or by session. A
   // starting launch is cancelled. A bound one is stopped, set rc off, and its
   // agent process stopped (which later shows as SessionEnd or a confirmed
   // stop; a Claude process of the daemon's is interrupted and its input
-  // closed, and its own hooks then go on as any agent's).
+  // closed, and its own hooks then go on as any agent's). A Codex one is
+  // ended in two steps (`codexEnd`).
   pure def handleEnd(st: State, c: Cmd): State = {
     val bySession = c.launch == 0
     val l = if (bySession) sess(st, c.session).launch else c.launch
@@ -858,6 +891,8 @@ module lifecycle {
     else if (L.state == Starting) {
       val st1 = { ...st, launches: st.launches.set(l, { ...L, state: Cancelled }) }
       recordEffect(setInstr(st1, L.prompt, i => { ...i, state: Discarded }), c)
+    } else if (L.state == Bound and codexOf(st, L.session) == l) {
+      recordEffect(codexEnd(st, l), c)
     } else if (L.state == Bound) {
       val s = L.session
       val st1 = if (sess(st, s).status == Active) doRcOff(applyStop(st, s), s) else st
@@ -1540,7 +1575,7 @@ module lifecycle {
     val ss = sess(st, s)
     val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
     val st0 = if (ss.launch > 0 and L.state == Bound)
-      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
+      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended, ending: false }) }, L.prompt,
                i => if (i.state == Held) { ...i, state: Discarded } else i)
       else st
     val st1 = expireApprovals(markUnknown(discardQueue(st0, s), s), s)
@@ -1579,7 +1614,7 @@ module lifecycle {
     val ss = sess(st, s)
     val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
     val st1 = if (ss.launch > 0 and L.state == Bound)
-      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
+      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended, ending: false }) }, L.prompt,
                i => if (i.state == Held) { ...i, state: Discarded } else i)
       else st
     all {
@@ -1845,6 +1880,33 @@ module lifecycle {
     if (where == Released) readRecords(st1, l) else st1
   }
 
+  // The daemon's driver found nothing of the session running in Codex launch
+  // l's thread any more (its turn, the commands and subagents it started):
+  // the session goes rc off, and the launch ends. End of a thread the daemon
+  // had let go of with nothing running is codexEnd and this in one step.
+  action codexEnds(l: int): bool = {
+    val L = st.launches.get(l)
+    val st1 = doRcOff(st, L.session)
+    all {
+      L.state == Bound, L.ending,
+      st' = { ...setL(st1, l, { ...st1.launches.get(l), state: Ended }), events: st.events.union(Set("codexEnded")) },
+    }
+  }
+
+  // It couldn't tell, on two connections: the session goes on as it was, a
+  // turn it was stopping included, devices get `launch.stop_failed`, and End
+  // can be asked again.
+  action codexEndFails(l: int): bool = {
+    val L = st.launches.get(l)
+    val s = L.session
+    val ss = sess(st, s)
+    all {
+      L.state == Bound, L.ending,
+      st' = { ...setS(setL(st, l, { ...L, ending: false }), s, { ...ss, turn: if (ss.turn == Stopping) Running else ss.turn }),
+              notices: st.notices.union(Set((s, "launch.stop_failed"))) },
+    }
+  }
+
   // The driver of the process asked for by launch l does what comes before
   // its start, once no process of the conversation runs (the one before it
   // has exited), no earlier one is still to start, and no process left from
@@ -2093,14 +2155,14 @@ module lifecycle {
       } else if (L.state == Bound and not(L.claude)) {
         val ss1 = sess(acc, s)
         if (L.fresh and ss1.gen == L.bindGen) {
-          val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended }) }, s,
+          val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended, ending: false }) }, s,
                         { ...ss1, synced: true })
           if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l) doRcOff(a1, s) else a1
         } else if (ss1.status == Active and ss1.rc and launchOf(acc, s) == l)
           setS(acc, s, { ...ss1, synced: true, stopWaiting: ss1.turn == Idle })
         else acc
       } else if (L.state == Bound and L.claude) {
-        val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended }) }, s,
+        val a1 = setS({ ...acc, launches: acc.launches.set(l, { ...L, state: Ended, ending: false }) }, s,
                       { ...sess(acc, s), synced: true })
         if (sess(a1, s).status == Active) doRcOff(a1, s) else a1
       } else acc
@@ -2308,7 +2370,7 @@ module lifecycle {
       },
       // launches, and where a Claude conversation is
       any {
-        launchBind(l, s), launchFail(l),
+        launchBind(l, s), launchFail(l), codexEnds(l), codexEndFails(l),
         ownedObserves(l), ownedStarts(l, flag), ownedIdle(s), ownedExited(s), macTerminal(s), recordsReadable(s), macOpens(s), macCloses(s), ownedScan(s),
         leftoverDone(l, flag),
       },
@@ -2338,7 +2400,7 @@ module lifecycle {
     nondet l = LAUNCHES.oneOf()
     nondet s = SESSIONS.oneOf()
     nondet d = PAIRED.oneOf()
-    nondet op = Set(Settings, Prompt, Release, Stop).oneOf()
+    nondet op = Set(Settings, Prompt, Release, Stop, End).oneOf()
     any {
       step,
       any {
@@ -2349,6 +2411,7 @@ module lifecycle {
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
       any { deviceSend(d, op, false), receiveChannel(d) },
       any { ownedSettingsTaken(l), finishTurn(s, false), deliver(s) },
+      any { codexEnds(l), codexEndFails(l) },
     }
   }
 
@@ -2723,6 +2786,17 @@ module lifecycle {
   val noTurnAtMac: bool = not(st.events.contains("deliveredAtMac"))
 
   // Every invariant 03 lists, and those of launched sessions.
+  // A Codex launch being ended is still bound, its session connected, with
+  // nothing queued: it isn't shown as ended while its agent may run on.
+  val endingStaysBound: bool =
+    LAUNCHES.forall(l => {
+      val L = st.launches.get(l)
+      L.ending implies and {
+        L.state == Bound, not(L.claude), codexOf(st, L.session) == l,
+        sess(st, L.session).queue == List(),
+      }
+    })
+
   val allInvariants: bool = and {
     atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
     awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
@@ -2731,7 +2805,7 @@ module lifecycle {
     ownedConnected, releasedInert, freeHasNoProcess, leftoverHeld, leftoverBeforeStart, macCommandOnlyWhenReleased,
     knownWriterNotReleased,
     releasingEnds,
-    lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac,
+    lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, endingStaysBound,
   }
 
   // ---------------------------------------------------------------------------
@@ -2853,6 +2927,11 @@ module lifecycle {
   // A Claude process took new settings during a turn; one refused them.
   val reachClaudeSettingsMidTurn: bool = LAUNCHES.exists(l => st.launches.get(l).midTurn)
   val reachClaudeSettingsRefused: bool = st.notices.exists(n => n._2 == "launch.settings_failed")
+  // A Codex launch being ended; one whose End was confirmed, and one whose
+  // wasn't.
+  val reachCodexEnding: bool = LAUNCHES.exists(l => st.launches.get(l).ending)
+  val reachCodexEnded: bool = st.events.contains("codexEnded")
+  val reachCodexEndFailed: bool = st.notices.exists(n => n._2 == "launch.stop_failed")
   // A Codex turn took new settings; a Codex launch shows settings its next
   // turn is still to take.
   val reachCodexSettingsTaken: bool =

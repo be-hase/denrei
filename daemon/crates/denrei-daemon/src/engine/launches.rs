@@ -75,6 +75,11 @@ pub(super) struct Launch {
     pub caught_up_run: u64,
     /// Opened at the Mac during a turn: the process goes when it ends.
     pub mac_open: bool,
+    /// Codex, being ended (`LaunchRec::stop_pending`): who asked.
+    pub end_by: Origin,
+    /// Codex: devices were told that ending it failed, or it was still to do at a restart:
+    /// they are told once it worked.
+    pub end_owed: bool,
 }
 
 /// The command that opens the launch's conversation at the Mac. Not given for an owned one
@@ -104,6 +109,11 @@ fn attach_hint(rec: &LaunchRec, held: super::Held) -> Option<String> {
 }
 
 fn info(rec: &LaunchRec, held: super::Held) -> LaunchInfo {
+    // One being ended keeps the reason it will have: not told while it is bound.
+    let reason = rec
+        .reason
+        .as_ref()
+        .filter(|_| rec.state != LaunchState::Bound);
     LaunchInfo {
         launch: rec.id.clone(),
         agent: rec.agent,
@@ -112,8 +122,8 @@ fn info(rec: &LaunchRec, held: super::Held) -> LaunchInfo {
         state: rec.state,
         device: rec.device_name.clone(),
         session: rec.session_id.clone(),
-        reason: rec.reason.as_ref().map(|r| r.english().to_owned()),
-        detail: rec.reason.as_ref().and_then(|r| r.detail().cloned()),
+        reason: reason.map(|r| r.english().to_owned()),
+        detail: reason.and_then(|r| r.detail().cloned()),
         attach_hint: attach_hint(rec, held),
         command_id: Some(rec.command_id.clone()),
         settings: rec.settings.clone(),
@@ -171,6 +181,8 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         catch_up_start: false,
         caught_up_run: 0,
         mac_open: false,
+        end_by: Origin::Device,
+        end_owed: false,
     }
 }
 
@@ -741,6 +753,7 @@ impl Engine {
             codex_turn: None,
             codex_sent: None,
             turn_ran: false,
+            codex_open: false,
             created_at: now,
             updated_at: now,
         };
@@ -1067,6 +1080,9 @@ impl Engine {
                     self.stop_launch(&launch_id);
                     self.launch_changed(&launch_id);
                     return CommandResult::ok(id, Some(Text::ended()));
+                }
+                if self.codex_end(&sid, Origin::Device, Text::ended_from(device)) {
+                    return CommandResult::ok(id, Some(Text::session_ending()));
                 }
                 if self.sessions.get(&sid).is_some_and(|s| s.turn_active()) {
                     let _ = self.stop_turn(device, &sid, id);

@@ -35,6 +35,9 @@ pub enum OwnedAction {
         run: u64,
         interrupt: bool,
     },
+    /// End what the Codex thread of run `run` runs of the session, which is being ended
+    /// (`Engine::codex_end`): reported back with `codex_ended` or `codex_end_failed`.
+    End { sid: String, run: u64 },
     /// Interrupt the turn of run `run`, if it is still turn `turn_gen` (a stop is for the
     /// turn it was asked in, never the next one).
     Interrupt {
@@ -100,6 +103,14 @@ pub struct Spawn {
     /// resumes a conversation), so Codex has a rollout of it: its refusal to open it for
     /// none is a failure of that open, not the end of the launch.
     pub ran: bool,
+    /// Codex: something the session started may run in the thread already
+    /// (`LaunchRec::codex_open`). If not, what runs as it is opened is the Mac's.
+    pub known: bool,
+    /// Codex: the instruction sent last (`LaunchRec::codex_sent`).
+    pub sent: Option<String>,
+    /// Codex: the session is being ended, and nothing follows its thread: the run only ends
+    /// what runs in it.
+    pub ending: bool,
 }
 
 /// A started process: its pipes, its pid (which leads its process group) and start time,
@@ -485,6 +496,8 @@ enum ToDriver {
     Close {
         interrupt: bool,
     },
+    /// Codex: end what the thread runs, and say so.
+    End,
     Interrupt {
         turn_gen: i64,
     },
@@ -595,6 +608,14 @@ pub async fn run(
                         // By the run: a new Codex thread's run started under its launch's key.
                         if let Some(r) = running.values().find(|r| r.run == run) {
                             let _ = r.tx.send(ToDriver::Close { interrupt });
+                        }
+                    }
+                    OwnedAction::End { sid, run } => {
+                        if let Some(r) = running.values().find(|r| r.run == run) {
+                            let _ = r.tx.send(ToDriver::End);
+                        } else if let Some(n) = next.get_mut(&sid).filter(|n| n.run == run) {
+                            // Still to start: it only ends what runs.
+                            n.ending = true;
                         }
                     }
                     OwnedAction::Interrupt { sid, run, turn_gen } => {
@@ -1110,6 +1131,8 @@ async fn drive(
                     kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
                 }
                 Some(ToDriver::Interrupt { turn_gen }) => d.interrupt(turn_gen).await,
+                // Codex's: a Claude Code process is let go of.
+                Some(ToDriver::End) => {}
                 Some(ToDriver::Settings { settings, prev, seq }) => {
                     d.settings(&settings, &prev, seq).await
                 }

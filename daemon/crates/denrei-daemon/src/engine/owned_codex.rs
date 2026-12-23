@@ -102,6 +102,9 @@ impl Engine {
             check_idle: false,
             dir: rec.dir.clone(),
             ran: false,
+            known: false,
+            sent: None,
+            ending: false,
         }));
         tracing::info!(launch = %lid, run, "starting a Codex thread");
     }
@@ -181,6 +184,7 @@ impl Engine {
             id: dir,
             path: cwd.to_owned(),
         });
+        self.launches.get_mut(lid).expect("wanted").rec.codex_open = true;
         self.codex_bind(lid, &sid, Some(cwd), title);
         // The run is the session's from now on: a start for it waits for this one to exit.
         self.owned_actions.push(OwnedAction::Bound {
@@ -232,9 +236,8 @@ impl Engine {
         if let Some(l) = self.owned_launch_mut(sid) {
             l.ready_run = run;
             l.unscanned = false;
-            if !l.rec.owned_started {
-                l.rec.owned_started = true;
-            }
+            l.rec.owned_started = true;
+            l.rec.codex_open = true;
             let lid = l.rec.id.clone();
             self.launch_changed(&lid);
         }
@@ -461,6 +464,200 @@ impl Engine {
                 decision: ApprovalResolution::Pc,
                 by: Some("pc".to_owned()),
             },
+        );
+        self.commit();
+    }
+
+    /// End of session `sid`, asked by `by`, when it is a Codex thread something of the
+    /// session may run in: the thread is on the user's app-server, where a turn, its commands
+    /// and its subagents outlive the daemon's connection. So the session ends only once the
+    /// driver has confirmed that they have (`codex_ended`), and stays as it is if it can't
+    /// (`codex_end_failed`). Whether that is under way; if not, nothing runs, and the session
+    /// ends as any does. Stored: a restart goes on with it.
+    pub(super) fn codex_end(&mut self, sid: &str, by: Origin, reason: Text) -> bool {
+        let Some(l) = self
+            .owned_launch(sid)
+            .filter(|l| l.rec.agent == Agent::Codex && l.rec.codex_open)
+        else {
+            return false;
+        };
+        if l.rec.stop_pending {
+            return true;
+        }
+        let (lid, run, held) = (l.rec.id.clone(), l.run, l.held);
+        tracing::info!(sid, "ending what the Codex thread runs");
+        self.discard_queue(sid, Text::rc_turned_off(&reason));
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.stop_denies = None;
+            s.rec.stop_requested = false;
+            if s.turn_active() {
+                self.set_turn(sid, TurnState::Stopping, None);
+            }
+        }
+        let l = self.launches.get_mut(&lid).expect("found");
+        l.rec.stop_pending = true;
+        l.rec.reason = Some(reason);
+        l.end_by = by;
+        self.launch_changed(&lid);
+        if held == Held::Daemon {
+            self.owned_actions.push(OwnedAction::End {
+                sid: sid.to_owned(),
+                run,
+            });
+        } else {
+            self.codex_open_to_end(sid);
+        }
+        true
+    }
+
+    /// Whether session `sid` is being ended, and not known to have ended yet.
+    pub fn ending(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| l.rec.stop_pending)
+    }
+
+    /// A run that only ends what owned Codex session `sid`'s thread runs: no driver has it.
+    pub(super) fn codex_open_to_end(&mut self, sid: &str) {
+        self.owned_last_run += 1;
+        let run = self.owned_last_run;
+        let allow_unsafe = self.cfg.allow_unsafe_modes;
+        let Some(cwd) = self.sessions.get(sid).map(|s| s.rec.cwd.clone()) else {
+            return;
+        };
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        l.held = Held::Daemon;
+        l.run = run;
+        if l.first_run == 0 {
+            l.first_run = run;
+        }
+        l.release_after_turn = false;
+        let spawn = Spawn {
+            agent: Agent::Codex,
+            sid: sid.to_owned(),
+            launch: l.rec.id.clone(),
+            run,
+            conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
+            cwd,
+            worktree: false,
+            resume: true,
+            name: None,
+            settings: l.rec.settings.clone(),
+            allow_unsafe,
+            check_idle: false,
+            dir: l.rec.dir.clone(),
+            ran: true,
+            known: true,
+            sent: l.rec.codex_sent.clone(),
+            ending: true,
+        };
+        self.owned_actions.push(OwnedAction::Open(spawn));
+    }
+
+    /// Run `run` of owned Codex session `sid`, which is being ended, found nothing of the
+    /// session's running in its thread any more: the session ends. `left`: something of the
+    /// Mac's goes on there.
+    pub fn codex_ended(&mut self, sid: &str, run: u64, left: bool) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.rec.stop_pending)
+        else {
+            return;
+        };
+        l.rec.stop_pending = false;
+        l.rec.codex_open = false;
+        let reason = l.rec.reason.take().unwrap_or_else(Text::session_closed);
+        let (lid, by) = (l.rec.id.clone(), l.end_by);
+        let owed = std::mem::take(&mut l.end_owed);
+        tracing::info!(sid, left, "the Codex session ended");
+        if owed {
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "launch.stopped",
+                    Text::launch_stopped("codex"),
+                    Some(lid),
+                ),
+            );
+        }
+        if left {
+            self.emit(
+                sid,
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "session.left_at_mac",
+                    Text::codex_left_at_mac(),
+                    None,
+                ),
+            );
+        }
+        // Its launch ends with it (`owned_rc_off`).
+        self.rc_off(sid, by, reason);
+        self.commit();
+    }
+
+    /// Run `run` of owned Codex session `sid`, which is being ended, couldn't tell that what
+    /// its thread runs has ended (`why`): the session goes on as it was, devices are told, and
+    /// End tries again. `follows`: the run goes on following the thread; else it goes.
+    pub fn codex_end_failed(&mut self, sid: &str, run: u64, why: Text, follows: bool) {
+        let why = self.masked_text(&why);
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.rec.stop_pending)
+        else {
+            return;
+        };
+        l.rec.stop_pending = false;
+        l.rec.reason = None;
+        l.end_owed = true;
+        let lid = l.rec.id.clone();
+        tracing::warn!(sid, %why, "couldn't end what the Codex thread runs");
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.stop_failed",
+                Text::launch_stop_failed("codex", &why),
+                Some(lid.clone()),
+            ),
+        );
+        // What runs, as far as denrei knows, runs on.
+        if self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.turn == TurnState::Stopping)
+        {
+            self.set_turn(sid, TurnState::Running, None);
+            self.refresh_turn(sid);
+        }
+        if !follows {
+            self.owned_close(sid, Held::Released, false);
+        }
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// Command `command` of owned session `sid`, left running after its turn, ended
+    /// (`exit`: its exit code, if it has one).
+    pub fn owned_command_ended(&mut self, sid: &str, command: &str, exit: Option<i64>) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let command = self.clip(command, MAX_RUNNING_TEXT);
+        let what = match exit {
+            Some(code) => format!("`{command}` (exit code {code})"),
+            None => format!("`{command}`"),
+        };
+        self.emit(
+            sid,
+            EventBody::notice(
+                NoticeLevel::Info,
+                "background.done",
+                Text::background_done(&what),
+                None,
+            ),
         );
         self.commit();
     }

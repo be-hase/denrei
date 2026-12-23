@@ -1610,8 +1610,16 @@ fn cli(
                 }
             };
             let ids = e.cli_end(target);
+            // A Codex session ends once Codex has ended what it ran.
+            let (ending, ended): (Vec<&str>, Vec<&str>) =
+                ids.iter().map(String::as_str).partition(|id| e.ending(id));
             let message = if !ids.is_empty() {
-                format!("ended: {}", ids.join(", "))
+                [("ended", ended), ("ending", ending)]
+                    .into_iter()
+                    .filter(|(_, ids)| !ids.is_empty())
+                    .map(|(what, ids)| format!("{what}: {}", ids.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             } else if target.is_some() {
                 "no open session matched".to_owned()
             } else {

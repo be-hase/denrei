@@ -166,6 +166,9 @@ fixed! {
     codex_no_answer = "Codex didn't answer";
     codex_open_in_app = "the thread is open in the Codex app; close it there, then send again";
     codex_connection_lost = "the connection to Codex's app-server was lost";
+    codex_still_runs = "Codex still runs what the session started";
+    session_ending = "denrei is ending this session";
+    codex_left_at_mac = "What was started at the Mac in this conversation goes on there.";
     file_changed_denied = "the file changed since this request was shown, so it was denied";
     wait_ended_denied = "the wait for this request ended, so it was denied";
     old_turn = "the turn this stop was meant for has ended";
@@ -423,10 +426,10 @@ fn kilo(n: u64) -> String {
     }
 }
 
-/// What a launch started, by its agent: the Claude session, or the codex exec.
+/// What a launch started, by its agent: the Claude session, or the Codex turn.
 fn started(agent: &str) -> &'static str {
     if agent == "codex" {
-        "the codex exec"
+        "the Codex turn"
     } else {
         "the Claude session"
     }
@@ -723,6 +726,18 @@ impl Text {
         .with_text("reason", reason)
     }
 
+    /// Notice `turn.stop_failed`: Codex ended the turn, but what it started (commands,
+    /// subagents) isn't known to have ended.
+    pub fn codex_work_left(reason: &Text) -> Self {
+        Self::coded(
+            "codex_work_left",
+            format!(
+                "Codex stopped the turn, but denrei couldn't end what it left running ({reason}). End stops that too."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
     /// Notice `approval.unshown`: Codex asked something no device can answer.
     pub fn codex_unshown_request(method: &str) -> Self {
         Self::coded(
@@ -980,12 +995,13 @@ impl Text {
             Text::codex_exited(&Text::codex_connection_lost()),
             Text::codex_turn_refused(&Text::plain("turn/start: thread not found")),
             Text::codex_interrupt_failed(&Text::plain("no active turn")),
+            Text::codex_work_left(&Text::codex_still_runs()),
             Text::codex_unshown_request("mcpServer/elicitation/request"),
             Text::codex_unshown_declined("item/permissions/requestApproval"),
             Text::codex_left_to_mac("item/tool/requestUserInput"),
             Text::launch_stopped("claude"),
             Text::launch_stopped("codex"),
-            Text::launch_stop_failed("codex", &Text::claude_stop_failed(&Text::it_failed())),
+            Text::launch_stop_failed("codex", &Text::codex_no_answer()),
             Text::claude_settings_kept(&Text::restart_timeout()),
             Text::claude_settings_stopped(&Text::bg_failed(), "claude attach b3372839"),
             Text::codex_settings_kept(&Text::plain("thread/resume failed: boom")),

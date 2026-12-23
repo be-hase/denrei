@@ -29,8 +29,9 @@ of the process when a turn under way ends. `denrei resume`
 lists the conversation, hands it over during a turn only with `--interrupt`, and runs `claude
 --resume` in its directory once the process has exited. Codex launches a
 thread; instructions sent during a turn follow it in order; an approval is answered from the
-device, and one answered at the Mac closes on it; Stop interrupts the turn; new settings go
-with the next turn; it lists its skills, runs `/diff`, `/review` and `/compact`; a turn goes on
+device, and one answered at the Mac closes on it; Stop interrupts the turn and ends the
+command it ran, and so does End, also over a restart of the daemon; new settings go with the
+next turn; it lists its skills, runs `/diff`, `/review` and `/compact`; a turn goes on
 across a daemon restart and is followed again; and the thread is resumed from its history,
 once refused while the Codex app has it open. Then the daemon is killed during a Claude turn:
 after the restart the turn shows interrupted and the next instruction resumes the
@@ -446,14 +447,15 @@ def main(work):
         wait_for(log, lambda r: "resolved_elsewhere" in r, "the Mac's answer")
         assert len([r for r in records(log) if "answer" in r and r["agent"] == "codex"]) == 1
         print("a Codex approval was answered from the device; one answered at the Mac closed on it")
-        # Stop: the turn is interrupted.
+        # Stop: the turn is interrupted, and then the command it left running ends.
         send("slow: a long Codex job")
         wait_for(log, lambda r: r.get("delivered") == "slow: a long Codex job", "the long Codex turn")
         send("/stop")
         interrupt = wait_for(log, lambda r: "interrupt" in r, "the Codex interrupt")["interrupt"]
         assert interrupt["threadId"] == thread, interrupt
         until(lambda l: "turn: Idle" in l, "the Codex turn over after the stop")
-        print("Stop interrupted the Codex turn")
+        wait_for(log, lambda r: r.get("terminated") and r.get("sid") == thread, "the command ended after the stop")
+        print("Stop interrupted the Codex turn and ended its command")
         # The models of Codex's catalog, read with `codex debug models`; then an effort only
         # the catalog has for the model is taken.
         send("/models codex")
@@ -546,10 +548,17 @@ def main(work):
         wait_for(log, lambda r: r.get("delivered") == "go on after the restart",
                  "the Codex instruction after the restart")
         print("a Codex turn went on across a daemon restart, and the daemon followed it again")
+        # End during a turn: the turn and its command are over before the launch is.
+        ran_on = os.path.join(work, "fake-state", thread + ".term")
+        send("slow: until the end")
+        wait_for(log, lambda r: r.get("delivered") == "slow: until the end", "the turn End ends")
+        until(lambda l: "Bash: sleep" in l, "its command")
+        assert os.path.exists(ran_on)
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
+        assert not os.path.exists(ran_on), "End left the command running"
         wait_for(log, lambda r: r.get("unsubscribe") == thread, "the thread let go of")
-        print("End ended the Codex launch, and the daemon let go of the thread")
+        print("End ended the Codex launch's turn and command, and the daemon let go of the thread")
         # Its launch ended, the session stays disconnected until the device takes it off the
         # list; a stop still under way refuses that for a moment.
         for _ in range(20):

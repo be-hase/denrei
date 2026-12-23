@@ -415,6 +415,11 @@ public struct MacText: Hashable, Sendable {
         case "codex_interrupt_failed":
             guard let why = reason() else { return nil }
             return LocalizedStringResource("Codex didn't stop the turn (\(why)); it goes on", bundle: kit)
+        case "codex_work_left":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "Codex stopped the turn, but denrei couldn't end what it left running (\(why)). End stops that too.",
+                bundle: kit)
         case "codex_unshown_request":
             guard let method = string("method") else { return nil }
             return LocalizedStringResource(
@@ -485,7 +490,7 @@ public struct MacText: Hashable, Sendable {
     private static func started(_ agent: String) -> String? {
         switch agent {
         case "claude": String(localized: "the Claude session", bundle: .module)
-        case "codex": String(localized: "the codex exec", bundle: .module)
+        case "codex": String(localized: "the Codex turn", bundle: .module)
         default: nil
         }
     }
@@ -557,6 +562,13 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("Codex didn't answer", bundle: kit)
         case "codex_connection_lost":
             LocalizedStringResource("the connection to Codex's app-server was lost", bundle: kit)
+        // Ending a Codex session: once what it runs has ended.
+        case "codex_still_runs":
+            LocalizedStringResource("Codex still runs what the session started", bundle: kit)
+        case "session_ending":
+            LocalizedStringResource("denrei is ending this session", bundle: kit)
+        case "codex_left_at_mac":
+            LocalizedStringResource("What was started at the Mac in this conversation goes on there.", bundle: kit)
         case "queued_not_waiting":
             LocalizedStringResource("queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends", bundle: kit)
         // What changing a launched session's settings does.

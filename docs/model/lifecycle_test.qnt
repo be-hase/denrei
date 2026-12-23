@@ -181,6 +181,8 @@ module lifecycle_test {
     launchTest
       .then(send("d1", End, false, { ...V, launch: 1 }))
       .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Bound and L1.ending)
+      .then(codexEnds(1))
       .expect(ok and st.launches.get(1).state == Ended and sess(st, "s2").turn == Stopping
               and not(sess(st, "s2").rc))
       .then(localSessionEnd("s2"))
@@ -250,6 +252,7 @@ module lifecycle_test {
       .then(rcOn("s2"))
       .then(send("d1", End, false, { ...V, launch: 1 }))   // 4
       .then(receiveChannel("d1"))
+      .then(codexEnds(1))
       .then(send("d1", Close, false, { ...V, session: "s2" }))   // 5: stopping
       .then(receiveChannel("d1"))
       .expect(ok and sess(st, "s2").status == Active and sess(st, "s2").turn == Stopping)
@@ -509,6 +512,36 @@ module lifecycle_test {
       .then(launchBind(1, "s2"))
       .then(restart)
       .expect(ok and L1.state == Ended and not(sess(st, "s2").rc))
+
+  // End during a Codex turn: the session stays connected, takes nothing, and
+  // ends once what runs is known to have. A restart meanwhile changes nothing.
+  run codexEndTest =
+    launchTest
+      .then(send("d1", End, false, { ...V, session: "s2" }))                    // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and L1.state == Bound and L1.ending and sess(st, "s2").rc and sess(st, "s2").turn == Stopping
+              and reachCodexEnding)
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))                 // 3
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").queue == List())
+      .then(restart)
+      .expect(ok and L1.ending and sess(st, "s2").rc)
+      .then(codexEnds(1))
+      .expect(ok and L1.state == Ended and not(L1.ending) and not(sess(st, "s2").rc) and reachCodexEnded)
+
+  // End that can't be confirmed: the turn goes on, and End asked again ends it.
+  run codexEndFailsTest =
+    launchTest
+      .then(send("d1", End, false, { ...V, session: "s2" }))                    // 2
+      .then(receiveChannel("d1"))
+      .then(codexEndFails(1))
+      .expect(ok and L1.state == Bound and not(L1.ending) and sess(st, "s2").rc and sess(st, "s2").turn == Running
+              and reachCodexEndFailed)
+      .then(send("d1", End, false, { ...V, session: "s2" }))                    // 3
+      .then(receiveChannel("d1"))
+      .then(stopConfirmed("s2", false, true))
+      .then(codexEnds(1))
+      .expect(ok and L1.state == Ended and not(sess(st, "s2").rc) and sess(st, "s2").turn == Idle)
 
   // ------------------------------------------- Claude Code: the daemon's process
 

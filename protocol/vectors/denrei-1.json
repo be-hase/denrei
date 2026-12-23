@@ -2002,6 +2002,24 @@
     },
     {
       "detail": {
+        "code": "codex_still_runs"
+      },
+      "english": "Codex still runs what the session started"
+    },
+    {
+      "detail": {
+        "code": "session_ending"
+      },
+      "english": "denrei is ending this session"
+    },
+    {
+      "detail": {
+        "code": "codex_left_at_mac"
+      },
+      "english": "What was started at the Mac in this conversation goes on there."
+    },
+    {
+      "detail": {
         "code": "file_changed_denied"
       },
       "english": "the file changed since this request was shown, so it was denied"
@@ -3180,6 +3198,15 @@
     },
     {
       "detail": {
+        "code": "codex_work_left",
+        "reason": {
+          "code": "codex_still_runs"
+        }
+      },
+      "english": "Codex stopped the turn, but denrei couldn't end what it left running (Codex still runs what the session started). End stops that too."
+    },
+    {
+      "detail": {
         "code": "codex_unshown_request",
         "method": "mcpServer/elicitation/request"
       },
@@ -3211,20 +3238,17 @@
         "agent": "codex",
         "code": "launch_stopped"
       },
-      "english": "denrei stopped the codex exec this launch started."
+      "english": "denrei stopped the Codex turn this launch started."
     },
     {
       "detail": {
         "agent": "codex",
         "code": "launch_stop_failed",
         "reason": {
-          "code": "claude_stop_failed",
-          "reason": {
-            "code": "it_failed"
-          }
+          "code": "codex_no_answer"
         }
       },
-      "english": "denrei couldn't stop the codex exec this launch started (claude stop: it failed). End tries again; it can also be ended at the PC."
+      "english": "denrei couldn't stop the Codex turn this launch started (Codex didn't answer). End tries again; it can also be ended at the PC."
     },
     {
       "detail": {

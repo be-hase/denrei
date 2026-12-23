@@ -297,6 +297,9 @@ impl Engine {
             check_idle,
             dir: l.rec.dir.clone(),
             ran: l.rec.turn_ran || l.rec.resume.is_some(),
+            known: l.rec.codex_open,
+            sent: l.rec.codex_sent.clone(),
+            ending: false,
         };
         let lid = l.rec.id.clone();
         self.launch_changed(&lid);
@@ -386,10 +389,12 @@ impl Engine {
             && let Some(sid) = key
         {
             let run = l.run;
+            // Codex: one whose End was confirmed has nothing left to interrupt.
+            let interrupt = l.rec.agent == Agent::Claude || l.rec.codex_open;
             self.owned_actions.push(OwnedAction::Close {
                 sid,
                 run,
-                interrupt: true,
+                interrupt,
             });
         }
     }
@@ -1189,6 +1194,10 @@ impl Engine {
         // Devices aren't told: the next instruction starts a process again, and the
         // conversation can be opened at the Mac meanwhile, as when the daemon holds it.
         tracing::info!(sid, "the conversation was idle; letting it go");
+        if let Some(l) = self.owned_launch_mut(sid) {
+            // Codex: the driver found nothing running in the thread.
+            l.rec.codex_open = false;
+        }
         self.owned_close(sid, Held::Released, false);
         self.commit();
         true
@@ -1659,6 +1668,13 @@ impl Engine {
     /// Why an instruction to owned session `sid` can't be taken now, if it can't.
     pub(super) fn owned_refusal(&self, command_id: &str, sid: &str) -> Option<CommandResult> {
         let l = self.owned_launch(sid)?;
+        if l.rec.stop_pending {
+            return Some(CommandResult::err(
+                command_id,
+                "busy",
+                Text::session_ending(),
+            ));
+        }
         if l.held == Held::Leftover {
             return Some(CommandResult::err(
                 command_id,
@@ -2038,16 +2054,23 @@ impl Engine {
             // A new thread no turn is known to have run in (one may have run at the Mac while
             // the daemon was stopped): Codex is asked at once, by opening it. One it can't
             // open, having no rollout of it, ends its launch then (`owned_over`).
-            let unknown = self
-                .launches
-                .get(lid)
-                .is_some_and(|l| l.rec.resume.is_none() && !l.rec.turn_ran);
+            let l = self.launches.get_mut(lid).expect("recovered");
+            let unknown = l.rec.resume.is_none() && !l.rec.turn_ran;
+            // Codex unloads a thread no client has open a minute after its last turn, and ends
+            // the commands left running in it: one the daemon had open is opened again at
+            // once.
+            let open = l.rec.codex_open;
+            let ending = l.rec.stop_pending;
+            l.end_owed = ending;
             // The thread stayed on Codex's app-server, a turn under way included: what was
             // asked on devices went with the daemon, and a turn under way is followed again
             // at once, until it ends.
             let turn = s.rec.turn != TurnState::Idle;
             self.close_approvals(&sid, ApprovalResolution::Expired);
-            if turn || unknown {
+            if ending {
+                // An End was under way: it goes on.
+                self.codex_open_to_end(&sid);
+            } else if turn || unknown || open {
                 self.owned_open(&sid);
             }
             return;

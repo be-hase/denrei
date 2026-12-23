@@ -307,7 +307,23 @@ fn a_launch_still_running_is_ended_rather_than_closed() {
         s: Some(CSID.into()),
         launch: None,
     });
+    e.take_owned_actions();
     assert!(e.command("phone", &end).ok);
+    // Bound until the driver has seen that nothing of it runs on Codex's app-server.
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
+    assert_eq!(close(&mut e).code.as_deref(), Some("rc_on"));
+    let run = e.launches[&id].run;
+    let ending = crate::owned::OwnedAction::End {
+        sid: CSID.into(),
+        run,
+    };
+    assert_eq!(e.take_owned_actions(), [ending]);
+    // Asked again meanwhile, it is still ending, and takes no instruction.
+    assert!(e.command("phone", &end).ok);
+    assert!(e.take_owned_actions().is_empty());
+    let r = lab_send(&mut e, CSID, "more");
+    assert_eq!(r.code.as_deref(), Some("busy"));
+    e.codex_ended(CSID, run, false);
     assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
     // Its launch ended, nothing closes it by itself: the device does.
     assert_eq!(e.session(CSID).unwrap().status, SessionStatus::Active);
@@ -462,16 +478,17 @@ fn launches_after_a_restart() {
         (starting, bound)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // A thread Codex hadn't started is the launch's failure; one a turn ran in that waits
-    // stays bound, and waits on Codex's app-server for the next instruction: nothing is
-    // opened for it.
+    // A thread Codex hadn't started is the launch's failure; one the daemon had open stays
+    // bound, and is opened again at once, or Codex would unload it and end what it left
+    // running.
     assert_eq!(e.launches[&starting].rec.state, LaunchState::Failed);
     assert_eq!(
         e.launches[&starting].rec.reason.as_ref().map(Text::english),
         Some("the denrei daemon restarted")
     );
     assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
-    assert!(e.take_owned_actions().is_empty());
+    let spawn = opened(&mut e);
+    assert!(spawn.sid == CSID && spawn.known && !spawn.ending);
     assert!(e.take_launch_actions().is_empty());
     let s = e.session(CSID).unwrap();
     assert_eq!(

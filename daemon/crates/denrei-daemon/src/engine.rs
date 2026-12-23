@@ -5262,6 +5262,10 @@ impl Engine {
                 if self.on_daemon_clock(cmd.sent_at) < self.sessions[sid].rec.rc_epoch_at {
                     return CommandResult::err(id, "old_epoch", Text::reconnected_since_sent());
                 }
+                if self.codex_end(sid, Origin::Device, Text::turned_off_from_device()) {
+                    self.commit();
+                    return CommandResult::ok(id, Some(Text::session_ending()));
+                }
                 self.rc_off(sid, Origin::Device, Text::turned_off_from_device());
                 CommandResult::ok(id, Some(Text::rc_off()))
             }
@@ -5713,7 +5717,7 @@ impl Engine {
 
     /// `denrei end`: ends a session a device started or resumed, or all of them, as End from
     /// the device would: a turn that runs is interrupted, and the conversation can be
-    /// resumed. Those it ended.
+    /// resumed. Those it ended, or is ending (`ending`).
     pub fn cli_end(&mut self, target: Option<&str>) -> Vec<String> {
         let ids: Vec<String> = self
             .sessions
@@ -5725,7 +5729,9 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &ids {
-            self.rc_off(id, Origin::Pc, Text::ended_at_mac());
+            if !self.codex_end(id, Origin::Pc, Text::ended_at_mac()) {
+                self.rc_off(id, Origin::Pc, Text::ended_at_mac());
+            }
         }
         self.commit();
         ids

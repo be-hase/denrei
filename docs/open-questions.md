@@ -393,6 +393,18 @@ Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch direct
 - The subagent's tool hooks (`PreToolUse`, `PostToolUse`) come the same way: the parent's `session_id`, the subagent's `turn_id`, `agent_id` and rollout.
 - The parent spawns and waits for its subagents with tools of its own (`collaborationspawn_agent`, `collaborationwait_agent`) within its turn, and its `Stop` has no background tasks.
 
+### 2026-12-23, Codex CLI 0.179.0 and its app-server 0.180.0: what outlives a turn
+
+With a scripted client of the user's resident app-server (which updates itself, and was 0.180.0 with the CLI at 0.179.0), and, for the interrupt, the background terminals and the approval request, of a `codex app-server` 0.179.0 over stdio, which did the same:
+
+- `turn/interrupt` during a command is answered in about 50 ms, and `turn/completed` (`interrupted`) comes with it. The command runs on, in `thread/backgroundTerminals/list` (`itemId`, `processId`, `command`, `cwd`). `terminate` ends it at once (`terminated: true`, `false` for one that is gone), and so does `clean`; its `item/completed` (`failed`) follows. All three are refused without the experimental capability, and work on a connection that hasn't opened the thread. A turn over already gives "no active turn to interrupt".
+- A running command is in neither `thread/items/list` nor `thread/turns/list`: only its `item/started` says which turn it is of. A command left running gives `item/completed`, with the ended turn's id, as it ends; no turn starts for it.
+- A thread no client has open is unloaded about 60 seconds after it went idle (or was unsubscribed from), and its background command is gone with it. A turn whose client vanished went on to its end first; one that waited for an approval kept waiting, and `thread/resume` got the request again.
+- A subagent (`subAgentActivity` with `agentThreadId`) runs on when its parent's turn is interrupted, and when the parent is unloaded. `thread/list` with `ancestorThreadId` lists it with its status. As it ends, its parent starts no turn. Its approval requests come to the clients of the parent, with its own thread's id.
+- A process detached with `nohup … &` was gone as its command ended.
+- `item/commandExecution/requestApproval` lists `accept`, `acceptWithExecpolicyAmendment` and `cancel` in `availableDecisions`, not `decline`; answered `decline`, the command is declined and the turn goes on. `apply_patch` outside the workspace is refused with no request.
+- The terminal: Esc interrupts the turn and says "1 background terminal running · /ps to view · /stop to close"; `/stop` ends them; quitting during a turn asks whether to cancel it, leave it running, or stop it and exit. A command typed with `!` is a turn with no message, its item's `source` `userShell`, and isn't listed as a background terminal. `codex resume <id>` joins the thread the daemon has open; with a `-c` option it runs an app-server of its own and says "This conversation is open in another app".
+
 ### 2026-12-23, Claude Code 2.1.357 and Codex CLI 0.179.0: a plugin left installed
 
 With denrei's plugins installed in a temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, their hooks trusted, the `denrei hook` of [ADR-0025](adr/0025-no-agent-plugins.md), and a fake model API:

@@ -12,7 +12,9 @@ and out). What a turn does is said by its instruction:
 - `/compact` compacts;
 - anything else is answered with `done: <instruction>`.
 
-The Codex fake plays Codex's resident app-server, whose threads outlive a connection.
+The Codex fake plays Codex's resident app-server, whose threads outlive a connection. As
+with the real one, an interrupt ends a turn and not the command it runs (`slow: ...` runs
+one), which stays among the thread's background terminals until it is terminated.
 """
 
 import json
@@ -396,8 +398,9 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
     # (each proxy the daemon runs) sees the same ones. A turn's instruction says what it
     # does, as for the Claude fake: `approve: <command>` asks for an approval a device
     # answers; `mac-approves: <command>` asks for one a terminal at the Mac answers;
-    # `slow: ...` runs until it is interrupted or the file `finish` appears, and goes on
-    # without the connection. `STATE/<thread>.desktop` makes the thread the Codex app's.
+    # `slow: ...` runs a command until it is interrupted or the file `finish` appears, and
+    # goes on without the connection; the command, listed in `STATE/<thread>.term`, outlives
+    # an interrupt. `STATE/<thread>.desktop` makes the thread the Codex app's.
     import hashlib, queue, struct, threading
     record(argv=a, cwd=os.getcwd())
     rd, wr = sys.stdin.buffer, sys.stdout.buffer
@@ -481,6 +484,11 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
         elif text.startswith("slow: "):
             with open(state(thread) + ".turn", "w") as f:
                 f.write(t["id"])
+            with open(state(thread) + ".term", "w") as f:
+                json.dump({"itemId": "c-" + t["id"], "processId": "p1", "command": "sleep"}, f)
+            note("item/started", threadId=thread, turnId=t["id"], item={
+                "type": "commandExecution", "id": "c-" + t["id"], "command": "sleep",
+                "source": "unifiedExecStartup", "status": "inProgress"})
         else:
             end_turn(said="done: " + text)
     while True:
@@ -500,7 +508,12 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 end_turn(said="ran it, approved at the Mac")
             elif turn and turn["text"].startswith("slow: ") and os.path.exists(os.path.join(STATE, "finish")):
                 os.remove(os.path.join(STATE, "finish"))
+                if os.path.exists(state(thread) + ".term"):
+                    os.remove(state(thread) + ".term")
                 end_turn(said="finished")
+            elif turn and turn["text"].startswith("slow: ") and not os.path.exists(state(thread) + ".turn"):
+                # Interrupted over another connection.
+                end_turn(status="interrupted")
             continue
         method, mid, p = m.get("method"), m.get("id"), m.get("params") or {}
         if method is None:
@@ -561,7 +574,10 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             send({"id": mid, "result": answer_of(t, "active" if turn else "idle")})
         elif method == "thread/turns/list":
             record(turns_list=p)
-            running = [{"id": turn["id"], "status": "inProgress", "items": []}] if turn else []
+            ids = [turn["id"]] if turn else []
+            if not ids and os.path.exists(state(p["threadId"]) + ".turn"):
+                ids = [open(state(p["threadId"]) + ".turn").read()]
+            running = [{"id": i, "status": "inProgress", "items": []} for i in ids]
             send({"id": mid, "result": {"data": running, "nextCursor": None}})
         elif method == "thread/name/set":
             record(name=p)
@@ -580,6 +596,23 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             send({"id": mid, "result": {}})
             if turn and turn["id"] == p.get("turnId"):
                 end_turn(status="interrupted")
+            elif os.path.exists(state(p["threadId"]) + ".turn"):
+                os.remove(state(p["threadId"]) + ".turn")
+        elif method == "thread/list":
+            # Its subagents: it has none.
+            assert p["ancestorThreadId"], p
+            send({"id": mid, "result": {"data": [], "nextCursor": None}})
+        elif method == "thread/backgroundTerminals/list":
+            term = state(p["threadId"]) + ".term"
+            send({"id": mid, "result": {"nextCursor": None,
+                                        "data": [json.load(open(term))] if os.path.exists(term) else []}})
+        elif method == "thread/backgroundTerminals/terminate":
+            term = state(p["threadId"]) + ".term"
+            there = os.path.exists(term)
+            if there:
+                record(terminated=json.load(open(term))["itemId"], sid=p["threadId"])
+                os.remove(term)
+            send({"id": mid, "result": {"terminated": there}})
         elif method == "thread/settings/update":
             record(settings_update=p)
             current.update({k: p[k] for k in ("model", "effort") if p.get(k)})

@@ -294,7 +294,7 @@ CREATE TABLE launches (
   exec_pid       INTEGER,                  -- Claude Code: the daemon's process
   exec_start     TEXT,                     -- ... its start time
   exec_path      TEXT,                     -- ... and its executable
-  stop_pending   INTEGER NOT NULL,         -- what was started is still to be stopped
+  stop_pending   INTEGER NOT NULL,         -- what was started is still to be stopped: a bound Codex launch being ended (reason: the one it ends with)
   model          TEXT,                     -- the settings chosen by the device; NULL: the agent's default
   effort         TEXT,
   mode           TEXT,                     -- Claude Code's permission mode
@@ -311,6 +311,7 @@ CREATE TABLE launches (
   codex_turn_owner TEXT,                   -- ... and whose it is: ours | mac | unsure | unknown (not told yet); after a restart the turn running keeps that generation only if Codex names it by this id, and this owner only until the message that opened it settles whose it is
   codex_sent     TEXT,                     -- Codex: the id of the instruction sent last, which the first message of the turn it began names (clientId)
   turn_ran       INTEGER NOT NULL,         -- Codex: a turn has run in the thread (one was seen, or Codex resumed it), so Codex can open it again; a new thread without one is asked of Codex at a restart
+  codex_open     INTEGER NOT NULL,         -- Codex: the daemon has the thread open, or last had it, and something of the session may run in it; a restart opens it again, and End asks Codex
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );

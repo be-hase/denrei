@@ -7,9 +7,11 @@
 //! requests: instructions as `turn/start` with the settings of the launch, approvals as
 //! answers to Codex's requests, a stop as `turn/interrupt`, `/compact` as
 //! `thread/compact/start`. A thread the daemon no longer needs is unsubscribed from, and
-//! stays Codex's.
+//! stays Codex's; what the session left running in it is ended first (`work`).
 
-use std::collections::HashMap;
+mod work;
+
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -20,7 +22,7 @@ use denrei_proto::text::UnsafeMode;
 use denrei_proto::{Agent, LaunchSettings, Text};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{DENIED_CLOSED, ToDriver, dir_unchanged, lock, sleep_until};
@@ -146,8 +148,34 @@ const READ_TURNS: u64 = 8;
 /// isn't settled (`Call::Opening`): once more if the first read lists none of its messages yet.
 const OPENING_READS: u8 = 2;
 
+/// How long an instruction being started has to be answered before End goes on without.
+#[cfg(not(test))]
+const STARTING_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const STARTING_WAIT: Duration = Duration::from_millis(300);
+/// The wait between End's two tries when no run follows the thread.
+#[cfg(not(test))]
+const END_AGAIN: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const END_AGAIN: Duration = Duration::from_millis(50);
+
 /// What the driver hears from its helpers.
 enum Event {
+    /// A request a helper makes on the driver's connection.
+    Ask(work::Ask),
+    /// What the thread has running besides its turn was read (`Thread::ask_work`). `first`:
+    /// the first time since the thread was opened; `idle`: to let go of the thread if
+    /// nothing is.
+    Work {
+        first: bool,
+        idle: bool,
+        r: Result<Vec<Value>, Text>,
+    },
+    /// What a stopped turn left running has ended, or not.
+    Stopped(Result<(), Text>),
+    /// What the thread ran of the session has ended (whether something of the Mac's was
+    /// left), or not.
+    Ended(Result<bool, Text>),
     /// The `Stop` waiter's signal.
     Wake(u64),
     Released(u64),
@@ -333,6 +361,8 @@ struct Thread {
     gone: bool,
     next_id: u64,
     calls: HashMap<u64, (Call, Instant)>,
+    /// Requests made for a helper, by id.
+    asks: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     turn: Option<Turn>,
     /// An instruction given to Codex (`turn/start` or `thread/compact/start` sent), until
     /// Codex answered it.
@@ -399,6 +429,35 @@ struct Thread {
     patches: HashMap<String, String>,
     ev_tx: mpsc::UnboundedSender<Event>,
     idle_since: Option<Instant>,
+    /// The turn each command left running (by its item) and each subagent (by its thread) was
+    /// started in, of those that started while the driver followed the thread. Codex's
+    /// lists don't say.
+    started: HashMap<String, String>,
+    /// The turns that are the Mac's: what they started is the Mac's too.
+    macs: HashSet<String>,
+    /// Something the session started may have run in the thread before this run opened it
+    /// (`Spawn::known`). If not, what runs as it opens is the Mac's.
+    known: bool,
+    /// What ran besides the turn, as last read: id, and the command if it is one.
+    running: HashMap<String, Option<String>>,
+    /// It wasn't read yet since this run opened the thread.
+    first_work: bool,
+    /// A read of it is under way; it is read once more after it.
+    asking_work: bool,
+    work_again: bool,
+    /// The turn a stop's interrupt was sent for: what it leaves running is ended once it is
+    /// over.
+    stopped: Option<String>,
+    /// How many stopped turns' commands and subagents are being ended.
+    stopping_work: u32,
+    /// The session is being ended (`ToDriver::End`), with `end_by` the time an instruction
+    /// still being started has.
+    ending: bool,
+    end_by: Option<Instant>,
+    /// What the thread runs is being ended, for End or before the thread is let go of.
+    end_runs: bool,
+    /// Let go of only once what the thread runs of the session was ended.
+    close_ends: bool,
     /// A turn has run on the thread: Codex has its rollout. One with none can't be resumed
     /// (Codex refuses it, "no rollout found"), so it isn't let go of when idle.
     ran: bool,
@@ -419,6 +478,9 @@ pub(super) async fn drive(
     mut rx: mpsc::UnboundedReceiver<ToDriver>,
     release_after: Duration,
 ) {
+    if spec.ending {
+        return end_only(engine, connector, spec, rx).await;
+    }
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let mut t = Thread {
         engine: engine.clone(),
@@ -443,6 +505,7 @@ pub(super) async fn drive(
         gone: false,
         next_id: 0,
         calls: HashMap::new(),
+        asks: HashMap::new(),
         turn: None,
         starting: None,
         ours_turn: None,
@@ -472,6 +535,19 @@ pub(super) async fn drive(
         patches: HashMap::new(),
         ev_tx,
         idle_since: None,
+        started: HashMap::new(),
+        macs: HashSet::new(),
+        known: spec.known,
+        running: HashMap::new(),
+        first_work: true,
+        asking_work: false,
+        work_again: false,
+        stopped: None,
+        stopping_work: 0,
+        ending: false,
+        end_by: None,
+        end_runs: false,
+        close_ends: false,
         ran: spec.resume,
         open: false,
         closing: false,
@@ -508,10 +584,11 @@ pub(super) async fn drive(
     }
     let mut tries = 0usize;
     let mut reconnect_at: Option<Instant> = None;
-    let mut rx_open = true;
     let mut conn_rx: Option<mpsc::UnboundedReceiver<String>> = None;
     // Connects at once, then again after a loss, while the engine still wants the run.
     let mut connect_now = true;
+    // The daemon stops: nothing is waited for.
+    let mut stopping = false;
     loop {
         if connect_now {
             connect_now = false;
@@ -520,7 +597,7 @@ pub(super) async fn drive(
                 t.failure = Some(why);
                 break;
             }
-            match t.connect(&connector, &mut rx).await {
+            match t.connect(&connector, &mut rx, &mut stopping).await {
                 Ok(Some(r)) => {
                     conn_rx = Some(r);
                     t.initialize();
@@ -540,8 +617,9 @@ pub(super) async fn drive(
         }
         let idle_at = t
             .idle_since
-            .filter(|_| t.open && t.ran && !t.busy() && !t.closing)
+            .filter(|_| t.open && t.ran && !t.busy() && !t.leaving())
             .map(|at| at + release_after);
+        let end_by = t.end_by;
         let call_at = t.calls.values().map(|(_, at)| *at).min();
         let connected = conn_rx.is_some();
         let mut lost = false;
@@ -555,8 +633,9 @@ pub(super) async fn drive(
                 None => lost = true,
             },
             Some(e) = ev_rx.recv() => t.event(e).await,
-            m = rx.recv(), if rx_open => match m {
+            m = rx.recv() => match m {
                 Some(ToDriver::Close { interrupt }) => t.close(interrupt),
+                Some(ToDriver::End) => t.end_asked(),
                 Some(ToDriver::Interrupt { turn_gen }) => t.interrupt(turn_gen),
                 Some(ToDriver::Settings { settings, prev, seq }) => {
                     // Codex takes settings with each turn: what is asked is what the next turn
@@ -571,7 +650,7 @@ pub(super) async fn drive(
                 Some(ToDriver::Shutdown) | None => {
                     // The daemon stops: the thread stays on Codex's app-server, a turn under
                     // way included; the next start follows it again.
-                    rx_open = false;
+                    stopping = true;
                     t.closing = true;
                     break;
                 }
@@ -581,13 +660,15 @@ pub(super) async fn drive(
                 connect_now = true;
             }
             () = sleep_until(idle_at), if idle_at.is_some() => {
+                // Let go of once Codex says that nothing runs in it (`Event::Work`).
                 t.idle_since = None;
-                lock(&engine).owned_idle(&t.sid, t.run);
-                t.idle_since = Some(Instant::now());
+                t.ask_work(true);
             }
+            () = sleep_until(end_by), if end_by.is_some() => t.end_by = None,
             () = sleep_until(call_at), if call_at.is_some() => t.calls_timed_out().await,
             () = sleep_until(t.close_by), if t.close_by.is_some() => break,
         }
+        t.end_work(&connector);
         // The tries start again once the thread is open, and the turn it runs known, not as
         // a connection is made.
         if t.open && !t.reconciling && !lost && !t.gone {
@@ -620,8 +701,52 @@ pub(super) async fn drive(
             break;
         }
     }
-    let _ = rx_open;
+    if !stopping {
+        t.finish(&connector, &mut rx, &mut ev_rx).await;
+    }
     t.end();
+}
+
+/// A run that only ends what the session's thread runs (`Spawn::ending`): asked twice, each
+/// time on a connection of its own.
+async fn end_only(
+    engine: SharedEngine,
+    connector: std::sync::Arc<dyn Connector>,
+    spec: super::Spawn,
+    mut rx: mpsc::UnboundedReceiver<ToDriver>,
+) {
+    let (sid, run) = (spec.sid.as_str(), spec.run);
+    let whose = work::Whose {
+        thread: spec.conversation.clone(),
+        sent: spec.sent.clone(),
+        ..Default::default()
+    };
+    let ended = async {
+        let first = work::end(None, &*connector, &spec.cwd, whose.clone()).await;
+        let Err(why) = first else { return first };
+        tracing::warn!(sid, %why, "Codex's work isn't known to have ended; asking again");
+        tokio::time::sleep(END_AGAIN).await;
+        work::end(None, &*connector, &spec.cwd, whose).await
+    };
+    tokio::pin!(ended);
+    loop {
+        tokio::select! {
+            r = &mut ended => {
+                let mut e = lock(&engine);
+                match r {
+                    Ok(left) => e.codex_ended(sid, run, left),
+                    Err(why) => e.codex_end_failed(sid, run, why, false),
+                }
+                break;
+            }
+            m = rx.recv() => match m {
+                // The daemon stops: its next start goes on with it.
+                Some(ToDriver::Shutdown) | None => break,
+                Some(_) => {}
+            },
+        }
+    }
+    lock(&engine).owned_exited(sid, run, None);
 }
 
 /// The next message of a connection, if there is one.
@@ -649,7 +774,13 @@ impl Thread {
             || self.starting.is_some()
             || self.compacting.is_some()
             || self.offered.is_some()
+            || self.stopping_work > 0
             || !self.asking.is_empty()
+    }
+
+    /// The thread is being let go of, or the session ended: nothing new is started in it.
+    fn leaving(&self) -> bool {
+        self.closing || self.ending
     }
 
     /// Connects, unless the engine lets the run go meanwhile (`Ok(false)`).
@@ -657,6 +788,7 @@ impl Thread {
         &mut self,
         connector: &std::sync::Arc<dyn Connector>,
         rx: &mut mpsc::UnboundedReceiver<ToDriver>,
+        stopping: &mut bool,
     ) -> Result<Option<mpsc::UnboundedReceiver<String>>, Text> {
         let fut = tokio::time::timeout(CONNECT_WAIT, connector.connect(self.cwd.clone()));
         tokio::pin!(fut);
@@ -671,9 +803,19 @@ impl Thread {
                     return Ok(Some(conn.rx));
                 }
                 m = rx.recv() => match m {
-                    Some(ToDriver::Close { .. }) | Some(ToDriver::Shutdown) | None => {
+                    Some(ToDriver::Close { interrupt }) => {
                         self.closing = true;
+                        self.close_ends = interrupt;
                         return Ok(None);
+                    }
+                    Some(ToDriver::Shutdown) | None => {
+                        self.closing = true;
+                        *stopping = true;
+                        return Ok(None);
+                    }
+                    Some(ToDriver::End) => {
+                        self.end_asked();
+                        self.end_work(connector);
                     }
                     Some(ToDriver::Interrupt { turn_gen }) => self.interrupt(turn_gen),
                     Some(ToDriver::Settings { .. }) => {}
@@ -698,15 +840,7 @@ impl Thread {
 
     fn initialize(&mut self) {
         self.open = false;
-        self.call(
-            "initialize",
-            json!({
-                "clientInfo": crate::launch::codex::client(),
-                // `thread/settings/update` and turns' collaboration modes are experimental.
-                "capabilities": {"experimentalApi": true},
-            }),
-            Call::Init,
-        );
+        self.call("initialize", initialize_params(), Call::Init);
     }
 
     /// `initialize` was answered: a Codex denrei knows, which then opens the thread.
@@ -1179,6 +1313,13 @@ impl Thread {
                 let Some(id) = id.as_u64() else {
                     return;
                 };
+                if let Some(answer) = self.asks.remove(&id) {
+                    let _ = answer.send(match v.get("error") {
+                        Some(e) => Err(rpc_error(e)),
+                        None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+                    });
+                    return;
+                }
                 let Some((call, _)) = self.calls.remove(&id) else {
                     return;
                 };
@@ -1300,7 +1441,7 @@ impl Thread {
                 let Some(d) = self.offered.take() else {
                     return;
                 };
-                if !self.closing && r.is_ok() && turns != self.turns {
+                if !self.leaving() && r.is_ok() && turns != self.turns {
                     // A turn began or ended since it was sent: what it read is past.
                     if self.turn.is_some() {
                         tracing::info!(sid = %self.sid, "a turn runs; the instruction waits");
@@ -1310,7 +1451,7 @@ impl Thread {
                     }
                     return;
                 }
-                if self.closing {
+                if self.leaving() {
                     self.e().codex_offer_withdrawn(&self.sid, d.waiter);
                     return;
                 }
@@ -1356,7 +1497,7 @@ impl Thread {
                     return;
                 }
                 match r {
-                    Ok(_) if self.closing => {
+                    Ok(_) if self.leaving() => {
                         self.starting = None;
                         self.compacting = None;
                         self.e().owned_unwritten(&self.sid, &command_id);
@@ -1383,12 +1524,12 @@ impl Thread {
                     return;
                 }
                 let changed = match &r {
-                    Ok(r) if !self.closing => self.settings_changed(r),
+                    Ok(r) if !self.leaving() => self.settings_changed(r),
                     Ok(_) => None,
                     Err(why) => Some(Text::plain(why.clone())),
                 };
                 self.prepared = None;
-                if self.closing {
+                if self.leaving() {
                     self.starting = None;
                     self.compacting = None;
                     self.e().owned_unwritten(&self.sid, &command_id);
@@ -1528,6 +1669,7 @@ impl Thread {
             }
             (Call::Interrupt { turn_gen }, r) => {
                 if let Err(why) = r {
+                    self.stopped = None;
                     self.e()
                         .owned_interrupt_failed(&self.sid, turn_gen, Text::plain(why));
                 }
@@ -1611,10 +1753,19 @@ impl Thread {
         if !active {
             // A turn followed before the connection was lost is over: a late word of it is
             // past.
-            if let Some(id) = self.turn.take().and_then(|t| t.id) {
-                self.note_ended(&id);
+            if let Some(t) = self.turn.take() {
+                self.note_macs(&t);
+                if let Some(id) = &t.id {
+                    self.note_ended(id);
+                }
             }
         }
+        // A stop lost with the connection, of a turn that runs on, was told to have failed.
+        // One whose turn is over reached it: what it left is ended.
+        if let Some(turn) = self.stopped.take().filter(|_| !active) {
+            self.after_stop(turn);
+        }
+        self.ask_work(false);
         self.idle_since = Some(Instant::now());
         let path = self.path.clone();
         // What was written while the daemon wasn't connected comes first. A turn the thread
@@ -1773,8 +1924,9 @@ impl Thread {
     /// turn's settings). What is left is the time between the read and the `turn/start`.
     async fn deliver(&mut self, d: Delivery) {
         self.waiter = None;
-        if self.turn.is_some() {
-            // A turn runs already: the instruction waits for its end.
+        if self.turn.is_some() || self.leaving() {
+            // A turn runs already: the instruction waits for its end. One offered as the
+            // session ends isn't sent.
             self.e().codex_offer_withdrawn(&self.sid, d.waiter);
             return;
         }
@@ -2194,6 +2346,33 @@ impl Thread {
             }
             Event::Released(id) if self.waiter == Some(id) => self.waiter = None,
             Event::Wake(_) | Event::Released(_) => {}
+            Event::Ask(ask) => {
+                // Unanswered (dropped) with no connection.
+                if self.tx.is_some() {
+                    self.next_id += 1;
+                    self.asks.insert(self.next_id, ask.answer);
+                    self.send(
+                        json!({"jsonrpc": "2.0", "id": self.next_id, "method": ask.method,
+                        "params": ask.params}),
+                    );
+                }
+            }
+            Event::Work { first, idle, r } => self.work_read(first, idle, r),
+            Event::Stopped(r) => {
+                self.stopping_work = self.stopping_work.saturating_sub(1);
+                if let Err(why) = r
+                    && !self.leaving()
+                {
+                    tracing::warn!(sid = %self.sid, %why, "what a stopped turn started may still run");
+                    self.e().owned_notice(
+                        &self.sid,
+                        "turn.stop_failed",
+                        Text::codex_work_left(&why),
+                    );
+                }
+                self.ask_work(false);
+            }
+            Event::Ended(r) => self.ended(r).await,
             Event::Decided {
                 request,
                 key,
@@ -2283,8 +2462,9 @@ impl Thread {
     /// A request of Codex's to the client.
     async fn request(&mut self, id: Value, method: &str, p: &Value) {
         let thread = p.get("threadId").and_then(Value::as_str);
-        if thread.is_some_and(|t| t != self.thread) {
-            return;
+        if let Some(agent) = thread.filter(|t| *t != self.thread) {
+            let agent = agent.to_owned();
+            return self.subagent_request(id, method, p, &agent).await;
         }
         let turn = p.get("turnId").and_then(Value::as_str);
         if turn.is_some_and(|t| self.ended.iter().any(|e| e == t)) {
@@ -2307,16 +2487,17 @@ impl Thread {
         let set = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
         match method {
             "item/commandExecution/requestApproval" => {
-                // Only what a device can be shown in full, and answer with allow or deny.
+                // Only what a device can be shown in full, and answer with allow or deny. Codex
+                // takes `decline` whether or not it lists it: it lists the choices its own
+                // terminal offers, whose way to refuse is `cancel`, which ends the turn too.
                 let command = s("command").filter(|c| !c.trim().is_empty());
                 let decisions = p.get("availableDecisions").and_then(Value::as_array);
-                let offered = |d: &str| decisions.is_none_or(|ds| ds.iter().any(|x| x == d));
+                let allowable = decisions.is_none_or(|ds| ds.iter().any(|x| x == "accept"));
                 let shown = command.is_some()
                     && s("kind").is_none_or(|k| k == "command")
                     && !set("additionalPermissions")
                     && !set("networkApprovalContext")
-                    && offered("accept")
-                    && offered("decline");
+                    && allowable;
                 let Some(command) = command.filter(|_| shown) else {
                     return self.unshown(id, method, owner, turn);
                 };
@@ -2366,6 +2547,72 @@ impl Thread {
             _ if thread.is_some() => self.unshown(id, method, owner, turn),
             _ => {}
         }
+    }
+
+    /// A request of subagent `agent`, whose thread is its own. While the thread runs a turn,
+    /// it is handled as one of that turn, which waits for it. Between turns there is no turn to
+    /// show it in: one the session's turn started is declined, so the subagent waits on nobody,
+    /// and one the Mac's did is the Mac's to answer.
+    async fn subagent_request(&mut self, id: Value, method: &str, p: &Value, agent: &str) {
+        let Some(began) = self.started.get(agent).cloned() else {
+            return;
+        };
+        if let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) {
+            let mut p = p.clone();
+            p["threadId"] = json!(self.thread);
+            p["turnId"] = json!(turn);
+            return Box::pin(self.request(id, method, &p)).await;
+        }
+        let owner = if self.macs.contains(&began) {
+            Owner::Mac
+        } else {
+            Owner::Ours
+        };
+        self.unshown(id, method, owner, None);
+    }
+
+    /// What Codex says of subagent `agent`'s thread, as far as its requests and the subagents
+    /// it starts itself go. Its turns and tool calls aren't the session's.
+    fn subagent_said(&mut self, method: &str, p: &Value, agent: &str) {
+        let item = p.get("item").cloned().unwrap_or(Value::Null);
+        let s = |k: &str| item.get(k).and_then(Value::as_str);
+        match (method, s("type")) {
+            ("item/started", Some("fileChange")) => {
+                if let (Some(id), Some(patch)) = (s("id"), patch_of(&item)) {
+                    self.patches.insert(id.to_owned(), patch);
+                }
+            }
+            ("item/started", Some("subAgentActivity")) if s("kind") == Some("started") => {
+                if let (Some(kid), Some(turn)) =
+                    (s("agentThreadId"), self.started.get(agent).cloned())
+                {
+                    self.started.insert(kid.to_owned(), turn);
+                }
+            }
+            ("item/completed", Some(_)) => {
+                let id = s("id").unwrap_or_default();
+                self.patches.remove(id);
+                self.settle_answers(id, s("status"));
+            }
+            ("serverRequest/resolved", _) => self.resolved(p),
+            ("thread/status/changed", _) => self.ask_work(false),
+            _ => {}
+        }
+    }
+
+    /// Codex says that one of its requests was answered.
+    fn resolved(&mut self, p: &Value) {
+        let key = p.get("requestId").map(request_key).unwrap_or_default();
+        if let Some(a) = self.asking.remove(&key) {
+            // Answered by another client: closed on devices.
+            self.e().owned_approval_elsewhere(&self.sid, a.key);
+        } else if self.answered.get(&key).is_some_and(|a| a.item.is_none()) {
+            // Resolved, but by whose answer isn't told: not known to be the device's.
+            let a = self.answered.remove(&key).expect("checked");
+            self.e().decision_undelivered(&self.sid, a.key);
+        }
+        self.parked.retain(|(id, _, _)| request_key(id) != key);
+        self.left.retain(|(id, _, _)| request_key(id) != key);
     }
 
     /// A request denrei doesn't show (or can't show in full): in a turn of the daemon's it
@@ -2498,8 +2745,15 @@ impl Thread {
     async fn notification(&mut self, method: &str, p: &Value) {
         let thread = p.get("threadId").and_then(Value::as_str);
         if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
+            if let Some(t) = thread
+                && self.open
+                && (self.started.contains_key(t) || self.running.contains_key(t))
+            {
+                self.subagent_said(method, p, t);
+            }
             return;
         }
+        self.track(method, p);
         let turn = p
             .get("turnId")
             .or_else(|| p.pointer("/turn/id"))
@@ -2584,19 +2838,7 @@ impl Thread {
                 let turn = p.get("turnId").and_then(Value::as_str).map(str::to_owned);
                 self.item_completed(&item, turn.as_deref()).await;
             }
-            "serverRequest/resolved" => {
-                let key = p.get("requestId").map(request_key).unwrap_or_default();
-                if let Some(a) = self.asking.remove(&key) {
-                    // Answered by another client: closed on devices.
-                    self.e().owned_approval_elsewhere(&self.sid, a.key);
-                } else if self.answered.get(&key).is_some_and(|a| a.item.is_none()) {
-                    // Resolved, but by whose answer isn't told: not known to be the device's.
-                    let a = self.answered.remove(&key).expect("checked");
-                    self.e().decision_undelivered(&self.sid, a.key);
-                }
-                self.parked.retain(|(id, _, _)| request_key(id) != key);
-                self.left.retain(|(id, _, _)| request_key(id) != key);
-            }
+            "serverRequest/resolved" => self.resolved(p),
             "thread/name/updated" => {
                 if let Some(name) = p.get("threadName").and_then(Value::as_str) {
                     self.e().owned_title(&self.sid, name);
@@ -2995,6 +3237,7 @@ impl Thread {
         };
         // Codex resolves a turn's requests with its end.
         self.left.retain(|(_, _, turn)| *turn != t.id);
+        self.note_macs(&t);
         self.turns += 1;
         if let Some(id) = &t.id {
             self.note_ended(id);
@@ -3006,12 +3249,16 @@ impl Thread {
             self.ensure_shown(None).await;
             return Box::pin(self.turn_over(turn)).await;
         }
+        if let Some(turn) = self.stopped.take().filter(|s| t.id.as_ref() == Some(s)) {
+            self.after_stop(turn);
+        }
         let mut input = self.input("Stop");
         if let Some(text) = &t.last_text {
             input["last_assistant_message"] = json!(text);
         }
         self.after_turn();
         let reply = self.hook("Stop", input).await;
+        self.ask_work(false);
         self.take(reply).await;
     }
 
@@ -3077,25 +3324,274 @@ impl Thread {
             json!({"threadId": self.thread, "turnId": turn}),
             Call::Interrupt { turn_gen },
         );
+        self.stopped = Some(turn);
         // Sent: what a stop denies is denied with it (`decline`), and only then.
         self.e().codex_interrupt_sent(&self.sid, turn_gen);
     }
 
-    /// The engine lets the thread go: a turn under way is interrupted first when asked, and
-    /// the daemon unsubscribes from the thread, which stays Codex's.
+    /// The engine lets the thread go: the daemon unsubscribes from it, and it stays Codex's.
+    /// What it runs of the session is ended first when asked (`interrupt`), or when a stop is
+    /// still under way: an interrupt sent as the connection closes may not reach the turn.
     fn close(&mut self, interrupt: bool) {
         if self.closing {
             return;
         }
         self.closing = true;
-        if interrupt && let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) {
-            self.call(
-                "turn/interrupt",
-                json!({"threadId": self.thread, "turnId": turn}),
-                Call::Interrupt { turn_gen: -1 },
-            );
+        let stopping = self.stopped.is_some() || self.stopping_work > 0;
+        if (interrupt || stopping) && self.open_once() {
+            self.close_ends = true;
+            return;
         }
         self.unsubscribe();
+    }
+
+    /// The session is being ended: nothing is started in the thread any more, and what it
+    /// runs is ended (`end_work`), while the thread is followed on.
+    fn end_asked(&mut self) {
+        if self.leaving() {
+            return;
+        }
+        self.ending = true;
+        self.end_by = Some(Instant::now() + STARTING_WAIT);
+        if let Some(d) = self.offered.take() {
+            self.e().codex_offer_withdrawn(&self.sid, d.waiter);
+        }
+    }
+
+    /// Starts ending what the thread runs, if that is due (End, or the thread let go of with
+    /// it): on this connection if it is up, and else, or if that fails, on one of its own. An
+    /// instruction being started is waited for a moment, so the turn it begins is there.
+    fn end_work(&mut self, connector: &std::sync::Arc<dyn Connector>) {
+        if self.end_runs || !(self.ending || self.close_ends) {
+            return;
+        }
+        if self.ending && self.starting.is_some() && self.end_by.is_some() {
+            return;
+        }
+        self.end_runs = true;
+        self.end_by = None;
+        let (tx, connector) = (self.ev_tx.clone(), connector.clone());
+        let rpc = (self.open && self.tx.is_some()).then(|| work::Rpc::Driver(tx.clone()));
+        let (cwd, whose) = (self.cwd.clone(), self.whose());
+        tokio::spawn(async move {
+            let r = work::end(rpc, &*connector, &cwd, whose).await;
+            let _ = tx.send(Event::Ended(r));
+        });
+    }
+
+    /// What the thread ran has ended, or isn't known to have.
+    async fn ended(&mut self, r: Result<bool, Text>) {
+        self.end_runs = false;
+        self.close_ends = false;
+        if !std::mem::take(&mut self.ending) {
+            // The thread is let go of either way.
+            if let Err(why) = r {
+                tracing::warn!(sid = %self.sid, %why, "what the thread runs isn't known to have ended");
+            }
+            return self.unsubscribe();
+        }
+        match r {
+            // The engine lets the thread go.
+            Ok(left) => self.e().codex_ended(&self.sid, self.run, left),
+            Err(why) => {
+                self.e()
+                    .codex_end_failed(&self.sid, self.run, why, !self.closing);
+                if self.closing {
+                    return self.unsubscribe();
+                }
+                if self.turn.is_none() {
+                    self.idle_since.get_or_insert_with(Instant::now);
+                    let again = self.e().owned_rewait(&self.sid, self.run);
+                    self.take(again).await;
+                }
+            }
+        }
+    }
+
+    /// The run is over: an End, or the end of what the thread runs, still under way or due is
+    /// waited for (its requests go over a connection of its own by now), unless the daemon
+    /// stops.
+    async fn finish(
+        &mut self,
+        connector: &std::sync::Arc<dyn Connector>,
+        rx: &mut mpsc::UnboundedReceiver<ToDriver>,
+        ev_rx: &mut mpsc::UnboundedReceiver<Event>,
+    ) {
+        self.closing = true;
+        self.tx = None;
+        self.open = false;
+        self.asks.clear();
+        self.starting = None;
+        self.close_ends &= self.open_once();
+        self.end_work(connector);
+        while self.end_runs {
+            tokio::select! {
+                Some(e) = ev_rx.recv() => {
+                    // Its requests have no connection of the driver's any more: dropped.
+                    if let Event::Ended(r) = e {
+                        self.ended(r).await;
+                    }
+                }
+                m = rx.recv() => if matches!(m, Some(ToDriver::Shutdown) | None) {
+                    return;
+                },
+            }
+        }
+    }
+
+    /// What stopped turn `turn` left running is ended, beside the driver: the next turn
+    /// doesn't wait for it.
+    fn after_stop(&mut self, turn: String) {
+        self.stopping_work += 1;
+        let (tx, whose) = (self.ev_tx.clone(), self.whose());
+        tokio::spawn(async move {
+            let r = work::after_stop(work::Rpc::Driver(tx.clone()), whose, turn).await;
+            let _ = tx.send(Event::Stopped(r));
+        });
+    }
+
+    /// Whose the thread's work is, as far as the driver knows.
+    fn whose(&self) -> work::Whose {
+        let mut macs = self.macs.clone();
+        if let Some(id) = self
+            .turn
+            .as_ref()
+            .filter(|t| t.is_macs())
+            .and_then(|t| t.id.clone())
+        {
+            macs.insert(id);
+        }
+        work::Whose {
+            thread: self.thread.clone(),
+            sent: self.sent.clone(),
+            started: self.started.clone(),
+            macs,
+        }
+    }
+
+    /// Turn `t`, over, was the Mac's: so is what it started.
+    fn note_macs(&mut self, t: &Turn) {
+        if t.is_macs()
+            && let Some(id) = &t.id
+        {
+            self.macs.insert(id.clone());
+        }
+    }
+
+    /// Which turn started the command or subagent a notification is about; and a command left
+    /// running that ended after its turn, which devices are told of.
+    fn track(&mut self, method: &str, p: &Value) {
+        let (Some(item), Some(turn)) = (p.get("item"), p.get("turnId").and_then(Value::as_str))
+        else {
+            return;
+        };
+        let s = |k: &str| item.get(k).and_then(Value::as_str);
+        match (method, s("type")) {
+            ("item/started", Some("commandExecution")) => {
+                if let Some(id) = s("id") {
+                    self.started.insert(id.to_owned(), turn.to_owned());
+                }
+                // A command the user typed in the terminal (`!make`): its turn has no message.
+                if s("source") == Some("userShell") {
+                    self.macs.insert(turn.to_owned());
+                }
+            }
+            ("item/completed", Some("commandExecution")) => {
+                let id = s("id").unwrap_or_default();
+                self.started.remove(id);
+                if let Some(command) = self.running.remove(id).flatten() {
+                    // One a stop or End ended isn't news.
+                    if self.stopping_work == 0 && !self.leaving() {
+                        let exit = item.get("exitCode").and_then(Value::as_i64);
+                        self.e().owned_command_ended(&self.sid, &command, exit);
+                    }
+                    self.ask_work(false);
+                }
+            }
+            ("item/started", Some("subAgentActivity")) if s("kind") == Some("started") => {
+                if let Some(agent) = s("agentThreadId") {
+                    self.started.insert(agent.to_owned(), turn.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads what the thread has running besides its turn, for devices to be shown it, or
+    /// (`idle`) to let go of the thread if nothing is.
+    fn ask_work(&mut self, idle: bool) {
+        if self.leaving() || !self.open {
+            return;
+        }
+        if self.asking_work {
+            self.work_again = true;
+            if idle {
+                self.idle_since.get_or_insert_with(Instant::now);
+            }
+            return;
+        }
+        self.asking_work = true;
+        let first = std::mem::take(&mut self.first_work);
+        let (tx, thread) = (self.ev_tx.clone(), self.thread.clone());
+        tokio::spawn(async move {
+            let r = work::running(&work::Rpc::Driver(tx.clone()), &thread).await;
+            let _ = tx.send(Event::Work { first, idle, r });
+        });
+    }
+
+    fn work_read(&mut self, first: bool, idle: bool, r: Result<Vec<Value>, Text>) {
+        self.asking_work = false;
+        let again = std::mem::take(&mut self.work_again);
+        let quiet = !self.leaving() && self.open && !self.busy();
+        match r {
+            Ok(list) => {
+                let id = |t: &Value| t.get("id").and_then(Value::as_str).map(str::to_owned);
+                if first && !self.known {
+                    // Nothing of the session's ran as the thread was opened: it is the Mac's.
+                    for id in list.iter().filter_map(id) {
+                        self.started.entry(id).or_insert(work::BEFORE.to_owned());
+                    }
+                    self.macs.insert(work::BEFORE.to_owned());
+                }
+                self.known = true;
+                // During a turn its own commands are listed too: devices see those as its
+                // tool calls, and the rest once it is over.
+                if self.turn.is_none() && !self.leaving() {
+                    self.running = list
+                        .iter()
+                        .filter_map(|t| {
+                            let command = (t.get("type").and_then(Value::as_str) == Some("shell"))
+                                .then(|| t.get("description").and_then(Value::as_str))
+                                .flatten()
+                                .map(str::to_owned);
+                            Some((id(t)?, command))
+                        })
+                        .collect();
+                    let empty = list.is_empty();
+                    self.e().owned_background(
+                        &self.sid,
+                        self.run,
+                        &json!({"background_tasks": list}),
+                    );
+                    if idle && empty && quiet && !again {
+                        self.e().owned_idle(&self.sid, self.run);
+                    }
+                }
+            }
+            Err(why) => {
+                // Not known: the thread is kept, and asked again.
+                tracing::warn!(sid = %self.sid, %why, "what the Codex thread runs can't be read");
+                if first {
+                    self.first_work = true;
+                }
+            }
+        }
+        if idle && quiet {
+            self.idle_since.get_or_insert_with(Instant::now);
+        }
+        if again {
+            self.ask_work(false);
+        }
     }
 
     fn unsubscribe(&mut self) {
@@ -3131,6 +3627,7 @@ impl Thread {
             .chain(self.pending_stop.take())
             .collect();
         self.calls.clear();
+        self.asks.clear();
         for turn_gen in stops {
             self.e().owned_interrupt_failed(
                 &self.sid,
@@ -3173,6 +3670,32 @@ impl Thread {
         }
         tracing::info!(sid = %self.sid, run = self.run, "a Codex thread let go of");
     }
+}
+
+impl Turn {
+    /// Known to be the Mac's: the message that opened it is another client's. A turn with no
+    /// message isn't told by that (Codex may have begun it itself).
+    fn is_macs(&self) -> bool {
+        self.owner == Owner::Mac && self.verified && self.prompt.is_some()
+    }
+}
+
+/// What the daemon says of itself in `initialize`. `thread/settings/update`, turns'
+/// collaboration modes and `thread/backgroundTerminals/*` are experimental.
+fn initialize_params() -> Value {
+    json!({
+        "clientInfo": crate::launch::codex::client(),
+        "capabilities": {"experimentalApi": true},
+    })
+}
+
+/// The client the message that opened turn `t`, as Codex lists it, names, if it lists one.
+fn user_client(t: &Value) -> Option<Option<String>> {
+    t.get("items")?
+        .as_array()?
+        .iter()
+        .find(|i| i.get("type").and_then(Value::as_str) == Some("userMessage"))
+        .map(|i| i.get("clientId").and_then(Value::as_str).map(str::to_owned))
 }
 
 /// Codex's version in its `userAgent` (`<originator>/<version> (…)`).

@@ -53,6 +53,14 @@ impl Server {
         }
     }
 
+    /// Whether the driver has asked for `method` by now.
+    fn asked(&mut self, method: &str) -> bool {
+        while let Ok(text) = self.rx.try_recv() {
+            self.skipped.push(serde_json::from_str(&text).unwrap());
+        }
+        self.skipped.iter().any(|m| m["method"] == method)
+    }
+
     fn send(&self, v: Value) {
         let _ = self.tx.send(v.to_string());
     }
@@ -213,18 +221,226 @@ fn thread_answer(cwd: &str, rollout: &str, status: &str) -> Value {
     })
 }
 
-/// The fake app-server: each connection is handed to the test, or refused.
+/// What runs on the fake app-server, whichever connection asks: as Codex 0.179.0 and 0.180.0
+/// were seen to behave (docs/open-questions.md). An interrupt ends a turn, and neither the
+/// commands it started nor its subagents; `terminate` and `clean` end commands.
+#[derive(Default)]
+struct Work {
+    /// The commands the thread has running: item, turn and command line.
+    terminals: Vec<(String, String, String)>,
+    /// Its subagents: thread, parent, the turn it runs, and its commands.
+    kids: Vec<Kid>,
+    /// The thread's turn, once the fake answers for it (`Work::answers`): its id, and the
+    /// client that sent its first message (`None`: it has none).
+    turn: Option<(String, Option<Value>)>,
+    /// Whether reads of the thread and interrupts of its turn are answered here; else they
+    /// are the test's to answer.
+    answers: bool,
+    /// Nothing asked here is answered.
+    mute: bool,
+    /// Interrupts are answered, and end nothing.
+    stuck: bool,
+    /// What was asked to end: the turn, item or subagent, in order.
+    ended: Vec<String>,
+    /// Where each connection hears of what happens, while the test keeps it.
+    heard: Vec<mpsc::WeakUnboundedSender<String>>,
+}
+
+#[derive(Clone)]
+struct Kid {
+    id: String,
+    parent: String,
+    turn: Option<String>,
+    commands: usize,
+}
+
+impl Work {
+    fn tell(&self, method: &str, params: Value) {
+        for tx in self.heard.iter().filter_map(|tx| tx.upgrade()) {
+            let _ =
+                tx.send(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
+        }
+    }
+
+    /// The answer to request `m`, if it is one the fake answers by itself: the notifications
+    /// that go with it are sent. `Err(())`: it goes unanswered.
+    fn answer(&mut self, m: &Value) -> Option<Result<Result<Value, &'static str>, ()>> {
+        let method = m.get("method")?.as_str()?;
+        m.get("id")?;
+        let p = &m["params"];
+        let thread = p["threadId"].as_str().unwrap_or("").to_owned();
+        let ours = thread == THREAD;
+        let mine = method.starts_with("thread/backgroundTerminals/")
+            || method == "thread/list"
+            || (!ours && matches!(method, "thread/turns/list" | "turn/interrupt"))
+            || (ours
+                && self.answers
+                && matches!(
+                    method,
+                    "thread/read" | "thread/turns/list" | "turn/interrupt"
+                ));
+        if !mine {
+            return None;
+        }
+        if self.mute {
+            return Some(Err(()));
+        }
+        let turns = |turn: Option<(String, Option<Value>)>| {
+            let list: Vec<Value> = turn
+                .into_iter()
+                .map(|(id, client)| {
+                    let items: Vec<Value> = client
+                        .into_iter()
+                        .map(|c| json!({"type": "userMessage", "id": "u", "clientId": c, "content": []}))
+                        .collect();
+                    json!({"id": id, "status": "inProgress", "items": items})
+                })
+                .collect();
+            json!({"data": list, "nextCursor": null})
+        };
+        let kid = self.kids.iter().position(|k| k.id == thread);
+        let r = match method {
+            "thread/list" => {
+                assert_eq!(p["ancestorThreadId"], THREAD);
+                let data: Vec<Value> = self
+                    .kids
+                    .iter()
+                    .map(|k| {
+                        let status = if k.turn.is_some() { "active" } else { "idle" };
+                        json!({"id": k.id, "parentThreadId": k.parent, "status": {"type": status},
+                            "source": {"subAgent": {"thread_spawn": {
+                                "agent_path": format!("/root/{}", k.id), "agent_role": null}}}})
+                    })
+                    .collect();
+                json!({"data": data, "nextCursor": null})
+            }
+            "thread/read" => {
+                let status = if self.turn.is_some() {
+                    "active"
+                } else {
+                    "idle"
+                };
+                json!({"thread": {"id": THREAD, "status": {"type": status}}})
+            }
+            "thread/turns/list" if ours => turns(self.turn.clone()),
+            "thread/turns/list" => turns(
+                kid.and_then(|k| self.kids[k].turn.clone())
+                    .map(|t| (t, None)),
+            ),
+            "turn/interrupt" => {
+                let turn = p["turnId"].as_str().unwrap().to_owned();
+                let runs = match kid {
+                    Some(k) => self.kids[k].turn.clone(),
+                    None => self.turn.as_ref().map(|t| t.0.clone()),
+                };
+                if runs.as_ref() != Some(&turn) {
+                    return Some(Ok(Err("no active turn to interrupt")));
+                }
+                self.ended.push(turn.clone());
+                if !self.stuck {
+                    match kid {
+                        Some(k) => self.kids[k].turn = None,
+                        None => self.turn = None,
+                    }
+                    self.tell(
+                        "turn/completed",
+                        json!({"threadId": thread,
+                        "turn": {"id": turn, "status": "interrupted"}}),
+                    );
+                }
+                json!({})
+            }
+            "thread/backgroundTerminals/list" => {
+                let data: Vec<Value> = match kid {
+                    Some(k) => (0..self.kids[k].commands)
+                        .map(|i| json!({"itemId": format!("{thread}-{i}"), "processId": i.to_string(),
+                            "command": "make"}))
+                        .collect(),
+                    None => self
+                        .terminals
+                        .iter()
+                        .map(|(item, _, command)| {
+                            json!({"itemId": item, "processId": format!("p-{item}"), "command": command})
+                        })
+                        .collect(),
+                };
+                json!({"data": data, "nextCursor": null})
+            }
+            "thread/backgroundTerminals/clean" => {
+                let k = kid.expect("only a subagent's commands are cleaned all at once");
+                self.kids[k].commands = 0;
+                self.ended.push(thread);
+                json!({})
+            }
+            "thread/backgroundTerminals/terminate" => {
+                let process = p["processId"].as_str().unwrap();
+                let at = self
+                    .terminals
+                    .iter()
+                    .position(|(item, _, _)| process == format!("p-{item}"));
+                if let Some(at) = at {
+                    let (item, turn, command) = self.terminals.remove(at);
+                    self.ended.push(item.clone());
+                    self.finish(&item, &turn, &command, 143);
+                }
+                json!({"terminated": at.is_some()})
+            }
+            m => panic!("not answered here: {m}"),
+        };
+        Some(Ok(Ok(r)))
+    }
+
+    fn finish(&self, item: &str, turn: &str, command: &str, code: i64) {
+        self.tell("item/completed", json!({"threadId": THREAD, "turnId": turn, "item": {
+            "type": "commandExecution", "id": item, "command": command, "source": "unifiedExecStartup",
+            "status": if code == 0 { "completed" } else { "failed" }, "exitCode": code}}));
+    }
+}
+
+/// The fake app-server: each connection is handed to the test, or refused. What the fake
+/// answers by itself (`Work`) never gets to the test.
 struct Fake {
     conns: mpsc::UnboundedSender<Server>,
     refuse: Mutex<Option<String>>,
+    work: Arc<Mutex<Work>>,
 }
 
 impl Connector for Fake {
     fn connect(&self, _cwd: String) -> Pin<Box<dyn Future<Output = Result<Conn, Text>> + Send>> {
         let refused = self.refuse.lock().unwrap().clone();
-        let (to_server, rx) = mpsc::unbounded_channel();
-        let (tx, from_server) = mpsc::unbounded_channel();
+        let (to_server, mut sent) = mpsc::unbounded_channel::<String>();
+        let (pass, rx) = mpsc::unbounded_channel();
+        let (tx, from_server) = mpsc::unbounded_channel::<String>();
         if refused.is_none() {
+            let work = self.work.clone();
+            // Not kept by the task: the connection ends as the test drops its `Server`.
+            let back = tx.downgrade();
+            work.lock().unwrap().heard.push(tx.downgrade());
+            tokio::spawn(async move {
+                while let Some(text) = sent.recv().await {
+                    let m: Value = serde_json::from_str(&text).unwrap();
+                    let answer = work.lock().unwrap().answer(&m);
+                    match answer {
+                        None => {
+                            if pass.send(text).is_err() {
+                                break;
+                            }
+                        }
+                        Some(Err(())) => {}
+                        Some(Ok(r)) => {
+                            let Some(back) = back.upgrade() else { break };
+                            let _ = back.send(
+                                match r {
+                                    Ok(r) => json!({"jsonrpc": "2.0", "id": m["id"], "result": r}),
+                                    Err(why) => json!({"jsonrpc": "2.0", "id": m["id"],
+                                    "error": {"code": -32600, "message": why}}),
+                                }
+                                .to_string(),
+                            );
+                        }
+                    }
+                }
+            });
             let _ = self.conns.send(Server {
                 rx,
                 tx,
@@ -317,6 +533,7 @@ impl Rig {
         let fake = Arc::new(Fake {
             conns: ctx,
             refuse: Mutex::new(None),
+            work: Default::default(),
         });
         let driver = tokio::spawn(super::super::run(
             engine.clone(),
@@ -433,6 +650,77 @@ impl Rig {
         })
         .await;
         (c, p)
+    }
+
+    /// Turn `turn` runs in the thread on the fake app-server, opened by a message of
+    /// `client`; from now on the fake answers reads of it, and its interrupt.
+    fn runs(&self, turn: &str, client: Value) {
+        let mut w = self.work();
+        w.answers = true;
+        w.turn = Some((turn.to_owned(), Some(client)));
+    }
+
+    /// Command `item` started in turn `turn`, and runs on until something ends it.
+    fn command_runs(&self, turn: &str, item: &str) {
+        let mut w = self.work();
+        w.terminals
+            .push((item.into(), turn.into(), format!("run {item}")));
+        w.tell(
+            "item/started",
+            json!({"threadId": THREAD, "turnId": turn, "item": {"type": "commandExecution",
+                "id": item, "command": format!("run {item}"), "source": "unifiedExecStartup",
+                "status": "inProgress"}}),
+        );
+    }
+
+    /// Subagent `id` started in turn `turn` of the thread, and runs a turn and a command.
+    fn subagent_runs(&self, turn: &str, id: &str) {
+        let mut w = self.work();
+        w.kids.push(Kid {
+            id: id.into(),
+            parent: THREAD.into(),
+            turn: Some(format!("{id}-turn")),
+            commands: 1,
+        });
+        w.tell(
+            "item/started",
+            json!({"threadId": THREAD, "turnId": turn, "item": {"type": "subAgentActivity",
+                "id": format!("a-{id}"), "kind": "started", "agentThreadId": id}}),
+        );
+    }
+
+    /// A turn of the Mac's begins, opened by a message of its terminal.
+    fn mac_turn_runs(&self, turn: &str) {
+        let mut w = self.work();
+        w.answers = true;
+        w.turn = Some((turn.into(), Some(json!("tui"))));
+        w.tell(
+            "turn/started",
+            json!({"threadId": THREAD, "turn": {"id": turn, "status": "inProgress"}}),
+        );
+        w.tell(
+            "item/completed",
+            json!({"threadId": THREAD, "turnId": turn, "item": {"type": "userMessage",
+                "id": format!("m-{turn}"), "clientId": "tui",
+                "content": [{"type": "text", "text": "at the Mac"}]}}),
+        );
+    }
+
+    async fn until_ended(&self) {
+        self.until("the session is off", |e| !e.session(SID).unwrap().rc)
+            .await;
+    }
+
+    async fn until_background(&self, n: usize) {
+        self.until("what runs is shown", |e| {
+            e.session(SID).unwrap().background.len() == n
+        })
+        .await;
+    }
+
+    /// What runs on the fake app-server.
+    fn work(&self) -> std::sync::MutexGuard<'_, Work> {
+        self.fake.work.lock().unwrap()
     }
 
     fn turn(&self) -> TurnState {
@@ -650,6 +938,113 @@ async fn an_approval_is_answered_from_the_device() {
         json!({"threadId": THREAD, "turnId": "t1", "itemId": "p2"}),
     );
     assert_eq!(c.answer(95).await, json!({"decision": "decline"}));
+    rig.driver.abort();
+}
+
+/// The request as Codex 0.179.0 and 0.180.0 send it: `decline` isn't among the decisions they
+/// list, and is taken all the same.
+#[tokio::test]
+async fn an_approval_as_codex_sends_it_reaches_the_device() {
+    for (n, decision, answer) in [
+        (1, Decision::Allow, "accept"),
+        (2, Decision::Deny, "decline"),
+    ] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let (mut c, _) = rig.running("make a directory", "t1").await;
+        let command = "/bin/zsh -lc 'mkdir -p ~/out'";
+        let words = json!(["/bin/zsh", "-lc", "mkdir -p ~/out"]);
+        c.note(
+            "item/started",
+            json!({"threadId": THREAD, "turnId": "t1", "item": {"type": "commandExecution",
+                "id": "c1", "command": command, "source": "agent", "status": "inProgress"}}),
+        );
+        c.ask(
+            0,
+            "item/commandExecution/requestApproval",
+            json!({"kind": "command", "threadId": THREAD, "turnId": "t1", "itemId": "c1",
+                "startedAtMs": 1_798_032_696_831_i64, "environmentId": "local",
+                "reason": "Do you want to allow this command outside the sandbox?",
+                "command": command, "cwd": rig.repo,
+                "commandActions": [{"type": "unknown", "command": "mkdir -p ~/out"}],
+                "proposedExecpolicyAmendment": words,
+                "availableDecisions": ["accept",
+                    {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": words}},
+                    "cancel"]}),
+        );
+        rig.until("it reaches the device", |e| e.session_approvals(SID) == 1)
+            .await;
+        let r = decide(&rig, 1, decision);
+        assert!(r.ok, "{n}: {r:?}");
+        assert_eq!(c.answer(0).await, json!({"decision": answer}));
+        rig.driver.abort();
+    }
+}
+
+/// A subagent asks in a thread of its own: while the session's turn runs, the request reaches
+/// the device as one of that turn, and between turns it is declined, with a notice, rather
+/// than left waiting unseen. One the Mac's turn started is the Mac's to answer.
+#[tokio::test]
+async fn an_approval_a_subagent_asks_for_reaches_the_device() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("use a subagent", "t1").await;
+    rig.subagent_runs("t1", "kid");
+    let ask = |c: &Server, id: i64, kid: &str| {
+        c.ask(
+            id,
+            "item/commandExecution/requestApproval",
+            json!({"kind": "command", "threadId": kid, "turnId": format!("{kid}-turn"),
+                "itemId": format!("x{id}"), "command": "make", "availableDecisions": ["accept", "cancel"]}),
+        );
+    };
+    ask(&c, 0, "kid");
+    rig.until("it reaches the device", |e| e.session_approvals(SID) == 1)
+        .await;
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(decide(&rig, 1, Decision::Allow).ok);
+    assert_eq!(c.answer(0).await, json!({"decision": "accept"}));
+    c.note(
+        "item/completed",
+        json!({"threadId": "kid", "turnId": "kid-turn", "item": {"type": "commandExecution",
+            "id": "x0", "command": "make", "status": "completed", "exitCode": 0}}),
+    );
+    // Answered at the Mac instead: closed on devices.
+    ask(&c, 1, "kid");
+    rig.until("the next reaches the device", |e| {
+        e.session_approvals(SID) == 1
+    })
+    .await;
+    c.note(
+        "serverRequest/resolved",
+        json!({"threadId": "kid", "requestId": 1}),
+    );
+    rig.until("it closes", |e| e.session_approvals(SID) == 0)
+        .await;
+    assert_eq!(
+        resolutions(&drain(&mut events)),
+        [
+            denrei_proto::ApprovalResolution::Allow,
+            denrei_proto::ApprovalResolution::Pc
+        ]
+    );
+    c.completed("t1");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    ask(&c, 2, "kid");
+    assert_eq!(c.answer(2).await, json!({"decision": "decline"}));
+    assert_eq!(notices(&drain(&mut events), "approval.unshown").len(), 1);
+    rig.mac_turn_runs("t2");
+    rig.subagent_runs("t2", "macs");
+    rig.work().turn = None;
+    c.completed("t2");
+    rig.until("the Mac's turn ended", |e| {
+        e.session(SID)
+            .is_some_and(|s| s.turn == TurnState::Idle && s.background.len() == 2)
+    })
+    .await;
+    ask(&c, 3, "macs");
+    assert!(!c.answered(3).await);
     rig.driver.abort();
 }
 
@@ -1636,7 +2031,8 @@ async fn after_a_restart_a_thread_no_turn_is_known_to_have_run_in_is_asked_for()
             tokio::time::sleep(Duration::from_millis(200)).await;
             let info = lock(&rig.engine).launch_info(&id).unwrap();
             assert_ne!(info.state, LaunchState::Ended);
-            // Known to have run now: the next restart leaves it waiting.
+            // Known to have run now, and open: the next restart opens it again, and a refusal
+            // for no rollout fails that open alone.
             lock(&rig.engine).stop_owned_driver();
             let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
             drop(c);
@@ -1649,11 +2045,11 @@ async fn after_a_restart_a_thread_no_turn_is_known_to_have_run_in_is_asked_for()
                 Duration::from_secs(600),
                 Some(&db),
             );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(300), rig.conns.recv())
-                    .await
-                    .is_err()
-            );
+            let mut c = rig.conn().await;
+            c.hello("0.179.0").await;
+            let (rid, _) = c.call("thread/resume").await;
+            c.fail(&rid, &format!("no rollout found for thread id {THREAD}"));
+            tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(lock(&rig.engine).session(SID).unwrap().rc);
             rig.driver.abort();
             continue;
@@ -1692,16 +2088,12 @@ async fn an_app_server_that_cant_be_reached_fails_the_launch() {
 #[tokio::test]
 async fn ending_the_session_lets_the_thread_go_and_leaves_it_codexs() {
     let mut rig = Rig::new(Duration::from_secs(600));
-    let (mut c, _) = rig.running("first", "t1").await;
-    let r = rig.command(CommandOp::SessionEnd {
-        s: Some(SID.into()),
-        launch: None,
-    });
-    assert!(r.ok, "{r:?}");
+    let (mut c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    end(&rig);
     // The turn under way is interrupted, then the daemon unsubscribes.
-    let (iid, _) = c.call("turn/interrupt").await;
-    c.reply(&iid, json!({}));
     let (uid, _) = c.call("thread/unsubscribe").await;
+    assert_eq!(rig.work().ended, ["t1"]);
     c.reply(&uid, json!({"status": "unsubscribed"}));
     rig.until("the session is off", |e| !e.session(SID).unwrap().rc)
         .await;
@@ -4734,11 +5126,8 @@ async fn a_thread_resumed_again_is_caught_up_from_where_its_session_stopped() {
     })
     .await;
     let mut c = c;
-    let r = rig.command(CommandOp::SessionEnd {
-        s: Some(SID.into()),
-        launch: None,
-    });
-    assert!(r.ok, "{r:?}");
+    rig.work().answers = true;
+    end(&rig);
     let (uid, _) = c.call("thread/unsubscribe").await;
     c.reply(&uid, json!({"status": "unsubscribed"}));
     rig.until("the session is off", |e| !e.session(SID).unwrap().rc)
@@ -4750,6 +5139,7 @@ async fn a_thread_resumed_again_is_caught_up_from_where_its_session_stopped() {
             .is_none_or(|l| l.held.as_deref() != Some("releasing"))
     })
     .await;
+    rig.work().answers = false;
     rig.append_rollout(&mac_turn("at the Mac", ["x", "y"]));
     let mut events = lock(&rig.engine).subscribe();
     rig.launch_with("go on", None, true);
@@ -4767,5 +5157,425 @@ async fn a_thread_resumed_again_is_caught_up_from_where_its_session_stopped() {
         timeline(&mut events, "go on").await,
         ["pc: at the Mac", "text: x", "final: y", "device: go on"]
     );
+    rig.driver.abort();
+}
+
+// ---------------------------------------------------------------- what outlives a turn
+
+fn end(rig: &Rig) {
+    let r = rig.command(CommandOp::SessionEnd {
+        s: Some(SID.into()),
+        launch: None,
+    });
+    assert!(r.ok, "{r:?}");
+}
+
+/// End during a turn: the turn is interrupted, and the command and the subagent it left
+/// running are ended, before the session is; the connection is kept until then.
+#[tokio::test]
+async fn end_leaves_nothing_of_the_session_running() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    rig.command_runs("t1", "c1");
+    rig.subagent_runs("t1", "kid");
+    rig.work().stuck = true;
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    // Not shown as ended while the turn isn't known to be over, and nothing is let go of.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.rc && s.turn == TurnState::Stopping, "{s:?}");
+    assert!(!c.asked("thread/unsubscribe"));
+    rig.work().stuck = false;
+    rig.until_ended().await;
+    {
+        let w = rig.work();
+        assert!(w.turn.is_none() && w.terminals.is_empty(), "{:?}", w.ended);
+        assert!(w.kids[0].turn.is_none() && w.kids[0].commands == 0);
+    }
+    c.call("thread/unsubscribe").await;
+    let evs = drain(&mut events);
+    for code in ["turn.stop_failed", "launch.stop_failed", "background.done"] {
+        assert!(notices(&evs, code).is_empty(), "{evs:?}");
+    }
+    rig.driver.abort();
+}
+
+/// End with no turn running: a command a turn left running is ended too.
+#[tokio::test]
+async fn end_of_an_idle_session_ends_the_commands_it_left() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "server");
+    c.completed("t1");
+    rig.until_background(1).await;
+    rig.work().answers = true;
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["server"]);
+    rig.driver.abort();
+}
+
+/// End asked while the instruction's `turn/start` is unanswered: the turn it begins is ended.
+#[tokio::test]
+async fn end_waits_for_an_instruction_being_started() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    c.started(&rig.repo.clone(), &rig.rollout.clone()).await;
+    c.check("idle").await;
+    let (id, p) = c.call("turn/start").await;
+    rig.work().answers = true;
+    end(&rig);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(lock(&rig.engine).session(SID).unwrap().rc);
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    c.reply(&id, json!({"turn": {"id": "t1", "status": "inProgress"}}));
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1"]);
+    rig.driver.abort();
+}
+
+/// End whose connection is lost before the turn is known to be over goes on over a new one.
+#[tokio::test]
+async fn end_goes_on_over_a_new_connection_when_its_own_is_lost() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    rig.command_runs("t1", "c1");
+    rig.work().mute = true;
+    end(&rig);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(c);
+    rig.work().mute = false;
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1", "c1"]);
+    rig.driver.abort();
+}
+
+/// End that can't be confirmed on either connection: the session stays, devices are told, and
+/// End, asked again, ends it and says that it worked.
+#[tokio::test]
+async fn end_that_cant_be_confirmed_is_told_and_can_be_asked_again() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (_c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    rig.work().stuck = true;
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    // The first connection's try runs out of time; the second one's too.
+    let mut second = rig.conn().await;
+    second.hello("0.179.0").await;
+    let mut evs = Vec::new();
+    let end_at = Instant::now() + WAIT;
+    while notices(&evs, "launch.stop_failed").is_empty() {
+        assert!(Instant::now() < end_at, "never told: {evs:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        evs.extend(drain(&mut events));
+    }
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.rc && s.turn == TurnState::Running, "{s:?}");
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::SessionDisconnected { .. }))
+    );
+    let launch = s.launch.unwrap().id;
+    assert_eq!(rig.launch_state(&launch), LaunchState::Bound);
+    assert!(evs.iter().any(
+        |b| matches!(b, EventBody::Notice { code, launch: Some(l), .. }
+        if code == "launch.stop_failed" && *l == launch)
+    ));
+    // Instructions are taken again: it is as it was.
+    assert!(rig.send("more").ok);
+    rig.work().stuck = false;
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(notices(&drain(&mut events), "launch.stopped").len(), 1);
+    assert_eq!(rig.launch_state(&launch), LaunchState::Ended);
+    rig.driver.abort();
+}
+
+/// What the Mac runs in the same thread is the Mac's: End leaves its turn and its commands,
+/// and says so.
+#[tokio::test]
+async fn end_leaves_what_the_mac_runs() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "ours");
+    c.completed("t1");
+    rig.until_background(1).await;
+    rig.mac_turn_runs("t2");
+    rig.command_runs("t2", "macs");
+    rig.until("the Mac's turn shows", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let mut events = lock(&rig.engine).subscribe();
+    end(&rig);
+    rig.until_ended().await;
+    {
+        let w = rig.work();
+        assert_eq!(w.ended, ["ours"]);
+        assert!(w.turn.is_some() && w.terminals.len() == 1);
+    }
+    let evs = drain(&mut events);
+    assert_eq!(notices(&evs, "session.left_at_mac").len(), 1, "{evs:?}");
+    rig.driver.abort();
+}
+
+/// A command the Mac's turn left running, that turn over, is still the Mac's; and so is one
+/// typed there (`!make`), whose turn has no message.
+#[tokio::test]
+async fn end_leaves_commands_of_the_macs_earlier_turns() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.mac_turn_runs("t2");
+    rig.command_runs("t2", "macs");
+    rig.work().turn = None;
+    c.completed("t2");
+    rig.until_background(1).await;
+    // Codex lists no message of the turn of a command typed at the Mac.
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "t3", "status": "inProgress"}}),
+    );
+    c.note(
+        "item/started",
+        json!({"threadId": THREAD, "turnId": "t3", "item": {"type": "commandExecution",
+            "id": "typed", "command": "make", "source": "userShell", "status": "inProgress"}}),
+    );
+    rig.work().turn = Some(("t3".into(), None));
+    rig.until("the Mac's command shows", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    end(&rig);
+    rig.until_ended().await;
+    assert!(rig.work().ended.is_empty(), "{:?}", rig.work().ended);
+    rig.driver.abort();
+}
+
+/// Stop ends the turn, and then the command and subagent it left; what a turn of the Mac's
+/// left before runs on.
+#[tokio::test]
+async fn stop_ends_what_the_turn_left_running() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    rig.mac_turn_runs("t2");
+    rig.command_runs("t2", "macs");
+    rig.work().turn = None;
+    c.completed("t2");
+    rig.until_background(1).await;
+    rig.work().answers = false;
+    rig.send("second");
+    let p = c.turn("t3").await;
+    rig.runs("t3", p["clientUserMessageId"].clone());
+    c.note(
+        "item/completed",
+        json!({"threadId": THREAD, "turnId": "t3", "item": {"type": "userMessage", "id": "u3",
+            "clientId": p["clientUserMessageId"], "content": [{"type": "text", "text": "second"}]}}),
+    );
+    rig.command_runs("t3", "ours");
+    rig.subagent_runs("t3", "kid");
+    rig.until("the turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let mut events = lock(&rig.engine).subscribe();
+    let r = rig.command(CommandOp::TurnStop {
+        s: SID.into(),
+        generation: None,
+    });
+    assert!(r.ok, "{r:?}");
+    let end_at = Instant::now() + WAIT;
+    while rig.work().ended.len() < 4 {
+        assert!(Instant::now() < end_at, "{:?}", rig.work().ended);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(rig.work().ended, ["t3", "kid-turn", "kid", "ours"]);
+    // Only the Mac's command is left, and shown; the session goes on.
+    rig.until_background(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.work().terminals[0].0, "macs");
+    assert_eq!(rig.work().ended.len(), 4);
+    let s = lock(&rig.engine).session(SID).unwrap();
+    assert!(s.rc && s.turn == TurnState::Idle && s.background[0].id == "macs");
+    let evs = drain(&mut events);
+    assert!(notices(&evs, "turn.stop_failed").is_empty(), "{evs:?}");
+    assert!(notices(&evs, "background.done").is_empty(), "{evs:?}");
+    rig.driver.abort();
+}
+
+/// A command left running is shown, and keeps the thread open past `release_after`: Codex
+/// would unload the thread and end the command. Devices are told as it ends, and only then
+/// is the thread let go of.
+#[tokio::test]
+async fn an_idle_thread_with_a_command_running_is_kept_until_it_ends() {
+    let mut rig = Rig::new(Duration::from_millis(200));
+    let (mut c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "server");
+    rig.subagent_runs("t1", "kid");
+    c.completed("t1");
+    rig.until_background(2).await;
+    let s = lock(&rig.engine).session(SID).unwrap();
+    let shown: Vec<_> = s
+        .background
+        .iter()
+        .map(|t| (t.kind.as_str(), t.description.as_str()))
+        .collect();
+    assert_eq!(shown, [("subagent", "kid"), ("shell", "run server")]);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!c.asked("thread/unsubscribe"));
+    let mut events = lock(&rig.engine).subscribe();
+    {
+        let mut w = rig.work();
+        w.kids[0].turn = None;
+        w.kids[0].commands = 0;
+        w.tell(
+            "thread/status/changed",
+            json!({"threadId": "kid", "status": {"type": "idle"}}),
+        );
+        w.terminals.clear();
+        w.finish("server", "t1", "run server", 0);
+    }
+    c.call("thread/unsubscribe").await;
+    assert_eq!(
+        notices(&drain(&mut events), "background.done"),
+        ["A background task finished: `run server` (exit code 0)"]
+    );
+    assert!(
+        lock(&rig.engine)
+            .session(SID)
+            .unwrap()
+            .background
+            .is_empty()
+    );
+    rig.driver.abort();
+}
+
+/// Work Codex doesn't tell of isn't taken for none: the thread is kept.
+#[tokio::test]
+async fn an_idle_thread_whose_work_isnt_told_is_kept() {
+    let mut rig = Rig::new(Duration::from_millis(100));
+    let (mut c, _) = rig.running("first", "t1").await;
+    rig.work().mute = true;
+    c.completed("t1");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(!c.asked("thread/unsubscribe"));
+    rig.work().mute = false;
+    c.call("thread/unsubscribe").await;
+    rig.driver.abort();
+}
+
+/// A thread let go of with nothing running, then opened again: what runs in it by then is
+/// the Mac's. A restart doesn't open one let go of, and its End asks nothing of Codex.
+#[tokio::test]
+async fn what_runs_as_a_thread_let_go_of_is_opened_is_the_macs() {
+    let mut rig = Rig::new(Duration::from_millis(150));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    let (id, _) = c.call("thread/unsubscribe").await;
+    c.reply(&id, json!({"status": "unsubscribed"}));
+    rig.command_runs("t9", "macs");
+    rig.send("second");
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+    let p = c.turn("t10").await;
+    rig.runs("t10", p["clientUserMessageId"].clone());
+    rig.command_runs("t10", "ours");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    end(&rig);
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t10", "ours"]);
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn end_of_a_thread_let_go_of_with_nothing_running_is_at_once() {
+    let mut rig = Rig::new(Duration::from_millis(100));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.completed("t1");
+    let (id, _) = c.call("thread/unsubscribe").await;
+    c.reply(&id, json!({"status": "unsubscribed"}));
+    end(&rig);
+    assert!(!lock(&rig.engine).session(SID).unwrap().rc);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rig.conns.try_recv().is_err());
+    rig.driver.abort();
+}
+
+/// The daemon stops while an End is under way: its next start goes on with it, on a
+/// connection that opens nothing.
+#[tokio::test]
+async fn an_end_under_way_goes_on_after_a_restart() {
+    let (dir, root, repo, rollout, db) = lab_with_db();
+    let release = Duration::from_secs(600);
+    let mut rig = Rig::with(
+        tempfile::tempdir().unwrap(),
+        root.clone(),
+        repo.clone(),
+        rollout.clone(),
+        release,
+        Some(&db),
+    );
+    let (_c, p) = rig.running("first", "t1").await;
+    let client = p["clientUserMessageId"].clone();
+    rig.runs("t1", client.clone());
+    rig.work().stuck = true;
+    end(&rig);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lock(&rig.engine).stop_owned_driver();
+    let _ = tokio::time::timeout(WAIT, &mut rig.driver).await;
+    assert!(lock(&rig.engine).session(SID).unwrap().rc);
+    drop(rig);
+    let mut rig = Rig::with(dir, root, repo, rollout, release, Some(&db));
+    rig.runs("t1", client);
+    rig.work()
+        .terminals
+        .push(("c1".into(), "t1".into(), "make".into()));
+    let mut events = lock(&rig.engine).subscribe();
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1", "c1"]);
+    assert!(!c.asked("thread/resume"));
+    assert_eq!(notices(&drain(&mut events), "launch.stopped").len(), 1);
+    // The reason is the End's.
+    let launch = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
+    let info = lock(&rig.engine).launch_info(&launch).unwrap();
+    assert_eq!(info.state, LaunchState::Ended);
+    assert_eq!(info.reason.as_deref(), Some("ended from phone"));
+    rig.driver.abort();
+}
+
+/// The run is lost for good (Codex can't be reached any more) with a turn that may run on:
+/// End asks Codex again, rather than show an ended session.
+#[tokio::test]
+async fn end_after_the_thread_was_lost_ends_its_turn() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (_c, p) = rig.running("first", "t1").await;
+    rig.runs("t1", p["clientUserMessageId"].clone());
+    // Another directory at its path: the connection isn't made again.
+    std::fs::rename(&rig.repo, format!("{}-moved", rig.repo)).unwrap();
+    std::fs::create_dir_all(&rig.repo).unwrap();
+    drop(_c);
+    rig.until("the run ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    end(&rig);
+    assert!(lock(&rig.engine).session(SID).unwrap().rc);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
+    rig.until_ended().await;
+    assert_eq!(rig.work().ended, ["t1"]);
     rig.driver.abort();
 }
