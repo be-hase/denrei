@@ -539,7 +539,7 @@ async fn an_idle_process_is_let_go_and_started_again_with_resume() {
     p.write(result("done")).await;
     rig.write_transcript();
     // Idle for `release_after`: its input closes.
-    assert!(p.read().await.is_none());
+    p.let_go().await;
     p.exit(None);
     rig.until("it is released", |e| {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
@@ -578,15 +578,60 @@ impl Fake {
         .await;
     }
 
-    /// Whether the driver keeps the process for a while longer than `release_after`.
+    /// The driver asks what is under way in the idle process, with its hooks as at the start.
+    async fn asked(&mut self) -> Value {
+        let m = self.read().await.expect("it was let go of unasked");
+        assert_eq!(m["request"]["subtype"], "initialize", "{m}");
+        let hooks = &m["request"]["hooks"];
+        assert_eq!(hooks["PreToolUse"][0]["hookCallbackIds"][0], PRE_TOOL_HOOK);
+        assert_eq!(hooks["PreToolUse"][0]["onFailure"], "block");
+        assert_eq!(hooks["Stop"][0]["hookCallbackIds"][0], STOP_HOOK);
+        m
+    }
+
+    /// The answer to it: `tasks` background tasks, and `crons`.
+    async fn says(&mut self, m: &Value, tasks: u64, crons: Value) {
+        let mut answer = initialized(m, "2.1.354", "default");
+        let count = crons.as_array().unwrap().len();
+        answer["response"]["response"]["work_in_flight"] = json!({"background_tasks": tasks,
+            "session_crons": count, "session_cron_list": crons, "busy": false});
+        self.write(answer).await;
+    }
+
+    /// Asked, with nothing under way: it is let go of.
+    async fn let_go(&mut self) {
+        let m = self.asked().await;
+        self.says(&m, 0, json!([])).await;
+        assert!(self.read().await.is_none());
+    }
+
+    /// Whether nothing is asked of it for a while longer than `release_after`.
     async fn kept(&mut self) -> bool {
-        tokio::time::timeout(Duration::from_millis(500), self.input.next_line())
+        tokio::time::timeout(Duration::from_millis(400), self.input.next_line())
             .await
             .is_err()
     }
 }
 
-/// A rig whose processes go once idle for 100 ms, and the first turn of one, begun.
+fn cron(id: &str, recurring: bool, prompt: &str) -> Value {
+    json!({"id": id, "schedule": "*/5 * * * *", "recurring": recurring, "prompt": prompt,
+        "next_fire_at": 1798017848983.034})
+}
+
+/// What devices are shown besides the turn: each one's kind, id and description.
+fn shown(rig: &Rig) -> Vec<(String, String, String)> {
+    let s = lock(&rig.engine).session(SID).unwrap();
+    s.background
+        .into_iter()
+        .map(|t| (t.kind, t.id, t.description))
+        .collect()
+}
+
+fn entry(kind: &str, id: &str, description: &str) -> (String, String, String) {
+    (kind.into(), id.into(), description.into())
+}
+
+/// A rig whose processes are asked once idle for 100 ms, and the first turn of one, begun.
 async fn begun() -> (Rig, Fake) {
     let mut rig = Rig::new(Duration::from_millis(100));
     rig.launch("go");
@@ -599,89 +644,67 @@ async fn begun() -> (Rig, Fake) {
 #[tokio::test]
 async fn a_process_with_something_scheduled_is_kept() {
     let (rig, mut p) = begun().await;
-    p.stop(
-        json!([{"id": "c1", "schedule": "*/5 * * * *", "recurring": true,
-        "prompt": "Check the build", "next_fire_at": 1798017848983.034}]),
-    )
-    .await;
-    assert!(p.kept().await);
-    // Devices see it with what runs besides the turn.
-    let shown = lock(&rig.engine).session(SID).unwrap().background;
-    assert_eq!(shown.len(), 1);
-    assert_eq!(
-        (shown[0].kind.as_str(), shown[0].description.as_str()),
-        ("schedule", "Check the build")
-    );
-    // Its turn, which Claude Code starts by itself, takes it off: idle from then on.
+    let check = cron("c1", true, "Check the build");
+    p.stop(json!([check])).await;
+    // Asked each time it has been idle, and kept while it says so.
+    for _ in 0..2 {
+        let m = p.asked().await;
+        assert_eq!(shown(&rig), [entry("schedule", "c1", "Check the build")]);
+        p.says(&m, 0, json!([check])).await;
+    }
+    // Its turn, which Claude Code starts by itself, ends in an error: no `Stop`. It has
+    // expired since, which the process says as it is asked.
     p.write(init(&rig.repo)).await;
-    p.stop(json!([])).await;
-    assert!(p.read().await.is_none());
-    assert!(
-        lock(&rig.engine)
-            .session(SID)
-            .unwrap()
-            .background
-            .is_empty()
-    );
+    p.write(result("")).await;
+    p.let_go().await;
+    assert!(shown(&rig).is_empty());
     rig.driver.abort();
 }
 
 #[tokio::test]
-async fn what_an_interrupted_turn_scheduled_is_kept_too() {
-    let (rig, mut p) = begun().await;
-    let call = |id: &str, name: &str, input: Value| {
-        json!({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": id, "name": name, "input": input}]}})
-    };
-    let done = |id: &str, r: Value| {
-        json!({"type": "user", "tool_use_result": r, "message": {"content": [
-            {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
-    };
-    let at = crate::util::now_ms() as f64 + 60_000.5;
-    p.write(call("t1", "ScheduleWakeup", json!({"prompt": "go on"})))
-        .await;
-    p.write(done("t1", json!({"scheduledFor": at}))).await;
-    p.write(call("t2", "CronCreate", json!({"prompt": "look"})))
-        .await;
-    p.write(done(
-        "t2",
-        json!({"id": "c1", "recurring": true, "nextFireAt": at}),
-    ))
-    .await;
-    // No `Stop` hook: the turn was interrupted.
-    p.write(result("")).await;
-    assert!(p.kept().await);
-    // Both taken back in the next turn, which is interrupted as well.
+async fn a_resumed_conversations_schedules_are_known_before_its_first_turn_ends() {
+    let mut rig = Rig::new(Duration::from_millis(100));
+    rig.launch("go");
+    let mut p = rig.proc_raw().await;
+    let m = p.asked().await;
+    let once = cron("w1", false, "Go on");
+    p.says(&m, 0, json!([once])).await;
+    p.read().await.unwrap();
+    assert_eq!(shown(&rig), [entry("schedule", "w1", "Go on")]);
+    // The turn is interrupted: no `Stop` says what is scheduled.
     p.write(init(&rig.repo)).await;
-    p.write(call("t3", "CronDelete", json!({"id": "c1"}))).await;
-    p.write(done("t3", json!({"id": "c1"}))).await;
-    p.write(call("t4", "ScheduleWakeup", json!({"stop": true})))
-        .await;
-    p.write(done("t4", json!({"scheduledFor": 0}))).await;
     p.write(result("")).await;
-    assert!(p.read().await.is_none());
+    let m = p.asked().await;
+    p.says(&m, 0, json!([once])).await;
+    // An instruction meanwhile is taken: the answer that comes during its turn, that nothing
+    // is under way, ends nothing.
+    let m = p.asked().await;
+    assert!(rig.send("more").ok);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("more"));
+    p.says(&m, 0, json!([])).await;
+    assert!(p.kept().await);
+    p.write(result("done")).await;
+    p.let_go().await;
     rig.driver.abort();
 }
 
-#[test]
-fn a_prompt_scheduled_once_is_given_up_long_after_it_was_due() {
-    let mut list: Vec<Schedule> = [
-        json!({"id": "a", "recurring": false, "prompt": "x", "next_fire_at": 1000.5}),
-        json!({"id": "b", "recurring": true, "prompt": "y", "next_fire_at": 1000.5}),
-    ]
-    .iter()
-    .filter_map(Schedule::read)
-    .collect();
-    let mut left = |now: i64| {
-        assert!(still_scheduled(&mut list, now));
-        list.iter().map(|s| s.id.clone()).collect::<Vec<_>>()
-    };
-    assert_eq!(left(500), ["a", "b"]);
-    // The Mac slept past it: Claude Code gets to start it before it is given up.
-    assert_eq!(left(1000 + SCHEDULE_GRACE_MS), ["a", "b"]);
-    assert_eq!(left(1000 + SCHEDULE_GRACE_MS), ["b"]);
-    // One that comes again and again stays, whatever its time says.
-    assert_eq!(left(i64::MAX / 2), ["b"]);
+#[tokio::test]
+async fn a_process_that_never_says_what_is_under_way_isnt_kept_for_good() {
+    let (rig, mut p) = begun().await;
+    p.stop(json!([cron("c1", true, "Check the build")])).await;
+    // An answer without it, an error, and again none of it.
+    let m = p.asked().await;
+    p.write(initialized(&m, "2.1.354", "default")).await;
+    let m = p.asked().await;
+    p.write(
+        json!({"type": "control_response", "response": {"subtype": "error",
+        "request_id": m["request_id"], "error": "busy"}}),
+    )
+    .await;
+    let m = p.asked().await;
+    p.write(initialized(&m, "2.1.354", "default")).await;
+    assert!(p.read().await.is_none());
+    rig.driver.abort();
 }
 
 #[tokio::test]
@@ -698,25 +721,29 @@ async fn a_task_moved_to_the_background_later_keeps_the_process() {
     p.tasks(json!([agent]), Value::Null).await;
     p.stop(json!([])).await;
     assert!(p.kept().await);
-    let shown = lock(&rig.engine).session(SID).unwrap().background;
-    assert_eq!(shown[0].agent_type.as_deref(), Some("Explore"));
-    // It ended its turn, and goes on once the command it left running ends.
+    let agent = entry("subagent", "a1", "Look around");
+    assert_eq!(shown(&rig), std::slice::from_ref(&agent));
+    // Between turns: it ended its turn, and goes on once the command it left running ends.
+    // Devices are shown each change as it comes.
     p.tasks(
         json!([{"task_id": "b1", "task_type": "local_bash", "description": "sleep"}]),
         json!(["a1"]),
     )
     .await;
     assert!(p.kept().await);
+    assert_eq!(shown(&rig), [agent.clone(), entry("shell", "b1", "sleep")]);
     p.tasks(json!([]), json!(["a1"])).await;
     assert!(p.kept().await);
-    // What runs elsewhere doesn't need the process, which goes after the last turn.
-    p.write(init(&rig.repo)).await;
+    assert_eq!(shown(&rig), [agent]);
+    // What runs elsewhere doesn't need the process, which goes with no other turn.
     p.tasks(
         json!([{"task_id": "r1", "task_type": "remote_agent", "off_host": true}]),
         Value::Null,
     )
     .await;
-    p.stop(json!([])).await;
+    let m = p.asked().await;
+    assert!(shown(&rig).is_empty());
+    p.says(&m, 1, json!([])).await;
     assert!(p.read().await.is_none());
     rig.driver.abort();
 }
@@ -1093,7 +1120,7 @@ async fn settings_changed_while_a_process_ends_go_to_the_next_one() {
     p.write(result("done")).await;
     rig.write_transcript();
     // Its input closes, but it hasn't exited yet.
-    assert!(p.read().await.is_none());
+    p.let_go().await;
     assert_eq!(rig.held().as_deref(), Some("releasing"));
     let r = rig.send("again");
     assert!(r.ok, "{r:?}");
@@ -1410,7 +1437,7 @@ async fn what_was_said_at_the_mac_is_caught_up_once_before_the_next_instruction(
         said("assistant", "done"),
     ]);
     p.write(result("done")).await;
-    assert!(p.read().await.is_none());
+    p.let_go().await;
     p.exit(None);
     rig.until("it is released", |e| {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
@@ -1448,7 +1475,7 @@ async fn what_was_said_at_the_mac_is_caught_up_once_before_the_next_instruction(
     );
     // Read once: the next start has nothing to catch up.
     p.write(result("ok")).await;
-    assert!(p.read().await.is_none());
+    p.let_go().await;
     p.exit(None);
     rig.until("it is released again", |e| {
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")

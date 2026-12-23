@@ -274,6 +274,23 @@ pub fn claude_args(spec: &Spawn) -> Vec<String> {
     v
 }
 
+/// The `initialize` request, with the daemon's `PreToolUse` hook, which sees every tool call
+/// before it runs, whatever Claude Code's own permission rules allow (one that fails blocks
+/// the call), and its `Stop` hook. Sent again (`Driver::ask_work`), its hooks replace the ones
+/// registered before, so it is always sent whole.
+fn initialize_request() -> Value {
+    json!({
+        "subtype": "initialize",
+        "hooks": {
+            "PreToolUse": [{
+                "hookCallbackIds": [PRE_TOOL_HOOK],
+                "onFailure": "block",
+            }],
+            "Stop": [{"hookCallbackIds": [STOP_HOOK]}],
+        },
+    })
+}
+
 /// Claude Code's name of permission mode `mode` (denrei's `manual` is its `default`).
 fn claude_mode(mode: Option<&str>) -> &str {
     match mode {
@@ -778,11 +795,10 @@ const LINE_MAX: usize = 64 * 1024 * 1024;
 const PRE_TOOL_HOOK: &str = "denrei_pre_tool_use";
 /// The callback id of its `Stop` hook, which says what is scheduled in the process.
 const STOP_HOOK: &str = "denrei_stop";
-/// How long after it was due a prompt scheduled once still counts as to come: Claude Code
-/// starts one up to half a minute late, and later still when the Mac slept.
-const SCHEDULE_GRACE_MS: i64 = 5 * 60 * 1000;
-/// The id a `ScheduleWakeup` is kept under until a `Stop` names it.
-const WAKEUP: &str = "wakeup";
+/// How long the process has to say what is under way in it (`Driver::ask_work`).
+const ASK_WAIT: Duration = Duration::from_secs(10);
+/// How many times in a row it may leave that unsaid before it is let go of all the same.
+const MAX_UNSAID: u32 = 3;
 
 /// Something Claude Code left running in the background, which goes with its process.
 #[derive(Debug, Clone, PartialEq)]
@@ -800,48 +816,21 @@ struct Task {
 struct Schedule {
     id: String,
     prompt: String,
-    /// For one that comes once: when (ms since the epoch), if Claude Code says. `None`: it
-    /// comes again and again, or when isn't known.
-    once_at: Option<i64>,
-    /// It was due at the idle timer's last look already.
-    overdue: bool,
 }
 
 impl Schedule {
-    /// One of a `Stop` hook's `session_crons`.
-    fn read(v: &Value) -> Option<Self> {
-        let recurring = v.get("recurring").and_then(Value::as_bool) == Some(true);
-        Some(Self {
-            id: v.get("id")?.as_str()?.to_owned(),
-            prompt: v
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            once_at: ms(v, "next_fire_at").filter(|_| !recurring),
-            overdue: false,
-        })
+    /// All of a `session_crons` list, Claude Code's own of what is still to come.
+    fn all(list: &[Value]) -> Vec<Self> {
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        list.iter()
+            .filter_map(|v| {
+                Some(Self {
+                    id: s(v, "id")?,
+                    prompt: s(v, "prompt").unwrap_or_default(),
+                })
+            })
+            .collect()
     }
-}
-
-/// Whether a prompt of `schedules` is still to come, at `now` (ms since the epoch). One that
-/// comes once and is long overdue, also at the look before, isn't any more and is left out:
-/// its turn was interrupted, say, so that no `Stop` told it was over.
-fn still_scheduled(schedules: &mut Vec<Schedule>, now: i64) -> bool {
-    schedules.retain_mut(|s| {
-        let over = s.overdue && s.once_at.is_some_and(|at| at + SCHEDULE_GRACE_MS <= now);
-        s.overdue = s.once_at.is_some_and(|at| at <= now);
-        !over
-    });
-    !schedules.is_empty()
-}
-
-/// Time `key` of `v`, which Claude Code gives in ms with a fraction.
-fn ms(v: &Value, key: &str) -> Option<i64> {
-    v.get(key)
-        .and_then(Value::as_f64)
-        .filter(|t| *t > 0.0)
-        .map(|t| t as i64)
 }
 
 struct Driver {
@@ -882,9 +871,18 @@ struct Driver {
     /// (`background_tasks_changed`).
     background: Vec<Task>,
     /// Background subagents that Claude Code starts again once a command of theirs ends.
-    waiting_agents: bool,
-    /// The prompts scheduled, as the latest `Stop` listed them, and those of the turn since.
+    waiting: Vec<Task>,
+    /// How many background tasks run elsewhere, and don't need the process.
+    elsewhere: u64,
+    /// The prompts scheduled, as Claude Code last listed them (`Stop`, `initialize`): what
+    /// devices are shown. Whether one is still to come is asked right before the process
+    /// would go (`ask_work`).
     schedules: Vec<Schedule>,
+    /// The request that asks what is under way in the idle process, and until when its
+    /// answer is waited for.
+    asked: Option<(String, Instant)>,
+    /// How many of these in a row weren't answered.
+    unsaid: u32,
     /// Subagents' tool uses (by the tool use that started each).
     subagents: HashMap<String, String>,
     /// Control requests of the daemon's that change a setting, by id: which, to what, and
@@ -1012,8 +1010,11 @@ async fn drive(
         pre: HashMap::new(),
         tools: HashMap::new(),
         background: Vec::new(),
-        waiting_agents: false,
+        waiting: Vec::new(),
+        elsewhere: 0,
         schedules: Vec::new(),
+        asked: None,
+        unsaid: 0,
         subagents: HashMap::new(),
         pending: HashMap::new(),
         interrupts: HashMap::new(),
@@ -1034,8 +1035,9 @@ async fn drive(
     let why = loop {
         let idle_at = d
             .idle_since
-            .filter(|_| !d.busy() && !d.closing && d.init_request.is_none())
+            .filter(|_| !d.busy() && !d.closing && d.init_request.is_none() && d.asked.is_none())
             .map(|t| t + release_after);
+        let asked_at = d.asked.as_ref().map(|(_, at)| *at);
         let settings_at = d.pending.values().map(|(_, _, at, _)| *at).min();
         let init_at = d.init_by.filter(|_| d.init_request.is_some());
         tokio::select! {
@@ -1071,13 +1073,13 @@ async fn drive(
                 }
             },
             () = sleep_until(idle_at), if idle_at.is_some() => {
+                // Let go of once it says that nothing is under way in it.
                 d.idle_since = None;
-                // A schedule's turn is still to come: only this process starts it.
-                if !still_scheduled(&mut d.schedules, crate::util::now_ms()) {
-                    lock(&engine).owned_idle(&d.sid, d.run);
-                }
-                // Checked again after the next turn, if it isn't let go.
-                d.idle_since = Some(Instant::now());
+                d.ask_work().await;
+            }
+            () = sleep_until(asked_at), if asked_at.is_some() => {
+                d.asked = None;
+                d.said(None);
             }
             () = sleep_until(settings_at), if settings_at.is_some() => d.settings_timed_out(),
             () = sleep_until(init_at), if init_at.is_some() => {
@@ -1225,7 +1227,80 @@ async fn sleep_until(at: Option<Instant>) {
 impl Driver {
     /// Something keeps the process from being idle.
     fn busy(&self) -> bool {
-        self.turn || !self.asking.is_empty() || !self.background.is_empty() || self.waiting_agents
+        self.turn
+            || !self.asking.is_empty()
+            || !self.background.is_empty()
+            || !self.waiting.is_empty()
+    }
+
+    /// Asks the idle process what is under way in it that only it knows of: what is scheduled
+    /// (a resumed conversation's schedules too, and those of a turn that ended without a
+    /// `Stop`), and what its end would cut short. `initialize` may be sent again at any time,
+    /// and says it in its answer (`work_in_flight`).
+    async fn ask_work(&mut self) {
+        let id = self.control(initialize_request(), None).await;
+        self.asked = Some((id, Instant::now() + ASK_WAIT));
+    }
+
+    /// What the process said is under way in it (`None`: nothing it was asked for): it is let
+    /// go of if nothing is, and asked again after another idle `release_after` otherwise. One
+    /// that says nothing `MAX_UNSAID` times in a row goes all the same.
+    fn said(&mut self, answer: Option<&Value>) {
+        let work = answer.and_then(|a| a.get("work_in_flight"));
+        let count = |k: &str| work.and_then(|w| w.get(k)).and_then(Value::as_u64);
+        let free = match (count("background_tasks"), count("session_crons")) {
+            (Some(tasks), Some(crons)) => {
+                self.unsaid = 0;
+                let busy = work.and_then(|w| w.get("busy")).and_then(Value::as_bool);
+                tasks <= self.elsewhere && crons == 0 && busy != Some(true)
+            }
+            _ => {
+                self.unsaid += 1;
+                tracing::info!(sid = %self.sid, times = self.unsaid, "Claude Code didn't say what is under way in it");
+                self.unsaid >= MAX_UNSAID
+            }
+        };
+        self.note_schedules(answer);
+        // A turn began meanwhile, say.
+        if self.busy() || self.closing {
+            return;
+        }
+        if free {
+            lock(&self.engine).owned_idle(&self.sid, self.run);
+        }
+        // Asked again later, if it isn't let go of.
+        self.idle_since = Some(Instant::now());
+    }
+
+    /// What `answer` to `initialize` says is scheduled, for devices.
+    fn note_schedules(&mut self, answer: Option<&Value>) {
+        if let Some(list) = answer
+            .and_then(|a| a.pointer("/work_in_flight/session_cron_list"))
+            .and_then(Value::as_array)
+        {
+            self.schedules = Schedule::all(list);
+            self.show_background();
+        }
+    }
+
+    /// What runs besides the turn, as a `Stop` hook's `background_tasks`: what is scheduled
+    /// too, which goes on by itself as well.
+    fn in_background(&self) -> Value {
+        let tasks = self.background.iter().chain(&self.waiting).map(|t| {
+            json!({"id": t.id, "type": t.kind, "status": "running",
+                "description": t.description, "agent_type": t.agent_type})
+        });
+        let schedules = self.schedules.iter().map(|s| {
+            json!({"id": s.id, "type": denrei_proto::SCHEDULE, "status": "running",
+                "description": s.prompt})
+        });
+        tasks.chain(schedules).collect()
+    }
+
+    /// Tells the engine of it as it changes, for devices.
+    fn show_background(&self) {
+        let list = json!({"background_tasks": self.in_background()});
+        lock(&self.engine).owned_background(&self.sid, self.run, &list);
     }
 
     async fn write(&mut self, msg: &Value) -> bool {
@@ -1261,25 +1336,9 @@ impl Driver {
         id
     }
 
-    /// The first thing the process is given: `initialize`, with the daemon's `PreToolUse`
-    /// hook, which sees every tool call before it runs, whatever Claude Code's own
-    /// permission rules allow. A hook that fails blocks the call.
+    /// The first thing the process is given.
     async fn initialize(&mut self) {
-        let id = self
-            .control(
-                json!({
-                    "subtype": "initialize",
-                    "hooks": {
-                        "PreToolUse": [{
-                            "hookCallbackIds": [PRE_TOOL_HOOK],
-                            "onFailure": "block",
-                        }],
-                        "Stop": [{"hookCallbackIds": [STOP_HOOK]}],
-                    },
-                }),
-                None,
-            )
-            .await;
+        let id = self.control(initialize_request(), None).await;
         self.init_request = Some(id);
     }
 
@@ -1318,6 +1377,8 @@ impl Driver {
         if let Some(m) = mode {
             self.mode = Some(m.to_owned());
         }
+        // A resumed conversation's schedules, before its first turn.
+        self.note_schedules(Some(&answer));
         let first = lock(&self.engine).owned_started(&self.sid, self.run, self.pid);
         self.take(first).await;
     }
@@ -1664,6 +1725,9 @@ impl Driver {
                 };
                 if self.init_request.as_deref() == Some(id) {
                     self.initialized(&r).await;
+                } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
+                    self.asked = None;
+                    self.said(r.get("response").filter(|_| !failed));
                 } else if let Some(turn_gen) = self.interrupts.remove(id) {
                     if failed {
                         let why = why();
@@ -1768,9 +1832,6 @@ impl Driver {
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if !is_error {
-                self.note_schedule(&name, &tool_input, structured.unwrap_or(&Value::Null));
-            }
             let mut response = match structured {
                 Some(v) if v.is_object() => v.clone(),
                 _ => json!({"content": block.get("content").cloned().unwrap_or(Value::Null)}),
@@ -1790,51 +1851,36 @@ impl Driver {
         }
     }
 
-    /// The result `r` of a tool that schedules: kept until the next `Stop` lists what is
-    /// scheduled, which an interrupted turn doesn't have.
-    fn note_schedule(&mut self, tool: &str, input: &Value, r: &Value) {
-        let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        let (id, once_at) = match tool {
-            "CronCreate" => {
-                let recurring = r.get("recurring").and_then(Value::as_bool) == Some(true);
-                let Some(id) = text(r, "id") else { return };
-                (id, ms(r, "nextFireAt").filter(|_| !recurring))
-            }
-            "ScheduleWakeup" => {
-                self.schedules.retain(|s| s.id != WAKEUP);
-                let Some(at) = ms(r, "scheduledFor") else {
-                    return;
-                };
-                (WAKEUP.to_owned(), Some(at))
-            }
-            "CronDelete" => {
-                let id = text(input, "id");
-                self.schedules.retain(|s| Some(&s.id) != id.as_ref());
-                return;
-            }
-            _ => return,
-        };
-        self.schedules.retain(|s| s.id != id);
-        self.schedules.push(Schedule {
-            id,
-            prompt: text(input, "prompt").unwrap_or_default(),
-            once_at,
-            overdue: false,
-        });
-    }
-
     /// The background tasks Claude Code runs now, all of them: also one that began in the
     /// foreground and was moved to the background since. Those that run elsewhere
     /// (`off_host`) don't need this process.
     fn tasks_changed(&mut self, msg: &Value) {
         let was = self.busy();
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        self.background = msg
-            .get("tasks")
-            .and_then(Value::as_array)
+        let list = |k: &str| msg.get(k).and_then(Value::as_array).cloned();
+        let (away, here): (Vec<Value>, Vec<Value>) = list("tasks")
+            .unwrap_or_default()
             .into_iter()
-            .flatten()
-            .filter(|t| t.get("off_host").and_then(Value::as_bool) != Some(true))
+            .partition(|t| t.get("off_host").and_then(Value::as_bool) == Some(true));
+        self.elsewhere = away.len() as u64;
+        // One that waits is named by its id only: what it does is known from when it ran.
+        let mut known = std::mem::take(&mut self.background);
+        known.append(&mut self.waiting);
+        self.waiting = list("waiting_task_ids")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|id| {
+                known.iter().find(|t| t.id == id).cloned().unwrap_or(Task {
+                    id: id.to_owned(),
+                    kind: "subagent",
+                    description: String::new(),
+                    agent_type: None,
+                })
+            })
+            .collect();
+        self.background = here
+            .iter()
             .filter_map(|t| {
                 let agent = s(t, "task_type").as_deref() == Some("local_agent");
                 Some(Task {
@@ -1845,10 +1891,7 @@ impl Driver {
                 })
             })
             .collect();
-        self.waiting_agents = msg
-            .get("waiting_task_ids")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| !ids.is_empty());
+        self.show_background();
         if self.busy() {
             self.idle_since = None;
         } else if was || self.idle_since.is_none() {
@@ -1895,16 +1938,7 @@ impl Driver {
         if let Some(text) = msg.get("result").and_then(Value::as_str) {
             input["last_assistant_message"] = json!(text);
         }
-        let tasks = self.background.iter().map(|t| {
-            json!({"id": t.id, "type": t.kind, "status": "running",
-                "description": t.description, "agent_type": t.agent_type})
-        });
-        // What is scheduled is shown with them: it goes on by itself too.
-        let schedules = self.schedules.iter().map(|s| {
-            json!({"id": s.id, "type": denrei_proto::SCHEDULE, "status": "running",
-                "description": s.prompt})
-        });
-        input["background_tasks"] = tasks.chain(schedules).collect();
+        input["background_tasks"] = self.in_background();
         let reply = self.hook("Stop", input).await;
         if !self.busy() {
             self.idle_since = Some(Instant::now());
@@ -2037,7 +2071,7 @@ impl Driver {
         if req.get("callback_id").and_then(Value::as_str) == Some(STOP_HOOK) {
             // The turn ends: its `result` follows.
             if let Some(list) = input.get("session_crons").and_then(Value::as_array) {
-                self.schedules = list.iter().filter_map(Schedule::read).collect();
+                self.schedules = Schedule::all(list);
             }
             self.respond(id, json!({})).await;
             return;

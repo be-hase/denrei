@@ -149,11 +149,14 @@ def owned(a):
         record(control=req, sid=sid)
         answer = {}
         if req.get("subtype") == "initialize":
-            # The hooks the daemon registers are called back for every tool call.
-            hooks.extend(i for h in req.get("hooks", {}).get("PreToolUse", [])
-                         for i in h["hookCallbackIds"])
+            # The hooks the daemon registers are called back for every tool call. Sent again,
+            # to ask what is under way in the idle process, it replaces them.
+            hooks[:] = [i for h in req.get("hooks", {}).get("PreToolUse", [])
+                        for i in h["hookCallbackIds"]]
             answer = {"claude_code_version": "2.1.354", "current_permission_mode": mode,
-                      "pid": os.getpid(), "commands": [], "models": []}
+                      "pid": os.getpid(), "commands": [], "models": [],
+                      "work_in_flight": {"background_tasks": 0, "session_crons": 0,
+                                         "session_cron_list": [], "busy": False}}
         if req.get("subtype") == "set_permission_mode":
             mode = req["mode"]
             say({"type": "system", "subtype": "status", "permissionMode": mode, "session_id": sid})
