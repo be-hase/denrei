@@ -1,6 +1,6 @@
 # ADR-0024: The daemon runs the sessions a device starts or resumes
 
-- Status: Accepted. The Claude Code part is built (2026-12-22), and the Codex part (2026-12-23). Amended by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: terminal sessions don't keep the hooks, and a terminal's own read of an attachment isn't checked
+- Status: Accepted. The Claude Code part is built (2026-12-22), and the Codex part (2026-12-23). Amended by [ADR-0025](0025-no-agent-plugins.md) on 2026-12-23: terminal sessions don't keep the hooks, and a terminal's own read of an attachment isn't checked; and by [ADR-0027](0027-going-on-with-what-the-mac-has-open.md) on 2026-12-23: an idle Claude desktop app doesn't hold a conversation
 - Date: 2026-12-22; the Codex decisions below, listing the conversations at the Mac, and a hand-off with nothing to do on the device, added on 2026-12-23; a Stop that leaves the background, on 2026-12-24
 - Amends [ADR-0001](0001-attach-via-hooks.md); supersedes [ADR-0020](0020-waking-launched-claude-sessions.md); amends [ADR-0023](0023-resuming-conversations-from-a-device.md), and on 2026-12-23 [ADR-0021](0021-slash-commands-from-a-device.md) and [ADR-0022](0022-codex-permission-modes.md)
 

@@ -644,7 +644,10 @@ pub struct Engine {
     /// Claude Code's session records as a request of the Mac's read them off the lock
     /// (`mac::MacSeen`), while it is handled: looked at in place of reading them under the
     /// lock (`owned_check_free`). `Some(None)`: they couldn't be read.
-    records_seen: Option<Option<Vec<crate::owned::Live>>>,
+    /// The conversations a device went on with that a terminal at the Mac had open, lately: denrei
+    /// for Mac says so there (`continued`).
+    continued: std::collections::VecDeque<mac::Continued>,
+    records_seen: Option<Option<Vec<crate::owned::mac::Live>>>,
     /// The agents' commands (Claude Code, Codex) as that request found them.
     mac_programs: (Option<String>, Option<String>),
     /// What the current launch command read off the lock (`set_launch_reads`).
@@ -1053,6 +1056,7 @@ impl Engine {
             side: side::SideChats::default(),
             owned_last_run: 0,
             mac_handoffs: HashMap::new(),
+            continued: Default::default(),
             records_seen: None,
             mac_programs: (None, None),
             launch_reads: None,
@@ -1349,7 +1353,7 @@ impl Engine {
                 );
             }
         }
-        self.ops.push(StoreOp::Event(ev.clone()));
+        self.ops.push(StoreOp::Event(Box::new(ev.clone())));
         self.pending_events.push(ev);
     }
 
@@ -1925,9 +1929,10 @@ impl Engine {
             && !s.turn_active()
             && s.rec.turn != TurnState::Stopping
             && s.rec.transcript_path.is_some()
+            // (one never read is caught up whole once the daemon opens it)
             && self
                 .owned_launch(sid)
-                .is_some_and(|l| l.held == owned::Held::Mac)
+                .is_some_and(|l| l.held == owned::Held::Mac && !l.catch_up_start)
     }
 
     /// Mirrors `prompt`, typed at the Mac in owned session `sid`'s conversation, as a turn
@@ -2007,11 +2012,40 @@ impl Engine {
             s.rec.transcript_file = mark;
             self.dirty.insert(sid.to_owned());
         }
+        let open_reply = self.mirror_mac_items(sid, items, open_reply);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            let reply_at = open_reply.then_some(end);
+            if s.rec.transcript_reply_at != reply_at {
+                s.rec.transcript_reply_at = reply_at;
+                self.dirty.insert(sid.to_owned());
+            }
+        }
+        // Read to the end: an instruction not met was passed before (it was written before
+        // the conversation was opened at the Mac).
+        if whole
+            && let Some(s) = self.sessions.get_mut(sid)
+            && !s.rec.transcript_echoes.is_empty()
+        {
+            s.rec.transcript_echoes.clear();
+            self.dirty.insert(sid.to_owned());
+        }
+        self.commit();
+    }
+
+    /// Mirrors what was said in owned session `sid`'s conversation at the Mac, in order.
+    /// `open_reply`: a reply whose prompt was mirrored goes on with it; returns whether one
+    /// still does after it.
+    pub(super) fn mirror_mac_items(
+        &mut self,
+        sid: &str,
+        items: Vec<transcript::MacItem>,
+        mut open_reply: bool,
+    ) -> bool {
         for item in items {
             match item {
                 transcript::MacItem::Prompt(p) => {
                     let Some(s) = self.sessions.get_mut(sid) else {
-                        return;
+                        return false;
                     };
                     let key = transcript::prompt_key(&p);
                     if let Some(i) = s.rec.transcript_echoes.iter().position(|k| *k == key) {
@@ -2047,23 +2081,7 @@ impl Engine {
                 }
             }
         }
-        if let Some(s) = self.sessions.get_mut(sid) {
-            let reply_at = open_reply.then_some(end);
-            if s.rec.transcript_reply_at != reply_at {
-                s.rec.transcript_reply_at = reply_at;
-                self.dirty.insert(sid.to_owned());
-            }
-        }
-        // Read to the end: an instruction not met was passed before (it was written before
-        // the conversation was opened at the Mac).
-        if whole
-            && let Some(s) = self.sessions.get_mut(sid)
-            && !s.rec.transcript_echoes.is_empty()
-        {
-            s.rec.transcript_echoes.clear();
-            self.dirty.insert(sid.to_owned());
-        }
-        self.commit();
+        open_reply
     }
 
     /// Changes when a turn whose transcript is read between hooks starts while none was.
@@ -5258,13 +5276,15 @@ impl Engine {
                 self.dirty.insert(sid.clone());
                 self.ops.push(StoreOp::Prompt(p));
                 // Open at the Mac: it waits until the conversation is closed there.
-                let at_mac = self.owned_queued_for_mac(sid);
+                let at_mac = self
+                    .owned_queued_for_mac(sid)
+                    .then(|| self.queued_for_mac_text(sid));
                 self.emit(
                     sid,
                     EventBody::prompt_state(
                         id.clone(),
                         PromptState::Queued,
-                        at_mac.then(Text::queued_at_mac),
+                        at_mac.clone(),
                         Some(position),
                     ),
                 );
@@ -5274,8 +5294,8 @@ impl Engine {
                     .sessions
                     .get(sid)
                     .is_some_and(|s| s.rec.agent == Agent::Codex);
-                let message = if at_mac {
-                    Text::queued_at_mac()
+                let message = if let Some(text) = at_mac {
+                    text
                 } else if started && codex {
                     Text::queued_opening()
                 } else if started {
@@ -5354,6 +5374,19 @@ impl Engine {
             CommandOp::SessionClose { s: sid } => self.close_from_device(sid, id, cmd.sent_at),
             CommandOp::SessionRelease { s: sid, interrupt } => {
                 self.session_release(id, sid, *interrupt, cmd.sent_at)
+            }
+            CommandOp::SessionTakeOver {
+                s: sid,
+                hold,
+                interrupt,
+                when_idle,
+            } => {
+                let t = denrei_proto::TakeOver {
+                    hold: hold.clone(),
+                    interrupt: *interrupt,
+                    when_idle: *when_idle == Some(true),
+                };
+                self.session_take_over(id, sid, device, &t, *when_idle == Some(false), cmd.sent_at)
             }
         }
     }
@@ -5775,6 +5808,21 @@ impl Engine {
         (welcome, replay, cursors)
     }
 
+    /// What the replay of `welcome` leaves out of the side chats of the sessions the device has
+    /// no cursor for (`replay`: where each starts): the last `SIDE_HISTORY` questions before it
+    /// with all that was said of them, but for side chats cleared since. They go before it.
+    pub fn side_history(&self, hello: &Hello, replay: &[(String, i64)]) -> Vec<Event> {
+        let mut out = Vec::new();
+        for (sid, after) in replay {
+            if sid.is_empty() || hello.resume.sessions.contains_key(sid) {
+                continue;
+            }
+            let all = self.store.events_of_kind(sid, "side.updated");
+            out.extend(side::before(all.unwrap_or_default(), *after));
+        }
+        out
+    }
+
     /// Up to `BACKLOG_PAGE` events after `after`. An empty page ends a replay.
     pub fn events_page(&self, sid: &str, after: i64) -> Vec<Event> {
         match self.store.events_after(sid, after, BACKLOG_PAGE) {
@@ -6033,7 +6081,7 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 mod mac;
-pub use mac::{MacConversation, MacRelease, MacScan, MacSeen};
+pub use mac::{Continued, MacConversation, MacRelease, MacScan, MacSeen};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

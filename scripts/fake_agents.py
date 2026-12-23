@@ -90,7 +90,7 @@ def owned(a):
     def transcript(*lines):
         with open(path, "a") as f:
             for line in lines:
-                f.write(json.dumps(line) + "\n")
+                f.write(json.dumps(dict(line, entrypoint="sdk-cli")) + "\n")
     hooks, tasks = [], []
     def list_tasks():
         say({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks,
@@ -313,9 +313,20 @@ elif AGENT == "claude" and a[:1] == ["--resume"]:
     time.sleep(5)
     os.remove(mine)
 elif AGENT == "claude" and a == ["agents", "--json", "--all"]:
-    # No background session runs: the conversations listed are free to resume.
+    # The processes with a session record, as the real one lists them: it doesn't say what
+    # started each. No background session runs.
     record(argv=a, cwd=os.getcwd())
-    print("[]")
+    listed = []
+    sessions = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions")
+    for name in os.listdir(sessions) if os.path.isdir(sessions) else []:
+        try:
+            with open(os.path.join(sessions, name)) as f:
+                r = json.load(f)
+            os.kill(r["pid"], 0)
+        except (OSError, ValueError):
+            continue
+        listed.append({k: r[k] for k in ("pid", "sessionId", "cwd", "kind", "status") if k in r})
+    print(json.dumps(listed))
 elif AGENT == "codex" and a == ["debug", "models"]:
     # The catalog, shaped as Codex prints it: levels as objects, a hidden model.
     record(argv=a, cwd=os.getcwd())
@@ -381,6 +392,62 @@ elif AGENT == "claude" and a[:1] == ["-p"]:
         result("Current session: 12% used")
     else:
         sys.exit(2)
+elif AGENT == "codex" and a[:2] == ["app-server", "-c"]:
+    # The app-server of a side chat: JSON-RPC on stdio, one ephemeral fork with turns of its own
+    # and nothing but commands, as its arguments limit it. It ends with its input.
+    record(argv=a, cwd=os.getcwd(), side_server=os.getpid())
+    off = [f for flag, f in zip(a, a[1:]) if flag == "--disable"]
+    profile = "denrei-side"
+    assert 'web_search="disabled"' in a and f'default_permissions="{profile}"' in a, a
+    config = {"web_search": "disabled", "notify": [], "agents": {"enabled": False},
+              "default_permissions": profile, "features": {f: False for f in off},
+              "permissions": {profile: {
+                  "filesystem": {":root": "read", "/private/var/empty/denrei-side": "deny"},
+                  "network": {"enabled": False}}},
+              "mcp_servers": {"toy": {"command": "toy"}}}
+    note = lambda method, **params: say({"method": method, "params": params})
+    fork = "fork-" + str(uuid.uuid4())
+    for line in sys.stdin:
+        m = json.loads(line)
+        method, mid, p = m.get("method"), m.get("id"), m.get("params") or {}
+        if mid is None:
+            continue
+        lists = {"experimentalFeature/list": [{"name": f, "enabled": False} for f in off],
+                 "hooks/list": [{"cwd": "/", "hooks": []}],
+                 "mcpServerStatus/list": [{"name": "toy", "runtimeStatus": "disabled"}],
+                 "thread/backgroundTerminals/list": []}
+        if method == "initialize":
+            say({"id": mid, "result": {"userAgent": "codex_cli_rs/0.179.0 (fake)"}})
+        elif method == "thread/read":
+            say({"id": mid, "result": {"thread": {"id": p["threadId"], "model": "gpt-test"}}})
+        elif method == "config/read":
+            say({"id": mid, "result": {"config": config}})
+        elif method == "thread/fork":
+            record(fork=p)
+            assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
+            assert p["config"]["mcp_servers"] == {"toy": {"enabled": False}}, p
+            say({"id": mid, "result": {
+                "thread": {"id": fork, "ephemeral": True}, "approvalPolicy": "never",
+                "sandbox": {"type": "readOnly", "networkAccess": False},
+                "activePermissionProfile": {"id": p["config"]["default_permissions"]}}})
+        elif method in lists:
+            say({"id": mid, "result": {"data": lists[method], "nextCursor": None}})
+        elif method == "turn/start":
+            record(side=p, sid=fork)
+            assert p["approvalPolicy"] == "never" and p["permissions"] == profile, p
+            t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
+            say({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
+            note("turn/started", threadId=fork, turn={"id": t, "status": "inProgress"})
+            for word in said.split(" "):
+                note("item/agentMessage/delta", threadId=fork, turnId=t, itemId="m", delta=word + " ")
+                time.sleep(0.15)
+            note("item/completed", threadId=fork, turnId=t,
+                 item={"type": "agentMessage", "id": "m", "text": said})
+            note("turn/completed", threadId=fork, turn={"id": t, "status": "completed"})
+        else:
+            record(rpc=method, unknown=True)
+            say({"id": mid, "error": {"code": -32601, "message": "unknown method"}})
+    record(side_server_ended=os.getpid())
 elif AGENT == "codex" and a == ["app-server"]:
     # JSON-RPC on stdio: initialize, then skills/list.
     record(argv=a, cwd=os.getcwd())
@@ -488,7 +555,7 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 "model": "gpt-test", "reasoningEffort": "low", "cwd": info["cwd"],
                 "approvalPolicy": "on-request",
                 "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False}}
-    thread, turn, side, ask_id = None, None, False, [1000]
+    thread, turn, ask_id = None, None, [1000]
     # What the thread runs with, as the last turn or settings update named it.
     current = {"model": "gpt-test", "effort": "low"}
     def end_turn(status="completed", said=None):
@@ -591,35 +658,6 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             with open(state(thread), "w") as f:
                 json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
             send({"id": mid, "result": answer_of(thread, "idle")})
-        elif method == "thread/fork":
-            # A side chat: an ephemeral fork, with turns of its own and nothing but commands.
-            record(fork=p)
-            assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
-            assert p["config"]["mcp_servers"] == {"toy": {"enabled": False}}, p
-            thread, side = "fork-" + str(uuid.uuid4()), True
-            send({"id": mid, "result": {
-                "thread": {"id": thread, "ephemeral": True}, "approvalPolicy": "never",
-                "sandbox": {"type": "readOnly", "networkAccess": False},
-                "activePermissionProfile": {"id": p["config"]["default_permissions"]}}})
-        elif method == "config/read":
-            send({"id": mid, "result": {"config": {"mcp_servers": {"toy": {"command": "toy"}}}}})
-        elif side and method in ("experimentalFeature/list", "hooks/list", "mcpServerStatus/list"):
-            data = {"experimentalFeature/list": [{"name": f, "enabled": False} for f in p.get("names", [])],
-                    "hooks/list": [{"cwd": "/", "hooks": []}],
-                    "mcpServerStatus/list": [{"name": "toy", "runtimeStatus": "disabled"}]}[method]
-            send({"id": mid, "result": {"data": data, "nextCursor": None}})
-        elif method == "turn/start" and side:
-            record(side=p, sid=thread)
-            assert p["approvalPolicy"] == "never" and p["permissions"] == "denrei-side", p
-            t, said = str(uuid.uuid4()), "beside: " + p["input"][0]["text"].split("\n\n")[-1]
-            send({"id": mid, "result": {"turn": {"id": t, "status": "inProgress", "items": []}}})
-            note("turn/started", threadId=thread, turn={"id": t, "status": "inProgress"})
-            for word in said.split(" "):
-                note("item/agentMessage/delta", threadId=thread, turnId=t, itemId="m", delta=word + " ")
-                time.sleep(0.15)
-            note("item/completed", threadId=thread, turnId=t,
-                 item={"type": "agentMessage", "id": "m", "text": said})
-            note("turn/completed", threadId=thread, turn={"id": t, "status": "completed"})
         elif method == "thread/read":
             record(read=p)
             t = p["threadId"]
@@ -804,14 +842,16 @@ def finish(work):
     open(os.path.join(work, "fake-state", "finish"), "w").close()
 
 
-def write_transcript(conversation, *records, end=True):
-    """Appends to the transcript of a Claude conversation, as Claude Code at the Mac does.
-    `end=False` leaves the last line without its line end, as one still being written."""
+def write_transcript(conversation, *records, end=True, entrypoint="cli"):
+    """Appends to the transcript of a Claude conversation, as Claude Code at the Mac does (as
+    the Claude desktop app's process with `entrypoint="claude-desktop"`). `end=False` leaves
+    the last line without its line end, as one still being written."""
     projects = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects")
     [path] = [p for d in os.listdir(projects)
               if os.path.exists(p := os.path.join(projects, d, f"{conversation}.jsonl"))]
     with open(path, "a") as f:
-        f.write("\n".join(json.dumps(dict(r, sessionId=conversation)) for r in records)
+        f.write("\n".join(json.dumps(dict(r, sessionId=conversation, entrypoint=entrypoint))
+                          for r in records)
                 + ("\n" if end else ""))
 
 
@@ -827,15 +867,40 @@ def said(text, end=False):
         "content": [{"type": "text", "text": text}]}}
 
 
-def open_at_mac(conversation, cwd):
-    """Has a terminal at the Mac open a Claude conversation, by its session record: what
-    closes it there, once however often it is called."""
-    holder = subprocess.Popen(["/bin/sleep", "600"])
+# Claude Code in a terminal: asked to end (SIGTERM), it removes its session record and goes, or
+# (STUBBORN) stays.
+HOLDER = """import os, signal, sys, time
+def end(*_):
+    os.remove(sys.argv[1])
+    os._exit(143)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2:] else end)
+print(flush=True)
+time.sleep(600)
+"""
+
+
+def open_at_mac(conversation, cwd, entrypoint="cli", status="idle", stubborn=False):
+    """Has Claude Code at the Mac open a conversation, in a terminal or (`entrypoint`) in the
+    Claude desktop app, by its session record. Returns what closes it there, once however
+    often it is called; its `status` sets what it does there, and its `holder` is its process.
+    A `stubborn` one doesn't end when it is asked to."""
+    sessions = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions")
+    holder = subprocess.Popen(
+        ["/bin/sh", "-c", f'exec "{sys.executable}" -c "$0" "{sessions}/$$.json" "$@"', HOLDER]
+        + ["stubborn"] * stubborn, stdout=subprocess.PIPE)
+    holder.stdout.readline()  # it is set up
+    started = subprocess.run(["ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True, text=True,
+                             env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.strip()
     path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "sessions", f"{holder.pid}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
-                   "entrypoint": "cli"}, f)
+    now = int(time.time() * 1000)
+
+    def set_status(status):
+        with open(path + ".new", "w") as f:
+            json.dump({"pid": holder.pid, "sessionId": conversation, "cwd": cwd, "kind": "interactive",
+                       "entrypoint": entrypoint, "status": status, "startedAt": now, "procStart": started,
+                       "statusUpdatedAt": int(time.time() * 1000)}, f)
+        os.rename(path + ".new", path)
 
     def close():
         if os.path.exists(path):
@@ -843,6 +908,8 @@ def open_at_mac(conversation, cwd):
         holder.kill()
         holder.wait()
 
+    close.status, close.holder = set_status, holder
+    set_status(status)
     return close
 
 

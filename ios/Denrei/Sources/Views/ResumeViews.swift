@@ -14,6 +14,10 @@ struct ResumeSheet: View {
     @State private var attempts = ResumeAttempts()
     /// Its conversation is open at the Mac, as the directory's past conversations say.
     @State private var atMac = false
+    /// It works there: what becomes of that is asked.
+    @State private var asking: AtMac?
+    /// What has it open there, as they say.
+    @State private var listedMac: AtMac?
     /// Whether it is was asked, and the Mac said.
     @State private var atMacKnown = false
     @Environment(\.dismiss) private var dismiss
@@ -63,7 +67,11 @@ struct ResumeSheet: View {
                 }
                 if openAtMac {
                     Section {
-                        Label("This conversation is open at the Mac. Close it there to resume it here.",
+                        Label(mac?.hold != nil
+                              ? "This conversation is open at the Mac. Resuming it here closes it in the terminal there."
+                              : mac?.place == .claudeApp
+                              ? "The Claude app at the Mac works in this conversation. Resume it here once that is done."
+                              : "This conversation is open at the Mac. Close it there to resume it here.",
                               systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
@@ -89,11 +97,14 @@ struct ResumeSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if sending {
                         ProgressView()
-                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online || openAtMac {
+                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online
+                                || (openAtMac && mac?.hold == nil) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
                     } else {
-                        Button("Resume") { start() }.buttonStyle(.glassProminent)
+                        Button("Resume") { start() }
+                            .buttonStyle(.glassProminent)
+                            .takeOverQuestion($asking) { start(taking: $0) }
                     }
                 }
             }
@@ -131,20 +142,36 @@ struct ResumeSheet: View {
         atMac || (session.held == .mac && session.maybeOpenAtMac)
     }
 
-    /// Whether its conversation is open at the Mac: Claude Code's, in the first page of its
-    /// directory's past conversations. Nothing is said when it can't be told.
+    private var mac: AtMac? { atMac ? listedMac : session.atMac }
+
+    /// Whether its conversation is open at the Mac: Claude Code's, as its directory's past
+    /// conversations say. Nothing is said when it can't be told.
     private func checkAtMac() async {
         let s = session.summary
         guard s.agent == .claude, host.state == .online, host.resumeAgents.contains(s.agent),
-              let id = session.conversationID,
-              let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: nil) else { return }
-        guard let conversation = page.conversations.first(where: { $0.id == id }) else { return }
-        atMac = conversation.atMac
-        atMacKnown = true
+              let id = session.conversationID else { return }
+        // One used lately is on the first page; an older one is looked for a few pages on.
+        var cursor: String?
+        for _ in 0..<5 {
+            guard let page = try? await host.history(agent: s.agent, path: s.cwd, cursor: cursor) else { return }
+            if let conversation = page.conversations.first(where: { $0.id == id }) {
+                atMac = conversation.atMac
+                listedMac = conversation.mac
+                atMacKnown = true
+                return
+            }
+            guard let next = page.cursor, next != cursor else { return }
+            cursor = next
+        }
     }
 
     private func start() {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings) else { return }
+        guard openAtMac, let mac, let hold = mac.hold else { return start(taking: nil) }
+        if mac.state == .idle { start(taking: TakeOver(hold: hold)) } else { asking = mac }
+    }
+
+    private func start(taking takeOver: TakeOver?) {
+        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver) else { return }
         let commandID = attempts.commandID(for: request)
         if !keepsItsSettings { LaunchSettings.remember(settings, for: request.agent) }
         sending = true
@@ -157,6 +184,8 @@ struct ResumeSheet: View {
                 host.openLaunch = id
             } catch {
                 attempts.failed(error)
+                // What has it at the Mac may have changed.
+                await checkAtMac()
                 self.error = LaunchRefusal.text(error, for: .resume)
             }
         }
@@ -195,7 +224,8 @@ struct ConversationPicker: View {
                         } label: {
                             PastConversationLabel(conversation: c)
                         }
-                        // In use, or open at the Mac: it can't go on here until it ends there.
+                        // In use, or open at the Mac in what denrei can't close: it can't go on
+                        // here until it ends there.
                         .disabled(!c.available)
                     }
                 } header: {
@@ -288,11 +318,11 @@ struct PastConversationLabel: View {
                 if let updated = conversation.updated {
                     ElapsedText(since: updated, ago: true)
                 }
-                if !large, conversation.updated != nil, !conversation.available {
+                if !large, conversation.updated != nil, conversation.atMac || conversation.running {
                     Text(verbatim: "·").accessibilityHidden(true)
                 }
                 if conversation.atMac {
-                    Text("Open at the Mac")
+                    Text(AtMac.label(conversation.mac))
                 } else if conversation.running {
                     Text("In use")
                 }

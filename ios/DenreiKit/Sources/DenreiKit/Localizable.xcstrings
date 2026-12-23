@@ -129,16 +129,6 @@
         }
       }
     },
-    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
-          }
-        }
-      }
-    },
     "Access to %@" : {
       "localizations" : {
         "ja" : {
@@ -571,6 +561,16 @@
         }
       }
     },
+    "denrei is ending this session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiがこのセッションを終了しています"
+          }
+        }
+      }
+    },
     "Deny %@" : {
       "localizations" : {
         "ja" : {
@@ -733,16 +733,6 @@
         }
       }
     },
-    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
-          }
-        }
-      }
-    },
     "Stop" : {
       "localizations" : {
         "ja" : {
@@ -759,6 +749,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止しました。"
+          }
+        }
+      }
+    },
+    "the Codex turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのターン"
           }
         }
       }
@@ -1173,16 +1173,6 @@
         }
       }
     },
-    "What was started at the Mac in this conversation goes on there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話でMacから開始したものは、Macで続きます。"
-          }
-        }
-      }
-    },
     "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
       "localizations" : {
         "ja" : {
@@ -1269,16 +1259,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再開した会話は元の場所で続きます。ワークツリーはオフにしてください"
-          }
-        }
-      }
-    },
-    "a side question has 1 to 8,000 characters" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットの質問は1〜8,000文字です"
           }
         }
       }
@@ -1374,16 +1354,6 @@
         }
       }
     },
-    "an earlier side question is still being answered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットの前の質問にまだ回答中です"
-          }
-        }
-      }
-    },
     "an image is at most 10 MiB" : {
       "localizations" : {
         "ja" : {
@@ -1470,16 +1440,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "毎回確認"
-          }
-        }
-      }
-    },
-    "asking beside the conversation" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドチャットで質問しています"
           }
         }
       }
@@ -1764,16 +1724,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このMacのdenrei for Macはこのデバイスのdenreiには古すぎます。denrei for Macをアップデートしてください"
-          }
-        }
-      }
-    },
-    "denrei is ending this session" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denreiがこのセッションを終了しています"
           }
         }
       }
@@ -2589,16 +2539,6 @@
         }
       }
     },
-    "the Codex turn" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexのターン"
-          }
-        }
-      }
-    },
     "the Mac is busy with other connections" : {
       "localizations" : {
         "ja" : {
@@ -3390,16 +3330,6 @@
         }
       }
     },
-    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
-          }
-        }
-      }
-    },
     "this Mac can't be found on the local network until it is paired again" : {
       "localizations" : {
         "ja" : {
@@ -3687,6 +3617,196 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "codex execが開始したものが、codex execの終了後も実行されています"
+          }
+        }
+      }
+    },
+    "What was started at the Mac in this conversation goes on there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話でMacから開始したものは、Macで続きます。"
+          }
+        }
+      }
+    },
+    "queued; it will be delivered once the Claude app at the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。MacのClaudeアプリの作業が終わると届けられます"
+          }
+        }
+      }
+    },
+    "The Claude app at the Mac works in this conversation too. What you send waits until it is done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのClaudeアプリもこの会話で作業しています。それが終わるまで、送った指示は待機します。"
+          }
+        }
+      }
+    },
+    "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話では、ここでの応答とMacでの応答が同時に行われました。Claudeはあとから届いたほうの応答から続け、もう一方は覚えていません。"
+          }
+        }
+      }
+    },
+    "closing the session at the Mac to continue here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるため、Macのセッションを閉じています"
+          }
+        }
+      }
+    },
+    "it continues here once the Mac is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macの作業が終わると、ここで続きます"
+          }
+        }
+      }
+    },
+    "nothing at the Mac has this conversation open any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はもうMacで開かれていません"
+          }
+        }
+      }
+    },
+    "the session at the Mac is working" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは作業中です"
+          }
+        }
+      }
+    },
+    "another session at the Mac has this conversation open now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話は、Macの別のセッションで開かれています"
+          }
+        }
+      }
+    },
+    "denrei can't close this session at the Mac; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはMacのこのセッションを閉じられません。Macで閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションは一時停止しています（Ctrl-Z）。fgで戻してから閉じてください"
+          }
+        }
+      }
+    },
+    "the session at the Mac didn't close; close it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのセッションが閉じませんでした。Macで閉じてください"
+          }
+        }
+      }
+    },
+    "It was opened at the Mac again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacでもう一度開かれました。"
+          }
+        }
+      }
+    },
+    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
+    "a side question has 1 to 8,000 characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの質問は1〜8,000文字です"
+          }
+        }
+      }
+    },
+    "an earlier side question is still being answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットの前の質問にまだ回答中です"
+          }
+        }
+      }
+    },
+    "asking beside the conversation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイドチャットで質問しています"
+          }
+        }
+      }
+    },
+    "this Codex can't be kept to reading files in a side chat, so it wasn't asked" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このCodexでは、サイドチャットをファイルの読み取りだけに制限できないため、質問しませんでした"
           }
         }
       }

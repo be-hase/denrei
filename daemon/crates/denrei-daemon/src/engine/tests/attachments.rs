@@ -332,6 +332,7 @@ fn only_a_device_s_own_unused_uploads_are_sent() {
         effort: None,
         mode: None,
         resume: None,
+        take_over: None,
     });
     e.set_launch_reads(None);
     let r = e.device_command("phone", "dev1", &launch);

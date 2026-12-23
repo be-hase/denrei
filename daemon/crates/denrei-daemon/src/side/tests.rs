@@ -85,3 +85,62 @@ fn an_answer_that_is_none_says_why() {
     );
     assert_eq!(err("no", Some("unsupported_request")), None);
 }
+
+/// Runs `script` as `codex` for a side chat: its connection, and where it says its pid.
+async fn served(dir: &std::path::Path, script: &str) -> crate::owned::codex::Conn {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("codex");
+    let script = format!("#!/bin/sh\ncd '{}'\n{script}", dir.display());
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server {
+        bins: Bins {
+            claude: None,
+            codex: Some(bin),
+            home: dir.into(),
+            claude_config: dir.into(),
+        },
+    };
+    server.connect(dir.to_str().unwrap().into()).await.unwrap()
+}
+
+/// The app-server of a side chat gets its limits as arguments, and ends with the connection,
+/// also one that doesn't exit as its input closes.
+#[tokio::test]
+async fn a_side_chats_app_server_ends_with_its_connection() {
+    for stays in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let after = if stays {
+            "while :; do sleep 1; done"
+        } else {
+            ""
+        };
+        let script = format!(
+            "for a in \"$@\"; do echo \"$a\" >> args; done\necho $$ > pid\nread l\necho \"$l\"\n\
+             while read l; do :; done\n{after}\n"
+        );
+        let mut c = served(dir.path(), &script).await;
+        c.tx.send("hello".into()).unwrap();
+        assert_eq!(c.rx.recv().await.as_deref(), Some("hello"));
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        for arg in [
+            "app-server",
+            "web_search=\"disabled\"",
+            "notify=[]",
+            "agents.enabled=false",
+        ] {
+            assert!(args.lines().any(|l| l == arg), "{arg}: {args}");
+        }
+        assert!(args.contains("--disable\nhooks\n"), "{args}");
+        let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+        let pid: libc::pid_t = pid.trim().parse().unwrap();
+        let runs = || unsafe { libc::kill(pid, 0) } == 0;
+        assert!(runs());
+        drop(c);
+        let end = Instant::now() + Duration::from_secs(5);
+        while runs() {
+            assert!(Instant::now() < end, "it goes on ({stays})");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}

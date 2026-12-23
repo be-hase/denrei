@@ -936,6 +936,16 @@
         }
       }
     },
+    "Another program has it open. What you send here is delivered once it's closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのプログラムが開いています。ここで送った指示は、そこで閉じられると届きます。"
+          }
+        }
+      }
+    },
     "Answered at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1462,6 +1472,16 @@
         }
       }
     },
+    "Closing it at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで閉じています"
+          }
+        }
+      }
+    },
     "Code" : {
       "localizations" : {
         "ja" : {
@@ -1750,12 +1770,42 @@
         }
       }
     },
+    "Continue Here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続ける"
+          }
+        }
+      }
+    },
+    "Continue Here…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続ける…"
+          }
+        }
+      }
+    },
     "Continue only if you have just started pairing on your own Mac. Nothing is sent before you do." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "自分のMacでペアリングを始めたところである場合にのみ、続けてください。続けるまで、何も送信されません。"
+          }
+        }
+      }
+    },
+    "Continues Here Once the Mac Is Done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macの作業が終わるとここで続きます"
           }
         }
       }
@@ -2158,6 +2208,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "エフォート"
+          }
+        }
+      }
+    },
+    "Either way it is closed in the terminal at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "どちらの場合も、Macのターミナルでは閉じます。"
+          }
+        }
+      }
+    },
+    "Either way it is closed in the terminal at the Mac. It is also connected to the Claude app." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "どちらの場合も、Macのターミナルでは閉じます。この会話はClaudeアプリにも接続されています。"
           }
         }
       }
@@ -2729,6 +2799,16 @@
         }
       }
     },
+    "It can't be closed from here. It may be open in more than one terminal. Close it there to continue here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここからは閉じられません。複数のターミナルで開いている可能性があります。ここで続けるには、Macで閉じてください。"
+          }
+        }
+      }
+    },
     "It ended while this device wasn't connected." : {
       "localizations" : {
         "ja" : {
@@ -2769,12 +2849,52 @@
         }
       }
     },
+    "It waits for your answer in the terminal. What you send here waits too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルであなたの応答を待っています。ここで送った指示も待機します。"
+          }
+        }
+      }
+    },
     "It was shared more than 10 minutes ago." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "共有してから10分以上経過しています。"
+          }
+        }
+      }
+    },
+    "It's open at the Mac. Launch closes it in the terminal there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで使用中です。起動すると、Macのターミナルでは閉じます。"
+          }
+        }
+      }
+    },
+    "It's suspended in the terminal (Ctrl-Z). To continue here, bring it back with fg and close it there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルで一時停止しています（Ctrl-Z）。ここで続けるには、fgで戻してから閉じてください。"
+          }
+        }
+      }
+    },
+    "It's working at the Mac. Launch asks whether to wait for that." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで作業中です。起動するときに、終わるまで待つかどうかを確認します。"
           }
         }
       }
@@ -3329,16 +3449,6 @@
         }
       }
     },
-    "Not answered: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回答がありません：%@"
-          }
-        }
-      }
-    },
     "No command matches" : {
       "localizations" : {
         "ja" : {
@@ -3416,6 +3526,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答待ち"
+          }
+        }
+      }
+    },
+    "Not answered: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答がありません：%@"
           }
         }
       }
@@ -3602,6 +3722,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで使用中"
+          }
+        }
+      }
+    },
+    "Open in the Claude App" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリで使用中"
           }
         }
       }
@@ -4406,6 +4536,26 @@
         }
       }
     },
+    "Something it started still runs there. What you send here waits." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開始したものがまだMacで動いています。ここで送った指示は待機します。"
+          }
+        }
+      }
+    },
+    "Something still runs or is scheduled there. What you send here is delivered once that is over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリで動いているものか、予定された作業がまだあります。ここで送った指示は、それが終わると届きます。"
+          }
+        }
+      }
+    },
     "Speech is recognized on this iPhone. Automatic follows the keyboard's language." : {
       "localizations" : {
         "ja" : {
@@ -4496,6 +4646,16 @@
         }
       }
     },
+    "Stop and Continue Here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止してここで続ける"
+          }
+        }
+      }
+    },
     "Stop dictation" : {
       "localizations" : {
         "ja" : {
@@ -4522,6 +4682,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に伝えるのを中止しますか？"
+          }
+        }
+      }
+    },
+    "Stop what runs at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで動いているものを停止しますか？"
           }
         }
       }
@@ -4664,6 +4834,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "そのターンはすでに終わっています。"
+          }
+        }
+      }
+    },
+    "The Claude app at the Mac works in this conversation. Resume it here once that is done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのClaudeアプリがこの会話で作業しています。終わってから、ここで再開してください。"
+          }
+        }
+      }
+    },
+    "The Claude app is answering. What you send here is delivered once it's done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリが応答しています。ここで送った指示は、応答が終わると届きます。"
           }
         }
       }
@@ -5260,6 +5450,16 @@
         }
       }
     },
+    "The terminal at the Mac is closed then, and what you send here is delivered." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "そのときMacのターミナルでは閉じ、ここで送った指示が届きます。"
+          }
+        }
+      }
+    },
     "The turn was stopped from this device after this was sent." : {
       "localizations" : {
         "ja" : {
@@ -5366,6 +5566,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この会話はMacで使用中です。ここで再開するには、Macで閉じてください。"
+          }
+        }
+      }
+    },
+    "This conversation is open at the Mac. Resuming it here closes it in the terminal there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacで使用中です。ここで再開すると、Macのターミナルでは閉じます。"
           }
         }
       }
@@ -5568,6 +5778,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続にかかっている時間"
+          }
+        }
+      }
+    },
+    "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けると、Macのターミナルでは閉じます。入力途中の文章は失われます。"
           }
         }
       }
@@ -5934,6 +6154,26 @@
         }
       }
     },
+    "What you send here waits." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで送った指示は待機します。"
+          }
+        }
+      }
+    },
+    "When It's Done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終わったら続ける"
+          }
+        }
+      }
+    },
     "Why" : {
       "localizations" : {
         "ja" : {
@@ -5970,6 +6210,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ディレクトリで直接作業せず、新しいGitワークツリーで作業します。"
+          }
+        }
+      }
+    },
+    "Working at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで作業中"
           }
         }
       }

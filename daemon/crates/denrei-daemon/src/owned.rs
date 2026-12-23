@@ -22,7 +22,9 @@ use crate::control::{SharedEngine, run_hook};
 use crate::engine::{
     CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
 };
+use crate::owned::mac::{MacHold, Seen, held_elsewhere, held_in, live_records};
 use crate::side;
+use crate::transcript::Knows;
 
 /// What the engine has the driver do.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +55,15 @@ pub enum OwnedAction {
         launch: String,
         pid: u32,
         start: String,
+    },
+    /// Close the terminal at the Mac that has the conversation, for a device
+    /// (`mac::close_terminal`). Reported back with `owned_closed_at_mac`.
+    CloseAtMac {
+        launch: String,
+        sid: String,
+        conversation: String,
+        hold: String,
+        interrupt: bool,
     },
     /// Run `run`, started under key `from` (a new Codex thread's launch), is session `to`
     /// from now on: a later start for `to` waits until it has exited, and its end is
@@ -665,6 +676,12 @@ pub async fn run(
                             running.insert(to, r);
                         }
                     }
+                    OwnedAction::CloseAtMac { launch, sid, conversation, hold, interrupt } => {
+                        let (engine, dir) = (engine.clone(), sessions_dir.clone());
+                        tasks.spawn(async move {
+                            close_at_mac(engine, dir, (launch, sid), conversation, hold, interrupt).await
+                        });
+                    }
                     OwnedAction::Leftover { launch, pid, start } => {
                         // Before anything later of the driver's: a start waits for it.
                         let gone = end_leftover(&launch, pid, &start).await;
@@ -712,6 +729,27 @@ pub async fn run(
     })
     .await;
     tasks.abort_all();
+}
+
+/// Closes the terminal at the Mac that has session `sid`'s conversation, for the device that
+/// asked for it. What was said there and not shown yet comes first, before anything queued
+/// meanwhile starts the daemon's process.
+async fn close_at_mac(
+    engine: SharedEngine,
+    dir: Option<PathBuf>,
+    (launch, sid): (String, String),
+    conversation: String,
+    hold: String,
+    interrupt: bool,
+) {
+    let Some(dir) = dir else { return };
+    let pids = engine.clone();
+    let ours = move || lock(&pids).owned_pids();
+    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours).await;
+    if matches!(how, mac::Closing::Closed | mac::Closing::Free) {
+        crate::control::drain_mac_tail(&engine, &sid).await;
+    }
+    lock(&engine).owned_closed_at_mac(&launch, &hold, how);
 }
 
 /// What is left of a process of a daemon that was killed (`pid`, started at `start`), as
@@ -849,6 +887,9 @@ const ASK_WAIT: Duration = Duration::from_secs(10);
 /// How many times in a row it may leave that unsaid before it is let go of all the same,
 /// with nothing it listed before still to come (`still_due`).
 const MAX_UNSAID: u32 = 3;
+/// How long after its start a process is sure to know all of its conversation, when what was
+/// written since can't be told.
+const KNOWS_FOR: Duration = Duration::from_secs(10);
 /// How long an idle process that said nothing is under way is still listened to before it is
 /// let go of: what it began meanwhile keeps it.
 const LEAVE_WAIT: Duration = Duration::from_millis(100);
@@ -948,6 +989,14 @@ struct Driver {
     answering: HashMap<String, u64>,
     /// Instructions being written to the process.
     writing: Vec<String>,
+    /// Claude Code's session records, looked at right before each instruction is written.
+    sessions_dir: Option<PathBuf>,
+    /// How much of the conversation's transcript the process knows: all of it as it started,
+    /// and what it wrote itself since.
+    known: Knows,
+    /// The Mac went on with the conversation since: the process doesn't know of that, so it
+    /// takes no more instructions.
+    stale: bool,
     /// What the engine said of each tool use as it started (`PreToolUse`): an allow or a
     /// denial that its `can_use_tool` gets without asking.
     pre: HashMap<String, Value>,
@@ -1036,26 +1085,36 @@ async fn drive(
         lock(&engine).owned_exited(&spec.sid, spec.run, None);
         return;
     }
+    // What it knows of the conversation: all that is written by now.
+    // What was caught up, or else all of it: what the Mac writes from here on is looked for.
+    let (path, caught_up) = {
+        let e = lock(&engine);
+        (
+            e.owned_transcript(&spec.sid, spec.run),
+            e.owned_caught_up(&spec.sid, spec.run),
+        )
+    };
+    let known = caught_up.map_or_else(|| Knows::all_of(path.as_deref()), Knows::up_to);
     if let Some(dir) = &sessions_dir {
         // What can't be read may be a record of the Mac's: looked at again a few times, then
         // not started.
-        let mut open = None;
+        let mut seen = Seen::Unreadable;
         for _ in 0..RECORD_TRIES {
             let ours = lock(&engine).owned_pids();
-            open = open_elsewhere(dir, &spec.conversation, &ours);
-            if open.is_some() {
+            seen = held_elsewhere(dir, &spec.conversation, &ours);
+            if seen != Seen::Unreadable {
                 break;
             }
             tokio::time::sleep(RECORD_RETRY).await;
         }
-        match open {
-            Some(false) => {}
-            Some(true) => {
-                tracing::info!(sid = %spec.sid, "the conversation is open elsewhere; not starting it");
-                lock(&engine).owned_open_elsewhere(&spec.sid, spec.run);
+        match seen {
+            Seen::Free => {}
+            Seen::Held(hold) => {
+                tracing::info!(sid = %spec.sid, ?hold, "the conversation is open elsewhere; not starting it");
+                lock(&engine).owned_open_elsewhere(&spec.sid, spec.run, hold);
                 return;
             }
-            None => {
+            Seen::Unreadable => {
                 tracing::warn!(sid = %spec.sid, "Claude Code's session records can't be read; not starting it");
                 lock(&engine).owned_exited(&spec.sid, spec.run, Some(Text::records_unreadable()));
                 return;
@@ -1104,6 +1163,9 @@ async fn drive(
         asking: HashMap::new(),
         answering: HashMap::new(),
         writing: Vec::new(),
+        sessions_dir,
+        known,
+        stale: false,
         pre: HashMap::new(),
         tools: HashMap::new(),
         background: Vec::new(),
@@ -1168,6 +1230,9 @@ async fn drive(
                     if interrupt && d.turn {
                         d.control(json!({"subtype": "interrupt"}), None).await;
                     }
+                    // Let go of for a turn at the Mac, by a process there that may not know of the
+                    // turns here: told now.
+                    d.look(false).await;
                     d.close();
                     kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
                 }
@@ -1373,6 +1438,19 @@ impl Driver {
     async fn side(&mut self, q: side::ToProcess) {
         if self.closing {
             return;
+        }
+        // Answered from what the process knows, as an instruction would be. Between turns it is
+        // looked whether that is all there is: with something said at the Mac since, or with
+        // the conversation held there, a fork answers, which reads it all (`q` goes with this),
+        // and an idle process makes way as it does for an instruction.
+        if !self.turn {
+            let hold = self.look(true).await;
+            if hold.is_some() || self.stale {
+                if !self.busy() {
+                    lock(&self.engine).owned_replace(&self.sid, self.run, hold);
+                }
+                return;
+            }
         }
         let (n, given_up) = self.sides.take(q);
         let tx = self.inner_tx.clone();
@@ -1697,7 +1775,70 @@ impl Driver {
         });
     }
 
+    /// Looks at what was written to the conversation's transcript since the process last knew
+    /// all of it, and at who has the conversation now, right before an instruction is written
+    /// (`who`). What the Mac said beside the process has it `stale`, and is told
+    /// (`Engine::owned_beside`).
+    async fn look(&mut self, who: bool) -> Option<MacHold> {
+        let (path, ours) = {
+            let e = lock(&self.engine);
+            (e.owned_transcript(&self.sid, self.run), e.owned_pids())
+        };
+        let dir = self.sessions_dir.clone().filter(|_| who);
+        let (conversation, known) = (self.conversation.clone(), self.known.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            // The records first: a turn that is over in them is in the transcript.
+            let seen = dir.map(|d| {
+                let mut seen = Seen::Unreadable;
+                for _ in 0..RECORD_TRIES {
+                    seen = held_elsewhere(&d, &conversation, &ours);
+                    if seen != Seen::Unreadable {
+                        break;
+                    }
+                    std::thread::sleep(RECORD_RETRY);
+                }
+                seen
+            });
+            let since = path
+                .as_deref()
+                .map(|p| (known.since(p), Knows::all_of(Some(p))));
+            (since, seen)
+        });
+        let (since, seen) = match tokio::time::timeout(CATCH_UP_WAIT, read).await {
+            Ok(Ok(r)) => r,
+            _ => (Some((None, self.known.clone())), None),
+        };
+        match since {
+            None => {}
+            Some((Some(since), _)) => {
+                self.known = since.known.clone();
+                if since.mac {
+                    self.stale = true;
+                    lock(&self.engine).owned_beside(&self.sid, self.run, since);
+                }
+            }
+            // It can't be told what was written: a process started anew knows it all. One that
+            // has just started does.
+            Some((None, now)) => {
+                tracing::warn!(sid = %self.sid, "what was written to the transcript can't be told");
+                self.known = now;
+                self.stale |= self.spawned.elapsed() > KNOWS_FOR;
+            }
+        }
+        match seen {
+            Some(Seen::Held(hold)) => Some(hold),
+            _ => None,
+        }
+    }
+
     async fn deliver(&mut self, mut d: Delivery) {
+        // The watcher's last look may be 2 seconds old, and a turn at the Mac shorter still.
+        let hold = self.look(true).await;
+        if hold.is_some() || self.stale {
+            self.waiter = None;
+            lock(&self.engine).owned_replace(&self.sid, self.run, hold);
+            return;
+        }
         loop {
             self.waiter = None;
             if lock(&self.engine).confirm_delivery(&d).is_some() {
@@ -2205,6 +2346,10 @@ impl Driver {
             self.idle_since = Some(Instant::now());
         }
         self.take(reply).await;
+        if !self.turn {
+            // An answer given at the Mac meanwhile is told now, not at the next instruction.
+            self.look(false).await;
+        }
     }
 
     async fn request(&mut self, msg: &Value) {
@@ -2489,7 +2634,7 @@ fn decision_answer(tool: &str, input: &Value, decision: &Value) -> Value {
 /// Watches for owned conversations opened at the Mac (and for processes from before a
 /// restart that couldn't be ended to be gone): a live process other than the daemon's has a
 /// record of the conversation among Claude Code's sessions
-/// (`<claude>/sessions/<pid>.json`). What it sees is compared with what the engine has, so a
+/// (`<claude>/sessions/<pid>.json`, `mac::held_in`). What it sees is compared with what the engine has, so a
 /// change missed between two looks is made up for at the next.
 pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
     loop {
@@ -2523,17 +2668,22 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
         // known as its own.
         let watched = lock(&engine).owned_watch_list();
         for w in watched {
-            let others = records.iter().filter(|r| Some(r.pid) != w.pid);
-            let mut unreadable = false;
-            let mut open = false;
-            for r in others {
-                match &r.conversation {
-                    Some(c) => open |= *c == w.conversation,
-                    None => unreadable = true,
-                }
-            }
-            // A record that can't be read now keeps a conversation known to be open there.
-            let open = open || (unreadable && w.at_mac);
+            let ours: Vec<u32> = w.pid.into_iter().collect();
+            let (look, conversation) = (records.clone(), w.conversation.clone());
+            // May read a transcript (`mac::Live::hold`).
+            let seen =
+                tokio::task::spawn_blocking(move || held_in(Some(&look), &conversation, &ours))
+                    .await
+                    .unwrap_or(Seen::Unreadable);
+            let unread = seen == Seen::Unreadable;
+            let hold = match seen {
+                Seen::Held(h) => Some(h),
+                Seen::Free => None,
+                // A record that can't be read now keeps a conversation known to be open there.
+                Seen::Unreadable if w.at_mac => w.mac.clone(),
+                Seen::Unreadable => None,
+            };
+            let open = hold.is_some() || (unread && w.at_mac);
             // The process a hand-off is kept for (or one it runs: a wrapper the configured
             // command may be) has the conversation open: it is the Mac's as any terminal's,
             // and the hand-off is over (`mac_handoff_taken`).
@@ -2548,19 +2698,19 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
                     })
                 })
                 .map(|(_, pid, _)| *pid);
-            if open != w.at_mac {
+            if open != w.at_mac || (open && hold != w.mac) {
                 // Closed there: what it wrote since the last read is shown first, before
                 // anything queued meanwhile starts the daemon's process.
                 if !open {
                     crate::control::drain_mac_tail(&engine, &w.sid).await;
                 }
-                lock(&engine).owned_mac(&w.sid, open);
+                lock(&engine).owned_mac(&w.sid, hold);
             }
             if let Some(pid) = taken {
                 lock(&engine).mac_handoff_taken(&w.sid, pid);
             }
             // Looked for once since a restart, and told: shown where it is from now on.
-            if w.unscanned && (open || !unreadable) {
+            if w.unscanned && (open || !unread) {
                 lock(&engine).owned_scanned(&w.sid);
             }
         }
@@ -2590,121 +2740,11 @@ fn descends_from(pid: u32, ancestor: u32, start: &str) -> bool {
 const RECORD_TRIES: usize = 3;
 const RECORD_RETRY: Duration = Duration::from_millis(100);
 
-/// Whether a live process other than the daemon's (`ours`) has conversation `conversation`
-/// open, as Claude Code's records in `dir` say: checked right before the daemon starts one.
-/// `None` when that can't be told: the records, or one of another live process, can't be
-/// read.
-pub fn open_elsewhere(dir: &std::path::Path, conversation: &str, ours: &[u32]) -> Option<bool> {
-    open_in(live_records(dir).as_deref(), conversation, ours)
-}
-
-/// `open_elsewhere`, from records read before (`None`: they couldn't be read).
-pub fn open_in(records: Option<&[Live]>, conversation: &str, ours: &[u32]) -> Option<bool> {
-    let mut unknown = false;
-    for r in records? {
-        match r.conversation.as_deref() {
-            Some(c) if c == conversation => return Some(true),
-            Some(_) => {}
-            None => unknown |= !ours.contains(&r.pid),
-        }
-    }
-    (!unknown).then_some(false)
-}
-
 pub mod codex;
+pub mod mac;
 mod tasks;
 #[cfg(test)]
 mod tests;
 
 /// How often the watcher looks.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
-
-/// The most a session record is read of: they are a few hundred bytes.
-const RECORD_MAX: u64 = 64 * 1024;
-
-/// A live process Claude Code has a record of.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Live {
-    pub pid: u32,
-    /// The conversation it has open; `None` when the record can't be read.
-    pub conversation: Option<String>,
-}
-
-/// What a session record says.
-struct Record {
-    pid: Option<u32>,
-    session_id: Option<String>,
-}
-
-/// Reads session record `path`: a regular file (never followed through a link, nor a pipe
-/// waited on), of at most `RECORD_MAX` bytes, holding JSON.
-fn read_record(path: &std::path::Path) -> Option<Record> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let meta = f.metadata().ok()?;
-    if !meta.is_file() || meta.len() > RECORD_MAX {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    f.take(RECORD_MAX).read_to_end(&mut bytes).ok()?;
-    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
-    Some(Record {
-        pid: v
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|p| u32::try_from(p).ok()),
-        session_id: v
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    })
-}
-
-/// The live processes Claude Code lists in `dir`, with the conversation each has open
-/// (`None` if its record can't be read). `None` when `dir` can't be read, or one of its
-/// records names no process (one that isn't there lists none).
-pub fn live_records(dir: &std::path::Path) -> Option<Vec<Live>> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let mut out = Vec::new();
-    for e in entries {
-        let path = e.ok()?.path();
-        if path.extension().is_none_or(|x| x != "json") {
-            continue;
-        }
-        let named = path
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.parse::<u32>().ok());
-        let record = read_record(&path);
-        // A record that says nothing of whose it is may be anyone's.
-        let pid = record.as_ref().and_then(|r| r.pid).or(named)?;
-        if pid_alive(pid) {
-            out.push(Live {
-                pid,
-                conversation: record.and_then(|r| r.session_id),
-            });
-        }
-    }
-    Some(out)
-}
-
-fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 {
-        return false;
-    }
-    // Signal 0 checks only: EPERM means it lives, as another user's.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}

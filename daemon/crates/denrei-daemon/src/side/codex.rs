@@ -1,9 +1,9 @@
 //! A side chat of a Codex session (docs/spec/02-agent-adapters.md#side-chats): an ephemeral
-//! fork of its thread on the user's app-server, over a connection of its own. Codex keeps no
-//! file of it and lists it nowhere. It may read files with commands in a read-only sandbox
-//! without network, and that is all: a fork has the thread's tools otherwise, so its MCP
-//! servers, connectors, web search, subagents and hooks are turned off (`limits`), and nothing
-//! is asked of a fork that can't be seen to have none (`Fork::limited`).
+//! fork of its thread, on an app-server of its own (`Server`). Codex keeps no file of it and
+//! lists it nowhere. It may read files with commands in a read-only sandbox without network,
+//! and that is all: a fork has the thread's tools otherwise, so its MCP servers, connectors,
+//! web search, subagents and hooks are turned off (`limits`), and nothing is asked of a fork
+//! unless Codex confirms each of these (`confirmed`, `Fork::limited`).
 //!
 //! A fork doesn't see what the thread does after it. So once the conversation has gone on,
 //! the next question gets a new fork, with the earlier questions before it.
@@ -22,7 +22,7 @@ use crate::control::SharedEngine;
 use crate::owned::codex::{Conn, Connector};
 
 /// How long the fork is kept after an answer, for the next question.
-const KEEP: Duration = Duration::from_secs(10 * 60);
+const KEEP: Duration = Duration::from_secs(3 * 60);
 /// How long connecting to the app-server has, its start included.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 /// How long a request has for its answer.
@@ -114,6 +114,57 @@ fn limits(servers: &BTreeSet<String>) -> Value {
     c
 }
 
+/// `limits` as the arguments of `codex app-server`, but for the MCP servers, whose names aren't
+/// known yet: over every configuration file, and read back with them (`confirmed`).
+pub(crate) fn arguments() -> Vec<String> {
+    let denied = format!(r#"{{":root"="read","{DENIED}"="deny"}}"#);
+    let mut out: Vec<String> = [
+        r#"web_search="disabled""#.to_owned(),
+        "notify=[]".to_owned(),
+        "agents.enabled=false".to_owned(),
+        r#"approval_policy="never""#.to_owned(),
+        format!(r#"default_permissions="{PROFILE}""#),
+        format!("permissions.{PROFILE}.filesystem={denied}"),
+        format!("permissions.{PROFILE}.network={{enabled=false}}"),
+    ]
+    .into_iter()
+    .flat_map(|c| ["-c".to_owned(), c])
+    .collect();
+    out.extend(
+        FEATURES
+            .iter()
+            .flat_map(|f| ["--disable".to_owned(), (*f).to_owned()]),
+    );
+    out
+}
+
+/// Whether the app-server's configuration `c` (`config/read`, for the fork's directory) has
+/// each limit there is no other word of. One it doesn't name isn't confirmed.
+fn confirmed(c: &Value) -> bool {
+    let is = |p: &str, v: Value| c.pointer(p) == Some(&v);
+    // What the profile says of the file system, no more and no less.
+    let files = c
+        .pointer(&format!("/permissions/{PROFILE}/filesystem"))
+        .and_then(Value::as_object)
+        .map(|m| {
+            let mut m = m.clone();
+            m.retain(|_, v| !v.is_null());
+            Value::Object(m)
+        });
+    is("/web_search", json!("disabled"))
+        && is("/notify", json!([]))
+        && is("/agents/enabled", json!(false))
+        && is("/default_permissions", json!(PROFILE))
+        && files == Some(json!({":root": "read", DENIED: "deny"}))
+        && is(
+            &format!("/permissions/{PROFILE}/network/enabled"),
+            json!(false),
+        )
+        && FEATURES
+            .iter()
+            .all(|f| is(&format!("/features/{f}"), json!(false)))
+}
+
 /// What Codex is told before the first question.
 const PREAMBLE: &str = "This is a side chat beside the main conversation, which doesn't see it. \
      Answer briefly from the conversation. You may read files with commands; you have no other \
@@ -138,7 +189,6 @@ pub async fn chat(
     mut rx: mpsc::UnboundedReceiver<Say>,
 ) -> Vec<Ask> {
     let mut fork: Option<Fork> = None;
-    let mut cwd = String::new();
     loop {
         let keep = Instant::now() + KEEP;
         let say = loop {
@@ -146,10 +196,8 @@ pub async fn chat(
                 s = rx.recv() => break s,
                 () = tokio::time::sleep_until(keep) => break None,
                 () = async { fork.as_mut().expect("there").idle().await }, if fork.is_some() => {
-                    // Its connection is lost: what it left is ended over another.
-                    if let Some(f) = fork.take() {
-                        f.close(&*connector, &cwd).await;
-                    }
+                    // Its app-server is gone, and it with that.
+                    fork = None;
                 }
             }
         };
@@ -159,7 +207,6 @@ pub async fn chat(
             Some(Say::Cancel { .. }) => continue,
             None => break,
         };
-        cwd.clone_from(&ask.cwd);
         let r = answer(&engine, &*connector, &mut fork, &mut rx, &ask).await;
         if let Err(Stop::Failed(why)) = &r {
             tracing::warn!(sid = %ask.sid, %why, "Codex didn't answer a side question");
@@ -173,12 +220,13 @@ pub async fn chat(
             break;
         }
         // Nothing of a question goes on once it is answered or given up. A fork that can't be
-        // told to have stopped isn't asked again.
-        if let Some(mut f) = fork.take() {
-            match f.end_work().await {
-                Ok(()) => fork = Some(f),
-                Err(_) => f.close(&*connector, &cwd).await,
-            }
+        // told to have stopped, or that had what it was not to, isn't asked again.
+        if let Some(mut f) = fork.take()
+            && !f.unfit
+            && f.end_work().await.is_ok()
+            && !f.unfit
+        {
+            fork = Some(f);
         }
     }
     // Nothing more is taken from here on: what came until now is given back.
@@ -191,7 +239,7 @@ pub async fn chat(
         }
     }
     if let Some(f) = fork {
-        f.close(&*connector, &cwd).await;
+        f.close().await;
     }
     left
 }
@@ -234,10 +282,10 @@ async fn answer(
     // One whose connection was lost, that is behind the conversation, or that has grown.
     if fork
         .as_ref()
-        .is_some_and(|f| f.moved != ask.moved || f.tx.is_closed() || f.grown())
+        .is_some_and(|f| f.moved != ask.moved || f.tx.is_closed() || f.unfit || f.grown())
         && let Some(f) = fork.take()
     {
-        f.close(connector, &ask.cwd).await;
+        f.close().await;
     }
     let fresh = fork.is_none();
     let f = match fork {
@@ -299,6 +347,8 @@ struct Fork {
     /// How many questions it was asked, and the tokens of the first and the latest prompt.
     questions: usize,
     prompt: Option<(u64, u64)>,
+    /// It reported something it was not to have: nothing more is asked of it.
+    unfit: bool,
     /// Nothing has begun in it since it was seen to run nothing (`end_work`).
     quiet: bool,
 }
@@ -340,6 +390,7 @@ impl Fork {
             effort: Value::Null,
             questions: 0,
             prompt: None,
+            unfit: false,
             quiet: true,
         };
         f.call(
@@ -379,6 +430,10 @@ impl Fork {
         // The MCP servers configured where it runs, turned off by name.
         let of = json!({"cwd": ask.cwd, "excludeOrigins": true});
         let config = f.call("config/read", of).await?;
+        if !config.get("config").is_some_and(confirmed) {
+            tracing::warn!(sid = %ask.sid, "Codex doesn't confirm a side chat's limits");
+            return Err(Text::side_not_limited());
+        }
         let mut servers: BTreeSet<String> = config
             .pointer("/config/mcp_servers")
             .and_then(Value::as_object)
@@ -387,7 +442,7 @@ impl Fork {
             .collect();
         for last in [false, true] {
             f.fork(ask, model.as_ref(), &servers).await?;
-            let on = f.limited().await?;
+            let on = f.limited(&servers).await?;
             if on.is_empty() {
                 let ms = began.elapsed().as_millis() as u64;
                 tracing::info!(sid = %ask.sid, ms, "forked the thread for a side chat");
@@ -459,8 +514,9 @@ impl Fork {
     }
 
     /// Asks Codex what the fork, in which nothing has run, has on: its MCP servers that aren't
-    /// off. Anything else that is, or that can't be told, is an error.
-    async fn limited(&mut self) -> Result<BTreeSet<String>, Text> {
+    /// off. Anything else that is, or that isn't said to be off (each of `servers` too), is an
+    /// error.
+    async fn limited(&mut self, servers: &BTreeSet<String>) -> Result<BTreeSet<String>, Text> {
         let thread = self.thread.clone();
         let no = |why: Text| match why.code() {
             // Lost or unanswered, not refused.
@@ -472,26 +528,34 @@ impl Fork {
             .list("experimentalFeature/list", of)
             .await
             .map_err(no)?;
-        let on = features
-            .iter()
-            .find(|f| f.get("enabled") != Some(&json!(false)));
+        let off = |name: &str| {
+            features.iter().any(|f| {
+                f.get("name") == Some(&json!(name)) && f.get("enabled") == Some(&json!(false))
+            })
+        };
+        let on = FEATURES.iter().find(|f| !off(f));
         let hooks = self
             .list("hooks/list", json!({"threadId": thread}))
             .await
             .map_err(no)?;
-        let hooked = hooks.iter().any(|h| {
-            h.get("hooks")
-                .and_then(Value::as_array)
-                .is_none_or(|l| l.iter().any(|h| h.get("enabled") != Some(&json!(false))))
-        });
+        let hooked = hooks.is_empty()
+            || hooks.iter().any(|h| {
+                h.get("hooks")
+                    .and_then(Value::as_array)
+                    .is_none_or(|l| l.iter().any(|h| h.get("enabled") != Some(&json!(false))))
+            });
         if on.is_some() || hooked {
             tracing::warn!(thread, ?on, hooked, "a side chat's fork isn't limited");
             return Err(Text::side_not_limited());
         }
         // Without their resources, which would start them to ask.
         let of = json!({"threadId": thread, "detail": "toolsAndAuthOnly", "limit": 1000});
-        let servers = self.list("mcpServerStatus/list", of).await.map_err(no)?;
-        Ok(servers
+        let listed = self.list("mcpServerStatus/list", of).await.map_err(no)?;
+        let named = |s: &String| listed.iter().any(|l| l.get("name") == Some(&json!(s)));
+        if !servers.iter().all(named) {
+            return Err(Text::side_not_limited());
+        }
+        Ok(listed
             .iter()
             .filter(|s| s.get("runtimeStatus") != Some(&json!("disabled")))
             .map(|s| s.get("name").and_then(Value::as_str).unwrap_or_default())
@@ -561,6 +625,7 @@ impl Fork {
             return;
         }
         match (method, s("/turn/id")) {
+            ("hook/started", _) => self.unfit = true,
             ("turn/started", Some(turn)) => {
                 if own {
                     self.turns.insert(turn.to_owned());
@@ -574,6 +639,8 @@ impl Fork {
                 }
             }
             ("item/started" | "item/completed", _) => {
+                // Whoever's turn it is of: this fork isn't what it was to be.
+                self.unfit |= !s("/item/type").is_some_and(|t| ITEMS.contains(&t));
                 let started = match s("/item/type") {
                     Some("collabAgentToolCall") if s("/item/tool") == Some("spawnAgent") => p
                         .pointer("/item/receiverThreadIds")
@@ -677,9 +744,7 @@ impl Fork {
                     writing.push_str(s("/delta").unwrap_or_default());
                     show_at.get_or_insert(shown_at + PARTIAL_EVERY);
                 }
-                "item/started" | "item/completed"
-                    if !s("/item/type").is_some_and(|t| ITEMS.contains(&t)) =>
-                {
+                "item/started" | "item/completed" if self.unfit => {
                     tracing::warn!(sid = %ask.sid, item = ?s("/item/type"), "a side chat used what is to be off");
                     return Err(Text::side_not_limited().into());
                 }
@@ -810,31 +875,11 @@ impl Fork {
         }
     }
 
-    /// Lets the fork go, with all that it runs: Codex forgets it then. Ended over a connection
-    /// of its own if the one it has is lost.
-    async fn close(mut self, connector: &dyn Connector, cwd: &str) {
-        if self.thread.is_empty() {
-            return;
-        }
+    /// Lets the fork go, with all that it runs: its app-server ends as the connection does, and
+    /// what it runs with it.
+    async fn close(mut self) {
         if let Err(why) = self.end_work().await {
-            tracing::warn!(thread = self.thread, %why, "a side chat isn't known to have ended; asking on a new connection");
-            let again = async {
-                let mut f = Self::connect(connector, cwd).await?;
-                f.thread = self.thread.clone();
-                f.kids = std::mem::take(&mut self.kids);
-                f.running = std::mem::take(&mut self.running);
-                f.quiet = false;
-                f.end_work().await
-            };
-            if let Err(why) = again.await {
-                tracing::error!(thread = self.thread, %why, "something of a side chat may still run");
-            }
+            tracing::warn!(thread = self.thread, %why, "a side chat didn't say it ended; its app-server ends");
         }
-        let thread = self.thread.clone();
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.call("thread/unsubscribe", json!({"threadId": thread})),
-        )
-        .await;
     }
 }

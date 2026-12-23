@@ -58,6 +58,9 @@ commands:
   /off                turn rc off for the selected session (as older apps' Disconnect)
   /close              take the selected session, rc off and idle, off the list (closed)
   /release [interrupt]
+  /take [interrupt|idle|cancel]
+                      go on with the selected conversation, closing the terminal at the Mac
+                      that has it: now, stopping what runs there, or once it is idle there
                       have the daemon let go of the selected Claude conversation it runs,
                       after the turn (or now, interrupting it), to go on at the Mac
   /rename <label>     set the session's label
@@ -69,8 +72,10 @@ commands:
                       launch a session there (n from /candidates; -w: in a worktree)
   /history <claude|codex> <n|path> [cursor]
                       list the agent's past conversations there (n from /candidates)
-  /resume <claude|codex> <n|path> <n|id> [model=..] [effort=..] [mode=..] [prompt]
-                      launch a session that continues a past conversation (n from /history)
+  /resume <claude|codex> <n|path> <n|id> [take=now|interrupt|idle] [model=..] [effort=..]
+          [mode=..] [prompt]
+                      launch a session that continues a past conversation (n from /history;
+                      take: closing the terminal at the Mac that has it, as /take)
   /settings [model=..] [effort=..] [mode=..]
                       change the selected launched session's settings (left out: default)
   /commands           list the selected session's slash commands, and how each runs
@@ -109,6 +114,8 @@ struct State {
     candidates_of: Option<denrei_proto::Agent>,
     /// The ids of the last past conversations listed.
     conversations: Vec<String>,
+    /// What names the terminal at the Mac that has one of them.
+    holds: HashMap<String, String>,
     launches: BTreeMap<String, denrei_proto::LaunchInfo>,
     /// The side chat of each session `/side` was used in.
     sides: HashMap<String, String>,
@@ -249,7 +256,13 @@ impl State {
                     ));
                 }
                 // Where a Claude Code conversation the daemon runs is, as it changes.
-                let held = |l: Option<&denrei_proto::LaunchRef>| l.and_then(|l| l.held.clone());
+                let held = |l: Option<&denrei_proto::LaunchRef>| {
+                    let l = l?;
+                    Some(match &l.mac {
+                        Some(m) => format!("{} ({}, {})", l.held.as_ref()?, m.place, m.state),
+                        None => l.held.clone()?,
+                    })
+                };
                 let was = self
                     .sessions
                     .get(&s.id)
@@ -607,6 +620,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         candidates: Vec::new(),
         candidates_of: None,
         conversations: Vec::new(),
+        holds: HashMap::new(),
         launches: welcome
             .launches
             .iter()
@@ -927,12 +941,19 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
         for c in list {
             let text = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("");
             st.conversations.push(text("id").to_owned());
+            if let Some(hold) = c.pointer("/mac/hold").and_then(|h| h.as_str()) {
+                st.holds.insert(text("id").to_owned(), hold.to_owned());
+            }
             let mut notes = Vec::new();
             if c.get("running").and_then(|r| r.as_bool()) == Some(true) {
                 notes.push("running".to_owned());
             }
             if c.get("at_mac").and_then(|r| r.as_bool()) == Some(true) {
-                notes.push("at the Mac".to_owned());
+                let mac = |k: &str| c.pointer(&format!("/mac/{k}")).and_then(|v| v.as_str());
+                notes.push(match (mac("place"), mac("state")) {
+                    (Some(place), Some(state)) => format!("at the Mac: {place}, {state}"),
+                    _ => "at the Mac".to_owned(),
+                });
             }
             if let Some(s) = c.get("session").and_then(|s| s.as_str()) {
                 notes.push(s.to_owned());
@@ -1176,6 +1197,23 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 interrupt: rest == "interrupt",
             })
         }),
+        "/take" => need_session(st).and_then(|s| {
+            let launch = st.sessions.get(&s).and_then(|s| s.launch.as_ref());
+            let Some(hold) = launch.and_then(|l| l.mac.as_ref()?.hold.clone()) else {
+                println!("nothing at the Mac to close for it");
+                return None;
+            };
+            Some(Op::Cmd(CommandOp::SessionTakeOver {
+                s,
+                hold,
+                interrupt: rest == "interrupt",
+                when_idle: match rest {
+                    "idle" => Some(true),
+                    "cancel" => Some(false),
+                    _ => None,
+                },
+            }))
+        }),
         "/candidates" => {
             let (agent, query) = rest.split_once(' ').unwrap_or((rest, ""));
             let agent = agent_arg(agent)?;
@@ -1213,6 +1251,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 effort: settings.effort,
                 mode: settings.mode,
                 resume: None,
+                take_over: None,
             }))
         }
         "/history" => {
@@ -1250,7 +1289,20 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                     return None;
                 }
             };
-            let (settings, prompt) = take_settings(words.next().unwrap_or("").trim());
+            let mut prompt = words.next().unwrap_or("").trim();
+            let mut take_over = None;
+            if let Some((how, rest)) = prompt
+                .strip_prefix("take=")
+                .map(|p| p.split_once(' ').unwrap_or((p, "")))
+            {
+                take_over = Some(denrei_proto::TakeOver {
+                    hold: st.holds.get(&conv).cloned().unwrap_or_default(),
+                    interrupt: how == "interrupt",
+                    when_idle: how == "idle",
+                });
+                prompt = rest.trim();
+            }
+            let (settings, prompt) = take_settings(prompt);
             Some(Op::Cmd(CommandOp::LaunchStart {
                 agent,
                 path,
@@ -1261,6 +1313,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 effort: settings.effort,
                 mode: settings.mode,
                 resume: Some(conv),
+                take_over,
             }))
         }
         "/settings" => {

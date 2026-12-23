@@ -25,6 +25,9 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's choice of Conversation: 会話; its first row New Conversation: 新しい会話 |
 | Open on Mac (a session) | Macで開く | Shows the command that opens its conversation in a terminal at the Mac. What older Macs say of letting go of a conversation: 手放す |
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
+| Working at the Mac (a conversation) | Macで作業中 | A turn of it runs there |
+| Continue Here (a conversation open at the Mac) | ここで続ける | Closes it in the terminal there. While it works: Stop and Continue Here 停止してここで続ける, When It's Done 終わったら続ける |
+| The Claude app (at the Mac) | Claudeアプリ | The Claude desktop app. What works in it: 応答しています, 作業 |
 | Launch | 起動 | Starting a session's agent. A session the app started, where it matters: アプリから起動 (not デバイスから起動) |
 | Start (a session) | 開始 | In the timeline: デバイスからセッションを開始しました |
 | Disconnect (a session) | 接続解除 | Only for a session attached at a Mac with denrei 0.1.4 or older, whose agent keeps running there. Any other is ended (終了) |

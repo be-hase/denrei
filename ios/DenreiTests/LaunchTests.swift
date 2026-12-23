@@ -596,7 +596,7 @@ struct LaunchTests {
         UnansweredLaunch.store(UnansweredLaunch(request: request, commandID: "c"), "k", in: defaults)
         #expect(UnansweredLaunch.stored("k", in: defaults)?.request == request)
         #expect(!request.same(as: LaunchRequest(agent: .claude, candidate: candidate, worktree: false, prompt: "go")))
-        if case let .launchStart(_, _, _, _, _, settings, _) = HostConnection.command(request) {
+        if case let .launchStart(_, _, _, _, _, settings, _, _) = HostConnection.command(request) {
             #expect(settings == request.settings)
         } else {
             Issue.record("not a launch.start")

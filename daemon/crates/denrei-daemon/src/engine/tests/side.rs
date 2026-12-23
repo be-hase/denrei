@@ -78,7 +78,7 @@ fn a_conversation_at_the_mac_is_read_by_a_fork() {
     let two = asked(&mut e);
     assert!(!e.owned_idle(LSID, two.run.unwrap()));
     e.side_done(&two.command_id, Ok("yes".into()));
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(crate::owned::mac::MacHold::TERMINAL));
     e.owned_exited(LSID, two.run.unwrap(), None);
     e.take_owned_actions();
     assert!(ask(&mut e, LSID, SIDE, "three?").ok);
@@ -191,4 +191,67 @@ fn side_chats_dont_take_the_place_of_the_conversation_in_a_replay() {
         .count();
     assert_eq!(main, 10);
     assert!(page.len() > 10);
+}
+
+/// A device that starts anew also gets the last questions asked before what it is sent of the
+/// conversation, each with its answer, and none of a side chat that was cleared.
+#[test]
+fn a_replay_has_the_last_side_questions_from_before_it() {
+    let mut e = engine();
+    let _w = on_and_wait(&mut e);
+    let one = |e: &mut Engine, side: &str, text: &str| {
+        assert!(ask(e, SID, side, text).ok);
+        let id = asked(e).command_id;
+        e.side_done(&id, Ok(format!("{text} yes")));
+    };
+    one(&mut e, "cleared", "gone?");
+    for i in 0..25 {
+        one(&mut e, SIDE, &format!("q{i}"));
+    }
+    let clear = cmd(CommandOp::SideClear {
+        s: SID.into(),
+        side: "cleared".into(),
+    });
+    assert!(e.command("phone", &clear).ok);
+    // Asked before what is replayed, and answered in it.
+    assert!(ask(&mut e, SID, SIDE, "open?").ok);
+    let open = asked(&mut e).command_id;
+    for i in 0..15 {
+        e.owned_text(SID, &format!("text {i}"));
+    }
+    e.side_done(&open, Ok("yes".into()));
+    let hello = |v: Value| -> denrei_proto::Hello { serde_json::from_value(v).unwrap() };
+    let new = hello(json!({"app": {"version": "t"}, "clock": 0, "want": {"history": 10}}));
+    let (_, replay, _) = e.welcome(&new);
+    let after = replay.iter().find(|(s, _)| s == SID).unwrap().1;
+    let before = e.side_history(&new, &replay);
+    assert!(before.iter().all(|ev| ev.seq <= after));
+    assert!(before.windows(2).all(|w| w[0].seq < w[1].seq));
+    let said: Vec<String> = before
+        .into_iter()
+        .filter_map(|ev| match ev.body {
+            EventBody::SideUpdated {
+                question, answer, ..
+            } => question.or(answer),
+            _ => None,
+        })
+        .collect();
+    let mut want: Vec<String> = (6..25)
+        .flat_map(|i| [format!("q{i}"), format!("q{i} yes")])
+        .collect();
+    want.push("open?".into());
+    assert_eq!(said, want);
+    let later = e.events_page(SID, after);
+    assert!(later.iter().any(|ev| matches!(&ev.body,
+        EventBody::SideUpdated { command_id, .. } if *command_id == open)));
+    // One that goes on from where it was gets none of it, nor one that asks for no history.
+    let known = hello(
+        json!({"app": {"version": "t"}, "clock": 0, "want": {"history": 10},
+        "resume": {"sessions": {SID: after}}}),
+    );
+    let (_, replay, _) = e.welcome(&known);
+    assert!(e.side_history(&known, &replay).is_empty());
+    let none = hello(json!({"app": {"version": "t"}, "clock": 0}));
+    let (_, replay, _) = e.welcome(&none);
+    assert!(e.side_history(&none, &replay).is_empty());
 }

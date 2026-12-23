@@ -442,6 +442,50 @@ pub struct LaunchRef {
     /// reads as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// While `held` is `mac`: what has the conversation there. An older daemon sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<AtMac>,
+}
+
+/// The process at the Mac that has a Claude Code conversation
+/// (docs/spec/05-protocol.md#who-has-it-at-the-mac). A value of `place` or `state` a receiver
+/// doesn't know reads as `unknown`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AtMac {
+    /// `terminal`, `claude_app` (the Claude desktop app), `other` or `unknown`.
+    pub place: String,
+    /// `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background`
+    /// (something it started runs, or is scheduled), `suspended` (Ctrl-Z in a terminal) or
+    /// `unknown`.
+    pub state: String,
+    /// The daemon can close it there, for a device to go on (`session.take_over`,
+    /// `launch.start` with `take_over`), and names the process in `hold`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub take_over: bool,
+    /// Names that process, so that no other is ever closed: opaque, and good until the daemon
+    /// restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    /// It is also connected to the Claude app's Remote Control.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote: bool,
+    /// The daemon closes it there once it is idle (`when_idle`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub when_idle: bool,
+    /// It is being closed there now.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closing: bool,
+}
+
+/// What `launch.start` with `resume` does about a terminal at the Mac that has the
+/// conversation: as `session.take_over`'s fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TakeOver {
+    pub hold: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupt: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub when_idle: bool,
 }
 
 /// The settings a launched session runs with. Each one left out is the agent's own
@@ -519,6 +563,9 @@ pub struct Conversation {
     /// Claude Code: it is open at the Mac, in a terminal or an app (`running` is set too).
     #[serde(default, skip_serializing_if = "is_false")]
     pub at_mac: bool,
+    /// With `at_mac`: what has it there. An older daemon sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<AtMac>,
     /// denrei's session for it, when denrei has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -1034,6 +1081,20 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interrupt: bool,
     },
+    /// Goes on from the device with a Claude Code conversation a terminal at the Mac has open:
+    /// the daemon closes it there, if it is still the process `hold` names. Channels only
+    /// (docs/spec/05-protocol.md#sessiontake_over).
+    #[serde(rename = "session.take_over")]
+    SessionTakeOver {
+        s: String,
+        hold: String,
+        /// Also while it works there: what runs is stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
+        /// While it works there: once it is done. `false` takes that back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when_idle: Option<bool>,
+    },
     /// Ends a launched session (`s`) or a launch (`launch`).
     #[serde(rename = "session.end")]
     SessionEnd {
@@ -1075,6 +1136,10 @@ pub enum CommandOp {
         /// thread id) instead of starting a new one (docs/spec/05-protocol.md#launchstart).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<String>,
+        /// With `resume`, for a conversation a terminal at the Mac has open: closes it there
+        /// first. A daemon that doesn't know it refuses to resume one that is open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_over: Option<TakeOver>,
     },
     /// The agent's past conversations in a candidate directory, newest first
     /// (docs/spec/05-protocol.md#launchhistory).
@@ -1194,6 +1259,7 @@ impl CommandOp {
         "session.rename",
         "session.close",
         "session.release",
+        "session.take_over",
         "session.end",
         "launch.candidates",
         "launch.models",

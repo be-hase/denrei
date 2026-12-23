@@ -34,6 +34,10 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 - **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
 - **Disabled items.** A conversation open at the Mac already, being opened in a terminal, or held by a Claude Code process from before the daemon restarted, says so and can't be chosen.
 
+## Notifications
+
+When a device goes on with a conversation that was open in a terminal at this Mac, the daemon closes it there ([02-agent-adapters](../docs/spec/02-agent-adapters.md#closing-a-terminal-for-a-device)), and the app posts "Continued on <device>" (`continued` of the daemon's `status`, asked for every 30 seconds). macOS asks for the permission the first time there is one to show.
+
 ## Updates
 
 Official builds update themselves with [Sparkle](https://sparkle-project.org) 2 ([ADR-0013](../docs/adr/0013-mac-distribution.md), [DenreiMac/Sources/Model/Updater.swift](DenreiMac/Sources/Model/Updater.swift)).

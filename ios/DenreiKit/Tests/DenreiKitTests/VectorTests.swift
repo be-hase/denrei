@@ -356,7 +356,8 @@ import Testing
         try expectCommand(
             .launchStart(
                 agent: .claude, path: "/Users/u/src/my-repo", prompt: "now the changelog",
-                resume: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c"),
+                resume: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+                takeOver: TakeOver(hold: "q3ZkX0pXb1mY2tq0b1cJ5g", whenIdle: true)),
             "launch_start_resume")
         try expectCommand(
             .launchHistory(
@@ -481,6 +482,10 @@ import Testing
         try expectCommand(.sessionClose(session: "codex:019b2c4d-0000-7000-8000-000000000002"), "session_close")
         try expectCommand(
             .sessionRelease(session: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c", interrupt: true), "session_release")
+        let hold = "q3ZkX0pXb1mY2tq0b1cJ5g"
+        try expectCommand(.sessionTakeOver(session: s, TakeOver(hold: hold, interrupt: true)), "session_take_over")
+        try expectCommand(.sessionTakeOver(session: s, TakeOver(hold: hold, whenIdle: true)), "session_take_over_when_idle")
+        #expect(Command.Op.sessionTakeOver(session: s, TakeOver(hold: hold)).channelOnly)
         guard case .result(let refused) = try ServerMessage(json: message("session_close_refused"))
         else { Issue.record("session_close_refused isn't a result"); return }
         #expect(!refused.ok && refused.code == "launch_active")
@@ -644,6 +649,20 @@ import Testing
         #expect(launch.commandID == "0193b2c4-0000-7000-8000-000000000001")
         #expect(launch.settings == set)
 
+        // What has a conversation at the Mac; an older Mac says nothing of it.
+        guard case .event(let event) = try ServerMessage(json: message("session_at_mac")),
+              case .sessionUpdated(let atMac) = event.body
+        else { Issue.record("session_at_mac isn't a session.updated event"); return }
+        #expect(atMac.launchHeld == "mac" && atMac.attachHint == nil)
+        var terminal = AtMac(place: .terminal, state: .waiting, hold: "q3ZkX0pXb1mY2tq0b1cJ5g")
+        terminal.remote = true
+        #expect(atMac.launchMac == terminal && terminal.working)
+        // One the Mac can't close has no name to close it by.
+        #expect(AtMac(.object(["place": .string("terminal"), "hold": .string("h")]))?.hold == nil)
+        #expect(AtMac(.object(["place": .string("tablet"), "state": .string("asleep")]))
+            == AtMac(place: .unknown, state: .unknown))
+        #expect(AtMac(nil) == nil)
+
         for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
             guard case .event(let event) = try ServerMessage(json: message(name)),
                   case .sessionUpdated(let summary) = event.body
@@ -655,6 +674,7 @@ import Testing
             #expect(summary.launchID == "k3v7q2xa")
             #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
             #expect(summary.launchHeld == (restarting ? "daemon" : "released"), "\(name)")
+            #expect(summary.launchMac == nil, "\(name)")
             #expect(summary.launchRestarting == restarting, "\(name)")
             #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
             #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")

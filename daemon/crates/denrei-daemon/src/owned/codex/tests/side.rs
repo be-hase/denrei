@@ -94,9 +94,13 @@ impl Server {
         );
     }
 
-    /// What is read before the fork: the thread's model and effort, and the names of the MCP
-    /// servers configured.
+    /// What is read before the fork: the thread's model and effort, and the configuration of the
+    /// app-server, which has the limits and names the MCP servers.
     async fn read_for_fork(&mut self) {
+        self.read_with(limits()).await;
+    }
+
+    async fn read_with(&mut self, config: Value) {
         let (id, p) = self.call("thread/read").await;
         assert_eq!(p, json!({"threadId": THREAD, "includeTurns": false}));
         self.reply(
@@ -104,10 +108,7 @@ impl Server {
             json!({"thread": {"id": THREAD, "model": "gpt-test", "reasoningEffort": "high"}}),
         );
         let (id, _) = self.call("config/read").await;
-        self.reply(
-            &id,
-            json!({"config": {"mcp_servers": {"od.d name": {"command": "x"}}}}),
-        );
+        self.reply(&id, json!({"config": config}));
     }
 
     /// `thread/fork`, answered with a fork that is limited as asked. What was asked.
@@ -118,12 +119,16 @@ impl Server {
         p
     }
 
-    /// What Codex says the fork has on: `features`, and MCP servers with their status.
+    /// What Codex says the fork has on: all it was asked for off but `features`, and MCP servers
+    /// with their status.
     async fn has_on(&mut self, features: &[&str], servers: &[(&str, &str)]) {
         let (id, p) = self.call("experimentalFeature/list").await;
         assert_eq!(p["threadId"], FORK);
-        let mut data = vec![json!({"name": "apps", "enabled": false})];
-        data.extend(features.iter().map(|f| json!({"name": f, "enabled": true})));
+        let names = p["names"].as_array().unwrap();
+        let data: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"name": n, "enabled": features.contains(&n.as_str().unwrap())}))
+            .collect();
         self.reply(&id, json!({"data": data, "nextCursor": null}));
         let (id, _) = self.call("hooks/list").await;
         self.reply(&id, json!({"data": [{"cwd": "/", "hooks": []}]}));
@@ -185,11 +190,41 @@ impl Server {
         );
     }
 
+    /// The fork's app-server ends: its input closes, with nothing more asked than what runs.
+    async fn ended(&mut self) {
+        while let Some(text) = tokio::time::timeout(WAIT, self.rx.recv())
+            .await
+            .expect("it goes on")
+        {
+            let m: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(m["method"], "thread/backgroundTerminals/list");
+            self.reply(&m["id"], json!({"data": []}));
+        }
+    }
+
     async fn let_go(&mut self) {
         let (id, p) = self.call("thread/unsubscribe").await;
         assert_eq!(p["threadId"], FORK);
         self.reply(&id, json!({"status": "unsubscribed"}));
     }
+}
+
+/// The configuration of a side chat's app-server, as `config/read` gives it.
+fn limits() -> Value {
+    let features: serde_json::Map<_, _> = crate::side::codex::arguments()
+        .windows(2)
+        .filter(|w| w[0] == "--disable")
+        .map(|w| (w[1].clone(), json!(false)))
+        .collect();
+    json!({
+        "web_search": "disabled", "notify": [], "agents": {"enabled": false, "max_depth": null},
+        "default_permissions": "denrei-side", "features": features,
+        "permissions": {"denrei-side": {
+            "filesystem": {"glob_scan_max_depth": null, ":root": "read",
+                "/private/var/empty/denrei-side": "deny"},
+            "network": {"enabled": false, "mode": null}}},
+        "mcp_servers": {"od.d name": {"command": "x"}},
+    })
 }
 
 fn limited_fork() -> Value {
@@ -264,7 +299,7 @@ async fn a_side_question_is_answered_on_a_fork_as_it_is_written() {
     })
     .await;
     rig.ask("and?");
-    c.let_go().await;
+    c.ended().await;
     let mut c = rig.conn().await;
     c.hello("0.180.0").await;
     c.forked().await;
@@ -362,7 +397,7 @@ async fn end_ends_the_side_chat_too() {
     );
     c.interrupted(FORK, "s1").await;
     c.commands_of(FORK, 0).await;
-    c.let_go().await;
+    c.ended().await;
     rig.until_ended().await;
     assert_eq!(rig.work().ended, ["t1"]);
     assert!(rig.work_kept().is_empty());
@@ -422,13 +457,6 @@ async fn a_failed_turn_and_a_lost_connection_say_why() {
         why,
         Some(Text::codex_connection_lost().english().to_owned())
     );
-    // What may go on is ended over a new connection.
-    let mut c = rig.conn().await;
-    c.hello("0.180.0").await;
-    let (id, p) = c.call("turn/interrupt").await;
-    assert_eq!(p, json!({"threadId": FORK, "turnId": "s2"}));
-    c.fail(&id, "no active turn to interrupt");
-    c.commands_of(FORK, 0).await;
     // The next question gets a fork of its own.
     rig.ask("three?");
     let mut c = rig.conn().await;
@@ -463,7 +491,7 @@ async fn a_conversation_with_nothing_said_yet_is_no_error() {
     assert_eq!(p["config"], forked["config"]);
     assert_eq!(p["ephemeral"], true);
     c.reply(&id, limited_fork());
-    c.has_on(&[], &[]).await;
+    c.has_on(&[], &[("od.d name", "disabled")]).await;
     c.asked_in("s1").await;
     c.says("s1", "Hello.");
     assert_eq!(
@@ -521,7 +549,8 @@ async fn nothing_is_asked_of_a_fork_that_isnt_limited() {
                     p["config"]["mcp_servers"],
                     json!({"od.d name": {"enabled": false}, "late": {"enabled": false}})
                 );
-                c.has_on(&[], &[("late", "connected")]).await;
+                c.has_on(&[], &[("od.d name", "disabled"), ("late", "connected")])
+                    .await;
                 c.let_go().await;
             }
         }
@@ -532,6 +561,69 @@ async fn nothing_is_asked_of_a_fork_that_isnt_limited() {
             "{case}"
         );
         assert!(!c.asked("turn/start"), "{case}");
+    }
+    // What the app-server's configuration doesn't say, or says otherwise, isn't taken for so.
+    for (at, value) in [
+        ("/web_search", json!("live")),
+        ("/web_search", json!(null)),
+        ("/notify", json!(["program"])),
+        ("/notify", json!(null)),
+        ("/agents/enabled", json!(true)),
+        ("/default_permissions", json!(":workspace")),
+        (
+            "/permissions/denrei-side/filesystem/~1private~1var~1empty~1denrei-side",
+            json!(null),
+        ),
+        ("/permissions/denrei-side/filesystem/:root", json!("write")),
+        ("/permissions/denrei-side/network/enabled", json!(null)),
+        ("/features/hooks", json!(true)),
+        ("/features/apps", json!(null)),
+        ("", json!({})),
+    ] {
+        let mut config = limits();
+        *config.pointer_mut(at).unwrap() = value;
+        rig.ask("what now?");
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        c.read_with(config).await;
+        n += 2;
+        assert_eq!(
+            rig.until_said(n).await,
+            (SideState::Failed, Some(not.clone())),
+            "{at}"
+        );
+        assert!(!c.asked("thread/fork"), "{at}");
+    }
+    // Nor is what isn't listed for the fork: a feature, a hook, an MCP server.
+    let feature = json!([{"name": "apps", "enabled": false}]);
+    for (features, hooks) in [(Some(feature), None), (None, Some(json!([]))), (None, None)] {
+        rig.ask("what now?");
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        c.read_for_fork().await;
+        c.fork_made().await;
+        let all = limits()["features"].as_object().unwrap().clone();
+        let all: Vec<Value> = all
+            .iter()
+            .map(|(name, on)| json!({"name": name, "enabled": on}))
+            .collect();
+        let (id, _) = c.call("experimentalFeature/list").await;
+        c.reply(&id, json!({"data": features.unwrap_or(json!(all))}));
+        let (id, _) = c.call("hooks/list").await;
+        let none = json!([{"cwd": "/", "hooks": []}]);
+        c.reply(&id, json!({"data": hooks.unwrap_or(none)}));
+        let next = tokio::time::timeout(Duration::from_millis(300), c.rx.recv()).await;
+        if let Ok(Some(text)) = next {
+            let m: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(m["method"], "mcpServerStatus/list");
+            c.reply(&m["id"], json!({"data": []}));
+        }
+        n += 2;
+        assert_eq!(
+            rig.until_said(n).await,
+            (SideState::Failed, Some(not.clone()))
+        );
+        assert!(!c.asked("turn/start"));
     }
     rig.driver.abort();
 }
@@ -550,8 +642,24 @@ async fn a_tool_that_is_to_be_off_ends_the_question() {
         "item/started",
         json!({"turnId": "s1", "item": {"type": "mcpToolCall", "id": "i"}}),
     );
-    c.interrupted(FORK, "s1").await;
     assert_eq!(rig.until_said(2).await.0, SideState::Failed);
+    // The fork goes, and its app-server with all it runs; the next question gets another.
+    c.ended().await;
+    rig.ask("and now?");
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    c.forked().await;
+    c.asked_in("s2").await;
+    c.says("s2", "Yes.");
+    rig.until_said(4).await;
+    c.commands_of(FORK, 0).await;
+    // So it does when that comes between two questions.
+    c.on_fork("hook/started", json!({"turnId": null, "run": {}}));
+    rig.ask("and then?");
+    c.ended().await;
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    c.forked().await;
     rig.driver.abort();
 }
 
@@ -574,7 +682,7 @@ async fn a_fork_that_has_grown_is_replaced() {
         c.commands_of(FORK, 0).await;
         rig.ask("more?");
     }
-    c.let_go().await;
+    c.ended().await;
     let mut c = rig.conn().await;
     c.hello("0.180.0").await;
     c.forked().await;
@@ -617,7 +725,7 @@ async fn a_side_chat_is_its_sessions() {
     assert!(other.asked_in("b1").await.ends_with("two?"));
     other.says("b1", "2");
     other.commands_of(FORK, 0).await;
-    other.let_go().await;
+    other.ended().await;
     c.says("s1", "1");
     assert_eq!(
         rig.until_said(2).await,
@@ -678,5 +786,25 @@ async fn a_question_nobody_answers_expires() {
     // What still comes of it is past.
     lock(&rig.engine).side_done(&id, Ok("late".into()));
     assert_eq!(rig.said().len(), 2);
+    rig.driver.abort();
+}
+
+/// The daemon stops while Codex hasn't answered the start of a turn: the app-server the turn
+/// would run on ends all the same.
+#[tokio::test]
+async fn a_stop_of_the_daemon_ends_a_question_being_started() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let _main = rig.running("build it", "t1").await;
+    rig.ask("what now?");
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    c.forked().await;
+    c.call("turn/start").await;
+    lock(&rig.engine).stop_side_runner();
+    let end = Instant::now() + Duration::from_secs(3);
+    while c.rx.recv().await.is_some() {
+        assert!(Instant::now() < end, "it goes on");
+    }
+    assert!(Instant::now() < end, "it took too long");
     rig.driver.abort();
 }

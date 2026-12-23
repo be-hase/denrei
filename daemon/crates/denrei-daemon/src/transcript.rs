@@ -64,7 +64,10 @@ impl Want {
                         Records::Read(records, _, _) => {
                             let end = records.last().map_or(offset, |r| r.end);
                             let mark = records.last().map(|r| r.mark.clone());
-                            let lines = records.into_iter().map(|r| (r.end, r.texts)).collect();
+                            let lines = records
+                                .into_iter()
+                                .map(|r| (r.end, r.own_texts()))
+                                .collect();
                             (lines, end, mark)
                         }
                         Records::Rewritten(len) => (Vec::new(), len, None),
@@ -210,9 +213,28 @@ struct Record {
     turn_starts: bool,
     turn_ends: bool,
     turn_id: Option<String>,
+    /// Claude Code: written by a process the daemon doesn't run, one at the Mac.
+    from_mac: bool,
+}
+
+/// Whether a record of a Claude Code transcript was written by a process at the Mac: each
+/// record names what started its process, `sdk-cli` for one of the daemon's.
+fn from_mac(v: &Value) -> bool {
+    v.get("entrypoint")
+        .and_then(Value::as_str)
+        .is_some_and(|e| e != "sdk-cli")
 }
 
 impl Record {
+    /// Its assistant texts, if the daemon's process wrote them.
+    fn own_texts(self) -> Vec<String> {
+        if self.from_mac {
+            Vec::new()
+        } else {
+            self.texts
+        }
+    }
+
     fn parse(line: &[u8], start: u64, end: u64, mark: String) -> Record {
         let v = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
         let event = (v.get("type").and_then(Value::as_str) == Some("event_msg"))
@@ -236,6 +258,7 @@ impl Record {
                 .and(v.pointer("/payload/turn_id"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            from_mac: from_mac(&v),
         }
     }
 }
@@ -506,11 +529,147 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
     }
 }
 
+/// How much of a Claude Code conversation's transcript a process of the daemon's knows
+/// (docs/spec/02-agent-adapters.md#both-at-once): all of it up to `end`, and what it said last,
+/// if it said anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Knows {
+    pub end: u64,
+    /// The place `end` is (`mark_of`), if it is known.
+    mark: Option<String>,
+    said: Option<String>,
+    /// The records that follow it, each with the one it follows.
+    after: Vec<(String, String)>,
+}
+
+/// What was written to the transcript since ([`Knows::since`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Since {
+    /// What the process knows once it is told of this, as it is of what it wrote itself.
+    pub known: Knows,
+    /// A process at the Mac said something: the daemon's doesn't know of it.
+    pub mac: bool,
+    /// Neither what the Mac's process said last nor what the daemon's did follows the other:
+    /// the conversation split in two.
+    pub split: bool,
+    /// What the Mac's process said, and where each ends.
+    pub items: Vec<(u64, MacItem)>,
+}
+
+impl Knows {
+    /// All of transcript `path` as it is now.
+    pub fn all_of(path: Option<&str>) -> Self {
+        let end = path.and_then(end_of);
+        Self::up_to(end.map(|(end, mark)| (end, Some(mark))).unwrap_or_default())
+    }
+
+    /// All of a transcript up to a place in it.
+    pub fn up_to((end, mark): (u64, Option<String>)) -> Self {
+        Self {
+            end,
+            mark,
+            ..Self::default()
+        }
+    }
+
+    /// Reads what was written to transcript `path` since. `None`: it can't be told (rewritten,
+    /// or too much of it). Blocking file I/O.
+    pub fn since(&self, path: &str) -> Option<Since> {
+        let Some(mut f) = open(path) else {
+            // Not written yet.
+            return (self.end == 0).then(Since::default);
+        };
+        let meta = f.metadata().ok()?;
+        let before = at_mark(&mut f, &meta, self.end, self.mark.as_deref())?;
+        if meta.len() - self.end > READ_MAX {
+            return None;
+        }
+        f.seek(SeekFrom::Start(self.end)).ok()?;
+        let mut buf = Vec::new();
+        f.take(READ_MAX).read_to_end(&mut buf).ok()?;
+        let mut out = Since::default();
+        let mut end = self.end;
+        // The records in order, each with the one it follows, and what each side said last.
+        let mut follows = self.after.clone();
+        let (mut own, mut mac) = (self.said.clone(), None);
+        for line in buf.split_inclusive(|b| *b == b'\n') {
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            let start = end;
+            end += line.len() as u64;
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+            let id = text("uuid");
+            // A compaction starts a new chain, and names what it follows.
+            if let Some(id) = &id
+                && let Some(parent) = text("parentUuid").or_else(|| text("logicalParentUuid"))
+            {
+                follows.push((id.clone(), parent));
+            }
+            let said = matches!(
+                v.get("type").and_then(Value::as_str),
+                Some("user" | "assistant")
+            ) && v.get("isSidechain").and_then(Value::as_bool) != Some(true);
+            if !said {
+                continue;
+            }
+            if !from_mac(&v) {
+                own = id.or(own);
+                continue;
+            }
+            out.mac = true;
+            let r = Record::parse(line, start, end, String::new());
+            if r.model || (r.shown && r.prompt.is_some()) {
+                mac = id.or(mac);
+            }
+            if let TailFound::Mac { items, .. } = mac_items(start, vec![r], true) {
+                out.items.extend(items.into_iter().map(|i| (end, i)));
+            }
+        }
+        if let (Some(own), Some(mac)) = (&own, &mac) {
+            out.split = !after(own, &follows).contains(mac.as_str())
+                && !after(mac, &follows).contains(own.as_str());
+        }
+        let kept = own.as_ref().map(|own| {
+            let after = after(own, &follows);
+            let kept = follows.iter().filter(|(id, _)| after.contains(id.as_str()));
+            kept.cloned().collect()
+        });
+        let read = [&before[..], &buf[..(end - self.end) as usize]].concat();
+        out.known = Knows {
+            end,
+            mark: Some(mark_of(&meta, &read)),
+            after: kept.unwrap_or_default(),
+            said: own,
+        };
+        Some(out)
+    }
+}
+
+/// The records that follow record `id`, however far, as `follows` has them in order.
+fn after<'a>(id: &str, follows: &'a [(String, String)]) -> std::collections::HashSet<&'a str> {
+    let mut out = std::collections::HashSet::new();
+    for (record, parent) in follows {
+        if parent == id || out.contains(parent.as_str()) {
+            out.insert(record.as_str());
+        }
+    }
+    out
+}
+
 /// Splits new lines where the text the transcript ends with starts: the agent's last output,
-/// when it ends in text, may be the final reply, which comes from `Stop`.
-fn split_tail(offset: u64, records: Vec<Record>, file: Option<Known>) -> TailFound {
+/// when it ends in text, may be the final reply, which comes from `Stop`. What a process at
+/// the Mac wrote meanwhile isn't the turn's ([`Since`] tells of it).
+fn split_tail(offset: u64, mut records: Vec<Record>, file: Option<Known>) -> TailFound {
     let end = records.last().map_or(offset, |r| r.end);
     let end_mark = records.last().map(|r| r.mark.clone());
+    for r in records.iter_mut().filter(|r| r.from_mac) {
+        r.texts.clear();
+        r.model = false;
+    }
     let last_model = records.iter().rposition(|r| r.model);
     let hold_from =
         last_model.filter(|i| records[*i].ends_in_text && !records[*i].texts.is_empty());
@@ -985,6 +1144,121 @@ mod tests {
         let (p_, r) = last_exchange(path);
         assert_eq!(p_.as_deref(), Some("fix it"));
         assert_eq!(r.as_deref(), Some("Looking."));
+    }
+
+    /// A record of something said, by the process `by` started, after `parent`.
+    fn by(by: &str, id: &str, parent: Option<&str>, kind: &str) -> String {
+        json_line(serde_json::json!({
+            "type": kind, "uuid": id, "parentUuid": parent, "entrypoint": by, "sessionId": ID,
+            "message": {"content": [{"type": "text", "text": id}], "stop_reason": "end_turn"}
+        }))
+    }
+
+    #[test]
+    fn what_the_mac_said_since_is_told_from_what_the_daemon_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        let mut known = Knows::all_of(Some(path));
+        assert_eq!(known.since(path), Some(Since::default()));
+        let longer = Knows {
+            end: 9,
+            ..Knows::default()
+        };
+        assert_eq!(longer.since(path), None);
+        let mut look = |lines: &[String]| {
+            write(&p, lines);
+            let s = known.since(path).unwrap();
+            assert_eq!(s.known.end, len(path));
+            known = s.known;
+            let items = s.items.len();
+            (s.mac, s.split, items)
+        };
+        let own = |id, parent, kind| by("sdk-cli", id, parent, kind);
+        let app = |id, parent, kind| by("claude-desktop", id, parent, kind);
+        // The daemon's own turn.
+        let turn = [own("u1", None, "user"), own("a1", Some("u1"), "assistant")];
+        assert_eq!(look(&turn), (false, false, 0));
+        // What the agents add follows it, but isn't said.
+        let added = json_line(serde_json::json!({"type": "system", "uuid": "s1",
+            "parentUuid": "a1", "entrypoint": "sdk-cli"}));
+        assert_eq!(look(&[added]), (false, false, 0));
+        // The app went on from it, then the daemon's next process from that.
+        assert_eq!(
+            look(&[
+                app("u2", Some("s1"), "user"),
+                app("a2", Some("u2"), "assistant"),
+                own("u3", Some("a2"), "user"),
+                own("a3", Some("u3"), "assistant"),
+            ]),
+            (true, false, 2)
+        );
+        // Both went on from the same place.
+        let u4 = own("u4", Some("a3"), "user");
+        let u5 = app("u5", Some("a3"), "user");
+        assert_eq!(
+            look(&[u4, u5, own("a4", Some("u4"), "assistant")]),
+            (true, true, 1)
+        );
+        // After a compaction, whose first record names what it follows.
+        let compact = json_line(serde_json::json!({"type": "system", "uuid": "c",
+            "parentUuid": null, "logicalParentUuid": "a6"}));
+        assert_eq!(
+            look(&[
+                own("u6", Some("a4"), "user"),
+                own("a6", Some("u6"), "assistant"),
+                compact,
+                app("u7", Some("c"), "user"),
+            ]),
+            (true, false, 1)
+        );
+        // The app went on without the daemon's last turn, told of at an earlier look.
+        let turn = [
+            own("u8", Some("u7"), "user"),
+            own("a8", Some("u8"), "assistant"),
+        ];
+        assert_eq!(look(&turn), (false, false, 0));
+        assert_eq!(look(&[app("u9", Some("u7"), "user")]), (true, true, 1));
+        // A subagent's words, and lines of no one's, are nothing said.
+        let mut side: Value = serde_json::from_str(&app("s", None, "assistant")).unwrap();
+        side["isSidechain"] = true.into();
+        let meta = json_line(serde_json::json!({"type": "last-prompt"}));
+        assert_eq!(look(&[json_line(side), meta]), (false, false, 0));
+    }
+
+    fn read_all(path: &str) -> Vec<Record> {
+        match read_records(path, 0, None, None, None) {
+            Records::Read(records, ..) => records,
+            _ => panic!("not read"),
+        }
+    }
+
+    #[test]
+    fn the_macs_words_arent_the_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        write(
+            &p,
+            &[
+                by("sdk-cli", "mine", None, "assistant"),
+                by("claude-desktop", "theirs", None, "assistant"),
+            ],
+        );
+        let TailFound::New { held, .. } = split_tail(0, read_all(path), None) else {
+            panic!("not new");
+        };
+        assert_eq!(held, ["mine"]);
+        let want = Want::New {
+            path: path.into(),
+            offset: 0,
+            mark: None,
+        };
+        let Reading::New { lines, .. } = want.read() else {
+            panic!("not read");
+        };
+        let texts: Vec<String> = lines.into_iter().flat_map(|(_, t)| t).collect();
+        assert_eq!(texts, ["mine"]);
     }
 
     #[test]

@@ -19,6 +19,7 @@ import os
     /// Why the last status request failed.
     private(set) var statusError: String?
 
+    private let continued = ContinuedNotices()
     private var menuOpen = false
     private var refreshes = 0
     private var pollTask: Task<Void, Never>?
@@ -127,6 +128,7 @@ import os
             guard current == refreshes else { return }
             if next != status { log.debug("status: \(String(describing: next), privacy: .public)") }
             status = next
+            continued.tell(next)
             deviceConversations = conversations
             statusError = nil
         } catch .notRunning {

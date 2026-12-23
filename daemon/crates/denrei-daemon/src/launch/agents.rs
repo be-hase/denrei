@@ -8,11 +8,16 @@
 //! `status`), and is listed without `--all` too; one without a `pid` has exited. An
 //! interactive one, a terminal at the Mac, has a `status`, `busy` or `idle`, and its `pid`.
 //! Both carry the session id (`sessionId`).
+//!
+//! It doesn't say what started an interactive one, so Claude Code's session records are read
+//! beside it (`with_records`): an idle process of the Claude desktop app doesn't count.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::Value;
+
+use crate::owned::mac::{Live, MacHold, Seen, held_in, idle_apps};
 
 /// How long the read may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,8 +25,11 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// What `claude agents --json --all` printed, by session: which conversations are in use.
 #[derive(Debug, Clone, Default)]
 pub struct Roster {
-    /// The sessions (in lower case) with a process that may run, or that is there.
-    in_use: HashSet<String>,
+    /// The sessions (in lower case) with a process that may run, or that is there, and the
+    /// pid of each such process, where one is listed.
+    in_use: HashMap<String, Vec<Option<u32>>>,
+    /// Who has a conversation at the Mac, as the session records say (`with_records`).
+    holds: HashMap<String, MacHold>,
     /// An entry that may run names no session: it may be any.
     unnamed: bool,
 }
@@ -53,7 +61,12 @@ impl Roster {
             match named {
                 _ if !runs => {}
                 Some(id) => {
-                    roster.in_use.insert(id.to_ascii_lowercase());
+                    let pid = e.get("pid").and_then(Value::as_u64);
+                    roster
+                        .in_use
+                        .entry(id.to_ascii_lowercase())
+                        .or_default()
+                        .push(pid.and_then(|p| u32::try_from(p).ok()));
                 }
                 None => roster.unnamed = true,
             }
@@ -61,10 +74,51 @@ impl Roster {
         Some(roster)
     }
 
+    /// Adds what the session records (`records`) say of conversations `uuids`: a process of
+    /// the desktop app that holds nothing isn't counted, and who has each of the others.
+    /// `ours`: the daemon's own processes. May read transcripts: call it off the engine lock.
+    pub fn with_records(
+        mut self,
+        records: Option<&[Live]>,
+        uuids: &HashSet<String>,
+        ours: &[u32],
+    ) -> Self {
+        let idle = idle_apps(records.unwrap_or_default(), uuids);
+        for pids in self.in_use.values_mut() {
+            pids.retain(|p| p.is_none_or(|p| !idle.contains(&p)));
+        }
+        self.in_use.retain(|_, pids| !pids.is_empty());
+        for id in uuids {
+            if let Seen::Held(h) = held_in(records, id, ours) {
+                self.holds.insert(id.to_ascii_lowercase(), h);
+            }
+        }
+        self
+    }
+
+    /// As if the session records said that `hold` has conversation `uuid`.
+    #[cfg(test)]
+    pub fn held(mut self, uuid: &str, hold: MacHold) -> Self {
+        self.holds.insert(uuid.to_owned(), hold);
+        self
+    }
+
     /// Whether something of conversation `uuid` may run, or is there. One not listed runs
     /// nothing.
     pub fn in_use(&self, uuid: &str) -> bool {
-        self.unnamed || self.in_use.contains(&uuid.to_ascii_lowercase())
+        let id = uuid.to_ascii_lowercase();
+        self.unnamed || self.in_use.contains_key(&id) || self.holds.contains_key(&id)
+    }
+
+    /// Whether process `pid` is all that has conversation `uuid`.
+    pub fn only(&self, uuid: &str, pid: u32) -> bool {
+        let listed = self.in_use.get(&uuid.to_ascii_lowercase());
+        !self.unnamed && listed.is_none_or(|pids| pids.iter().all(|p| *p == Some(pid)))
+    }
+
+    /// Who has conversation `uuid` at the Mac, as far as the session records say.
+    pub fn hold(&self, uuid: &str) -> Option<MacHold> {
+        self.holds.get(&uuid.to_ascii_lowercase()).cloned()
     }
 }
 
@@ -176,5 +230,42 @@ mod tests {
         let other = r#"[{"kind":"background","sessionId":"0b1f6c2e-1111-4222-8333-444455556666","state":"done","pid":1}]"#;
         assert_eq!(in_use(other.as_bytes(), UUID, false), Some(false));
         assert_eq!(in_use(b"oops", UUID, false), None);
+    }
+
+    /// The Claude desktop app shows a conversation: `claude agents` lists its process as it
+    /// does a terminal's.
+    #[test]
+    fn an_idle_desktop_app_doesnt_count_but_a_terminal_does() {
+        const OTHER: &str = "0b1f6c2e-1111-4222-8333-444455556666";
+        let me = std::process::id();
+        let out = format!(
+            r#"[{{"pid":{me},"kind":"interactive","sessionId":"{UUID}","status":"idle"}},
+                {{"pid":1,"kind":"interactive","sessionId":"{OTHER}","status":"idle"}}]"#
+        );
+        let live = |pid: u32, id: &str, entrypoint: &str, status: &str| Live {
+            pid,
+            conversation: Some(id.into()),
+            kind: Some("interactive".into()),
+            entrypoint: Some(entrypoint.into()),
+            status: Some(status.into()),
+            ..Live::default()
+        };
+        let ids: HashSet<String> = [UUID.to_owned(), OTHER.to_owned()].into();
+        let read = |records: Option<&[Live]>, ours: &[u32]| {
+            Roster::new(out.as_bytes(), false)
+                .unwrap()
+                .with_records(records, &ids, ours)
+        };
+        let terminal = live(1, OTHER, "cli", "idle");
+        let idle = [live(me, UUID, "claude-desktop", "idle"), terminal.clone()];
+        let r = read(Some(&idle), &[]);
+        assert!(!r.in_use(UUID) && r.hold(UUID).is_none());
+        assert!(r.in_use(OTHER) && r.hold(OTHER) == Some(MacHold::TERMINAL));
+        let busy = [live(me, UUID, "claude-desktop", "busy"), terminal];
+        let r = read(Some(&busy), &[]);
+        assert!(r.in_use(UUID) && r.hold(UUID) == Some(MacHold::APP));
+        // Its records unread, every process listed counts.
+        let r = read(None, &[]);
+        assert!(r.in_use(UUID) && r.hold(UUID).is_none());
     }
 }

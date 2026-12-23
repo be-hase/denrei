@@ -199,6 +199,7 @@ impl Rig {
             effort: None,
             mode: None,
             resume: None,
+            take_over: None,
         });
         assert!(r.ok, "{r:?}");
     }
@@ -891,13 +892,6 @@ async fn a_conversation_open_at_the_mac_is_followed_there_and_takes_what_waited_
         json!({"pid": me, "sessionId": UUID, "cwd": rig.repo, "kind": "interactive"}).to_string(),
     )
     .unwrap();
-    assert_eq!(
-        live_records(&dir),
-        Some(vec![Live {
-            pid: me,
-            conversation: Some(UUID.to_owned())
-        }])
-    );
     let watcher = tokio::spawn(watch_mac(rig.engine.clone(), dir.clone()));
     let tails = tokio::spawn(crate::control::follow_transcripts(rig.engine.clone()));
     assert!(p.read().await.is_none());
@@ -1251,7 +1245,7 @@ async fn a_start_waits_while_the_conversation_is_open_elsewhere() {
     assert!(rig.procs.try_recv().is_err());
     // Closed there: it starts, with the instruction.
     std::fs::remove_file(dir.join(format!("{me}.json"))).unwrap();
-    lock(&rig.engine).owned_mac(SID, false);
+    lock(&rig.engine).owned_mac(SID, None);
     let mut p = rig.proc().await;
     assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
     rig.driver.abort();
@@ -1265,21 +1259,17 @@ fn records_are_read_only_from_regular_files_of_their_size() {
     std::fs::write(&real, json!({"pid": me, "sessionId": UUID}).to_string()).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join(format!("{me}.json"))).unwrap();
     // A link isn't followed: the live pid is listed with no conversation.
-    assert_eq!(
-        live_records(dir.path()),
-        Some(vec![Live {
-            pid: me,
-            conversation: None
-        }])
-    );
+    let listed = live_records(dir.path()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].pid, &listed[0].conversation), (me, &None));
     assert_eq!(live_records(&dir.path().join("none")), Some(vec![]));
     // Its conversation can't be told: maybe the Mac's, unless the process is the daemon's.
-    assert_eq!(open_elsewhere(dir.path(), UUID, &[]), None);
-    assert_eq!(open_elsewhere(dir.path(), UUID, &[me]), Some(false));
+    assert_eq!(held_elsewhere(dir.path(), UUID, &[]), Seen::Unreadable);
+    assert_eq!(held_elsewhere(dir.path(), UUID, &[me]), Seen::Free);
     // Nor can that of a record naming no process.
     std::fs::write(dir.path().join("x.json"), "{").unwrap();
     assert_eq!(live_records(dir.path()), None);
-    assert_eq!(open_elsewhere(dir.path(), UUID, &[me]), None);
+    assert_eq!(held_elsewhere(dir.path(), UUID, &[me]), Seen::Unreadable);
 }
 
 #[test]
@@ -1702,6 +1692,184 @@ fn a_process_is_known_to_run_under_the_one_that_asked_for_a_hand_off() {
     assert!(descends_from(me, parent, &parent_start));
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+/// A session record of this test's own process, standing for one at the Mac that has the
+/// conversation.
+fn at_mac(rig: &Rig, entrypoint: &str, status: &str) -> PathBuf {
+    let dir = rig._dir.path().canonicalize().unwrap();
+    let dir = dir.join("claude/sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let me = std::process::id();
+    let path = dir.join(format!("{me}.json"));
+    let body = json!({"pid": me, "sessionId": UUID, "kind": "interactive",
+        "entrypoint": entrypoint, "status": status});
+    std::fs::write(&path, body.to_string()).unwrap();
+    path
+}
+
+/// A transcript's record of something said, after `parent`.
+fn record(by: &str, id: &str, parent: &str, kind: &str, text: &str) -> Value {
+    json!({"type": kind, "uuid": id, "parentUuid": parent, "isSidechain": false,
+        "entrypoint": by, "sessionId": UUID, "message": {"role": kind, "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": text}]}})
+}
+
+/// A process whose first turn has ended, with its transcript.
+async fn after_a_turn(rig: &mut Rig) -> Fake {
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    rig.write_transcript();
+    p.write(init(&rig.repo)).await;
+    rig.append_transcript(&[
+        record("sdk-cli", "u1", "", "user", "go"),
+        record("sdk-cli", "a1", "u1", "assistant", "went"),
+    ]);
+    p.write(result("went")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    p
+}
+
+#[tokio::test]
+async fn an_idle_desktop_app_keeps_nothing_from_the_phone() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    // The app shows the conversation: its process is there, idle.
+    let file = at_mac(&rig, "claude-desktop", "idle");
+    assert!(rig.send("two").ok);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("two"));
+    rig.append_transcript(&[
+        record("sdk-cli", "u2", "a1", "user", "two"),
+        record("sdk-cli", "a2", "u2", "assistant", "did two"),
+    ]);
+    p.write(result("did two")).await;
+    rig.until("the second turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    // The app answers: seen right before the write, not at the watcher's next look.
+    at_mac(&rig, "claude-desktop", "busy");
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(rig.send("three").ok);
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    rig.until("the Mac has it", |e| {
+        let launch = e.session(SID).unwrap().launch.unwrap();
+        launch.held.as_deref() == Some("mac")
+            && launch
+                .mac
+                .is_some_and(|m| m.place == "claude_app" && m.state == "busy")
+    })
+    .await;
+    let mut told = false;
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::PromptState { reason, .. } = &ev.body {
+            told |= reason.as_deref() == Some(Text::queued_for_claude_app().english());
+        }
+    }
+    assert!(told);
+    // Done there: what waited goes, in a process that knows what was said.
+    rig.append_transcript(&[
+        record("claude-desktop", "u3", "a2", "user", "from the app"),
+        record("claude-desktop", "a3", "u3", "assistant", "to the app"),
+    ]);
+    at_mac(&rig, "claude-desktop", "idle");
+    let dir = file.parent().unwrap().to_owned();
+    let watcher = tokio::spawn(watch_mac(rig.engine.clone(), dir));
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("three"));
+    let mut from_mac = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::MessageUser { text, origin, .. } = ev.body {
+            from_mac.extend((origin == denrei_proto::Origin::Pc).then_some(text));
+        }
+    }
+    assert_eq!(from_mac, ["from the app"]);
+    watcher.abort();
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_process_that_missed_what_was_said_at_the_mac_takes_no_instruction() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    // A turn in the app, begun and ended between two looks of the watcher.
+    rig.append_transcript(&[
+        record("claude-desktop", "u2", "a1", "user", "from the app"),
+        record("claude-desktop", "a2", "u2", "assistant", "to the app"),
+    ]);
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(rig.send("next").ok);
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("next"));
+    let (mut users, mut twice) = (Vec::new(), 0);
+    while let Ok(ev) = events.try_recv() {
+        match ev.body {
+            EventBody::MessageUser { text, .. } => users.push(text),
+            EventBody::Notice { code, .. } if code == "session.answered_twice" => twice += 1,
+            _ => {}
+        }
+    }
+    // What was said there comes first. Nothing split: one followed the other.
+    assert_eq!(
+        (users, twice),
+        (vec!["from the app".into(), "next".into()], 0)
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn answers_given_on_both_sides_at_once_are_told() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    let mut events = lock(&rig.engine).subscribe();
+    assert!(rig.send("from the phone").ok);
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    rig.append_transcript(&[
+        record("sdk-cli", "u2", "a1", "user", "from the phone"),
+        record("claude-desktop", "u3", "a1", "user", "from the app"),
+        record("claude-desktop", "a3", "u3", "assistant", "to the app"),
+        record("sdk-cli", "a2", "u2", "assistant", "to the phone"),
+    ]);
+    p.write(result("to the phone")).await;
+    let mut heard = Vec::new();
+    while !heard.iter().any(|h| h == "session.answered_twice") {
+        let ev = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+        match ev.unwrap().body {
+            EventBody::MessageUser { text, .. } => heard.push(text),
+            EventBody::MessageAssistant { markdown, .. } => heard.push(markdown),
+            EventBody::Notice { code, .. } => heard.push(code),
+            _ => {}
+        }
+    }
+    // Each side's words are its own.
+    assert_eq!(
+        heard,
+        [
+            "from the phone",
+            "to the phone",
+            "from the app",
+            "to the app",
+            "session.answered_twice"
+        ]
+    );
+    // The process knows only its side: the next instruction goes to a new one.
+    assert!(rig.send("next").ok);
+    assert!(p.read().await.is_none());
+    p.exit(None);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("next"));
+    rig.driver.abort();
 }
 
 mod tasks;

@@ -338,3 +338,40 @@ async fn an_ended_session_answers_nothing() {
     assert!(!asked.exists(), "a fork was asked for an ended session");
     rig.driver.abort();
 }
+
+#[tokio::test]
+async fn a_side_question_beside_the_desktop_app_is_the_processs_unless_it_missed_something() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut p = after_a_turn(&mut rig).await;
+    let asked = rig.forks_answer();
+    // The app shows the conversation, idle: the process answers.
+    at_mac(&rig, "claude-desktop", "idle");
+    assert!(rig.ask(SIDE, "what did you do?").ok);
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "side_question");
+    p.write(answer(&m, "went")).await;
+    assert_eq!(
+        rig.until_said(2).await,
+        (SideState::Answered, Some("went".into()))
+    );
+    assert!(!asked.exists());
+    // The app answered since: a fork knows of it, and the process makes way for one that does.
+    rig.append_transcript(&[
+        record("claude-desktop", "u2", "a1", "user", "from the app"),
+        record("claude-desktop", "a2", "u2", "assistant", "to the app"),
+    ]);
+    assert!(rig.ask(SIDE, "and in the app?").ok);
+    assert_eq!(p.read().await, None);
+    p.exit(None);
+    assert_eq!(
+        rig.until_said(4).await,
+        (SideState::Answered, Some("from a fork".into()))
+    );
+    let mut p = rig.proc().await;
+    assert!(p.spec.resume);
+    // That one is asked the next.
+    assert!(rig.ask(SIDE, "and now?").ok);
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["question"], "and now?");
+    rig.driver.abort();
+}

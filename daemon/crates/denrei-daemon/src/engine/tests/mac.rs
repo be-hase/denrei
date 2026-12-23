@@ -4,6 +4,7 @@
 use super::launching::*;
 use super::*;
 use crate::owned::OwnedAction;
+use crate::owned::mac::MacHold;
 
 // What `control` does: what the Mac's requests need is read off the lock first.
 fn list(e: &mut Engine) -> Result<Vec<crate::engine::MacConversation>, String> {
@@ -143,12 +144,12 @@ fn a_claude_conversation_is_listed_and_handed_to_a_terminal() {
 
     // The terminal's process shows up: the conversation is the Mac's, and what waited
     // waits until it is closed there.
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
     let c = listed(&mut e, LSID);
     assert_eq!((c.held, c.handoff), ("mac", false));
     assert_eq!(e.session(LSID).unwrap().queue, 1);
     assert_eq!(opens(&e.take_owned_actions()), 0);
-    e.owned_mac(LSID, false);
+    e.owned_mac(LSID, None);
     assert_eq!(opens(&e.take_owned_actions()), 1);
     assert_eq!(e.session(LSID).unwrap().queue, 1);
 }
@@ -215,9 +216,9 @@ fn a_hand_off_kept_for_a_process_outlasts_a_terminal_seen_open() {
     assert!(lab_send(&mut e, LSID, "after the terminal").ok);
     // Seen open at the Mac, and closed again: the process seen may not have been the
     // agent the conversation was handed to, which may still write it.
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
     assert!(listed(&mut e, LSID).handoff);
-    e.owned_mac(LSID, false);
+    e.owned_mac(LSID, None);
     assert_eq!(opens(&e.take_owned_actions()), 0);
     // Gone: what waited goes on.
     e.mac_handoff_gone(LSID, holder.0);
@@ -235,7 +236,7 @@ fn a_hand_off_is_over_once_its_process_has_the_conversation_open() {
     assert!(release(&mut e, LSID, turn, Some(holder.clone())).is_ok());
     e.owned_exited(LSID, run, None);
     assert!(lab_send(&mut e, LSID, "after the terminal").ok);
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
     // Another process's record changes nothing; the holder's (or its child's) ends it.
     e.mac_handoff_taken(LSID, holder.0 + 1);
     assert!(listed(&mut e, LSID).handoff);
@@ -244,7 +245,7 @@ fn a_hand_off_is_over_once_its_process_has_the_conversation_open() {
     assert!(e.mac_handoff_holders().is_empty());
     // The Mac's now: what waited goes on once it is closed there, the wrapper alive or not.
     assert_eq!(opens(&e.take_owned_actions()), 0);
-    e.owned_mac(LSID, false);
+    e.owned_mac(LSID, None);
     assert_eq!(opens(&e.take_owned_actions()), 1);
 }
 
@@ -256,7 +257,7 @@ fn a_hand_off_kept_for_a_time_ends_when_a_terminal_is_seen_open() {
     let turn = release(&mut e, LSID, None, None).unwrap().turn;
     assert!(release(&mut e, LSID, turn, None).is_ok());
     e.owned_exited(LSID, run, None);
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
     assert!(!listed(&mut e, LSID).handoff);
 }
 
@@ -278,7 +279,7 @@ fn a_start_is_checked_again_right_before_it_happens() {
     e.mac_handoff_gone(LSID, std::process::id());
     let next = e.launches.values().next().unwrap().run;
     assert!(next > run && e.owned_start_due(LSID, next));
-    e.owned_mac(LSID, true);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
     assert!(
         !e.owned_start_due(LSID, next),
         "the conversation was opened at the Mac meanwhile"
@@ -322,9 +323,10 @@ fn what_the_macs_requests_read_is_read_before_they_are_handled() {
     // The records as read off the lock say a terminal has it open (no file says so now):
     // that is what the request goes by.
     let seen = crate::engine::MacSeen {
-        records: Some(vec![crate::owned::Live {
+        records: Some(vec![crate::owned::mac::Live {
             pid: std::process::id(),
             conversation: Some(UUID.into()),
+            ..Default::default()
         }]),
         claude: Some("/opt/claude".into()),
         codex: None,
@@ -333,7 +335,7 @@ fn what_the_macs_requests_read_is_read_before_they_are_handled() {
     assert_eq!(list[0].held, "mac");
     assert_eq!(list[0].program.as_deref(), Some("/opt/claude"));
     // Records that couldn't be read: not shown free.
-    e.owned_mac(LSID, false);
+    e.owned_mac(LSID, None);
     let unread = crate::engine::MacSeen::default();
     assert_eq!(
         e.mac_conversations(&unread, Default::default()).unwrap()[0].held,

@@ -602,7 +602,7 @@ final class Screens: XCTestCase {
     }
 
     /// New session's choice of conversation: the form's row, the screen it opens (one open at
-    /// the Mac, or in use, can't be picked), its search and next page, and the form with a
+    /// the Mac in what denrei can't close, or in use, can't be picked), its search and next page, and the form with a
     /// past one picked.
     @MainActor func test34Conversations() throws {
         let app = launch("sessions")
@@ -636,6 +636,20 @@ final class Screens: XCTestCase {
         sleep(1)
         try check(app, "34e-new-session-resumes")
         XCTAssert(row.label.contains("v7"))
+        // Ones a terminal at the Mac has open: closed there for this, one that works after asking.
+        for (en, ja, name) in [("Speed up the image", "画像のアップロード", "34f-new-session-open-at-mac"),
+                               ("Test the retry", "支払いの再試行", "34g-new-session-works-at-mac")] {
+            row.tap()
+            let open = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", japanese ? ja : en)).firstMatch
+            XCTAssert(open.waitForExistence(timeout: 5))
+            open.tap()
+            XCTAssert(app.navigationBars[japanese ? "新規セッション" : "New Session"].waitForExistence(timeout: 5))
+            sleep(1)
+            try check(app, name)
+        }
+        app.navigationBars.buttons[japanese ? "起動" : "Launch"].firstMatch.tap()
+        sleep(1)
+        try check(app, "34h-new-session-stop-what-runs")
     }
 
     /// New session with a resume the Mac didn't answer: Change the Request picks its agent, its
@@ -678,6 +692,23 @@ final class Screens: XCTestCase {
         tapSession(app, "shop")
         sleep(2)
         try check(app, "33b-session-open-at-mac")
+
+        // The Claude app at the Mac answers in it, or has something of its own under way.
+        // It works in the terminal, is to be closed there once done, or can't be closed from here.
+        for (demo, name) in [("at-mac-app", "33f-session-claude-app-answers"),
+                             ("at-mac-app-background", "33g-session-claude-app-background"),
+                             ("at-mac-busy", "33h-session-works-at-mac"), ("at-mac-waits", "33j-session-once-mac-is-done"),
+                             ("at-mac-suspended", "33k-session-suspended-at-mac"),
+                             ("at-mac-several", "33l-session-in-two-terminals")] {
+            app = launch(demo)
+            open(app, "shop")
+            sleep(1)
+            try check(app, name)
+            guard demo == "at-mac-busy" else { continue }
+            app.buttons[japanese ? "ここで続ける…" : "Continue Here…"].firstMatch.tap()
+            sleep(1)
+            try check(app, "33i-stop-what-runs-at-mac")
+        }
 
         app = launch("sessions")
         open(app, "shop")
