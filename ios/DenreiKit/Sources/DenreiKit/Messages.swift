@@ -467,10 +467,12 @@ public struct Command: Encodable, Sendable {
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it. With
         /// `resume` (a `launch.history` entry's `id`), the session continues that
         /// conversation instead of starting a new one, and with `takeOver` the Mac closes the
-        /// terminal that has it open first.
+        /// terminal that has it open first. With `copy` (Codex, where `AtMac.copy` says the Mac
+        /// does that) the session goes on in a copy of it, and the conversation stays as it is.
         case launchStart(
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
-            settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil)
+            settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil,
+            copy: Bool = false)
         /// The agent's past conversations in `path` (a candidate), newest first: `data` has
         /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `at_mac?`,
         /// `session?`) and
@@ -639,7 +641,7 @@ public struct Command: Encodable, Sendable {
         case .launchModels(let agent):
             try c.put("launch.models", "op")
             try c.put(agent, "agent")
-        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver, let copy):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
@@ -651,6 +653,7 @@ public struct Command: Encodable, Sendable {
             try c.put(settings.mode, "mode")
             try c.put(resume, "resume")
             try c.put(takeOver?.json, "take_over")
+            if copy { try c.put(true, "copy") }
         case .launchHistory(let agent, let path, let cursor):
             try c.put("launch.history", "op")
             try c.put(agent, "agent")
@@ -927,7 +930,7 @@ struct Lenient<T: Decodable>: Decodable {
     init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
 }
 
-/// What has a Claude Code conversation at the Mac (`mac` of a session's `launch`, and of a
+/// What has a conversation at the Mac (`mac` of a session's `launch`, and of a
 /// conversation of `launch.history`).
 public struct AtMac: Sendable, Equatable {
     public enum Place: String, Sendable {
@@ -935,6 +938,10 @@ public struct AtMac: Sendable, Equatable {
         /// The Claude desktop app.
         case claudeApp = "claude_app"
         case other
+        /// Codex: an app with a Codex of its own (`app`).
+        case codexApp = "codex_app"
+        /// Codex: another Codex than the one the Mac's denrei shares.
+        case codex
         case unknown
     }
 
@@ -962,6 +969,10 @@ public struct AtMac: Sendable, Equatable {
     public var whenIdle = false
     /// The Mac is closing it now.
     public var closing = false
+    /// With `codexApp`: the app's name (`ChatGPT`).
+    public var app: String?
+    /// This device can go on in a copy of the conversation (`launch.start` with `copy`).
+    public var copy = false
 
     public init(place: Place, state: State, hold: String? = nil) {
         self.place = place
@@ -981,6 +992,8 @@ public struct AtMac: Sendable, Equatable {
         remote = o["remote"] == .bool(true)
         whenIdle = o["when_idle"] == .bool(true)
         closing = o["closing"] == .bool(true)
+        if !text("app").isEmpty { app = text("app") }
+        copy = o["copy"] == .bool(true)
     }
 
     /// A turn is under way there.
@@ -1042,8 +1055,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     /// or `mac` (it is open at the Mac, and instructions wait). Nil for Codex, and from a Mac
     /// that doesn't say.
     public var launchHeld: String?
-    /// While `launchHeld` is `mac`: what has the conversation there. Nil from a Mac that doesn't
-    /// say.
+    /// What has the conversation at the Mac: Claude Code, while `launchHeld` is `mac`; Codex, while
+    /// another Codex than the one the Mac's denrei shares has it. Nil from a Mac that doesn't say.
     public var launchMac: AtMac?
     /// For launched sessions: the launch id.
     public var launchID: String?

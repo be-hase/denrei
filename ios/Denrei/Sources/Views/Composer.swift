@@ -410,13 +410,16 @@ struct Composer: View {
         if host.state != .online { return "Not Connected" }
         if session.summary.section == .ended { return "Ended" }
         if !online { return "Not Connected" }
+        if session.elsewhere != nil { return "Instruction for the copy" }
         return queues ? "Instruction to queue" : "Type an instruction"
     }
 
     private var text: String { session.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var canSend: Bool {
-        online && !sending && images.sendable && (!text.isEmpty || !images.isEmpty)
+        // While another Codex has the conversation, what is written goes with a copy of it
+        // (`ElsewhereBanner`).
+        online && (session.elsewhere == nil || runsNow) && !sending && images.sendable && (!text.isEmpty || !images.isEmpty)
     }
 
     /// Sends the composer's instruction. Sent again unchanged after an unknown outcome, it

@@ -113,6 +113,15 @@ struct NewSessionView: View {
                             Text(mac.state == .idle
                                  ? "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost."
                                  : "It's working at the Mac. Launch asks whether to wait for that.")
+                        } else if let mac = conversation.picked?.mac, mac.copy {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let app = mac.app {
+                                    Text("It's open in the \(app) app. Launch continues in a copy, and the original stays there.")
+                                } else {
+                                    Text("It's open in another Codex. Launch continues in a copy, and the original stays there.")
+                                }
+                                if mac.working { Text("The copy won't include the turn that is running.") }
+                            }
                         }
                     }
                     .disabled(locked)
@@ -159,7 +168,7 @@ struct NewSessionView: View {
                              ? "\(r.agent.displayName) in \(r.candidate.name), in a new worktree"
                              : "\(r.agent.displayName) in \(r.candidate.name)")
                         if r.resume != nil {
-                            Text("Resumes a past conversation").font(.footnote).foregroundStyle(.secondary)
+                            Text(r.copy ? "Continues a past conversation in a copy" : "Resumes a past conversation").font(.footnote).foregroundStyle(.secondary)
                         }
                         if !r.settings.isDefault {
                             Text(SettingsDraft.summary(r.settings, agent: r.agent, catalog: host.models[r.agent] ?? []))
@@ -478,7 +487,8 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
-                resume: conversation.picked?.id, takeOver: takeOver, resumeTitle: conversation.picked?.title)
+                resume: conversation.picked?.id, takeOver: takeOver, copy: conversation.picked?.mac?.copy == true,
+                resumeTitle: conversation.picked?.title)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
@@ -571,7 +581,7 @@ struct NewSessionView: View {
                 host.refusedAttachments.formUnion(attempt.request.attachments)
                 images.forgetUploads()
             }
-            if attempt.request.takeOver != nil {
+            if attempt.request.takeOver != nil || failed.message?.code == "codex_open_in_app" {
                 // What has the conversation at the Mac isn't as it was shown.
                 let resumed = attempt.request.resume
                 await loadHistory(more: false) { $0.id == resumed }
@@ -642,6 +652,8 @@ struct NewSessionView: View {
             // Its images are no longer taken as uploaded, also by a form being changed.
             if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
             editing = false
+            // A copy that couldn't be made: its reason was shown already.
+            if settled.refusal == nil { host.settledLaunch = nil }
         }
     }
 
@@ -841,6 +853,9 @@ struct LaunchView: View {
                     }
                 }
             } actions: {
+                if host.failedCopy(launch.id) != nil {
+                    Button("Change the Request") { host.change(failed: launch.id) }
+                }
                 // The Mac said it couldn't stop what this launch started: End tries again,
                 // until the Mac says a stop worked.
                 if host.stopFailures.contains(launch.id) {

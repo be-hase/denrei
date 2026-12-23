@@ -99,6 +99,8 @@ pub struct Spawn {
     pub worktree: bool,
     /// Continue the conversation (`--resume`); else start it with its id (`--session-id`).
     pub resume: bool,
+    /// Codex: the thread a new one is started as a copy of.
+    pub copy_of: Option<String>,
     /// A new conversation's name (`--name`).
     pub name: Option<String>,
     /// The mode is always set: `manual` is Claude Code's `default`.

@@ -9,6 +9,7 @@ use denrei_proto::{LaunchSettings, LaunchState, Text};
 
 use super::owned::Held;
 use super::*;
+use crate::launch::writers::Elsewhere;
 use crate::owned::codex::Unsure;
 use crate::owned::{OwnedAction, Spawn};
 
@@ -31,6 +32,21 @@ pub enum CodexStart {
     },
     /// The run is no longer the session's: it goes.
     Gone,
+}
+
+/// What a new thread started as a copy of another has of it (`codex_copied`).
+pub struct Copied {
+    /// The original's thread, and its title.
+    pub original: String,
+    pub title_of: Option<String>,
+    /// The model and effort it ran with last.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The latest of what was said in it, oldest first, and whether there is more before.
+    pub exchanges: Vec<transcript::Exchange>,
+    pub earlier: bool,
+    /// A turn that runs in the original isn't in the copy.
+    pub before_turn: bool,
 }
 
 /// The session key of a new Codex thread's run until Codex has started the thread.
@@ -103,6 +119,7 @@ impl Engine {
         l.held = Held::Daemon;
         l.run = run;
         l.first_run = run;
+        let copy_of = l.copy_of.clone();
         self.owned_actions.push(OwnedAction::Open(Spawn {
             agent: Agent::Codex,
             sid: unbound_key(lid),
@@ -112,6 +129,7 @@ impl Engine {
             cwd: rec.cwd.clone(),
             worktree: rec.worktree,
             resume: false,
+            copy_of,
             name: title,
             settings: rec.settings.clone(),
             allow_unsafe,
@@ -213,6 +231,134 @@ impl Engine {
         self.launch_changed(lid);
         self.commit();
         Some(sid)
+    }
+
+    /// The title of a copy of Codex thread `original`: after the name the user gave its session,
+    /// else the one Codex has (`named`), else its session's. And that title of the original.
+    /// None when nothing names it: the copy is then named as any new conversation.
+    pub fn codex_copy_title(
+        &self,
+        original: &str,
+        named: Option<&str>,
+    ) -> Option<(String, String)> {
+        let s = self.sessions.get(&format!("codex:{original}"));
+        let of = s
+            .and_then(|s| s.rec.label.as_deref())
+            .or(named)
+            .or_else(|| s.and_then(Session::own_title))
+            .and_then(|t| crate::launch::history::clean_title(&self.redactor.text(t)))?;
+        let taken = |t: &str| {
+            self.sessions
+                .values()
+                .any(|s| s.rec.label.as_deref() == Some(t) || s.rec.title.as_deref() == Some(t))
+        };
+        Some((crate::launch::history::copy_title(&of, taken), of))
+    }
+
+    /// Whether the session of a copied conversation, `sid`, is ended as the copy starts: another
+    /// Codex has its thread, so nothing can be done with it here, and nothing of it is under
+    /// way. The conversation stays, and can be resumed once it is free.
+    pub(super) fn copy_replaces(&self, sid: &str) -> bool {
+        self.rc_is_on(sid)
+            && self.owned_launch(sid).is_some_and(|l| {
+                l.elsewhere().is_some() && !l.rec.stop_pending && !l.rec.codex_unread()
+            })
+            && self
+                .sessions
+                .get(sid)
+                .is_some_and(|s| s.rec.turn == TurnState::Idle && s.queue.is_empty())
+    }
+
+    /// Run `run` of new Codex session `sid` was started as a copy (`c`): what was said in the
+    /// original is shown first, and the original's session ends if nothing can be done with it
+    /// here.
+    pub fn codex_copied(&mut self, sid: &str, run: u64, c: Copied) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.run == run) else {
+            return;
+        };
+        // What it goes on with, which is the original's where the device chose nothing.
+        let s = &mut l.rec.settings;
+        if s.model.is_none() {
+            s.model = c.model.filter(|m| crate::launch::settings::valid_model(m));
+            if s.model.is_some() && s.effort.is_none() {
+                s.effort = c.effort.filter(|e| crate::launch::models::valid_effort(e));
+            }
+        }
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        if let Some(of) = &c.title_of {
+            self.emit(
+                sid,
+                EventBody::notice(NoticeLevel::Info, "session.copied", Text::copied(of), None),
+            );
+        }
+        if c.earlier {
+            let text = Text::earlier_turns_left_out();
+            self.emit(
+                sid,
+                EventBody::notice(NoticeLevel::Info, "session.caught_up", text, None),
+            );
+        }
+        self.mirror_exchanges(
+            sid,
+            c.exchanges.into_iter().map(|x| (Some(x.prompt), x.texts)),
+        );
+        if c.before_turn {
+            let text = Text::copied_before_turn();
+            self.emit(
+                sid,
+                EventBody::notice(NoticeLevel::Warn, "session.copied", text, None),
+            );
+        }
+        let original = format!("codex:{}", c.original);
+        if self.copy_replaces(&original) {
+            let title = self
+                .sessions
+                .get(sid)
+                .and_then(Session::own_title)
+                .or(c.title_of.as_deref())
+                .unwrap_or("Codex")
+                .to_owned();
+            self.rc_off(&original, Origin::Device, Text::continued_in_copy(&title));
+        }
+        self.commit();
+    }
+
+    /// The bound Codex sessions whose thread the daemon hasn't open, for a look at whether
+    /// another Codex has: the session, its thread, and the thread's rollout.
+    pub fn codex_watch_list(&self) -> Vec<(String, String, Option<String>)> {
+        self.launches
+            .values()
+            .filter(|l| {
+                l.rec.owned && l.rec.state == LaunchState::Bound && l.held == Held::Released
+            })
+            .filter_map(|l| {
+                let sid = l.rec.session_id.clone()?;
+                let thread = sid.strip_prefix("codex:")?.to_owned();
+                let path = self.sessions.get(&sid)?.rec.transcript_path.clone();
+                Some((sid, thread, path))
+            })
+            .collect()
+    }
+
+    /// Another Codex has the thread of owned session `sid` (`seen`), or none has any more.
+    /// `run`: the run that was refused for it; else it was looked for while the daemon hadn't
+    /// the thread open.
+    pub fn codex_seen_elsewhere(&mut self, sid: &str, run: Option<u64>, seen: Option<Elsewhere>) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| match run {
+            Some(run) => l.run == run,
+            None => l.held == Held::Released,
+        }) else {
+            return;
+        };
+        if l.elsewhere == seen {
+            return;
+        }
+        tracing::info!(sid, elsewhere = ?seen, "who has the Codex thread changed");
+        l.elsewhere = seen;
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
     }
 
     /// Run `run` of new launch `lid` ended before its thread was bound: the launch fails
@@ -563,6 +709,7 @@ impl Engine {
             cwd,
             worktree: false,
             resume: true,
+            copy_of: None,
             name: None,
             settings: l.rec.settings.clone(),
             allow_unsafe,

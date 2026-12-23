@@ -20,7 +20,7 @@ From the native denrei iPhone app, you start a Claude Code or Codex session in o
 - See at a glance, in a widget, which sessions need you
 - Stop the current turn
 
-Back at your desk, `denrei resume` or the menu of denrei for Mac opens the same conversation in a terminal. Close it there, or tap **Continue Here** on the phone, and it goes on on the phone. While the Claude desktop app only shows it, you can use it from the phone as it is. Nothing is installed in Claude Code or Codex.
+Back at your desk, `denrei resume` or the menu of denrei for Mac opens the same conversation in a terminal. Close it there, or tap **Continue Here** on the phone, and it goes on on the phone. While the Claude desktop app only shows it, you can use it from the phone as it is. A Codex conversation the ChatGPT app has open goes on on the phone in a copy. Nothing is installed in Claude Code or Codex.
 
 ## Why
 

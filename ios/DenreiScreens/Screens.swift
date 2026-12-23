@@ -736,6 +736,78 @@ final class Screens: XCTestCase {
         try check(app, "33e-open-on-mac-codex")
     }
 
+    /// A Codex session whose conversation the ChatGPT app has open: its row and its card, a copy
+    /// made with what was written, and what becomes of the original; New Session's past
+    /// conversations and form; a copy that can't be made.
+    @MainActor func test39Copy() throws {
+        let copy = japanese ? "コピーで続ける" : "Continue in a Copy"
+        func write(_ app: XCUIApplication) {
+            let field = app.descendants(matching: .any).matching(
+                NSPredicate(format: "placeholderValue == %@", japanese ? "コピーへの指示" : "Instruction for the copy")).firstMatch
+            XCTAssert(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText("Add the author to each entry")
+            sleep(1)
+        }
+        var app = launch("in-app")
+        openMac(app, "Studio Mac")
+        _ = sessionRow(app, "RSS")
+        try check(app, "39-sessions-in-app")
+        tapSession(app, "RSS")
+        sleep(1)
+        try check(app, "39b-session-in-app")
+        write(app)
+        try check(app, "39c-session-in-app-written")
+        app.buttons[copy].firstMatch.tap()
+        let made = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Copy: '")).firstMatch
+        XCTAssert(made.waitForExistence(timeout: 10))
+        sleep(2)
+        try check(app, "39d-copy")
+        app.navigationBars.buttons.firstMatch.tap()
+        sleep(1)
+        openEnded(app)
+        try check(app, "39e-sessions-copied")
+        tapSession(app, "RSS")
+        sleep(1)
+
+        app = launch("in-app-busy")
+        open(app, "RSS")
+        sleep(1)
+        try check(app, "39f-session-works-in-app")
+        app.navigationBars.buttons.firstMatch.tap()
+        tapSession(app, "infra")
+        sleep(1)
+        try check(app, "39g-session-in-another-codex")
+
+        app = launch("in-app-fails")
+        open(app, "RSS")
+        write(app)
+        app.buttons[copy].firstMatch.tap()
+        XCTAssert(app.alerts.firstMatch.waitForExistence(timeout: 10))
+        sleep(1)
+        try check(app, "39h-copy-failed")
+        app.alerts.buttons.firstMatch.tap()
+        sleep(1)
+        try check(app, "39i-copy-failed-kept")
+
+        app = launch("in-app")
+        openMac(app, "Studio Mac")
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        app.buttons["Codex"].firstMatch.tap()
+        sleep(2)
+        app.staticTexts["my-app"].firstMatch.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "会話" : "Conversation")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        sleep(1)
+        row.tap()
+        sleep(1)
+        try check(app, "39j-conversations-in-app")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", japanese ? "CDN" : "CDN")).firstMatch.tap()
+        sleep(1)
+        try check(app, "39k-new-session-copy")
+    }
+
     /// The row of a session in Ended, the section opened.
     @MainActor private func endedRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
         openMac(app, "Studio Mac")

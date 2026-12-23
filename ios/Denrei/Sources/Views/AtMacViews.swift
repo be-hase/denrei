@@ -113,6 +113,64 @@ struct AtMacBanner: View {
     }
 }
 
+/// Above the composer while another Codex at the Mac, an app's say, has the session's conversation:
+/// it can't be taken over, but it goes on here in a copy, with what is written in the composer
+/// (docs/spec/07-ios-app.md#going-on-in-a-copy).
+struct ElsewhereBanner: View {
+    let host: HostConnection
+    let session: SessionModel
+    let mac: AtMac
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "desktopcomputer")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
+                    Group {
+                        if mac.working {
+                            // Quitting the app would stop what runs there.
+                            Text("Here you can continue in a copy. The turn that is running won't be in it.")
+                        } else if let app = mac.app {
+                            Text("Here you can continue in a copy. To use the original here, quit the \(app) app on the Mac.")
+                        } else {
+                            Text("Here you can continue in a copy. To use the original here, close it on the Mac.")
+                        }
+                        if written {
+                            Text("What you've written is sent to the copy.")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Group {
+                if session.startingCopy {
+                    ProgressView().accessibilityLabel("Making the copy")
+                } else {
+                    Button("Continue in a Copy") { Task { await host.continueInCopy(session) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(host.state != .online || !session.images.sendable)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal)
+        .padding(.top, 8)
+    }
+
+    private var written: Bool {
+        !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.images.isEmpty
+    }
+}
+
 extension View {
     /// Asks what becomes of what a terminal at the Mac does with a conversation (`mac`, while it
     /// isn't idle), and gives the answer.

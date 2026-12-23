@@ -14,15 +14,14 @@ struct PastConversation: Identifiable, Equatable {
     var updated: Date?
     /// It may be running, in denrei or at the Mac: it can't be resumed until it ends.
     var running: Bool
-    /// Claude Code: open at the Mac (`at_mac`), so it can't be resumed until it is closed
-    /// there.
+    /// Open at the Mac (`at_mac`), so it can't be resumed until it is closed there.
     var atMac = false
     /// With `atMac`: what has it there. Nil from a Mac that doesn't say.
     var mac: AtMac?
 
-    /// Whether it may be picked to resume: nothing has it, or the Mac can close the terminal that
-    /// does.
-    var available: Bool { !running && !atMac || mac?.hold != nil }
+    /// Whether it may be picked: nothing has it, the Mac can close the terminal that does, or it
+    /// goes on in a copy.
+    var available: Bool { !running && !atMac || mac?.hold != nil || mac?.copy == true }
 
     /// Whether its title has `query`, or there is none.
     func matches(_ query: String) -> Bool {
@@ -270,13 +269,49 @@ extension SessionModel {
     }
 
     /// What a resumption of it sends: its agent and directory, with `settings`.
-    func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil) -> LaunchRequest? {
+    func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil, copy: Bool = false) -> LaunchRequest? {
         guard let conversation = conversationID else { return nil }
         let cwd = summary.cwd
         return LaunchRequest(
             agent: summary.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: cwd).lastPathComponent, path: cwd, lastUsed: 0, git: false),
-            worktree: false, prompt: "", settings: settings, resume: conversation, takeOver: takeOver)
+            worktree: false, prompt: "", settings: settings, resume: conversation, takeOver: takeOver, copy: copy)
+    }
+}
+
+extension HostConnection {
+    /// Goes on in a copy of `session`'s conversation, which another Codex has open, with what the
+    /// composer has as its first instruction. That stays in the composer until the copy is there
+    /// (`SessionModel.copied`), or for good if it can't be made.
+    func continueInCopy(_ session: SessionModel) async {
+        guard !session.startingCopy, session.elsewhere != nil else { return }
+        session.startingCopy = true
+        do {
+            let draft = session.draft
+            let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A skill goes as the agent takes it, as in an instruction.
+            let agent = session.summary.agent
+            let named = SlashPalette.named(typed, in: session.paletteCommands, agent: agent)
+            let text = named.flatMap { $0.0.run == .agent ? PromptCommand(name: $0.0.name, args: $0.1).text(for: agent) : nil }
+            let uploaded = session.images.isEmpty ? nil : try await session.images.upload(to: self)
+            guard var request = session.resumeRequest(settings: session.summary.launchSettings, copy: true) else {
+                session.startingCopy = false
+                return
+            }
+            request.prompt = text ?? typed
+            request.attachments = uploaded?.ids ?? []
+            guard Self.fits(request) else { throw CommandFailed(code: "too_large", message: nil) }
+            let id = try await launch(request, commandID: session.copyAttempts.commandID(for: request))
+            session.wait(for: .init(launch: id, draft: draft, images: uploaded))
+            // It may be there already.
+            settleCopies()
+        } catch {
+            session.startingCopy = false
+            session.copyAttempts.failed(error)
+            if (error as? CommandFailed)?.code == "bad_attachment" { session.images.forgetUploads() }
+            // An image that can't be sent says why itself.
+            if !(error is AttachmentTransfer.Failure) { session.copyError = LaunchRefusal.text(error, for: .resume) }
+        }
     }
 }
 

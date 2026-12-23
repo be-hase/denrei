@@ -125,7 +125,7 @@ struct AtMacTests {
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
         let take = TakeOver(hold: "h", whenIdle: true)
         let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", resume: "6f1e", takeOver: take)
-        guard case let .launchStart(_, _, _, _, _, _, resume, takeOver) = HostConnection.command(request) else {
+        guard case let .launchStart(_, _, _, _, _, _, resume, takeOver, _) = HostConnection.command(request) else {
             Issue.record("not a launch.start"); return
         }
         #expect(resume == "6f1e" && takeOver == take)

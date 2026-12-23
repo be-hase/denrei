@@ -316,7 +316,11 @@ impl Engine {
             cwd: s.rec.cwd.clone(),
             device,
             held,
-            mac: self.launches[&lid].shown_ref().mac,
+            mac: self.launches[&lid]
+                .shown_ref()
+                .mac
+                .filter(|_| agent == Agent::Claude)
+                .map(|m| *m),
             busy,
             handoff: self.mac_handoff_holds(sid),
             program: self.mac_program(agent),

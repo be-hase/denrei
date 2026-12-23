@@ -9,6 +9,7 @@ use denrei_proto::Text;
 use denrei_proto::{LaunchInfo, LaunchRef, LaunchSettings, LaunchState};
 
 use super::*;
+use crate::launch::writers::Elsewhere;
 use crate::launch::{self, Action, settings};
 use crate::owned::mac::{Doing, MacHold};
 
@@ -94,6 +95,11 @@ pub(super) struct Launch {
     /// It resumes a conversation a terminal has, and hasn't opened it yet: opened once the
     /// terminal is closed, also with nothing queued.
     pub opens_once_free: bool,
+    /// Codex: another Codex than the one denrei shares has the thread, as last looked for or as
+    /// Codex said. Nothing can be sent to it meanwhile.
+    pub elsewhere: Option<Elsewhere>,
+    /// Codex: the thread it is started as a copy of.
+    pub copy_of: Option<String>,
     /// Codex, being ended (`LaunchRec::stop_pending`): who asked.
     pub end_by: Origin,
     /// Codex: devices were told that ending it failed, or it was still to do at a restart:
@@ -138,9 +144,30 @@ pub(super) fn at_mac(hold: Option<&MacHold>) -> Option<denrei_proto::AtMac> {
         take_over: name.is_some(),
         hold: name,
         remote: h.remote,
-        when_idle: false,
-        closing: false,
+        ..Default::default()
     })
+}
+
+/// What a Codex session's summary, or a past conversation, says of the other Codex that has
+/// its thread.
+pub(super) fn codex_elsewhere(e: &Elsewhere) -> denrei_proto::AtMac {
+    let place = if e.app.is_some() {
+        "codex_app"
+    } else {
+        "codex"
+    };
+    let state = match e.busy {
+        Some(true) => "busy",
+        Some(false) => "idle",
+        None => "unknown",
+    };
+    denrei_proto::AtMac {
+        place: place.to_owned(),
+        state: state.to_owned(),
+        app: e.app.clone(),
+        copy: true,
+        ..Default::default()
+    }
 }
 
 /// The refusal `why` of a take-over: `data` says what has the conversation at the Mac now.
@@ -220,15 +247,32 @@ impl Launch {
         }
     }
 
+    /// The other Codex that has the thread, while the daemon hasn't it open itself.
+    pub(super) fn elsewhere(&self) -> Option<&Elsewhere> {
+        self.elsewhere
+            .as_ref()
+            .filter(|_| self.held == super::Held::Released)
+    }
+
     /// What its session's summary says of it.
     pub(super) fn shown_ref(&self) -> LaunchRef {
         let held = self.shown_held();
+        if let Some(e) = self.elsewhere() {
+            return LaunchRef {
+                mac: Some(Box::new(codex_elsewhere(e))),
+                // A terminal can't open it either.
+                attach_hint: None,
+                ..launch_ref(&self.rec, held)
+            };
+        }
         let mac = at_mac(self.mac.as_ref().filter(|_| held == super::Held::Mac));
         LaunchRef {
-            mac: mac.map(|m| denrei_proto::AtMac {
-                when_idle: self.close_when_idle.is_some(),
-                closing: self.closing,
-                ..m
+            mac: mac.map(|m| {
+                Box::new(denrei_proto::AtMac {
+                    when_idle: self.close_when_idle.is_some(),
+                    closing: self.closing,
+                    ..m
+                })
             }),
             ..launch_ref(&self.rec, held)
         }
@@ -268,6 +312,8 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         closed: None,
         knew: None,
         opens_once_free: false,
+        elsewhere: None,
+        copy_of: None,
         end_by: Origin::Device,
         end_owed: false,
     }
@@ -437,10 +483,14 @@ impl Engine {
             && s.launch.as_ref().is_some_and(|r| r.id == rec.id)
             && s.launch.as_ref() != Some(&r)
         {
-            s.launch = Some(r);
+            s.launch = Some(r.clone());
             self.dirty.insert(sid.to_owned());
         }
-        self.emit("", EventBody::LaunchUpdated(info(&rec, held)));
+        let mut told = info(&rec, held);
+        if r.mac.is_some() && rec.agent == Agent::Codex {
+            told.attach_hint = None;
+        }
+        self.emit("", EventBody::LaunchUpdated(told));
     }
 
     /// Launches that count toward `maxLaunched`.
@@ -714,6 +764,7 @@ impl Engine {
                 mode,
                 resume,
                 take_over,
+                copy,
             } => self.launch_start(
                 device,
                 device_id,
@@ -721,7 +772,7 @@ impl Engine {
                 reads,
                 (*agent, path, *worktree, prompt.as_deref(), attachments),
                 settings::of(model, effort, mode),
-                (resume.as_deref(), take_over.as_ref()),
+                (resume.as_deref(), take_over.as_ref(), *copy),
             ),
             CommandOp::LaunchHistory { agent, .. } => self.launch_history(id, *agent, reads),
             CommandOp::SessionEnd { s, launch } => {
@@ -752,7 +803,7 @@ impl Engine {
             &Vec<String>,
         ),
         chosen: LaunchSettings,
-        (resume, take_over): (Option<&str>, Option<&denrei_proto::TakeOver>),
+        (resume, take_over, copy): (Option<&str>, Option<&denrei_proto::TakeOver>, bool),
     ) -> CommandResult {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
@@ -772,16 +823,27 @@ impl Engine {
         if worktree && !candidate.git {
             return err(id, "bad_request", Text::worktree_needs_git());
         }
+        if copy && (agent != Agent::Codex || resume.is_none()) {
+            let why = Text::plain("only a Codex conversation is copied");
+            return err(id, "bad_request", why);
+        }
         let mut cwd = candidate.path.clone();
         // What at the Mac has the conversation it resumes, to be closed there for it.
         let mut hold = None;
         if let Some(conv) = resume {
             self.forget_ended_exec(agent, conv);
-            match self.resume_check(agent, conv, worktree, &reads, take_over) {
+            match self.resume_check(agent, conv, worktree, &reads, take_over, copy) {
                 Ok((dir, at_mac)) => (cwd, hold) = (dir, at_mac),
                 Err((code, why, at_mac)) => {
                     return not_taken_over(id, code, why, at_mac.as_deref());
                 }
+            }
+            // Refused here, nothing of what was written is lost. Codex refuses one opened
+            // there since, as the daemon opens it.
+            if !copy && let Some(e) = reads.elsewhere.get(conv) {
+                let mut r = err(id, "busy", Text::codex_open_in_app());
+                r.data = Some(json!({"mac": codex_elsewhere(e)}));
+                return r;
             }
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
@@ -795,7 +857,11 @@ impl Engine {
         if self.sent_too_long_ago(cmd.sent_at) {
             return err(id, "stale", Text::stale());
         }
-        if self.counting() >= self.cfg.max_launched {
+        // The original's session ends as the copy takes its place (`codex_copied`).
+        let makes_room = resume
+            .filter(|_| copy)
+            .is_some_and(|conv| self.copy_replaces(&format!("codex:{conv}")));
+        if self.counting() >= self.cfg.max_launched + usize::from(makes_room) {
             return err(id, "limit", Text::launches_full(self.cfg.max_launched));
         }
         let mut launch_id = launch::new_id();
@@ -831,7 +897,8 @@ impl Engine {
             settings: chosen.clone(),
             restarting: false,
             restart_reason: None,
-            resume: resume.map(str::to_owned),
+            // A copy is a conversation of its own.
+            resume: resume.filter(|_| !copy).map(str::to_owned),
             // The daemon runs every launched conversation itself.
             owned: true,
             // A resumed Claude Code conversation has begun already. A Codex thread is opened
@@ -853,6 +920,7 @@ impl Engine {
         };
         let mut l = new_launch(rec, false);
         l.git_dir = reads.git_dir.clone();
+        l.copy_of = resume.filter(|_| copy).map(str::to_owned);
         self.launches.insert(launch_id.clone(), l);
         self.bind_attachments(attachments, None, Some(&launch_id));
         self.launch_changed(&launch_id);
@@ -863,6 +931,8 @@ impl Engine {
         let launch_name =
             || launch::history::launch_title(&self.redactor.text(prompt.unwrap_or("")));
         let title = match resume {
+            // Named after the original by its driver, which asks Codex for its name.
+            Some(_) if copy => None,
             None => launch_name(),
             Some(conv) => reads
                 .resume_title
@@ -901,6 +971,7 @@ impl Engine {
         worktree: bool,
         reads: &launch::Reads,
         take_over: Option<&denrei_proto::TakeOver>,
+        copy: bool,
     ) -> Result<(String, Option<MacHold>), NotResumed> {
         let no = |code, why| Err((code, why, None));
         if !launch::is_uuid(conv) {
@@ -914,7 +985,8 @@ impl Engine {
             Some(Err(why)) => return no("not_found", why.clone()),
             Some(Ok(dir)) => dir.clone(),
         };
-        if self.conversation_held(agent, conv, None) {
+        // A copy leaves the original as it is, whoever has it.
+        if !copy && self.conversation_held(agent, conv, None) {
             return no("busy", Text::resume_running());
         }
         if agent == Agent::Claude {
@@ -1054,9 +1126,11 @@ impl Engine {
                 let sid = format!("{}:{}", agent.as_str(), p.id);
                 let s = self.sessions.get(&sid);
                 let held = self.conversation_held(agent, &p.id, None);
-                let elsewhere = elsewhere(&p);
+                let codex = reads.elsewhere.get(&p.id);
+                let elsewhere = elsewhere(&p) || codex.is_some();
                 // Open in a process the daemon doesn't run: at the Mac.
                 let at_mac = self.owned_at_mac(&sid)
+                    || codex.is_some()
                     || (agent == Agent::Claude
                         && elsewhere
                         && !matches!(self.held(&sid), Some(Held::Daemon | Held::Releasing)));
@@ -1087,7 +1161,9 @@ impl Engine {
                     updated_at: p.updated_at,
                     running,
                     at_mac,
-                    mac: self::at_mac(hold.as_ref()),
+                    mac: codex
+                        .map(codex_elsewhere)
+                        .or_else(|| self::at_mac(hold.as_ref())),
                 }
             })
             .collect();

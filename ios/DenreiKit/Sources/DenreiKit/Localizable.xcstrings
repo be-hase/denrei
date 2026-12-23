@@ -259,6 +259,16 @@
         }
       }
     },
+    "A turn is still running in the original. This copy goes on from before it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "元の会話ではターンが実行中です。このコピーは、そのターンの前から続きます。"
+          }
+        }
+      }
+    },
     "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
       "localizations" : {
         "ja" : {
@@ -1476,6 +1486,16 @@
         }
       }
     },
+    "it goes on in “%@”" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」で続けています"
+          }
+        }
+      }
+    },
     "it had already ended" : {
       "localizations" : {
         "ja" : {
@@ -2449,6 +2469,16 @@
         }
       }
     },
+    "the conversation is archived in Codex; unarchive it at the Mac first" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はCodexでアーカイブされています。先にMacでアーカイブを解除してください"
+          }
+        }
+      }
+    },
     "the conversation is open at the Mac; close it there, then send again" : {
       "localizations" : {
         "ja" : {
@@ -2465,6 +2495,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "その会話は別の場所で開かれています。先にそちらで閉じてください"
+          }
+        }
+      }
+    },
+    "the conversation is open in another app at the Mac; quit that app there, or continue in a copy" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はMacの別のアプリで使用中です。Macでそのアプリを終了するか、コピーで続けてください"
+          }
+        }
+      }
+    },
+    "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話はまだ最初のターンの途中で、コピーできる内容がありません。終わってから、もう一度お試しください"
           }
         }
       }
@@ -3340,16 +3390,6 @@
         }
       }
     },
-    "the thread is open in the Codex app; close it there, then send again" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスレッドはCodexアプリで開かれています。Codexアプリで閉じてから、もう一度送信してください"
-          }
-        }
-      }
-    },
     "the thread's settings changed before /compact" : {
       "localizations" : {
         "ja" : {
@@ -3556,6 +3596,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このiPhoneのdenreiが古すぎます"
+          }
+        }
+      }
+    },
+    "This is a copy of “%@”. The original stays as it is." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」のコピーです。元の会話はそのまま残ります。"
           }
         }
       }

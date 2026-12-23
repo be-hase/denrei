@@ -37,6 +37,7 @@ pub mod history;
 pub mod models;
 pub mod settings;
 pub mod slash;
+pub mod writers;
 
 /// `n` random characters of lowercase base32, from the OS's random source.
 pub(crate) fn random_chars(n: usize) -> String {
@@ -429,6 +430,9 @@ pub struct Reads {
     /// `launch.history`: the worktrees agents made of the directory's repository, whose
     /// conversations are listed with the directory's (`history::agent_worktrees`).
     pub worktrees: Vec<String>,
+    /// Codex, for `resume` and `launch.history`: the conversations another Codex than the one
+    /// denrei shares has open (`writers`). A hint: Codex decides as one is resumed.
+    pub elsewhere: std::collections::HashMap<String, writers::Elsewhere>,
     /// `launch.start`: what the directories it may run in are (the resolved path, and the
     /// directory a resume goes on in), as read with the rest.
     pub dirs: Vec<DirMark>,
@@ -643,6 +647,7 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         conversations: None,
         agents: None,
         worktrees: Vec::new(),
+        elsewhere: Default::default(),
         dirs: Vec::new(),
     };
     if let Some(Ok(p)) = reads.resolved.clone() {
@@ -680,6 +685,9 @@ impl Reads {
                 Agent::Codex => history::codex_conversation_cwd(loc, id),
             };
             self.resume = Some(match recorded {
+                None if self.agent == Agent::Codex && history::codex_archived(loc, id) => {
+                    Err(Text::codex_archived())
+                }
                 None => Err(Text::resume_not_found()),
                 Some(None) => Err(Text::resume_other_dir()),
                 Some(Some(cwd)) => history::resume_dir(&cwd, &dir, loc),
@@ -1125,6 +1133,12 @@ pub(crate) fn proc_parent(pid: u32) -> Option<u32> {
 pub(crate) fn proc_start(pid: u32) -> Option<String> {
     let pid = i32::try_from(pid).ok().filter(|p| *p > 1)?;
     proc_info(pid).map(|p| p.start)
+}
+
+/// When process `pid` started, as `proc_start`, and its executable.
+fn proc_start_and_exe(pid: u32) -> Option<(String, String)> {
+    let pid = i32::try_from(pid).ok().filter(|p| *p > 1)?;
+    proc_info(pid).map(|p| (p.start, p.exe))
 }
 
 /// What is known of process `pid` right now.

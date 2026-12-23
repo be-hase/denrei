@@ -72,10 +72,11 @@ commands:
                       launch a session there (n from /candidates; -w: in a worktree)
   /history <claude|codex> <n|path> [cursor]
                       list the agent's past conversations there (n from /candidates)
-  /resume <claude|codex> <n|path> <n|id> [take=now|interrupt|idle] [model=..] [effort=..]
-          [mode=..] [prompt]
+  /resume <claude|codex> <n|path> <n|id> [copy=yes] [take=now|interrupt|idle] [model=..]
+          [effort=..] [mode=..] [prompt]
                       launch a session that continues a past conversation (n from /history;
-                      take: closing the terminal at the Mac that has it, as /take)
+                      take: closing the terminal at the Mac that has it, as /take; copy:
+                      Codex, going on in a copy of it)
   /settings [model=..] [effort=..] [mode=..]
                       change the selected launched session's settings (left out: default)
   /commands           list the selected session's slash commands, and how each runs
@@ -259,7 +260,11 @@ impl State {
                 let held = |l: Option<&denrei_proto::LaunchRef>| {
                     let l = l?;
                     Some(match &l.mac {
-                        Some(m) => format!("{} ({}, {})", l.held.as_ref()?, m.place, m.state),
+                        // A Codex thread another Codex has: it is held by nobody here.
+                        Some(m) => {
+                            let held = l.held.as_deref().unwrap_or("elsewhere");
+                            format!("{held} ({}, {})", m.place, m.state)
+                        }
                         None => l.held.clone()?,
                     })
                 };
@@ -1252,6 +1257,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 mode: settings.mode,
                 resume: None,
                 take_over: None,
+                copy: false,
             }))
         }
         "/history" => {
@@ -1272,7 +1278,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
         "/resume" => {
             let mut words = rest.splitn(4, ' ');
             let agent = agent_arg(words.next().unwrap_or(""))?;
-            let usage = "/resume <claude|codex> <n|path> <n|id> [prompt]";
+            let usage = "/resume <claude|codex> <n|path> <n|id> [copy=yes] [prompt]";
             let path = candidate_arg(st, agent, words.next().unwrap_or(""), usage)?;
             let which = words.next().unwrap_or("");
             let conv = match which.parse::<usize>() {
@@ -1291,6 +1297,10 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             };
             let mut prompt = words.next().unwrap_or("").trim();
             let mut take_over = None;
+            let copy = prompt == "copy=yes" || prompt.starts_with("copy=yes ");
+            if copy {
+                prompt = prompt["copy=yes".len()..].trim();
+            }
             if let Some((how, rest)) = prompt
                 .strip_prefix("take=")
                 .map(|p| p.split_once(' ').unwrap_or((p, "")))
@@ -1314,6 +1324,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 mode: settings.mode,
                 resume: Some(conv),
                 take_over,
+                copy,
             }))
         }
         "/settings" => {

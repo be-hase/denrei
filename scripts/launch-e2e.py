@@ -38,7 +38,7 @@ device, and one answered at the Mac closes on it; Stop interrupts the turn and e
 command it ran, and so does End, also over a restart of the daemon; new settings go with the
 next turn; it lists its skills, runs `/diff`, `/review` and `/compact`; a turn goes on
 across a daemon restart and is followed again; and the thread is resumed from its history,
-once refused while the Codex app has it open. Then the daemon is killed during a Claude turn:
+once refused while the Codex app has it open, and gone on with in a copy meanwhile. Then the daemon is killed during a Claude turn:
 after the restart the turn shows interrupted and the next instruction resumes the
 conversation. Last, the first Claude conversation, ended, is listed with its title and resumed
 under its own id.
@@ -754,11 +754,48 @@ def main(work):
         line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the Codex resume's launch")
         refused_id = line.split()[1]
         line = until(lambda l: "instruction: Discarded" in l, "the instruction refused in the Codex app")
-        assert "the thread is open in the Codex app; close it there, then send again" in line, line
+        assert "open in another app at the Mac; quit that app there, or continue in a copy" in line, line
         assert "more tests" not in [r.get("delivered") for r in records(log)]
         send(f"/end {refused_id}")
         until(lambda l: f"] launch {refused_id} " in l and " ended:" in l, "the refused resume's end")
         print("a Codex thread open in the Codex app wasn't resumed, and the device was told why")
+
+        # The app has the thread's lock file open: known before anything is sent, and the thread
+        # goes on in a copy, a session of its own.
+        locks = os.path.join(codex_home, "thread-writer-locks")
+        os.makedirs(locks)
+        with open(os.path.join(locks, thread + ".lock"), "w") as lock:
+            send("/history codex 1")
+            line = until(lambda l: l.strip().startswith("1. "), "the Codex history with the app's lock")
+            # `codex_app` where this script's Python is an app's.
+            assert "[running, at the Mac: codex" in line and ", unknown, " in line, line
+            send("/resume codex 1 1 not this one")
+            until(lambda l: "error (busy)" in l and "continue in a copy" in l, "the resume refused at once")
+            send("/resume codex 1 1 copy=yes on in the copy")
+            line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the copy's launch")
+            copy_id = line.split()[1]
+            line = until(lambda l: f"] launch {copy_id} " in l and " bound:" in l, "the copy's binding")
+            assert f"→ {session};" not in line, line
+            got = wait_for(log, lambda r: r.get("delivered") == "on in the copy", "the copy's instruction")
+            assert got["sid"] != thread, got
+            made = codex_runs("copied")[-1]
+            assert (made["threadId"], made["cwd"], made["approvalPolicy"], made["sandbox"]) == \
+                (thread, repo, "on-request", "workspace-write"), made
+            assert codex_runs("name")[-1] == {"threadId": got["sid"], "name": "Copy: add a test"}
+            assert "not this one" not in [r.get("delivered") for r in records(log)]
+            send(f"/end {copy_id}")
+            until(lambda l: f"] launch {copy_id} " in l and " ended:" in l, "the copy's end")
+            assert os.path.exists(lock.name), "the lock file was removed"
+        # Left behind by an app that crashed, the file holds nothing.
+        send("/close")
+        until(lambda l: l.strip() == "ok: closed" or "error (busy)" in l, "the result of /close", 10)
+        # The original, as the copy was made from it, is listed as free (its place among the two varies).
+        os.remove(os.path.join(work, "fake-state", got["sid"]))
+        send("/history codex 1")
+        line = until(lambda l: l.strip().startswith("1. "), "the Codex history once the app is gone")
+        assert line.strip() == f"1. {thread} add a test [{session}]", line
+        print("a Codex thread another app has open went on in a copy, and the original stayed as it was")
+        send(f"/use {session}")
         os.remove(os.path.join(work, "fake-state", thread + ".desktop"))
         for _ in range(20):
             send("/close")

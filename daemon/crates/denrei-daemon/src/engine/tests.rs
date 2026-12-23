@@ -2004,6 +2004,7 @@ mod attached;
 mod attachments;
 mod background;
 mod codex;
+mod elsewhere;
 mod fuzz;
 mod launch_settings;
 mod launching;

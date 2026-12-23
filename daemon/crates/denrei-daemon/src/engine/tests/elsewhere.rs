@@ -1,0 +1,158 @@
+//! Codex threads another Codex than the resident app-server has open: what devices are told
+//! of them, and what `launch.start` makes of one.
+
+use super::launching::{CSID, Lab, THREAD, launch_id, opened};
+use super::*;
+use crate::launch::writers::Elsewhere;
+
+fn app(busy: bool) -> Elsewhere {
+    Elsewhere {
+        app: Some("ChatGPT".into()),
+        since: Some(1),
+        busy: Some(busy),
+    }
+}
+
+/// The lab, with the rollout of `THREAD`.
+fn lab() -> Lab {
+    let lab = Lab::new();
+    let meta = json!({"type": "session_meta", "payload": {"id": THREAD, "cwd": lab.repo}});
+    let rollout = format!("codex/sessions/2026/12/15/rollout-2026-12-15T00-00-00-{THREAD}.jsonl");
+    std::fs::write(lab.root.join(rollout), format!("{meta}\n")).unwrap();
+    lab
+}
+
+fn start(lab: &Lab, copy: bool) -> Command {
+    cmd(CommandOp::LaunchStart {
+        agent: Agent::Codex,
+        path: lab.repo.clone(),
+        worktree: false,
+        prompt: Some("go on".into()),
+        attachments: vec![],
+        model: None,
+        effort: None,
+        mode: None,
+        resume: Some(THREAD.into()),
+        take_over: None,
+        copy,
+    })
+}
+
+/// Runs `c` with what was read of who has `THREAD`.
+fn command(lab: &Lab, e: &mut Engine, c: &Command, by: Option<Elsewhere>) -> CommandResult {
+    let (resume, history) = Engine::launch_history_wanted(c);
+    let (agent, path) = Engine::launch_reads_wanted(c).unwrap();
+    let mut r = crate::launch::read(agent, path.as_deref(), &lab.locations()).with_history(
+        resume.as_deref(),
+        None,
+        &lab.locations(),
+        std::time::Instant::now() + Duration::from_secs(60),
+    );
+    if history.is_some() {
+        let past = |id: &str| crate::launch::history::Past {
+            id: id.into(),
+            title: Some("Fix the build".into()),
+            updated_at: 1,
+            empty: false,
+            rollout: None,
+        };
+        let other = "019b2c4d-0000-7000-8000-00000000abcd";
+        r.conversations = Some(Ok(Some((vec![past(THREAD), past(other)], None))));
+    }
+    r.elsewhere.extend(by.map(|by| (THREAD.to_owned(), by)));
+    e.set_launch_reads(Some(r));
+    e.command("phone", c)
+}
+
+#[test]
+fn a_thread_an_app_has_is_refused_before_anything_is_bound() {
+    let lab = lab();
+    let mut e = lab.engine(Config::default());
+    let r = command(&lab, &mut e, &start(&lab, false), Some(app(true)));
+    assert_eq!(r.code.as_deref(), Some("busy"));
+    assert_eq!(r.detail.as_ref().unwrap()["code"], "codex_open_in_app");
+    assert_eq!(
+        r.data.unwrap()["mac"],
+        json!({"place": "codex_app", "state": "busy", "app": "ChatGPT", "copy": true})
+    );
+    assert!(e.session(CSID).is_none() && e.launches.is_empty());
+    // Free, it is resumed.
+    assert!(command(&lab, &mut e, &start(&lab, false), None).ok);
+}
+
+#[test]
+fn an_archived_thread_says_so() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let dir = lab.root.join("codex/archived_sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("rollout-2026-12-15T00-00-00-{THREAD}.jsonl")),
+        "",
+    )
+    .unwrap();
+    for copy in [false, true] {
+        let r = command(&lab, &mut e, &start(&lab, copy), None);
+        assert_eq!(r.code.as_deref(), Some("not_found"));
+        assert_eq!(r.detail.unwrap()["code"], "codex_archived");
+    }
+}
+
+#[test]
+fn past_conversations_say_which_an_app_has() {
+    let lab = lab();
+    let mut e = lab.engine(Config::default());
+    let history = cmd(CommandOp::LaunchHistory {
+        agent: Agent::Codex,
+        path: lab.repo.clone(),
+        cursor: None,
+    });
+    let r = command(&lab, &mut e, &history, Some(app(false)));
+    let list = r.data.unwrap()["conversations"].clone();
+    // An older app shows it as open at the Mac, which can't be picked.
+    assert_eq!(list[0]["running"], true);
+    assert_eq!(list[0]["at_mac"], true);
+    assert_eq!(
+        list[0]["mac"],
+        json!({"place": "codex_app", "state": "idle", "app": "ChatGPT", "copy": true})
+    );
+    assert!(list[1].get("running").is_none() && list[1].get("mac").is_none());
+}
+
+#[test]
+fn a_copy_is_a_new_conversation_and_takes_the_place_of_its_original() {
+    let lab = lab();
+    let mut e = lab.engine(Config {
+        max_launched: 1,
+        ..Config::default()
+    });
+    launch_id(&command(&lab, &mut e, &start(&lab, false), None));
+    let run = opened(&mut e).run;
+    // While nobody else has the original, the copy would be one session too many.
+    let r = command(&lab, &mut e, &start(&lab, true), None);
+    assert_eq!(r.code.as_deref(), Some("limit"));
+    e.codex_seen_elsewhere(CSID, Some(run), Some(app(false)));
+    e.owned_exited(CSID, run, Some(Text::codex_open_in_app()));
+    let mac = e.session(CSID).unwrap().launch.unwrap().mac.unwrap();
+    assert_eq!((mac.app.as_deref(), mac.copy), (Some("ChatGPT"), true));
+    let id = launch_id(&command(&lab, &mut e, &start(&lab, true), Some(app(false))));
+    let spawn = opened(&mut e);
+    assert_eq!(spawn.copy_of.as_deref(), Some(THREAD));
+    assert!(!spawn.resume && spawn.conversation.is_empty());
+    assert_eq!(e.launches[&id].rec.session_id, None);
+    assert_eq!(e.launches[&id].rec.resume, None);
+    // The original's session stays until there is a copy.
+    assert!(e.session(CSID).unwrap().rc);
+}
+
+#[test]
+fn only_a_codex_conversation_is_copied() {
+    let lab = lab();
+    let mut e = lab.engine(Config::default());
+    let mut c = start(&lab, true);
+    if let CommandOp::LaunchStart { resume, .. } = &mut c.op {
+        *resume = None;
+    }
+    let r = lab.command(&mut e, &c);
+    assert_eq!(r.code.as_deref(), Some("bad_request"));
+}

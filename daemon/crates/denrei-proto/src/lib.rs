@@ -449,17 +449,19 @@ pub struct LaunchRef {
     /// reads as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
-    /// While `held` is `mac`: what has the conversation there. An older daemon sends none.
+    /// What has the conversation at the Mac: Claude Code, while `held` is `mac`; Codex, while
+    /// another Codex than the one denrei shares has the thread. An older daemon sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac: Option<AtMac>,
+    pub mac: Option<Box<AtMac>>,
 }
 
-/// The process at the Mac that has a Claude Code conversation
+/// What has a conversation at the Mac
 /// (docs/spec/05-protocol.md#who-has-it-at-the-mac). A value of `place` or `state` a receiver
 /// doesn't know reads as `unknown`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AtMac {
-    /// `terminal`, `claude_app` (the Claude desktop app), `other` or `unknown`.
+    /// Claude Code: `terminal`, `claude_app` (the Claude desktop app), `other` or `unknown`.
+    /// Codex: `codex_app` (an app with a Codex of its own, `app`) or `codex` (another Codex).
     pub place: String,
     /// `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background`
     /// (something it started runs, or is scheduled), `suspended` (Ctrl-Z in a terminal) or
@@ -482,6 +484,12 @@ pub struct AtMac {
     /// It is being closed there now.
     #[serde(default, skip_serializing_if = "is_false")]
     pub closing: bool,
+    /// With `place` `codex_app`: the app's name (`ChatGPT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// A device can go on in a copy of the conversation (`launch.start` with `copy`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copy: bool,
 }
 
 /// What `launch.start` with `resume` does about a terminal at the Mac that has the
@@ -567,7 +575,7 @@ pub struct Conversation {
     /// It may be running now (it can't be resumed then).
     #[serde(default, skip_serializing_if = "is_false")]
     pub running: bool,
-    /// Claude Code: it is open at the Mac, in a terminal or an app (`running` is set too).
+    /// It is open at the Mac, in a terminal or an app (`running` is set too).
     #[serde(default, skip_serializing_if = "is_false")]
     pub at_mac: bool,
     /// With `at_mac`: what has it there. An older daemon sends none.
@@ -1147,6 +1155,11 @@ pub enum CommandOp {
         /// first. A daemon that doesn't know it refuses to resume one that is open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take_over: Option<TakeOver>,
+        /// With `resume`, Codex: goes on in a copy of the conversation, a new one with what was
+        /// said so far, and leaves the original as it is. Offered only where the daemon says
+        /// so (`AtMac::copy`): one that doesn't know it would resume the original.
+        #[serde(default, skip_serializing_if = "is_false")]
+        copy: bool,
     },
     /// The agent's past conversations in a candidate directory, newest first
     /// (docs/spec/05-protocol.md#launchhistory).

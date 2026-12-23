@@ -23,7 +23,15 @@ enum ConversationPlace: String {
 extension AtMac {
     /// What a list says of a conversation it has.
     static func label(_ mac: AtMac?) -> String {
-        mac?.working == true ? String(localized: "Working at the Mac") : String(localized: "Open at the Mac")
+        if let mac, mac.place == .codexApp || mac.place == .codex {
+            return switch (mac.app, mac.working) {
+            case (let app?, false): String(localized: "Open in the \(app) App")
+            case (let app?, true): String(localized: "Working in the \(app) App")
+            case (nil, false): String(localized: "Open in Another Codex")
+            case (nil, true): String(localized: "Working in Another Codex")
+            }
+        }
+        return mac?.working == true ? String(localized: "Working at the Mac") : String(localized: "Open at the Mac")
     }
 }
 
@@ -37,6 +45,13 @@ extension SessionModel {
 
     /// What has it at the Mac; nil when nothing does, and from a Mac that doesn't say.
     var atMac: AtMac? { held == .mac ? summary.launchMac : nil }
+
+    /// The other Codex at the Mac that has its thread, an app's say: nothing can be sent to it
+    /// here meanwhile, but this device can go on in a copy (docs/spec/07-ios-app.md#going-on-in-a-copy).
+    var elsewhere: AtMac? {
+        guard summary.agent == .codex, summary.section != .ended, let mac = summary.launchMac, mac.copy else { return nil }
+        return mac
+    }
 
     /// The command that opens its conversation in a terminal at the Mac.
     ///

@@ -465,6 +465,19 @@
             },
             "running": true,
             "updated_at": 1765600000000
+          },
+          {
+            "at_mac": true,
+            "id": "019b2c4d-0000-7000-8000-000000000004",
+            "mac": {
+              "app": "ChatGPT",
+              "copy": true,
+              "place": "codex_app",
+              "state": "busy"
+            },
+            "running": true,
+            "title": "Speed up the build",
+            "updated_at": 1765500000000
           }
         ],
         "cursor": "1765600000|019b2c4d-0000-7000-8000-000000000003"
@@ -607,6 +620,19 @@
       "op": "launch.start",
       "path": "/Users/u/src/my-repo",
       "prompt": "write the release notes",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_start_copy": {
+      "agent": "codex",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "copy": true,
+      "id": "7",
+      "mode": "manual",
+      "op": "launch.start",
+      "path": "/Users/u/src/my-repo",
+      "prompt": "now the changelog",
+      "resume": "019b2c4d-0000-7000-8000-000000000002",
       "sent_at": 1765700000123,
       "t": "cmd"
     },
@@ -2317,7 +2343,25 @@
       "detail": {
         "code": "codex_open_in_app"
       },
-      "english": "the thread is open in the Codex app; close it there, then send again"
+      "english": "the conversation is open in another app at the Mac; quit that app there, or continue in a copy"
+    },
+    {
+      "detail": {
+        "code": "codex_archived"
+      },
+      "english": "the conversation is archived in Codex; unarchive it at the Mac first"
+    },
+    {
+      "detail": {
+        "code": "copy_nothing_yet"
+      },
+      "english": "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done"
+    },
+    {
+      "detail": {
+        "code": "copied_before_turn"
+      },
+      "english": "A turn is still running in the original. This copy goes on from before it."
     },
     {
       "detail": {
@@ -3586,7 +3630,7 @@
           "code": "codex_open_in_app"
         }
       },
-      "english": "denrei couldn't open the Codex thread (the thread is open in the Codex app; close it there, then send again); send the instruction again to try once more"
+      "english": "denrei couldn't open the Codex thread (the conversation is open in another app at the Mac; quit that app there, or continue in a copy); send the instruction again to try once more"
     },
     {
       "detail": {
@@ -3741,6 +3785,20 @@
         "count": 12
       },
       "english": "Earlier turns at the Mac aren't shown here (12 left out)."
+    },
+    {
+      "detail": {
+        "code": "copied",
+        "title": "Fix the login bug"
+      },
+      "english": "This is a copy of “Fix the login bug”. The original stays as it is."
+    },
+    {
+      "detail": {
+        "code": "continued_in_copy",
+        "title": "Copy: Fix the login bug"
+      },
+      "english": "it goes on in “Copy: Fix the login bug”"
     },
     {
       "detail": {

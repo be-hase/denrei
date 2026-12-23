@@ -19,13 +19,15 @@ struct LaunchRequest: Equatable {
     var resume: String?
     /// With `resume`: what the Mac does about a terminal there that has it open.
     var takeOver: TakeOver?
+    /// With `resume`: goes on in a copy of it.
+    var copy = false
     /// Its title, to show when the request is put back in the form; the Mac isn't sent it.
     var resumeTitle: String?
 
     init(
         agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
         settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil,
-        resumeTitle: String? = nil
+        copy: Bool = false, resumeTitle: String? = nil
     ) {
         self.agent = agent
         self.candidate = candidate
@@ -36,6 +38,7 @@ struct LaunchRequest: Equatable {
         self.settings = settings
         self.resume = resume
         self.takeOver = resume == nil ? nil : takeOver
+        self.copy = resume != nil && copy
         self.resumeTitle = resumeTitle
     }
 
@@ -143,12 +146,12 @@ extension LaunchRequest {
     func same(as other: LaunchRequest) -> Bool {
         agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
             && prompt == other.prompt && attachments == other.attachments && settings == other.settings
-            && resume == other.resume && takeOver == other.takeOver
+            && resume == other.resume && takeOver == other.takeOver && copy == other.copy
     }
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, resumeTitle }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, copy, resumeTitle }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -165,6 +168,7 @@ extension LaunchRequest: Codable {
                 mode: try c.decodeIfPresent(String.self, forKey: .mode)),
             resume: try c.decodeIfPresent(String.self, forKey: .resume),
             takeOver: try c.decodeIfPresent(TakeOver.self, forKey: .takeOver),
+            copy: try c.decodeIfPresent(Bool.self, forKey: .copy) ?? false,
             resumeTitle: try c.decodeIfPresent(String.self, forKey: .resumeTitle))
     }
 
@@ -182,6 +186,7 @@ extension LaunchRequest: Codable {
         try c.encodeIfPresent(settings.mode, forKey: .mode)
         try c.encodeIfPresent(resume, forKey: .resume)
         try c.encodeIfPresent(takeOver, forKey: .takeOver)
+        if copy { try c.encode(true, forKey: .copy) }
         try c.encodeIfPresent(resumeTitle, forKey: .resumeTitle)
     }
 }
@@ -240,7 +245,7 @@ extension HostConnection {
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
                      prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments,
-                     settings: request.settings, resume: request.resume, takeOver: request.takeOver)
+                     settings: request.settings, resume: request.resume, takeOver: request.takeOver, copy: request.copy)
     }
 
     /// Whether a `launch.models` result says the Mac lists and resumes the agent's
@@ -288,6 +293,7 @@ extension HostConnection {
         guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: nil)
         }
+        keep(request, of: id, commandID: commandID)
         acceptedLaunch(
             Launch(id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting),
             resent: resent)

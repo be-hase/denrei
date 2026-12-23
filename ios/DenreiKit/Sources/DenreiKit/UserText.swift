@@ -464,6 +464,12 @@ public struct MacText: Hashable, Sendable {
         case "turns_left_out":
             guard let n = count("count") else { return nil }
             return LocalizedStringResource("Earlier turns at the Mac aren't shown here (\(n) left out).", bundle: kit)
+        case "copied":
+            guard let title = string("title") else { return nil }
+            return LocalizedStringResource("This is a copy of “\(title)”. The original stays as it is.", bundle: kit)
+        case "continued_in_copy":
+            guard let title = string("title") else { return nil }
+            return LocalizedStringResource("it goes on in “\(title)”", bundle: kit)
         case "command_failed":
             guard let name = string("name"), let why = reason() else { return nil }
             return LocalizedStringResource("/\(name) failed (\(why)).", bundle: kit)
@@ -562,7 +568,17 @@ public struct MacText: Hashable, Sendable {
         case "ended_at_mac": LocalizedStringResource("ended at the Mac with denrei end", bundle: kit)
         case "codex_open_in_app":
             LocalizedStringResource(
-                "the thread is open in the Codex app; close it there, then send again", bundle: kit)
+                "the conversation is open in another app at the Mac; quit that app there, or continue in a copy", bundle: kit)
+        case "codex_archived":
+            LocalizedStringResource(
+                "the conversation is archived in Codex; unarchive it at the Mac first", bundle: kit)
+        case "copy_nothing_yet":
+            LocalizedStringResource(
+                "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done",
+                bundle: kit)
+        case "copied_before_turn":
+            LocalizedStringResource(
+                "A turn is still running in the original. This copy goes on from before it.", bundle: kit)
         case "codex_no_answer":
             LocalizedStringResource("Codex didn't answer", bundle: kit)
         case "codex_connection_lost":

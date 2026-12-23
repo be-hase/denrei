@@ -199,7 +199,7 @@ struct ImagesTests {
         var other = request
         other.attachments = ["a1"]
         #expect(!request.same(as: other))
-        guard case let .launchStart(_, _, _, prompt, attachments, _, _, _) = HostConnection.command(request) else {
+        guard case let .launchStart(_, _, _, prompt, attachments, _, _, _, _) = HostConnection.command(request) else {
             Issue.record("launch.start"); return
         }
         #expect(prompt == nil && attachments == ["a1", "a2"])

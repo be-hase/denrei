@@ -1,0 +1,157 @@
+@testable import DenreiKit
+import Foundation
+import Testing
+@testable import Denrei
+
+/// Going on in a copy of a Codex conversation another Codex has open, and what is written
+/// meanwhile, which is never lost.
+@MainActor
+struct CopyTests {
+    private let original = "codex:019b2c4d-0000-7000-8000-000000000002"
+    private let copy = "codex:019b2c4d-0000-7000-8000-000000000003"
+
+    private func summary(_ id: String, mac: String? = nil, rc: Bool = true) -> String {
+        let mac = mac.map { #","mac":\#($0)"# } ?? ""
+        return #"{"id":"\#(id)","agent":"codex","cwd":"/w/app","surface":"launched","rc":\#(rc),"status":"active","turn":"idle","synced":true,"last_seq":1,"title":"Fix the build","launch":{"id":"k1","settings":{"model":"m","mode":"manual"}\#(mac)}}"#
+    }
+
+    private let app = #"{"place":"codex_app","state":"idle","app":"ChatGPT","copy":true}"#
+
+    /// A Mac with the original's session, and what it was asked to launch.
+    private final class Asked { var ops: [Command.Op] = [] }
+
+    private func connection(_ hosts: FakeHosts, refuses: String? = nil) -> (HostConnection, Asked) {
+        let host = hosts.connection
+        host.demo([Data(#"{"t":"welcome","clock":1,"sessions":[\#(summary(original, mac: app))],"host":{"name":"mac"}}"#.utf8),
+                   Data(#"{"t":"caught_up"}"#.utf8)], path: .local)
+        let asked = Asked()
+        host.demoAnswer = { op in
+            switch op {
+            case .launchModels:
+                return Self.result(#"{"t":"result","ok":true,"data":{"models":[],"resume":true}}"#)
+            case .launchStart:
+                asked.ops.append(op)
+                return Self.result(refuses ?? #"{"t":"result","ok":true,"data":{"launch":"k2"}}"#)
+            default: return nil
+            }
+        }
+        return (host, asked)
+    }
+
+    private static func result(_ json: String) -> CommandResult? {
+        try? JSONDecoder().decode(CommandResult.self, from: Data(json.utf8))
+    }
+
+    private func launch(_ state: String, _ more: String = "") -> Data {
+        Data(#"{"t":"event","s":"","seq":9,"at":9,"kind":"launch.updated","launch":"k2","agent":"codex","path":"/w/app","worktree":false,"state":"\#(state)","device":"d"\#(more)}"#.utf8)
+    }
+
+    @Test func aSessionAnotherCodexHasSaysSo() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        #expect(session.elsewhere?.app == "ChatGPT" && !session.openAtMac)
+        #expect(AtMac.label(session.elsewhere) == String(localized: "Open in the \("ChatGPT") App"))
+        // Free again, or ended.
+        host.demo([Data(#"{"t":"event","s":"\#(original)","seq":2,"at":2,"kind":"session.updated",\#(summary(original).dropFirst())"#.utf8)], path: .local)
+        #expect(session.elsewhere == nil)
+        // One an app that knows no copies is told of isn't offered one.
+        host.demo([Data(#"{"t":"event","s":"\#(original)","seq":3,"at":3,"kind":"session.updated",\#(summary(original, mac: #"{"place":"terminal","state":"idle"}"#).dropFirst())"#.utf8)], path: .local)
+        #expect(session.elsewhere == nil)
+    }
+
+    @Test func whatIsWrittenGoesWithTheCopy() async throws {
+        let hosts = FakeHosts()
+        let (host, asked) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        session.draft = "now the changelog "
+        await host.continueInCopy(session)
+        guard case let .launchStart(agent, path, worktree, prompt, _, settings, resume, _, copies)? = asked.ops.first else {
+            Issue.record("not a launch.start"); return
+        }
+        #expect(agent == .codex && path == "/w/app" && !worktree && prompt == "now the changelog" && copies)
+        #expect(settings == LaunchSettings(model: "m", mode: "manual"))
+        #expect(resume == String(original.dropFirst(6)))
+        // It stays in the composer until the copy is there.
+        #expect(session.startingCopy && session.draft == "now the changelog " && session.copiedTo == nil)
+        host.demo([launch("bound", #","session":"\#(copy)""#)], path: .local)
+        #expect(!session.startingCopy && session.draft.isEmpty && session.copiedTo == "k2")
+    }
+
+    @Test func whatIsWrittenStaysWhenTheCopyCantBeMade() async throws {
+        let hosts = FakeHosts()
+        let (host, asked) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        session.draft = "now the changelog"
+        await host.continueInCopy(session)
+        host.demo([launch("failed", #","reason":"no","detail":{"code":"copy_nothing_yet"}"#)], path: .local)
+        #expect(!session.startingCopy && session.draft == "now the changelog" && session.copiedTo == nil)
+        #expect(session.copyError?.contains("first turn") == true)
+        // Asked again, it is another request, not the one that has its answer.
+        host.demoAnswer = { op in
+            if case .launchStart = op { asked.ops.append(op) }
+            return Self.result(#"{"t":"result","ok":true,"data":{"launch":"k3","resume":true}}"#)
+        }
+        await host.continueInCopy(session)
+        #expect(asked.ops.count == 2 && session.startingCopy)
+        // New Session has a form to begin from, for one sent from there.
+        #expect(host.failedCopy("k3") == nil)
+        #expect(host.failedCopy("k2")?.prompt == "now the changelog")
+    }
+
+    @Test func aRefusedCopyKeepsWhatIsWritten() async throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(
+            hosts, refuses: #"{"t":"result","ok":false,"code":"limit","message":"5 sessions run","detail":{"code":"launches_full","running":5}}"#)
+        let session = try #require(host.sessions[original])
+        session.draft = "now the changelog"
+        await host.continueInCopy(session)
+        #expect(!session.startingCopy && session.copyError != nil && session.draft == "now the changelog")
+    }
+
+    @Test func anInstructionAnotherCodexKeptOutComesBackToTheComposer() throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        func discarded(_ command: String, _ seq: Int) -> Data {
+            Data(#"{"t":"event","s":"\#(original)","seq":\#(seq),"at":\#(seq),"kind":"prompt.state","command_id":"\#(command)","state":"discarded","reason":"open","detail":{"code":"codex_open_in_app"}}"#.utf8)
+        }
+        let sent = session.promptAttempt(text: "go on", attachments: [])
+        session.promptHanded(sent)
+        session.promptSettled(sent)
+        host.demo([discarded(sent.commandID, 5)], path: .local)
+        // In the composer, and no row or notice repeats what the card says.
+        #expect(session.draft == "go on" && session.items.isEmpty && session.pending.isEmpty)
+        // One sent with a launch that resumed it.
+        session.draft = ""
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        host.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x"),
+                  of: "k7", commandID: "c7")
+        host.demo([discarded("c7", 6)], path: .local)
+        #expect(session.draft == "and the tests")
+        // Another device's is told.
+        session.draft = ""
+        host.demo([discarded("theirs", 7)], path: .local)
+        #expect(session.draft.isEmpty && session.items.count == 1)
+    }
+
+    @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {
+        let page = PastConversations(data: .object(["conversations": .array([
+            .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
+                     "mac": .object(["place": .string("codex"), "state": .string("busy"), "copy": .bool(true)])]),
+        ])]))
+        let past = try #require(page.conversations.first)
+        #expect(past.available)
+        #expect(AtMac.label(past.mac) == String(localized: "Working in Another Codex"))
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", resume: "a", copy: true)
+        // Kept across a restart of the app, to be sent again as it was.
+        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        #expect(kept.copy && kept.same(as: request))
+        var resume = request
+        resume.copy = false
+        #expect(!resume.same(as: request))
+        // A new conversation is no copy.
+        #expect(!LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", copy: true).copy)
+    }
+}

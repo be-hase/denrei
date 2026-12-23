@@ -307,6 +307,7 @@ impl Engine {
         l.release_after_turn = false;
         l.mac_open = false;
         l.mac = None;
+        l.elsewhere = None;
         l.opens_once_free = false;
         // A conversation Claude Code has begun is resumed, never started anew under its id:
         // if it can't be resumed, the process says so.
@@ -322,6 +323,7 @@ impl Engine {
             // The worktree is made by the first start only: later ones run in it.
             worktree: l.rec.worktree && !started,
             resume: started,
+            copy_of: None,
             name: title.filter(|_| !started),
             settings,
             allow_unsafe,
@@ -640,20 +642,7 @@ impl Engine {
         // the Mac, then the exchanges after it.
         let rest = (!rest.is_empty()).then_some((None, rest));
         let shown = exchanges.into_iter().map(|x| (Some(x.prompt), x.texts));
-        for (prompt, texts) in rest.into_iter().chain(shown) {
-            if let Some(p) = prompt {
-                self.mirror_pc_prompt(sid, &p);
-            }
-            let n = texts.len();
-            for (i, t) in texts.into_iter().enumerate() {
-                let is_final = i + 1 == n;
-                let markdown = self.clip(&t, MAX_EVENT_TEXT);
-                self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
-                if is_final && let Some(s) = self.sessions.get_mut(sid) {
-                    s.last_final = Some(t);
-                }
-            }
-        }
+        self.mirror_exchanges(sid, rest.into_iter().chain(shown));
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
             s.rec.transcript_offset = end;
@@ -668,6 +657,29 @@ impl Engine {
         }
         self.commit();
         ended
+    }
+
+    /// Shows exchanges had elsewhere in session `sid`: each prompt as the PC's, then its text, the
+    /// last as the reply.
+    pub(super) fn mirror_exchanges(
+        &mut self,
+        sid: &str,
+        exchanges: impl Iterator<Item = (Option<String>, Vec<String>)>,
+    ) {
+        for (prompt, texts) in exchanges {
+            if let Some(p) = prompt {
+                self.mirror_pc_prompt(sid, &p);
+            }
+            let n = texts.len();
+            for (i, t) in texts.into_iter().enumerate() {
+                let is_final = i + 1 == n;
+                let markdown = self.clip(&t, MAX_EVENT_TEXT);
+                self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
+                if is_final && let Some(s) = self.sessions.get_mut(sid) {
+                    s.last_final = Some(t);
+                }
+            }
+        }
     }
 
     /// The driver started run `run` of session `sid`'s process as `pid`, started at `start`
@@ -1069,6 +1081,10 @@ impl Engine {
             tracing::warn!(sid, %why, "the run ended on its own");
             // A Codex thread that never opened (its resume refused, say) wasn't lost.
             let opened = self.owned_launch(sid).is_some_and(|l| l.ready_run == run);
+            let elsewhere = !opened
+                && self
+                    .owned_launch(sid)
+                    .is_some_and(|l| l.elsewhere.is_some());
             let mut at_mac = false;
             if let Some(l) = self.owned_launch_mut(sid) {
                 // Nothing is left to let go of after the turn; a conversation already open
@@ -1093,6 +1109,9 @@ impl Engine {
                 } else {
                     Text::claude_not_started(&why)
                 };
+                // Another Codex has the thread: its session says so (`Launch::elsewhere`), and
+                // the instruction that it wasn't delivered.
+                let reason = if elsewhere { why.clone() } else { reason };
                 self.discard_queue(sid, reason);
             }
             let notice = if codex && !opened {
@@ -1102,10 +1121,12 @@ impl Engine {
             } else {
                 Text::claude_exited(&why)
             };
-            self.emit(
-                sid,
-                EventBody::notice(NoticeLevel::Warn, "session.exited", notice, None),
-            );
+            if !elsewhere {
+                self.emit(
+                    sid,
+                    EventBody::notice(NoticeLevel::Warn, "session.exited", notice, None),
+                );
+            }
             if let Some(lid) = self.owned_launch(sid).map(|l| l.rec.id.clone()) {
                 self.launch_changed(&lid);
             }
@@ -2135,6 +2156,11 @@ impl Engine {
                 "busy",
                 self.owned_leftover_text(sid),
             ));
+        }
+        if let Some(e) = l.elsewhere() {
+            let mut r = CommandResult::err(command_id, "busy", Text::codex_open_in_app());
+            r.data = Some(json!({"mac": launches::codex_elsewhere(e)}));
+            return Some(r);
         }
         if l.release_after_turn {
             return Some(CommandResult::err(

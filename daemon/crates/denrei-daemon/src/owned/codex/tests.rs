@@ -11,6 +11,8 @@ use denrei_proto::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[path = "tests/copy.rs"]
+mod copies;
 #[path = "tests/side.rs"]
 mod side_chats;
 
@@ -280,8 +282,8 @@ impl Work {
         let p = &m["params"];
         let thread = p["threadId"].as_str().unwrap_or("").to_owned();
         let ours = thread == THREAD;
-        if [side_chats::FORK, side_chats::KID].contains(&thread.as_str()) {
-            // A side chat's: the test's to answer.
+        if [side_chats::FORK, side_chats::KID, copies::ORIGINAL].contains(&thread.as_str()) {
+            // A side chat's, or the original of a copy: the test's to answer.
             return None;
         }
         let mine = method.starts_with("thread/backgroundTerminals/")
@@ -635,6 +637,7 @@ impl Rig {
             mode: None,
             resume: None,
             take_over: None,
+            copy: false,
         });
         let loc = lock(&self.engine).locations();
         let reads = Engine::launch_reads_wanted(&c)
@@ -659,6 +662,7 @@ impl Rig {
             mode: mode.map(str::to_owned),
             resume: resume.then(|| THREAD.to_owned()),
             take_over: None,
+            copy: false,
         });
         assert!(r.ok, "{r:?}");
         r.data.unwrap()["launch"].as_str().unwrap().to_owned()
@@ -1716,7 +1720,24 @@ async fn a_thread_the_codex_app_has_is_refused_with_what_to_do() {
     .await;
     let evs = drain(&mut events);
     let said = format!("{evs:?}");
-    assert!(said.contains("close it there"), "{said}");
+    assert!(said.contains("quit that app there"), "{said}");
+    // The session says so, with what to do, and no notice repeats it.
+    assert!(notices(&evs, "session.exited").is_empty(), "{said}");
+    let shown = lock(&rig.engine).session(SID).unwrap().launch.unwrap();
+    assert_eq!(shown.attach_hint, None);
+    let mac = shown.mac.expect("who has it");
+    assert_eq!((mac.place.as_str(), mac.copy), ("codex", true));
+    // Sent to meanwhile, it is refused at once, with who has it.
+    let r = rig.send("and again");
+    assert_eq!((r.ok, r.code.as_deref()), (false, Some("busy")), "{r:?}");
+    assert_eq!(r.data.unwrap()["mac"]["copy"], true);
+    // Free again: what is sent opens it.
+    lock(&rig.engine).codex_seen_elsewhere(SID, None, None);
+    let shown = lock(&rig.engine).session(SID).unwrap().launch.unwrap();
+    assert!(shown.mac.is_none() && shown.attach_hint.is_some());
+    assert!(rig.send("and again").ok);
+    let mut c = rig.conn().await;
+    c.hello("0.179.0").await;
     // Nothing was sent for the instruction: it is dropped, not run.
     assert!(c.skipped.iter().all(|m| m["method"] != "turn/start"));
     assert!(

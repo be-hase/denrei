@@ -49,6 +49,12 @@ enum Demo: String {
     /// The API session after a Stop, with what goes on in its background; and what the Mac
     /// started in a Codex session.
     case tasks
+    /// Besides the others, a Codex session whose conversation the ChatGPT app has open: idle there,
+    /// with a turn of it running (another Codex, for one more session), and where Codex refuses the
+    /// copy. Continue in a Copy makes one, but for the last.
+    case inApp = "in-app"
+    case inAppBusy = "in-app-busy"
+    case inAppFails = "in-app-fails"
     /// Besides the others, a Mac with denrei 0.1.4: sessions attached there with its commands,
     /// one of them disconnected, and one started from the app.
     case oldMac = "old-mac"
@@ -200,9 +206,97 @@ enum Demo: String {
                       "reason": "queued; it waits for the Mac",
                       "detail": ["code": demo == .atMacApp || demo == .atMacAppBackground ? "queued_for_claude_app" : "queued_at_mac"]]),
             ])
+        case .inApp, .inAppBusy, .inAppFails:
+            let busy = demo == .inAppBusy
+            studio.demo(feedMessages(state: busy ? "busy" : "idle", other: busy))
+            studio.demoAnswer = { [weak studio] op in
+                guard case .launchStart(_, _, _, let prompt, _, _, _, _, true) = op else { return answer(op) }
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    studio?.demo(demo == .inAppFails ? [copyLaunch("failed")] : copyMessages(prompt ?? ""), path: .local)
+                }
+                return try? JSONDecoder().decode(
+                    CommandResult.self, from: json(["t": "result", "ok": true, "data": ["launch": "k5c2q7copy"]]))
+            }
         case .pairing, .voice, .connections, .empty:
             break
         }
+    }
+
+    private static let feed = "codex:019b2c4d-0000-7000-8000-00000000feed"
+    private static let feedCopy = "codex:019b2c4d-0000-7000-8000-00000000c0de"
+    private static var feedTitle: String { say("Add an RSS feed to the blog", "ブログにRSSフィードを追加") }
+    private static var feedCopyTitle: String { "Copy: " + feedTitle }
+
+    /// What was said in the blog session, from `seq` on, as `origin`'s.
+    private static func feedTurns(_ s: String, _ seq: Int, origin: String) -> [Data] {
+        [
+            json(["t": "event", "s": s, "seq": seq, "at": now - 5_400_000, "kind": "message.user", "origin": origin,
+                  "text": say("Add an RSS feed with the latest 20 posts.", "最新20件の記事のRSSフィードを追加して。")]),
+            json(["t": "event", "s": s, "seq": seq + 1, "at": now - 5_300_000, "kind": "message.assistant", "final": true,
+                  "markdown": say("Done: `/feed.xml` lists the latest 20 posts, and each page links to it.",
+                                  "追加しました。`/feed.xml` に最新20件の記事が並び、各ページからリンクしています。")]),
+        ]
+    }
+
+    /// The blog session, whose conversation the ChatGPT app has open, and with `other` one that
+    /// another Codex has.
+    private static func feedMessages(state: String, other: Bool) -> [Data] {
+        var out = [json(summary(feed, "codex", "blog", title: feedTitle,
+                                settings: ["model": "gpt-5.2-codex", "effort": "medium", "mode": "manual"],
+                                mac: ["place": "codex_app", "state": state, "app": "ChatGPT", "copy": true])
+            .merging(["t": "event", "s": feed, "seq": 1, "at": now - 5_000_000, "kind": "session.updated"]) { a, _ in a })]
+        out += feedTurns(feed, 2, origin: "device")
+        if other {
+            let s = "codex:019b2c4d-0000-7000-8000-00000000beef"
+            out.append(json(summary(s, "codex", "infra", title: say("Clean up the old backups", "古いバックアップの整理"),
+                                    mac: ["place": "codex", "state": "idle", "copy": true])
+                .merging(["t": "event", "s": s, "seq": 1, "at": now - 5_100_000, "kind": "session.updated"]) { a, _ in a }))
+        }
+        return out
+    }
+
+    private static func copyLaunch(_ state: String) -> Data {
+        var e: [String: Any] = ["t": "event", "s": "", "seq": 900, "at": now, "kind": "launch.updated", "launch": "k5c2q7copy",
+                                "agent": "codex", "path": "/Users/me/src/blog", "worktree": false, "state": state, "device": "iPhone"]
+        if state == "failed" {
+            e["reason"] = "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done"
+            e["detail"] = ["code": "copy_nothing_yet"]
+        } else {
+            e["session"] = feedCopy
+        }
+        return json(e)
+    }
+
+    /// The copy of the blog session, made with instruction `prompt`, and the end of the original's.
+    private static func copyMessages(_ prompt: String) -> [Data] {
+        let settings: [String: Any] = ["model": "gpt-5.2-codex", "effort": "medium", "mode": "manual"]
+        func event(_ s: String, _ seq: Int, _ kind: String, _ fields: [String: Any]) -> Data {
+            json(fields.merging(["t": "event", "s": s, "seq": seq, "at": Date.now.unixMilliseconds, "kind": kind]) { a, _ in a })
+        }
+        var copy = summary(feedCopy, "codex", "blog", turn: prompt.isEmpty ? "idle" : "running", title: feedCopyTitle, settings: settings)
+        copy["launch"] = ["id": "k5c2q7copy", "settings": settings]
+        var out = [
+            event(feedCopy, 1, "session.updated", copy),
+            copyLaunch("bound"),
+            event(feedCopy, 2, "session.connected", ["by": "device"]),
+            event(feedCopy, 3, "notice", ["level": "info", "code": "session.copied", "text": "This is a copy.",
+                                          "detail": ["code": "copied", "title": feedTitle]]),
+        ]
+        out += feedTurns(feedCopy, 4, origin: "pc")
+        if !prompt.isEmpty {
+            out += [
+                event(feedCopy, 6, "message.user", ["origin": "device", "text": prompt]),
+                event(feedCopy, 7, "turn.updated", ["state": "running", "gen": 1, "origin": "device"]),
+            ]
+        }
+        out += [
+            event(feed, 6, "session.disconnected", [
+                "by": "device", "reason": "it goes on in the copy", "detail": ["code": "continued_in_copy", "title": feedCopyTitle],
+            ]),
+            event(feed, 7, "session.updated", summary(feed, "codex", "blog", title: feedTitle, rc: false, settings: settings)),
+        ]
+        return out
     }
 
     /// Studio Mac on the local network, a hub; Mac mini over the internet; Lab Mac (local
@@ -822,9 +916,18 @@ enum Demo: String {
                  "efforts": ["medium", "high"]],
             ], "permission_modes": ["manual", "auto", "plan"], "resume": true]
         }
-        if case .launchHistory(_, _, let cursor) = op {
+        if case .launchHistory(let agent, _, let cursor) = op {
             typealias Past = (title: String?, hours: Double, more: [String: Any])
-            let first: [Past] = [
+            let first: [Past] = agent == .codex ? [
+                // Open in the ChatGPT app, or in another Codex: these go on in a copy.
+                (feedTitle, 0.4, ["id": String(feed.dropFirst(6)), "running": true, "at_mac": true,
+                                  "mac": ["place": "codex_app", "state": "idle", "app": "ChatGPT", "copy": true]]),
+                (say("Move the images to a CDN", "画像をCDNに移す"), 0.5,
+                 ["running": true, "at_mac": true, "mac": ["place": "codex_app", "state": "busy", "app": "ChatGPT", "copy": true]]),
+                (say("Clean up the old backups", "古いバックアップの整理"), 0.7,
+                 ["running": true, "at_mac": true, "mac": ["place": "codex", "state": "idle", "copy": true]]),
+                (say("Why is the build slow on CI?", "CIでビルドが遅いのはなぜ？"), 25, [:]),
+            ] : [
                 (say("Fix the login redirect loop", "ログインのリダイレクトループを直す"), 0.4, ["running": true]),
                 // One the user went on with in a terminal at the Mac.
                 (say("Speed up the image upload", "画像のアップロードを速くする"), 0.5,
@@ -850,7 +953,7 @@ enum Demo: String {
             let conversations = (cursor == nil ? first : second).enumerated().map { i, c -> [String: Any] in
                 var e: [String: Any] = ["id": "\(cursor ?? "first")-\(i)", "updated_at": now - Int64(c.hours * 3_600_000)]
                 e["title"] = c.title
-                return e.merging(c.more) { a, _ in a }
+                return e.merging(c.more) { _, b in b }
             }
             data = ["conversations": conversations]
             if cursor == nil { data?["cursor"] = "more" }

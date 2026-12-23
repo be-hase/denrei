@@ -35,6 +35,14 @@ struct SessionsView: View {
         opened = s
     }
 
+    /// Opens launch `id`, which a session's screen asked for, in place of that session.
+    private func show(launch id: String?) {
+        guard let id, host.openLaunch == id else { return }
+        host.openLaunch = nil
+        opened = nil
+        watching = id
+    }
+
     var body: some View {
         withDialogs(list)
     }
@@ -131,15 +139,18 @@ struct SessionsView: View {
         }
         .navigationDestination(item: $opened) { s in
             SessionView(host: host, session: s)
+                .onChange(of: host.openLaunch) { _, id in show(launch: id) }
         }
         .navigationDestination(item: $watching) { id in
             LaunchView(host: host, launchID: id)
+                .onChange(of: host.openLaunch) { _, id in show(launch: id) }
         }
-        .onChange(of: host.openLaunch) { _, id in
-            guard let id else { return }
-            host.openLaunch = nil
-            opened = nil
-            watching = id
+        // The screen shown hears of it at once: this one may only once it shows again.
+        .onChange(of: host.openLaunch) { _, id in show(launch: id) }
+        .onChange(of: host.changeRequest) { _, asked in
+            guard asked else { return }
+            host.changeRequest = false
+            newSession = true
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -444,6 +455,8 @@ private struct SessionRow: View {
         } else if session.openAtMac {
             // Instructions wait for the Mac.
             parts.append(AtMac.label(session.atMac))
+        } else if let mac = session.elsewhere {
+            parts.append(AtMac.label(mac))
         }
         return parts.joined(separator: " · ")
     }

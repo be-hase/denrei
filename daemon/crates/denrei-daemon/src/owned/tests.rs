@@ -200,6 +200,7 @@ impl Rig {
             mode: None,
             resume: None,
             take_over: None,
+            copy: false,
         });
         assert!(r.ok, "{r:?}");
     }
@@ -990,6 +991,7 @@ fn the_arguments_name_the_conversation_and_settings() {
         run: 1,
         agent: Agent::Claude,
         launch: "abcdefgh".into(),
+        copy_of: None,
         check_idle: false,
         dir: None,
         ran: false,

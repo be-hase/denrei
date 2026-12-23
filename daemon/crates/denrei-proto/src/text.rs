@@ -177,7 +177,10 @@ fixed! {
     unsafe_start = "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it";
     no_answer = "Claude Code didn't answer";
     codex_no_answer = "Codex didn't answer";
-    codex_open_in_app = "the thread is open in the Codex app; close it there, then send again";
+    codex_open_in_app = "the conversation is open in another app at the Mac; quit that app there, or continue in a copy";
+    codex_archived = "the conversation is archived in Codex; unarchive it at the Mac first";
+    copy_nothing_yet = "the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done";
+    copied_before_turn = "A turn is still running in the original. This copy goes on from before it.";
     codex_connection_lost = "the connection to Codex's app-server was lost";
     codex_still_runs = "Codex still runs what the session started";
     session_ending = "denrei is ending this session";
@@ -926,6 +929,20 @@ impl Text {
         .with("count", count)
     }
 
+    /// Notice `session.copied`: the session is a copy of the conversation titled `title`.
+    pub fn copied(title: &str) -> Self {
+        Self::coded(
+            "copied",
+            format!("This is a copy of “{title}”. The original stays as it is."),
+        )
+        .with("title", title)
+    }
+
+    /// Why a session ended: a device went on in the copy of it titled `title`.
+    pub fn continued_in_copy(title: &str) -> Self {
+        Self::coded("continued_in_copy", format!("it goes on in “{title}”")).with("title", title)
+    }
+
     /// Notice `command.failed`: built-in command `name` (without the slash) failed.
     pub fn command_failed(name: &str, reason: &Text) -> Self {
         Self::coded("command_failed", format!("/{name} failed ({reason})."))
@@ -1050,6 +1067,8 @@ impl Text {
             Text::claude_resume_stopped(&Text::restart_timeout(), "claude attach b3372839"),
             Text::compacted(27_712, 6_840),
             Text::turns_left_out(12),
+            Text::copied("Fix the login bug"),
+            Text::continued_in_copy("Copy: Fix the login bug"),
             Text::command_failed("compact", &Text::plain("Not enough messages to compact.")),
             Text::command_failed("context", &Text::command_slow()),
             Text::diff_too_large("/Users/u/app/data.json", 120, 3),

@@ -114,6 +114,9 @@ struct SessionView: View {
                 if session.openAtMac, session.summary.rc {
                     AtMacBanner(host: host, session: session)
                 }
+                if let mac = session.elsewhere {
+                    ElsewhereBanner(host: host, session: session, mac: mac)
+                }
                 if session.resumable(in: host) {
                     // Ended: in place of the composer, what goes on with its conversation.
                     ProminentButton("Resume") { resuming = true }
@@ -127,6 +130,8 @@ struct SessionView: View {
                              handsFree: handsFree, openSettings: { showingSettings = true },
                              openModes: { showingModes = true },
                              stop: { run(session.stop) }, perform: perform)
+                        // What is written stays as it was sent with the copy, until that is there.
+                        .disabled(session.startingCopy)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             }
@@ -236,6 +241,18 @@ struct SessionView: View {
             guard host.state == .online, session.conversationID != nil, host.asksAgain(agent),
                   session.summary.section == .ended else { return }
             await host.loadModels(agent)
+        }
+        .onChange(of: session.copiedTo) { _, id in
+            // The copy takes this session's place on the screen.
+            guard let id else { return }
+            session.copiedTo = nil
+            host.openLaunch = id
+        }
+        .alert("Couldn't make a copy", isPresented: Binding(get: { session.copyError != nil },
+                                                            set: { if !$0 { session.copyError = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(session.copyError ?? "")
         }
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.

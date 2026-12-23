@@ -76,7 +76,7 @@ fn closed(e: &mut Engine, name: &str, how: Closing) {
 }
 
 fn mac(e: &Engine) -> AtMac {
-    e.session(LSID).unwrap().launch.unwrap().mac.unwrap()
+    *e.session(LSID).unwrap().launch.unwrap().mac.unwrap()
 }
 
 #[test]
@@ -289,6 +289,7 @@ fn resume_seen(
         mode: None,
         resume: Some(UUID.into()),
         take_over,
+        copy: false,
     });
     let agents =
         format!(r#"[{{"pid":{pid},"kind":"interactive","sessionId":"{UUID}","status":"idle"}}]"#);

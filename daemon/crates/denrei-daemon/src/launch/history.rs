@@ -38,6 +38,8 @@ pub struct Past {
     pub updated_at: i64,
     /// Claude Code: its transcript, read whole, has nothing said in it (`claude_told`).
     pub empty: bool,
+    /// Codex: its rollout.
+    pub rollout: Option<String>,
 }
 
 /// A title as shown: the first line of `text` that isn't empty, with runs of white space
@@ -265,6 +267,7 @@ pub fn claude_page(
             title,
             updated_at: t.at,
             empty,
+            rollout: None,
         });
         said += usize::from(!empty);
         if said > PAGE {
@@ -548,6 +551,46 @@ pub fn codex_conversation_cwd(loc: &Locations, id: &str) -> Option<Option<String
     Some(codex_cwd(&rollout))
 }
 
+/// Whether Codex thread `id` is archived: its rollout is among those Codex put away.
+pub fn codex_archived(loc: &Locations, id: &str) -> bool {
+    let suffix = format!("-{id}.jsonl");
+    is_uuid(id)
+        && std::fs::read_dir(loc.codex.join("archived_sessions"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix)))
+}
+
+/// The title of a copy of the conversation titled `title`: "Copy: " before it, or "Copy 2: " and so
+/// on, the first that `taken` doesn't have. Before it, since the end of a long title is cut off
+/// where it is shown.
+pub fn copy_title(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    // A copy of a copy is another copy of the same.
+    let base = title
+        .strip_prefix("Copy")
+        .and_then(|t| t.split_once(": "))
+        .filter(|(n, _)| {
+            n.is_empty()
+                || n.strip_prefix(' ')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map_or(title, |(_, base)| base);
+    let named = |n: usize| {
+        let mark = if n == 1 {
+            "Copy".to_owned()
+        } else {
+            format!("Copy {n}")
+        };
+        let title = format!("{mark}: {base}");
+        clean_title(&title).unwrap_or(title)
+    };
+    (1..100)
+        .map(named)
+        .find(|t| !taken(t))
+        .unwrap_or_else(|| named(100))
+}
+
 /// The title of a Codex thread of `thread/list`: its name, unless that is only the name of
 /// its directory (`is_dir_name`), else its first prompt (`preview`) unless that is denrei's
 /// check prompt. Whole, as `claude_title`.
@@ -604,6 +647,7 @@ pub fn codex_page(result: &Value, dirs: &[&str]) -> (Vec<Past>, Option<String>) 
                 updated_at: t.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) * 1000,
                 // Codex leaves out threads nothing was said in itself.
                 empty: false,
+                rollout: t.get("path").and_then(Value::as_str).map(str::to_owned),
             })
         })
         .collect();
@@ -821,6 +865,27 @@ mod tests {
         let t = launch_title(&long).unwrap();
         assert_eq!(t.chars().count(), MAX_LAUNCH_TITLE);
         assert!(t.ends_with('…'));
+    }
+
+    #[test]
+    fn a_copy_says_that_it_is_one() {
+        let none = |_: &str| false;
+        assert_eq!(copy_title("Fix the build", none), "Copy: Fix the build");
+        assert_eq!(
+            copy_title("Copy: Fix the build", none),
+            "Copy: Fix the build"
+        );
+        let taken = ["Copy: Fix the build", "Copy 2: Fix the build"];
+        let taken = |t: &str| taken.contains(&t);
+        assert_eq!(copy_title("Fix the build", taken), "Copy 3: Fix the build");
+        assert_eq!(
+            copy_title("Copy 2: Fix the build", taken),
+            "Copy 3: Fix the build"
+        );
+        let long = copy_title(&"x".repeat(MAX_TITLE), none);
+        assert_eq!(long.chars().count(), MAX_TITLE);
+        assert!(long.starts_with("Copy: x"));
+        assert_eq!(copy_title("Copying: how", none), "Copy: Copying: how");
     }
 
     #[test]

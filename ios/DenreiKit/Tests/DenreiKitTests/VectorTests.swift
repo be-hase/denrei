@@ -360,6 +360,11 @@ import Testing
                 takeOver: TakeOver(hold: "q3ZkX0pXb1mY2tq0b1cJ5g", whenIdle: true)),
             "launch_start_resume")
         try expectCommand(
+            .launchStart(
+                agent: .codex, path: "/Users/u/src/my-repo", prompt: "now the changelog",
+                settings: LaunchSettings(mode: "manual"), resume: "019b2c4d-0000-7000-8000-000000000002", copy: true),
+            "launch_start_copy")
+        try expectCommand(
             .launchHistory(
                 agent: .codex, path: "/Users/u/src/my-repo",
                 cursor: "1797898867|019b2c4d-0000-7000-8000-000000000002"),
@@ -662,6 +667,13 @@ import Testing
         #expect(AtMac(.object(["place": .string("tablet"), "state": .string("asleep")]))
             == AtMac(place: .unknown, state: .unknown))
         #expect(AtMac(nil) == nil)
+        // An app that has a Codex thread, which goes on in a copy.
+        var app = AtMac(place: .codexApp, state: .busy)
+        app.app = "ChatGPT"
+        app.copy = true
+        #expect(AtMac(.object([
+            "place": .string("codex_app"), "state": .string("busy"), "app": .string("ChatGPT"), "copy": .bool(true),
+        ])) == app)
 
         for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
             guard case .event(let event) = try ServerMessage(json: message(name)),

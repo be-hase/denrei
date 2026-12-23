@@ -61,7 +61,23 @@ struct ResumeSheet: View {
                     }
                     .disabled(sending)
                 }
-                if openAtMac {
+                if let copied {
+                    Section {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let app = copied.app {
+                                    Text("This conversation is open in the \(app) app. Here you can continue in a copy. To resume the original here, quit the app on the Mac.")
+                                } else {
+                                    Text("This conversation is open in another Codex. Here you can continue in a copy. To resume the original here, close it on the Mac.")
+                                }
+                                if copied.working { Text("The copy won't include the turn that is running.") }
+                            }
+                        } icon: {
+                            Image(systemName: "desktopcomputer")
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                } else if openAtMac {
                     Section {
                         Label(mac?.hold != nil
                               ? "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost."
@@ -94,9 +110,12 @@ struct ResumeSheet: View {
                     if sending {
                         ProgressView()
                     } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online
-                                || (openAtMac && mac?.hold == nil) {
+                                || (openAtMac && mac?.hold == nil && copied == nil) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
+                    } else if copied != nil {
+                        Button("Continue in a Copy") { start(taking: nil) }
+                            .buttonStyle(.glassProminent)
                     } else {
                         Button("Resume") { start() }
                             .buttonStyle(.glassProminent)
@@ -140,10 +159,13 @@ struct ResumeSheet: View {
 
     private var mac: AtMac? { hold.atMac ? hold.mac : session.atMac }
 
-    /// What `hold` looks for, and how: Claude Code's only.
+    /// Another Codex has it, and it goes on here in a copy.
+    private var copied: AtMac? { mac.flatMap { $0.copy ? $0 : nil } }
+
+    /// What `hold` looks for, and how.
     private var asked: (id: String, page: (String?) async throws -> PastConversations)? {
         let s = session.summary
-        guard s.agent == .claude, host.state == .online, host.resumeAgents.contains(s.agent),
+        guard host.state == .online, host.resumeAgents.contains(s.agent),
               let id = session.conversationID else { return nil }
         return (id, { try await host.history(agent: s.agent, path: s.cwd, cursor: $0) })
     }
@@ -166,7 +188,7 @@ struct ResumeSheet: View {
     }
 
     private func start(taking takeOver: TakeOver?) {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver) else { return }
+        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver, copy: copied != nil) else { return }
         let commandID = attempts.commandID(for: request)
         if !keepsItsSettings { LaunchSettings.remember(settings, for: request.agent) }
         sending = true

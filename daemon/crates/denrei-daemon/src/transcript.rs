@@ -1080,6 +1080,12 @@ const WRAPPERS: &[&str] = &[
     "turn_aborted",
 ];
 
+/// Whether `text`, a user message of an agent's, is one the user wrote: not a wrapper of the
+/// agent's own, nor a prompt of denrei's that only confirms a launch.
+pub fn is_prompt(text: &str) -> bool {
+    !text.trim().is_empty() && !is_wrapper(text) && !crate::launch::is_marked(text)
+}
+
 /// Whether `text` starts with one of [`WRAPPERS`].
 fn is_wrapper(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('<') else {

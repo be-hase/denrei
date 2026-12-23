@@ -615,6 +615,20 @@ async fn launch_reads(
                         )
                     };
                 }
+                let mut threads: Vec<(String, Option<String>)> =
+                    resumed.into_iter().map(|id| (id, None)).collect();
+                if let Some(Ok(Some((page, _)))) = &reads.conversations {
+                    threads.extend(page.iter().map(|p| (p.id.clone(), p.rollout.clone())));
+                }
+                if !threads.is_empty() {
+                    // Not read in time: Codex says so as it is resumed.
+                    let codex = lock(engine).launch_locations().codex;
+                    reads.elsewhere = bounded_read("writers".into(), HISTORY_TIMEOUT, move || {
+                        crate::launch::writers::Writers::new(&codex).look(&threads)
+                    })
+                    .await
+                    .unwrap_or_default();
+                }
             }
             Agent::Claude => {}
         }

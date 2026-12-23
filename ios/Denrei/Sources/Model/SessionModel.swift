@@ -277,6 +277,61 @@ final class SessionModel: Identifiable {
         if handed.count > 32 { handed.removeFirst(handed.count - 32) }
     }
 
+    /// The words of the instruction a launch was sent with (`images`: how many went with it).
+    func handed(_ commandID: String, _ text: String, images: Int) {
+        guard !text.isEmpty, images == 0, !handed.contains(where: { $0.id == commandID }) else { return }
+        handed.append((commandID, text))
+    }
+
+    /// Whether an instruction the Mac dropped for `reason` goes back into the composer, rather than
+    /// staying as a row that wasn't delivered: an image of it was gone, or another app had just
+    /// opened the conversation, which the card above the composer says.
+    private func comesBack(_ state: PromptState, _ reason: MacText?, images: Int) -> Bool {
+        state == .rejected && reason?.code == "attachment_gone"
+            || state == .discarded && reason?.code == "codex_open_in_app" && images == 0
+    }
+
+    /// A copy of the conversation this session waits for (`continueInCopy`).
+    struct Copying: Equatable {
+        var launch: String
+        /// The composer as it was sent with it, which stays until the copy is there.
+        var draft: String
+        var images: ImageDraft.Uploaded?
+
+        static func == (a: Copying, b: Copying) -> Bool { a.launch == b.launch }
+    }
+
+    /// Continue in a Copy is under way: from the tap until the copy is there, or couldn't be made.
+    var startingCopy = false
+    private(set) var copying: Copying?
+    /// The launch of the copy that is there: its screen opens in place of this one's.
+    var copiedTo: String?
+    /// Why the copy couldn't be made.
+    var copyError: String?
+    /// The command it was asked for with, kept while it has no answer.
+    var copyAttempts = ResumeAttempts()
+
+    func wait(for copy: Copying) { copying = copy }
+
+    /// The copy has what was written here.
+    func copied() {
+        guard let copying else { return }
+        if draft == copying.draft { draft = "" }
+        if let sent = copying.images { images.clear(sent) }
+        self.copying = nil
+        startingCopy = false
+        copiedTo = copying.launch
+    }
+
+    /// It couldn't be made: what was written stays here. Its images were taken by the launch, so
+    /// they are uploaded anew.
+    func notCopied(_ why: String) {
+        copying = nil
+        startingCopy = false
+        images.forgetUploads()
+        copyError = why
+    }
+
     /// The Mac refused the instruction in its result: the composer keeps it and says why, so
     /// no row shows it, and its `prompt.state` (before or after) adds nothing.
     func promptRefused(_ attempt: UnansweredPrompt) {
@@ -674,8 +729,11 @@ final class SessionModel: Identifiable {
                 }
             }
         case let .promptState(commandID, state, reason, position):
-            if state == .rejected, reason?.code == "attachment_gone",
-               let i = handed.firstIndex(where: { $0.id == commandID }) {
+            let images = pending.first { $0.commandID == commandID }?.images ?? 0
+            // Another device's, or one from before the app started, is only told.
+            let back = comesBack(state, reason, images: images)
+                && (state == .rejected || handed.contains { $0.id == commandID })
+            if back, let i = handed.firstIndex(where: { $0.id == commandID }) {
                 // Nothing reached the agent: the words go back into the composer, once (still
                 // there when this comes before the result).
                 let text = handed.remove(at: i).text
@@ -697,7 +755,7 @@ final class SessionModel: Identifiable {
                     // Handed to the agent (its own row comes next), or dropped: no longer on its way.
                     if [.notDelivered, .sent, .delivered].contains(delivery) {
                         let prompt = pending.remove(at: i)
-                        if delivery == .notDelivered, reason?.code != "attachment_gone", !refusedIDs.contains(commandID) {
+                        if delivery == .notDelivered, !back, !refusedIDs.contains(commandID) {
                             // Refused or discarded: its row stays where it was sent, with why.
                             noteFailure(commandID, FailedPrompt(
                                 reason: reason.map(Self.why), count: prompt.failures + 1, images: prompt.images))
@@ -714,6 +772,7 @@ final class SessionModel: Identifiable {
             // `sent` and `delivered` come right before the instruction's own row.
             let quiet = kept || refusedIDs.contains(commandID) || state == .sent || state == .delivered
                 || (shown && (state == .queued || state == .unknown))
+                || (back && state == .discarded)
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }

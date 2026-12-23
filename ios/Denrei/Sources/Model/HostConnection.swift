@@ -265,6 +265,9 @@ final class HostConnection: Identifiable {
     /// A launch this device started from a session's screen (`/clear`): the Mac's screen
     /// opens it, in place of that session.
     var openLaunch: String?
+    /// A copy that couldn't be made, asked for again: New Session opens with what was asked
+    /// (`settledLaunch`).
+    var changeRequest = false
     #if DEBUG
     /// Answers commands in place of a Mac (Demo.swift).
     var demoAnswer: ((Command.Op) -> CommandResult?)?
@@ -981,6 +984,10 @@ final class HostConnection: Identifiable {
             }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
+            if case let .promptState(command, .discarded, _, _) = e.body, let sent = sentPrompts.first(where: { $0.commandID == command }) {
+                // Its composer has the words back if the conversation was opened elsewhere just then.
+                sessions[e.s]?.handed(sent.commandID, sent.request.prompt, images: sent.request.attachments.count)
+            }
             sessions[e.s]?.apply(e, live: !replaying)
             if !replaying, let model = sessions[e.s], (model.summary.section == .needsYou) != needed {
                 needsYouChanged?()
@@ -989,6 +996,7 @@ final class HostConnection: Identifiable {
         case .caughtUp:
             replaying = false
             for model in sessions.values { model.caughtUp() }
+            settleCopies()
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
             launchDraft?.images.resume(to: self)
@@ -1382,6 +1390,54 @@ final class HostConnection: Identifiable {
             endedSeen(launch.id)
             if !replaying { trimLaunches() }
         }
+        settleCopies()
+    }
+
+    // MARK: What was sent with a launch
+
+    /// Launches sent from here in this run of the app: what was written for each, until it is
+    /// known to have started, or for the user to have back if it doesn't (the latest 8).
+    private(set) var sentPrompts: [SentLaunch] = []
+
+    struct SentLaunch {
+        var id: String
+        var commandID: String
+        var request: LaunchRequest
+    }
+
+    func keep(_ request: LaunchRequest, of id: String, commandID: String) {
+        sentPrompts.removeAll { $0.id == id }
+        sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
+    }
+
+    /// What was asked for with launch `id`, a copy that couldn't be made: for New Session to begin
+    /// from. Nil for any other launch.
+    func failedCopy(_ id: String) -> LaunchRequest? {
+        guard launches[id]?.state == .failed else { return nil }
+        return sentPrompts.first { $0.id == id && $0.request.copy }?.request
+    }
+
+    /// Puts what was asked for with launch `id`, a copy that couldn't be made, in New Session.
+    func change(failed id: String) {
+        guard let request = failedCopy(id), let sent = sentPrompts.first(where: { $0.id == id }) else { return }
+        // Its images went with the launch: they are uploaded anew.
+        settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
+        changeRequest = true
+    }
+
+    /// Settles the copies sessions wait for (`SessionModel.copying`), as their launches went.
+    func settleCopies() {
+        for session in sessions.values {
+            guard let copying = session.copying, let launch = launches[copying.launch] else { continue }
+            switch launch.state {
+            case .starting: break
+            case .bound: session.copied()
+            default:
+                session.notCopied(launch.reason?.userText ?? String(localized: "It isn't running on the Mac any more."))
+                // Said by the session that waited.
+                sawFailure(launch.id)
+            }
+        }
     }
 
     // MARK: Commands
@@ -1434,7 +1490,7 @@ final class HostConnection: Identifiable {
         /// code: they say why and what to do.
         private static let standalone: Set<String> = [
             "busy_releasing", "mac_working", "mac_changed", "mac_not_closable", "mac_suspended",
-            "take_over_too_late",
+            "take_over_too_late", "codex_open_in_app",
         ]
 
         private var known: String? {

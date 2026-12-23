@@ -115,6 +115,7 @@ pub async fn run(
         Arc::new(side::Server { bins: bins.clone() }),
     ));
     let mac_watch = tokio::spawn(owned::watch_mac(engine.clone(), claude_sessions));
+    let codex_watch = tokio::spawn(launch::writers::watch(engine.clone()));
     let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));
     let launcher = tokio::spawn(runner.run(launch_rx));
     engine
@@ -268,6 +269,7 @@ pub async fn run(
     maintenance.abort();
     tails.abort();
     mac_watch.abort();
+    codex_watch.abort();
     engine
         .lock()
         .unwrap_or_else(|e| e.into_inner())

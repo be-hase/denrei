@@ -650,10 +650,26 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             pass
         elif method == "thread/start":
             record(thread_start=p)
+            if p.get("ephemeral"):
+                # Only asked for what a new thread runs with.
+                send({"id": mid, "result": {"thread": {"id": "not-kept"}, "approvalPolicy": "on-request",
+                                            "sandbox": {"type": "workspaceWrite", "writableRoots": []}}})
+                continue
             thread = str(uuid.uuid4())
             day = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "12", "22")
             os.makedirs(day, exist_ok=True)
             rollout = os.path.join(day, f"rollout-2026-12-22T00-00-00-{thread}.jsonl")
+            with open(rollout, "w") as f:
+                f.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": p["cwd"]}}) + "\n")
+            with open(state(thread), "w") as f:
+                json.dump({"cwd": p["cwd"], "rollout": rollout}, f)
+            send({"id": mid, "result": answer_of(thread, "idle")})
+        elif method == "thread/fork":
+            # A copy, of a thread another app-server has too.
+            record(copied=p)
+            thread = str(uuid.uuid4())
+            info = json.load(open(state(p["threadId"])))
+            rollout = info["rollout"].replace(p["threadId"], thread)
             with open(rollout, "w") as f:
                 f.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": p["cwd"]}}) + "\n")
             with open(state(thread), "w") as f:
@@ -692,6 +708,10 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
             if not ids and os.path.exists(state(p["threadId"]) + ".turn"):
                 ids = [open(state(p["threadId"]) + ".turn").read()]
             running = [{"id": i, "status": "inProgress", "items": []} for i in ids]
+            if not running and p.get("itemsView") == "summary":
+                running = [{"id": "said", "status": "completed", "completedAt": 1, "items": [
+                    {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "add a test"}]},
+                    {"type": "agentMessage", "id": "a", "text": "done: add a test"}]}]
             send({"id": mid, "result": {"data": running, "nextCursor": None}})
         elif method == "thread/name/set":
             record(name=p)

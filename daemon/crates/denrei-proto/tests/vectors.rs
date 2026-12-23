@@ -1025,6 +1025,7 @@ fn message_vectors() -> Value {
             mode: chosen.mode.clone(),
             resume: None,
             take_over: None,
+            copy: false,
         }),
         "launch_start_defaults": cmd(CommandOp::LaunchStart {
             agent: Agent::Codex,
@@ -1037,6 +1038,7 @@ fn message_vectors() -> Value {
             mode: None,
             resume: None,
             take_over: None,
+            copy: false,
         }),
         // Continues a past conversation (`id` of a `launch.history` entry).
         "launch_start_resume": cmd(CommandOp::LaunchStart {
@@ -1054,6 +1056,21 @@ fn message_vectors() -> Value {
                 interrupt: false,
                 when_idle: true,
             }),
+            copy: false,
+        }),
+        // Goes on in a copy of one another Codex at the Mac has open.
+        "launch_start_copy": cmd(CommandOp::LaunchStart {
+            agent: Agent::Codex,
+            path: "/Users/u/src/my-repo".into(),
+            worktree: false,
+            prompt: Some("now the changelog".into()),
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: Some("manual".into()),
+            resume: Some("019b2c4d-0000-7000-8000-000000000002".into()),
+            take_over: None,
+            copy: true,
         }),
         "launch_history": cmd(CommandOp::LaunchHistory {
             agent: Agent::Codex,
@@ -1082,6 +1099,21 @@ fn message_vectors() -> Value {
                         mac: Some(AtMac {
                             place: "claude_app".into(),
                             state: "busy".into(),
+                            ..Default::default()
+                        }),
+                        session: None,
+                    },
+                    Conversation {
+                        id: "019b2c4d-0000-7000-8000-000000000004".into(),
+                        title: Some("Speed up the build".into()),
+                        updated_at: 1_765_500_000_000,
+                        running: true,
+                        at_mac: true,
+                        mac: Some(AtMac {
+                            place: "codex_app".into(),
+                            state: "busy".into(),
+                            app: Some("ChatGPT".into()),
+                            copy: true,
                             ..Default::default()
                         }),
                         session: None,
@@ -1215,14 +1247,14 @@ fn message_vectors() -> Value {
             restarting: false,
             restart_reason: None,
             held: Some("mac".into()),
-            mac: Some(AtMac {
+            mac: Some(Box::new(AtMac {
                 place: "terminal".into(),
                 state: "waiting".into(),
                 take_over: true,
                 hold: Some("q3ZkX0pXb1mY2tq0b1cJ5g".into()),
                 remote: true,
                 ..Default::default()
-            }),
+            })),
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.
