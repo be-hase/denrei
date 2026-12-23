@@ -290,6 +290,7 @@ enum Demo: String {
                 "subagents": [["id": "s1", "agent_type": "Explore"]],
             ]),
             summary(shop, "claude", "shop", title: say("Cart total with a discount", "割引があるときの合計"),
+                    more: ["queue": shopHeld == "mac" ? 1 : 0],
                     settings: ["model": "claude-opus-5-5", "effort": "high"], held: shopHeld),
             // Named after its directory, as an older denrei for Mac did: its instruction shows.
             summary("claude:docs", "claude", "docs", title: "docs"),

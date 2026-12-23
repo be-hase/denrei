@@ -114,11 +114,22 @@ struct SessionListTests {
         #expect(try session(fields + #""running""#).endMessage(in: host) == interrupted)
         #expect(try session(fields + #""awaiting_approval""#).endMessage(in: host) == interrupted)
         #expect(try session(fields + #""idle","background":[{"id":"b","kind":"shell"}]"#).endMessage(in: host) == interrupted)
-        #expect(try session(fields + #""idle","background":[{"id":"b","kind":"schedule"}]"#).endMessage(in: host)
-            == idle.endMessage(in: host))
+        let scheduled = try session(fields + #""idle","background":[{"id":"b","kind":"schedule"}]"#)
+        #expect(scheduled.endMessage(in: host)
+            == idle.endMessage(in: host) + "\n" + String(localized: "What is scheduled in it won't run while it's ended."))
+        let waiting = try session(fields + #""idle","queue":1"#)
+        #expect(waiting.endMessage(in: host).hasSuffix(String(localized: "Instructions still waiting are discarded.")))
+        // It asks only when something is lost: an idle session can be resumed at any time.
+        #expect(!idle.endAsks(in: host))
+        #expect(scheduled.endAsks(in: host) && waiting.endAsks(in: host))
+        for busy in [#""running""#, #""awaiting_approval""#, #""idle","background":[{"id":"b","kind":"shell"}]"#,
+                     #""idle","subagents":[{"id":"s","agent_type":"Explore"}]"#] {
+            #expect(try session(fields + busy).endAsks(in: host))
+        }
         // An older Mac doesn't resume it here.
         host.models = [.claude: []]
         #expect(idle.endMessage(in: host).hasSuffix(String(localized: "The conversation stays, and you can continue it at the Mac.")))
+        #expect(idle.endAsks(in: host))
     }
 
     @Test func oneOpenAtTheMacStaysOpenThere() throws {
@@ -128,7 +139,7 @@ struct SessionListTests {
         let on = #""surface":"launched","rc":true,"status":"active","turn":"idle""#
         let atMac = try session(on, launch: #""held":"mac""#)
         let stays = String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
-        #expect(atMac.endMessage(in: host) == stays)
+        #expect(atMac.endMessage(in: host) == stays && !atMac.endAsks(in: host))
         // Ended: until the Mac says it was closed there.
         let ended = try session(#""surface":"launched","rc":false,"status":"active","turn":"idle""#, launch: #""held":"mac""#)
         #expect(ended.maybeOpenAtMac && ended.actions(in: host) == [.resume, .rename])

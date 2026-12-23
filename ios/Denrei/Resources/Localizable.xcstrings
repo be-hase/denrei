@@ -2637,6 +2637,16 @@
         }
       }
     },
+    "Instructions still waiting are discarded." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中の指示は破棄されます。"
+          }
+        }
+      }
+    },
     "Internet" : {
       "localizations" : {
         "ja" : {
@@ -5803,6 +5813,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "警告"
+          }
+        }
+      }
+    },
+    "What is scheduled in it won't run while it's ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了しているあいだ、予定は実行されません。"
           }
         }
       }

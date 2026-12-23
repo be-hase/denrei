@@ -209,7 +209,7 @@ struct SessionsView: View {
             session: s, host: host,
             ending: Binding(get: { ending?.session == s ? ending : nil }, set: { if $0 == nil, ending?.session == s { ending = nil } }),
             disconnecting: Binding(get: { disconnecting == s }, set: { if !$0, disconnecting == s { disconnecting = nil } }),
-            end: { run($0.command) },
+            end: { run($0.command, quiet: true) },
             disconnect: { run(.sessionRcOff(session: s.id), quiet: true) })
     }
 
@@ -254,7 +254,7 @@ struct SessionsView: View {
             case .resume: Button("Resume") { resuming = s }.tint(.accentColor)
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
-            case .end: Button("End") { ending = host.endRequest(s) }.tint(.red)
+            case .end: Button("End") { end(s) }.tint(.red)
             case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.orange)
             case .rename: Button("Rename") { rename(s) }
             }
@@ -273,8 +273,14 @@ struct SessionsView: View {
             Button("Disconnect", systemImage: "bolt.horizontal.circle") { disconnecting = s }
         }
         if actions.contains(.end) {
-            Button("End", systemImage: "xmark.circle", role: .destructive) { ending = host.endRequest(s) }
+            Button("End", systemImage: "xmark.circle", role: .destructive) { end(s) }
         }
+    }
+
+    /// Ends `s`: at once, or after a confirmation when something is lost by it.
+    private func end(_ s: SessionModel) {
+        let request = host.endRequest(s)
+        if s.endAsks(in: host) { ending = request } else { run(request.command, quiet: true) }
     }
 
     private func rename(_ s: SessionModel) {

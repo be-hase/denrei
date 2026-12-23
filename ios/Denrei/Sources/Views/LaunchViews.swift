@@ -916,6 +916,8 @@ struct EndSessionsView: View {
         var path: String
         /// Its conversation is open at the Mac, where it stays (`SessionModel.openAtMac`).
         var openAtMac = false
+        /// Something is lost by ending it (`SessionModel.endAsks`), or it is still starting.
+        var asks = true
         /// The agent, the directory, and what else is to know.
         var detail = ""
         var id: Target { target }
@@ -930,7 +932,8 @@ struct EndSessionsView: View {
             let path = session?.summary.cwd ?? launch.path
             items.append((
                 Item(target: .launch(launch.id), title: session?.title ?? URL(fileURLWithPath: path).lastPathComponent,
-                     agent: launch.agent, path: path, openAtMac: session?.openAtMac ?? false),
+                     agent: launch.agent, path: path, openAtMac: session?.openAtMac ?? false,
+                     asks: session?.endAsks(in: host) ?? true),
                 launch.state == .starting ? .starting : session?.openAtMac == true ? .openAtMac : nil))
         }
         // Sessions End is still offered for (a launch this device doesn't know, or one whose
@@ -944,7 +947,8 @@ struct EndSessionsView: View {
             }
             if covered.contains(target) { continue }
             items.append((
-                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, openAtMac: s.openAtMac),
+                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, openAtMac: s.openAtMac,
+                     asks: s.endAsks(in: host)),
                 s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
         }
         let places = places(items.map(\.item.path))
@@ -1019,7 +1023,10 @@ struct EndSessionsView: View {
                         ProgressView()
                     } else {
                         let chosen = items.filter { selection.contains(Self.key($0.target)) }
-                        Button("End Selected (\(chosen.count))", role: .destructive) { confirming = true }
+                        Button("End Selected (\(chosen.count))", role: .destructive) {
+                            // Asked only when something is lost by it.
+                            if chosen.contains(where: \.asks) { confirming = true } else { end(chosen) }
+                        }
                             .disabled(chosen.isEmpty || host.state != .online)
                     }
                 }
@@ -1031,7 +1038,7 @@ struct EndSessionsView: View {
                 Button("End", role: .destructive) {
                     // What is still listed: one ended meanwhile is gone from the list.
                     let chosen = items.filter { selection.contains(Self.key($0.target)) }
-                    if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
+                    end(chosen)
                 }
             } message: {
                 Text(Self.endMessage(items.filter { selection.contains(Self.key($0.target)) }, in: host))
@@ -1050,6 +1057,10 @@ struct EndSessionsView: View {
                 }
             }
         }
+    }
+
+    private func end(_ chosen: [Item]) {
+        if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
     }
 
     /// What ending `items` does. Those open at the Mac go on there.

@@ -355,16 +355,34 @@ extension SessionModel {
     /// the agent running at the Mac.
     var disconnectable: Bool { summary.surface != .launched && summary.section != .ended }
 
-    /// What End says before it ends the session: that work under way is interrupted, and that
-    /// the conversation stays. One open at the Mac goes on there: the Mac's denrei doesn't run
-    /// its agent then, so End stops none.
+    /// Whether End asks first: only when something is lost by it, since the conversation can
+    /// be resumed at any time. That is work under way, what is scheduled in the session,
+    /// instructions still waiting, and all of it on a Mac that can't resume the conversation
+    /// here.
+    func endAsks(in host: HostConnection) -> Bool {
+        working || scheduled || summary.queue > 0 || host.cannotResume(summary.agent)
+    }
+
+    /// A turn, a background task or a subagent runs.
+    private var working: Bool {
+        summary.turn != .idle || !summary.subagents.isEmpty || summary.background.contains { $0.kind != "schedule" }
+    }
+
+    /// Something is scheduled in it (`/loop`), which runs only while it is open.
+    private var scheduled: Bool { summary.background.contains { $0.kind == "schedule" } }
+
+    /// What End says before it ends the session, when it asks: that work under way is
+    /// interrupted, what else is lost, and that the conversation stays. One open at the Mac
+    /// goes on there: the Mac's denrei doesn't run its agent then, so End stops none.
     func endMessage(in host: HostConnection) -> String {
-        if openAtMac {
-            return String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
+        var lines = [openAtMac
+            ? String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
+            : Self.endMessage(working: working, resumable: !host.cannotResume(summary.agent))]
+        if scheduled, !openAtMac {
+            lines.append(String(localized: "What is scheduled in it won't run while it's ended."))
         }
-        let working = summary.turn != .idle || !summary.subagents.isEmpty
-            || summary.background.contains { $0.kind != "schedule" }
-        return Self.endMessage(working: working, resumable: !host.cannotResume(summary.agent))
+        if summary.queue > 0 { lines.append(String(localized: "Instructions still waiting are discarded.")) }
+        return lines.joined(separator: "\n")
     }
 
     static func endMessage(working: Bool, resumable: Bool) -> String {

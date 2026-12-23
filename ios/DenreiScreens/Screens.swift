@@ -308,7 +308,8 @@ final class Screens: XCTestCase {
         try check(app, "31e-sessions-menu-end")
         app.buttons[japanese ? "終了" : "End"].firstMatch.tap()
         sleep(1)
-        try check(app, "31f-end-idle")
+        // Nothing is lost by it: no confirmation.
+        XCTAssertFalse(app.staticTexts[japanese ? "このセッションを終了しますか？" : "End this session?"].exists)
 
         app = launch("sessions")
         openMac(app, "Studio Mac")

@@ -185,7 +185,7 @@ struct SessionView: View {
             }
             if session.endable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { ending = host.endRequest(session) }
+                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
                         .disabled(host.state != .online)
                 }
             }
@@ -270,7 +270,7 @@ struct SessionView: View {
         .confirmationDialog("End this session?",
                             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
                             titleVisibility: .visible, presenting: ending) { end in
-            Button("End", role: .destructive) { run(end.command) }
+            Button("End", role: .destructive) { run(end.command, quiet: true) }
         } message: { _ in
             Text(session.endMessage(in: host))
         }
@@ -393,7 +393,7 @@ struct SessionView: View {
             run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true)
         case .newSession:
             renewingEnd = host.endCommand(session: session.id)
-            renewing = command
+            if session.endAsks(in: host) { renewing = command } else { renew() }
         default:
             break
         }
@@ -445,6 +445,12 @@ struct SessionView: View {
         let settings = LaunchSettings(model: current.model, effort: current.effort, mode: mode)
         let message = try await host.change(settings: settings, of: session.id)
         if let message { session.localNotice(message.userText) }
+    }
+
+    /// Ends this session: at once, or after a confirmation when something is lost by it.
+    private func end() {
+        let request = host.endRequest(session)
+        if session.endAsks(in: host) { ending = request } else { run(request.command, quiet: true) }
     }
 
     /// Ends this session, then launches a new one in its directory with its settings; the
