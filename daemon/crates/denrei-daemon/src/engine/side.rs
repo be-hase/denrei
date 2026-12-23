@@ -20,6 +20,8 @@ struct Asking {
     /// Its side chat (`None`: `/btw`).
     side: Option<String>,
     question: String,
+    /// Claude Code: the run of the daemon's process that is asked.
+    run: Option<u64>,
 }
 
 pub struct SideChats {
@@ -63,9 +65,10 @@ impl SideChats {
         }
     }
 
-    /// Whether a question of session `sid` is on its way.
-    pub(super) fn asks(&self, sid: &str) -> bool {
-        self.asking.values().any(|a| a.sid == sid)
+    /// Whether run `run` of a process is asked something: it stays until that is over. A side
+    /// chat of a Codex session has a fork of its own, and keeps no thread from being let go of.
+    pub(super) fn asks_run(&self, run: u64) -> bool {
+        self.asking.values().any(|a| a.run == Some(run))
     }
 
     /// Nothing more is done (`commit`).
@@ -130,10 +133,28 @@ impl Engine {
         }
     }
 
+    /// The daemon stops: the runner's queue closes, and with it what it has asked.
+    pub fn stop_side_runner(&mut self) {
+        self.side.tx = None;
+    }
+
+    /// Whether question `command_id` still waits for its answer.
+    pub fn side_asked(&self, command_id: &str) -> bool {
+        self.side.asking.contains_key(command_id)
+    }
+
     /// The runner's actions so far (tests).
     #[cfg(test)]
     pub fn take_side_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.side.actions)
+    }
+
+    /// What the launch of session `sid` keeps of what its Codex thread started (tests).
+    #[cfg(test)]
+    pub fn launch_work(&self, sid: &str) -> Vec<crate::store::CodexWork> {
+        self.owned_launch(sid)
+            .map(|l| l.rec.codex_work.clone())
+            .unwrap_or_default()
     }
 
     /// What is written of answers before they are complete.
@@ -251,6 +272,7 @@ impl Engine {
                 sid: sid.to_owned(),
                 side: side.map(str::to_owned),
                 question: text.to_owned(),
+                run,
             },
         );
         self.side.actions.push(Action::Ask(Ask {
@@ -321,8 +343,9 @@ impl Engine {
         });
     }
 
-    /// Session `sid` ends: nothing answers what it was asked.
-    pub(super) fn side_session_over(&mut self, sid: &str) {
+    /// Session `sid` ends, or is being ended, as `why` says: nothing answers what it was asked,
+    /// and what was started to answer it ends.
+    pub(super) fn side_session_over(&mut self, sid: &str, why: Text) {
         let asking: Vec<String> = self
             .side
             .asking
@@ -338,7 +361,7 @@ impl Engine {
                 chat: chat.clone(),
             });
             self.side.actions.push(Action::Over { chat });
-            self.side_over(&id, Err(Text::session_rc_off()));
+            self.side_over(&id, Err(why.clone()));
         }
         let chats = self.side.answered.keys().filter(|(s, _)| s == sid);
         let over: Vec<Action> = chats

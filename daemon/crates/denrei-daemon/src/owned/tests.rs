@@ -1001,6 +1001,8 @@ fn the_arguments_name_the_conversation_and_settings() {
         ran: false,
         known: false,
         sent: None,
+        work: vec![],
+        turn: None,
         ending: false,
         conversation: UUID.into(),
         cwd: "/tmp".into(),

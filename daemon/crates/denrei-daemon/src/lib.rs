@@ -267,14 +267,17 @@ pub async fn run(
     maintenance.abort();
     tails.abort();
     mac_watch.abort();
-    sides.abort();
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stop_side_runner();
     // The processes the daemon runs end with it: their input closes (a turn is
     // interrupted), and those that don't exit are ended.
     engine
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .stop_owned_driver();
-    let _ = owned_task.await;
+    let _ = tokio::join!(owned_task, sides);
     launcher.abort();
     if let Some(r) = &relay_task {
         r.abort();

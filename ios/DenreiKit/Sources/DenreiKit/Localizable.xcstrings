@@ -129,6 +129,16 @@
         }
       }
     },
+    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
+          }
+        }
+      }
+    },
     "Access to %@" : {
       "localizations" : {
         "ja" : {
@@ -729,6 +739,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "問題が発生しました：%@"
+          }
+        }
+      }
+    },
+    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
           }
         }
       }

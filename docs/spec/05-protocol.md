@@ -766,6 +766,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `codex_connection_lost` | the connection to Codex's app-server was lost |
 | `codex_still_runs` | Codex still runs what the session started |
 | `session_ending` | denrei is ending this session |
+| `codex_unsure_turn` | A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too. |
 | `codex_left_at_mac` | What was started at the Mac in this conversation goes on there. |
 | `no_answer` | Claude Code didn't answer |
 
@@ -846,6 +847,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `dir_changed` | `path` | the conversation's directory isn't the one it ran in any more ({path}); resume it from a new session |
 | `interrupt_failed` | `reason` | Claude Code didn't stop the turn ({reason}); it goes on |
 | `codex_interrupt_failed` | `reason` | Codex didn't stop the turn ({reason}); it goes on |
+| `codex_unsure_work` | `what` (up to three command lines or subagents' names) | Still running, and maybe started at the Mac, so denrei left it: {what}. End again to end it too. |
 | `codex_work_left` | `reason` | Codex stopped the turn, but denrei couldn't end what it left running ({reason}). End stops that too. |
 | `codex_turn_refused` | `reason` | Codex didn't start the turn ({reason}) |
 | `claude_not_started` | `reason` | Claude Code didn't start ({reason}); send the instruction again to try once more |
@@ -927,7 +929,7 @@ A launch's `state`:
 
 - Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent.
 - The result is ok once that is under way. A launch or session already ended answers ok again.
-- A Codex session whose thread may run something is ended only once what it runs has: the result is ok with `session_ending`, the session stays connected and its launch `bound` meanwhile, and `session.disconnected` and the `ended` launch follow, usually within a second. If denrei can't tell that it ended, the session stays as it was, with a `launch.stop_failed` notice. `session.rc_off` answers the same.
+- A Codex session whose thread may run something is ended only once what it runs has: the result is ok with `session_ending`, the session stays connected and its launch `bound` meanwhile, and `session.disconnected` and the `ended` launch follow, usually within a second. If denrei can't tell that it ended, or something runs that may be the Mac's, the session stays, with a `launch.stop_failed` notice that says so, and End can be asked again. `session.rc_off` answers the same.
 - If stopping what a launch started failed earlier, the stop is tried again, with a `launch.stop_failed` notice if it fails again. Once a stop that devices were told failed (or that was still to do at a restart) succeeds, a `launch.stopped` notice says so.
 - A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 

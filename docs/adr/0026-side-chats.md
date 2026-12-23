@@ -21,6 +21,7 @@ On a conversation of 14,000 to 39,000 tokens, about 98 % of a question's input c
 - **`/btw` is the same question by itself**, for both agents.
 - **The event log is the history.** Side chats need no table, follow the session's retention, reach every device by the replay, and survive a restart of either side.
 - **The Mac says it has them in `welcome`**, not in `commands.list`: the menu item must be right before any list is read, and reading one starts a process.
+- **A side chat isn't work of the session's.** It is ended apart from it, so End confirms what the session left without asking whose a side chat's turn or command is.
 
 ## Consequences
 

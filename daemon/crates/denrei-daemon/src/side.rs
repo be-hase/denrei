@@ -27,6 +27,9 @@ const LIMIT: Duration = slash::ASK_TIMEOUT;
 #[cfg(test)]
 const LIMIT: Duration = Duration::from_secs(2);
 
+/// How long the side chats have to end as the daemon stops.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
 /// How many earlier questions of its side chat go with one, and how many bytes of them.
 const HISTORY: usize = 20;
 const HISTORY_BYTES: usize = 64 * 1024;
@@ -119,7 +122,7 @@ pub async fn run(
                 let id = ask.command_id.clone();
                 let (engine, bins, processes) = (engine.clone(), bins.clone(), processes.clone());
                 let task = tasks.spawn(async move {
-                    let r = ask_claude(&bins, &processes, &ask).await;
+                    let r = ask_claude(&engine, &bins, &processes, &ask).await;
                     lock(&engine).side_done(&ask.command_id, r);
                 });
                 claude.insert(id, task);
@@ -151,12 +154,23 @@ pub async fn run(
             Some(Action::Over { chat }) => {
                 threads.remove(&chat);
             }
-            None => return,
+            // The daemon stops.
+            None => break,
         }
     }
+    // What runs for a side chat ends with it, at Codex too, which goes on without the daemon.
+    for (_, t) in claude {
+        t.abort();
+    }
+    drop(threads);
+    let _ = tokio::time::timeout(STOP_WAIT, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
 }
 
 async fn ask_claude(
+    engine: &SharedEngine,
     bins: &Bins,
     processes: &mpsc::UnboundedSender<ToProcess>,
     ask: &Ask,
@@ -175,8 +189,12 @@ async fn ask_claude(
             match tokio::time::timeout(LIMIT, answered).await {
                 Ok(Ok(Some(r))) => return r,
                 Err(_) => return Err(Text::command_slow()),
-                // The process doesn't know the request, or went before it answered.
+                // The process doesn't know the request, or went before it answered: with its
+                // session, when nobody waits for the answer any more.
                 Ok(Ok(None) | Err(_)) => {
+                    if !lock(engine).side_asked(&ask.command_id) {
+                        return Err(Text::session_rc_off());
+                    }
                     tracing::info!(sid = %ask.sid, "no process answers the side question; asking a fork");
                 }
             }
@@ -292,10 +310,11 @@ impl Questions {
         self.waiting.is_empty() && self.asked.is_empty()
     }
 
-    /// The process goes: whoever waits for an answer of it asks elsewhere.
-    pub fn clear(&mut self) {
+    /// The process goes: whoever waits for an answer of it asks elsewhere. The ids of the
+    /// requests to take back, so that it doesn't stay to answer them.
+    pub fn clear(&mut self) -> Vec<String> {
         self.waiting.clear();
-        self.asked.clear();
+        self.asked.drain().map(|(id, _)| id).collect()
     }
 }
 

@@ -6,7 +6,7 @@
 //! A fork doesn't see what the thread does after it. So once the conversation has gone on,
 //! the next question gets a new fork, with the earlier questions before it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,15 +28,21 @@ const CONNECT_WAIT: Duration = Duration::from_secs(30);
 const CALL_WAIT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const CALL_WAIT: Duration = Duration::from_millis(500);
-/// How long an interrupted turn has to end.
-const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
+/// How long what a fork runs has to end, on one connection.
+#[cfg(not(test))]
+const END_WAIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const END_WAIT: Duration = Duration::from_secs(1);
+/// Between two looks at what still runs.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// The time between two parts of an answer shown.
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
 /// What Codex is told before the first question.
 const PREAMBLE: &str = "This is a side chat beside the main conversation, which doesn't see it. \
-     Answer briefly from the conversation. You may read files; change nothing. A turn shown as \
-     interrupted may still be running in the main conversation.\n\n";
+     Answer briefly from the conversation. You may read files; change nothing, start no \
+     subagent, and leave no command running. A turn shown as interrupted may still be running in \
+     the main conversation.\n\n";
 
 /// What a side chat's task hears.
 pub enum Say {
@@ -48,16 +54,35 @@ pub enum Say {
 }
 
 /// Answers the questions of one side chat, one at a time, until nothing more comes for a
-/// while, or nothing can.
+/// while, or nothing can. What it runs at Codex ends with it.
 pub async fn chat(
     engine: SharedEngine,
     connector: Arc<dyn Connector>,
     mut rx: mpsc::UnboundedReceiver<Say>,
 ) {
     let mut fork: Option<Fork> = None;
-    while let Ok(Some(say)) = tokio::time::timeout(KEEP, rx.recv()).await {
+    let mut cwd = String::new();
+    loop {
+        let keep = Instant::now() + KEEP;
+        let say = loop {
+            tokio::select! {
+                s = rx.recv() => break s,
+                () = tokio::time::sleep_until(keep) => break None,
+                () = async { fork.as_mut().expect("there").idle().await }, if fork.is_some() => {
+                    // Its connection is lost: what it left is ended over another.
+                    if let Some(f) = fork.take() {
+                        f.close(&*connector, &cwd).await;
+                    }
+                }
+            }
+        };
         // A cancel here is of a question that was answered meanwhile.
-        let Say::Ask(ask) = say else { continue };
+        let ask = match say {
+            Some(Say::Ask(ask)) => ask,
+            Some(Say::Cancel { .. }) => continue,
+            None => break,
+        };
+        cwd.clone_from(&ask.cwd);
         let r = answer(&engine, &*connector, &mut fork, &mut rx, &ask).await;
         if let Err(Stop::Failed(why)) = &r {
             tracing::warn!(sid = %ask.sid, %why, "Codex didn't answer a side question");
@@ -70,9 +95,17 @@ pub async fn chat(
         if ask.once {
             break;
         }
+        // Nothing of a question goes on once it is answered or given up. A fork that can't be
+        // told to have stopped isn't asked again.
+        if let Some(mut f) = fork.take() {
+            match f.end_work().await {
+                Ok(()) => fork = Some(f),
+                Err(_) => f.close(&*connector, &cwd).await,
+            }
+        }
     }
     if let Some(f) = fork {
-        f.close().await;
+        f.close(&*connector, &cwd).await;
     }
 }
 
@@ -117,7 +150,7 @@ async fn answer(
         .is_some_and(|f| f.moved != ask.moved || f.tx.is_closed())
         && let Some(f) = fork.take()
     {
-        f.close().await;
+        f.close(connector, &ask.cwd).await;
     }
     let fresh = fork.is_none();
     let f = match fork {
@@ -132,6 +165,7 @@ async fn answer(
     } else {
         ask.question.clone()
     };
+    f.quiet = false;
     let started = f
         .call(
             "turn/start",
@@ -144,29 +178,13 @@ async fn answer(
             }),
         )
         .await;
-    let turn = match started.map(|r| {
-        r.pointer("/turn/id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    }) {
-        Ok(Some(t)) => t,
-        r => {
-            // Whether it runs isn't known: the fork goes, and its turn with it.
-            let why = r.err().unwrap_or_else(Text::it_failed);
-            if let Some(f) = fork.take() {
-                f.close().await;
-            }
-            return Err(why.into());
-        }
+    // One that went unanswered may have begun a turn: it is ended with the rest (`chat`).
+    let started = started?;
+    let Some(turn) = started.pointer("/turn/id").and_then(Value::as_str) else {
+        return Err(Text::it_failed().into());
     };
-    let r = f.follow(engine, rx, ask, &turn, by).await;
-    if r.is_err() && !f.over(&turn).await {
-        // Nothing more is asked of a fork whose turn may still run.
-        if let Some(f) = fork.take() {
-            f.close().await;
-        }
-    }
-    r
+    f.turns.insert(turn.to_owned());
+    f.follow(engine, rx, ask, turn, by).await
 }
 
 /// An ephemeral fork of a session's thread, on a connection of its own.
@@ -180,25 +198,52 @@ struct Fork {
     moved: i64,
     /// What came while an answer was waited for.
     held: VecDeque<Value>,
-    /// The turn that ended last.
-    ended: Option<String>,
+    /// The turns it began, by Codex's ids.
+    turns: HashSet<String>,
+    /// The subagents its turns started, by their threads. Codex lists them nowhere, since
+    /// they are ephemeral as it is.
+    kids: HashSet<String>,
+    /// The turn that runs in it and in each subagent, by thread.
+    running: HashMap<String, String>,
+    /// Nothing has begun in it since it was seen to run nothing (`end_work`).
+    quiet: bool,
+}
+
+/// Whether Codex refused a request because what it was for is over, or was never there.
+fn is_over(why: &Text) -> bool {
+    [
+        "no active turn",
+        "thread not loaded",
+        "thread not found",
+        "no rollout found",
+    ]
+    .iter()
+    .any(|w| why.english().contains(w))
 }
 
 impl Fork {
-    async fn open(connector: &dyn Connector, ask: &Ask) -> Result<Fork, Text> {
-        let began = Instant::now();
-        let Conn { tx, rx } =
-            tokio::time::timeout(CONNECT_WAIT, connector.connect(ask.cwd.clone()))
-                .await
-                .map_err(|_| Text::codex_no_answer())??;
+    /// A connection to Codex's app-server, initialized.
+    async fn connect(connector: &dyn Connector, cwd: &str) -> Result<Fork, Text> {
+        // The directory may be gone, and is only where the commands that connect run.
+        let cwd = if std::path::Path::new(cwd).is_dir() {
+            cwd
+        } else {
+            "/"
+        };
+        let Conn { tx, rx } = tokio::time::timeout(CONNECT_WAIT, connector.connect(cwd.to_owned()))
+            .await
+            .map_err(|_| Text::codex_no_answer())??;
         let mut f = Fork {
             tx,
             rx,
             last_id: 0,
             thread: String::new(),
-            moved: ask.moved,
+            moved: 0,
             held: VecDeque::new(),
-            ended: None,
+            turns: HashSet::new(),
+            kids: HashSet::new(),
+            running: HashMap::new(),
+            quiet: true,
         };
         f.call(
             "initialize",
@@ -209,19 +254,28 @@ impl Fork {
         )
         .await?;
         f.send(json!({"jsonrpc": "2.0", "method": "initialized"}));
-        let forked = |predict: bool| {
-            let mut p = json!({"threadId": ask.conversation, "ephemeral": true,
-                "excludeTurns": true});
-            if predict {
-                // Keeps the start of the prompt as the thread has it, so nearly all of it
-                // comes from the cache. Only a thread that Codex has loaded takes it.
-                p["experimentalPredictionMode"] = json!(true);
+        Ok(f)
+    }
+
+    async fn open(connector: &dyn Connector, ask: &Ask) -> Result<Fork, Text> {
+        let began = Instant::now();
+        let mut f = Self::connect(connector, &ask.cwd).await?;
+        f.moved = ask.moved;
+        let plain = json!({"threadId": ask.conversation, "ephemeral": true, "excludeTurns": true});
+        // Keeps the start of the prompt as the thread has it, so nearly all of it comes from
+        // the cache. Only a thread that Codex has loaded takes it.
+        let mut cached = plain.clone();
+        cached["experimentalPredictionMode"] = json!(true);
+        // The one setting that may differ then: Codex lets go of the fork as soon as nobody
+        // has it open, not after a minute.
+        let mut brief = cached.clone();
+        brief["config"] = json!({"thread_unload_delay_secs": 1});
+        let mut r = f.call("thread/fork", brief).await;
+        for next in [cached, plain] {
+            // Refused, not unanswered: another way may do.
+            if r.as_ref().is_err_and(|why| why.code().is_none()) {
+                r = f.call("thread/fork", next).await;
             }
-            p
-        };
-        let mut r = f.call("thread/fork", forked(true)).await;
-        if r.is_err() {
-            r = f.call("thread/fork", forked(false)).await;
         }
         if r.as_ref()
             .is_err_and(|e| e.english().contains("no rollout found"))
@@ -261,21 +315,93 @@ impl Fork {
         self.last_id
     }
 
+    /// The next message off the connection, noted (`None`: the connection is lost).
+    async fn receive(&mut self) -> Option<Value> {
+        loop {
+            if let Ok(v) = serde_json::from_str(&self.rx.recv().await?) {
+                self.note(&v);
+                return Some(v);
+            }
+        }
+    }
+
+    /// What message `m` says of what the fork and its subagents run. A request of Codex's is
+    /// refused: nothing of a side chat asks anyone.
+    fn note(&mut self, m: &Value) {
+        let Some(method) = m.get("method").and_then(Value::as_str) else {
+            return;
+        };
+        let p = m.get("params").unwrap_or(&Value::Null);
+        let s = |k: &str| p.pointer(k).and_then(Value::as_str);
+        let Some(thread) = s("/threadId").map(str::to_owned) else {
+            return;
+        };
+        // A subagent's turn says which turn its work came of.
+        if method == "turn/started"
+            && s("/turn/rootTurnId").is_some_and(|t| self.turns.contains(t))
+            && thread != self.thread
+        {
+            self.kids.insert(thread.clone());
+        }
+        let own = !self.thread.is_empty() && thread == self.thread;
+        if !own && !self.kids.contains(&thread) {
+            // Another client's: not looked at, let alone touched.
+            return;
+        }
+        if let Some(id) = m.get("id") {
+            self.send(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32000, "message": "a side chat asks for nothing"}}));
+            return;
+        }
+        match (method, s("/turn/id")) {
+            ("turn/started", Some(turn)) => {
+                if own {
+                    self.turns.insert(turn.to_owned());
+                }
+                self.running.insert(thread, turn.to_owned());
+                self.quiet = false;
+            }
+            ("turn/completed", Some(turn)) => {
+                if self.running.get(&thread).is_some_and(|t| t == turn) {
+                    self.running.remove(&thread);
+                }
+            }
+            ("item/started" | "item/completed", _) => {
+                let started = match s("/item/type") {
+                    Some("collabAgentToolCall") if s("/item/tool") == Some("spawnAgent") => p
+                        .pointer("/item/receiverThreadIds")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    Some("subAgentActivity") if s("/item/kind") == Some("started") => p
+                        .pointer("/item/agentThreadId")
+                        .cloned()
+                        .into_iter()
+                        .collect(),
+                    _ => return,
+                };
+                let ids = started.iter().filter_map(Value::as_str);
+                self.kids.extend(ids.map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+
     /// Asks `method`, and keeps what comes before the answer (`held`).
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, Text> {
         let id = self.request(method, params);
         let by = Instant::now() + CALL_WAIT;
         loop {
-            let m = match tokio::time::timeout_at(by, self.rx.recv()).await {
-                Ok(Some(m)) => m,
+            let v = match tokio::time::timeout_at(by, self.receive()).await {
+                Ok(Some(v)) => v,
                 Ok(None) => return Err(Text::codex_connection_lost()),
                 Err(_) => return Err(Text::codex_no_answer()),
             };
-            let Ok(v) = serde_json::from_str::<Value>(&m) else {
-                continue;
-            };
-            if v.get("method").is_some() || v.get("id").and_then(Value::as_u64) != Some(id) {
+            if v.get("method").is_some() {
                 self.held.push_back(v);
+                continue;
+            }
+            if v.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
             return match v.get("error") {
@@ -292,13 +418,9 @@ impl Fork {
 
     /// The next message (`None`: the connection is lost).
     async fn next(&mut self) -> Option<Value> {
-        if let Some(v) = self.held.pop_front() {
-            return Some(v);
-        }
-        loop {
-            if let Ok(v) = serde_json::from_str(&self.rx.recv().await?) {
-                return Some(v);
-            }
+        match self.held.pop_front() {
+            Some(v) => Some(v),
+            None => self.receive().await,
         }
     }
 
@@ -352,10 +474,8 @@ impl Fork {
                     said = s("/item/text").map(str::to_owned);
                 }
                 "thread/tokenUsage/updated" => {
-                    for (n, k) in
-                        used.iter_mut()
-                            .zip(["inputTokens", "cachedInputTokens", "outputTokens"])
-                    {
+                    let kinds = ["inputTokens", "cachedInputTokens", "outputTokens"];
+                    for (n, k) in used.iter_mut().zip(kinds) {
                         let last = p.pointer("/tokenUsage/last").and_then(|u| u.get(k));
                         *n += last.and_then(Value::as_u64).unwrap_or(0);
                     }
@@ -363,7 +483,6 @@ impl Fork {
                 "turn/completed" => {
                     let [input, cached, output] = used;
                     tracing::info!(sid = %ask.sid, input, cached, output, "a side question's turn ended");
-                    self.ended = Some(turn.to_owned());
                     if s("/turn/status") == Some("completed") {
                         return said
                             .filter(|t| !t.trim().is_empty())
@@ -380,18 +499,14 @@ impl Fork {
         }
     }
 
-    /// What message `m` says of turn `turn` of the fork. A request of Codex's is refused:
-    /// nothing of a side chat asks anyone. A turn of the fork's that nobody asked for is
-    /// interrupted.
+    /// What message `m` says of turn `turn` of the fork. A turn of the fork's that nobody
+    /// asked for (a goal's, or the word of a subagent that ended) is interrupted.
     fn heard<'a>(&mut self, m: &'a Value, turn: &str) -> Option<(&'a str, &'a Value)> {
         let method = m.get("method")?.as_str()?;
         let p = m.get("params").unwrap_or(&Value::Null);
-        if p.get("threadId").and_then(Value::as_str) != Some(self.thread.as_str()) {
-            return None;
-        }
-        if let Some(id) = m.get("id") {
-            self.send(json!({"jsonrpc": "2.0", "id": id,
-                "error": {"code": -32000, "message": "a side chat asks for nothing"}}));
+        if m.get("id").is_some()
+            || p.get("threadId").and_then(Value::as_str) != Some(self.thread.as_str())
+        {
             return None;
         }
         let of = p
@@ -408,44 +523,100 @@ impl Fork {
         Some((method, p))
     }
 
-    /// Ends turn `turn` if it still runs: whether it is over.
-    async fn over(&mut self, turn: &str) -> bool {
-        if self.ended.as_deref() == Some(turn) {
-            return true;
+    /// While nothing is asked: what the fork does by itself is ended. Resolves once the
+    /// connection is lost.
+    async fn idle(&mut self) {
+        while let Some(m) = self.next().await {
+            self.heard(&m, "");
         }
-        let thread = self.thread.clone();
-        let params = json!({"threadId": thread, "turnId": turn});
-        if self.call("turn/interrupt", params).await.is_err() {
-            return false;
-        }
-        let ended = async {
-            while let Some(m) = self.next().await {
-                if let Some(("turn/completed", _)) = self.heard(&m, turn) {
-                    return true;
-                }
-            }
-            false
-        };
-        let over = tokio::time::timeout(INTERRUPT_WAIT, ended)
-            .await
-            .unwrap_or(false);
-        // A command it started stays without it.
-        self.request(
-            "thread/backgroundTerminals/clean",
-            json!({"threadId": thread}),
-        );
-        over
     }
 
-    /// Lets the fork go: Codex forgets it a while after its last client has.
-    async fn close(mut self) {
-        if !self.thread.is_empty() {
-            let thread = self.thread.clone();
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                self.call("thread/unsubscribe", json!({"threadId": thread})),
-            )
-            .await;
+    /// Ends all that the fork and its subagents run, until nothing of it is left: turns, and
+    /// the commands that outlive them.
+    async fn end_work(&mut self) -> Result<(), Text> {
+        if self.quiet {
+            return Ok(());
         }
+        let by = Instant::now() + END_WAIT;
+        loop {
+            for (thread, turn) in self.running.clone() {
+                let params = json!({"threadId": thread, "turnId": turn});
+                match self.call("turn/interrupt", params).await {
+                    Err(why) if is_over(&why) => {
+                        self.running.remove(&thread);
+                    }
+                    // Another turn runs there by now, say: looked at again.
+                    Err(why) if why.code().is_none() => {}
+                    r => {
+                        r?;
+                    }
+                }
+            }
+            let mut left = !self.running.is_empty();
+            let mut threads: Vec<String> = self.kids.iter().cloned().collect();
+            threads.push(self.thread.clone());
+            for thread in threads {
+                let of = json!({"threadId": thread});
+                let list = match self
+                    .call("thread/backgroundTerminals/list", of.clone())
+                    .await
+                {
+                    Err(why) if is_over(&why) => continue,
+                    r => r?,
+                };
+                if list
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .is_some_and(|l| !l.is_empty())
+                {
+                    left = true;
+                    match self.call("thread/backgroundTerminals/clean", of).await {
+                        Err(why) if is_over(&why) => {}
+                        r => {
+                            r?;
+                        }
+                    }
+                }
+            }
+            // What came meanwhile may be a subagent more, or a turn that is over.
+            if !left && self.running.is_empty() {
+                self.quiet = true;
+                return Ok(());
+            }
+            if Instant::now() >= by {
+                return Err(Text::codex_still_runs());
+            }
+            if let Ok(Some(m)) = tokio::time::timeout(LOOK_EVERY, self.receive()).await {
+                self.held.push_back(m);
+            }
+        }
+    }
+
+    /// Lets the fork go, with all that it runs: Codex forgets it then. Ended over a connection
+    /// of its own if the one it has is lost.
+    async fn close(mut self, connector: &dyn Connector, cwd: &str) {
+        if self.thread.is_empty() {
+            return;
+        }
+        if let Err(why) = self.end_work().await {
+            tracing::warn!(thread = self.thread, %why, "a side chat isn't known to have ended; asking on a new connection");
+            let again = async {
+                let mut f = Self::connect(connector, cwd).await?;
+                f.thread = self.thread.clone();
+                f.kids = std::mem::take(&mut self.kids);
+                f.running = std::mem::take(&mut self.running);
+                f.quiet = false;
+                f.end_work().await
+            };
+            if let Err(why) = again.await {
+                tracing::error!(thread = self.thread, %why, "something of a side chat may still run");
+            }
+        }
+        let thread = self.thread.clone();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.call("thread/unsubscribe", json!({"threadId": thread})),
+        )
+        .await;
     }
 }

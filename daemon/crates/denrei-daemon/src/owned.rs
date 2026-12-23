@@ -105,10 +105,14 @@ pub struct Spawn {
     /// none is a failure of that open, not the end of the launch.
     pub ran: bool,
     /// Codex: something the session started may run in the thread already
-    /// (`LaunchRec::codex_open`). If not, what runs as it is opened is the Mac's.
+    /// (`LaunchRec::codex_open`, `codex_check`). If not, what runs as it is opened is the Mac's.
     pub known: bool,
     /// Codex: the instruction sent last (`LaunchRec::codex_sent`).
     pub sent: Option<String>,
+    /// Codex: what the thread's turns started, as the last run knew it (`LaunchRec::codex_work`),
+    /// and the turn the session shows, by Codex's id, with whose it is (`LaunchRec::codex_turn`).
+    pub work: Vec<crate::store::CodexWork>,
+    pub turn: Option<(String, String)>,
     /// Codex: the session is being ended, and nothing follows its thread: the run only ends
     /// what runs in it.
     pub ending: bool,
@@ -1445,8 +1449,11 @@ impl Driver {
     /// Closes the process's input, which ends it.
     fn close(&mut self) {
         self.closing = true;
+        for id in self.sides.clear() {
+            let msg = json!({"type": "control_cancel_request", "request_id": id});
+            self.write_marked(&msg, None);
+        }
         self.input = None;
-        self.sides.clear();
     }
 
     /// What `answer` to `initialize` says is scheduled, for devices.

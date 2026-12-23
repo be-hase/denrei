@@ -289,12 +289,12 @@ async fn btw_is_asked_the_same_way_and_answered_in_the_timeline() {
 #[tokio::test]
 async fn an_ended_session_answers_nothing() {
     let mut rig = Rig::new(Duration::from_secs(600));
-    rig.forks_answer();
+    let asked = rig.forks_answer();
     rig.launch("go");
     let mut p = rig.proc().await;
     p.read().await.unwrap();
     assert!(rig.ask(SIDE, "why?").ok);
-    p.read().await.unwrap();
+    let question = p.read().await.unwrap();
     assert!(
         rig.command(CommandOp::SessionEnd {
             s: Some(SID.into()),
@@ -302,6 +302,19 @@ async fn an_ended_session_answers_nothing() {
         })
         .ok
     );
+    // Its turn is interrupted, the question taken back, and its input closed: it doesn't stay
+    // for either.
+    let mut sent = p.read().await.unwrap();
+    assert_eq!(sent["request"]["subtype"], "interrupt");
+    while sent["request"]["subtype"] == "interrupt" {
+        sent = p.read().await.unwrap();
+    }
+    assert_eq!(
+        sent,
+        json!({"type": "control_cancel_request", "request_id": question["request_id"]})
+    );
+    assert_eq!(p.read().await, None);
+    p.exit(None);
     rig.until("the session is off", |e| !e.session(SID).unwrap().rc)
         .await;
     let (state, why) = rig.until_said(2).await;
@@ -310,5 +323,6 @@ async fn an_ended_session_answers_nothing() {
     assert_eq!(rig.ask(SIDE, "still?").code.as_deref(), Some("rc_off"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.said().len(), 2);
+    assert!(!asked.exists(), "a fork was asked for an ended session");
     rig.driver.abort();
 }

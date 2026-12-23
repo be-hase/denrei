@@ -1776,7 +1776,7 @@ impl Engine {
         // A conversation the daemon runs: its process goes, and so does its launch. Its
         // approvals have no terminal to go to: they close, denied.
         let owned = self.is_owned(sid);
-        self.side_session_over(sid);
+        self.side_session_over(sid, Text::session_rc_off());
         self.owned_rc_off(sid, &reason);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);

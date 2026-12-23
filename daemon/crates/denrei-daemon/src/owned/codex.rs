@@ -11,7 +11,9 @@
 
 mod work;
 
-use std::collections::{HashMap, HashSet};
+pub use work::Unsure;
+
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -31,6 +33,7 @@ use crate::engine::{
     AllowCheck, CloseReason, CodexStart, Delivery, HookReply, PermOutcome, StopPoll, StopWait,
     WaitSignal, permission_output,
 };
+use crate::store::{CodexWork, WorkOwner};
 
 /// The oldest Codex the driver is known to work with: its app-server's requests and
 /// notifications as docs/spec/02-agent-adapters.md#codex-1 describes them.
@@ -148,6 +151,9 @@ const READ_TURNS: u64 = 8;
 /// isn't settled (`Call::Opening`): once more if the first read lists none of its messages yet.
 const OPENING_READS: u8 = 2;
 
+/// How many commands and subagents a launch keeps whose they are.
+const MAX_WORK: usize = 200;
+
 /// How long an instruction being started has to be answered before End goes on without.
 #[cfg(not(test))]
 const STARTING_WAIT: Duration = Duration::from_secs(5);
@@ -169,13 +175,16 @@ enum Event {
     Work {
         first: bool,
         idle: bool,
+        /// `Thread::turns` when it was asked.
+        turns: u64,
         r: Result<Vec<Value>, Text>,
     },
+    /// A helper asks whose the thread's work is now.
+    Whose(oneshot::Sender<work::Whose>),
     /// What a stopped turn left running has ended, or not.
     Stopped(Result<(), Text>),
-    /// What the thread ran of the session has ended (whether something of the Mac's was
-    /// left), or not.
-    Ended(Result<bool, Text>),
+    /// What the thread ran of the session has ended (with what was left), or not.
+    Ended(Result<work::Left, Text>),
     /// The `Stop` waiter's signal.
     Wake(u64),
     Released(u64),
@@ -250,6 +259,14 @@ impl Owner {
         }
     }
 
+    fn of_work(self) -> WorkOwner {
+        match self {
+            Owner::Ours => WorkOwner::Ours,
+            Owner::Mac => WorkOwner::Mac,
+            Owner::Unknown | Owner::Unsure => WorkOwner::Unsure,
+        }
+    }
+
     fn parse(s: &str) -> Owner {
         match s {
             "ours" => Owner::Ours,
@@ -318,6 +335,8 @@ struct Asking {
     owner: Owner,
     /// The turn it is of, by Codex's id.
     turn: Option<String>,
+    /// It is a subagent's: its thread, and its own turn, which the request ends with.
+    agent: Option<(String, String)>,
 }
 
 /// A device's decision sent to Codex, until Codex's item says which answer counted.
@@ -429,12 +448,15 @@ struct Thread {
     patches: HashMap<String, String>,
     ev_tx: mpsc::UnboundedSender<Event>,
     idle_since: Option<Instant>,
-    /// The turn each command left running (by its item) and each subagent (by its thread) was
-    /// started in, of those that started while the driver followed the thread. Codex's
-    /// lists don't say.
-    started: HashMap<String, String>,
-    /// The turns that are the Mac's: what they started is the Mac's too.
-    macs: HashSet<String>,
+    /// What the thread's turns started that may outlive them, and whose it is
+    /// (`LaunchRec::codex_work`), and as the engine was last told of it. Codex's lists don't
+    /// say: each is known from when it started.
+    work: Vec<CodexWork>,
+    told_work: Vec<CodexWork>,
+    /// The turn the engine stored for the session, until the thread is open.
+    stored_turn: Option<(String, Owner)>,
+    /// The turn of a command typed at the Mac (`!make`), which has no message.
+    typed: Option<String>,
     /// Something the session started may have run in the thread before this run opened it
     /// (`Spawn::known`). If not, what runs as it opens is the Mac's.
     known: bool,
@@ -509,7 +531,7 @@ pub(super) async fn drive(
         turn: None,
         starting: None,
         ours_turn: None,
-        sent: None,
+        sent: spec.sent.clone(),
         compacting: None,
         compact_sent: false,
         offered: None,
@@ -535,8 +557,13 @@ pub(super) async fn drive(
         patches: HashMap::new(),
         ev_tx,
         idle_since: None,
-        started: HashMap::new(),
-        macs: HashSet::new(),
+        work: spec.work.clone(),
+        told_work: spec.work.clone(),
+        stored_turn: spec
+            .turn
+            .as_ref()
+            .map(|(t, o)| (t.clone(), Owner::parse(o))),
+        typed: None,
         known: spec.known,
         running: HashMap::new(),
         first_work: true,
@@ -721,14 +748,19 @@ async fn end_only(
     let whose = work::Whose {
         thread: spec.conversation.clone(),
         sent: spec.sent.clone(),
-        ..Default::default()
+        turn: spec
+            .turn
+            .as_ref()
+            .map(|(t, o)| (t.clone(), Owner::parse(o).of_work())),
+        work: spec.work.clone(),
     };
+    let mut known = work::Known::new(None, whose);
     let ended = async {
-        let first = work::end(None, &*connector, &spec.cwd, whose.clone()).await;
+        let first = work::end(None, &*connector, &spec.cwd, &mut known).await;
         let Err(why) = first else { return first };
         tracing::warn!(sid, %why, "Codex's work isn't known to have ended; asking again");
         tokio::time::sleep(END_AGAIN).await;
-        work::end(None, &*connector, &spec.cwd, whose).await
+        work::end(None, &*connector, &spec.cwd, &mut known).await
     };
     tokio::pin!(ended);
     loop {
@@ -736,7 +768,14 @@ async fn end_only(
             r = &mut ended => {
                 let mut e = lock(&engine);
                 match r {
-                    Ok(left) => e.codex_ended(sid, run, left),
+                    Ok(left) if left.unsure.is_empty() => e.codex_ended(sid, run, left.mac),
+                    Ok(left) => {
+                        let mut work = spec.work.clone();
+                        let (named, more) = left.named();
+                        work::tell(&mut work, named);
+                        e.codex_work(sid, run, &work);
+                        e.codex_end_unsure(sid, run, named, more, false);
+                    }
                     Err(why) => e.codex_end_failed(sid, run, why, false),
                 }
                 break;
@@ -1302,6 +1341,7 @@ impl Thread {
             return;
         }
         self.dispatch(v, method).await;
+        self.sync_work();
         self.sync_turn();
     }
 
@@ -1752,14 +1792,13 @@ impl Thread {
     /// The thread is open (`active`: it runs a turn): what it does first.
     async fn opened(&mut self, active: bool) {
         self.open = true;
+        self.stored_turn = None;
         if !active {
             // A turn followed before the connection was lost is over: a late word of it is
             // past.
-            if let Some(t) = self.turn.take() {
-                self.note_macs(&t);
-                if let Some(id) = &t.id {
-                    self.note_ended(id);
-                }
+            self.settle_work();
+            if let Some(id) = self.turn.take().and_then(|t| t.id) {
+                self.note_ended(&id);
             }
         }
         // A stop lost with the connection, of a turn that runs on, was told to have failed.
@@ -2359,7 +2398,15 @@ impl Thread {
                     );
                 }
             }
-            Event::Work { first, idle, r } => self.work_read(first, idle, r),
+            Event::Whose(tx) => {
+                let _ = tx.send(self.whose());
+            }
+            Event::Work {
+                first,
+                idle,
+                turns,
+                r,
+            } => self.work_read(first, idle, turns, r),
             Event::Stopped(r) => {
                 self.stopping_work = self.stopping_work.saturating_sub(1);
                 if let Err(why) = r
@@ -2551,24 +2598,31 @@ impl Thread {
         }
     }
 
-    /// A request of subagent `agent`, whose thread is its own. While the thread runs a turn,
-    /// it is handled as one of that turn, which waits for it. Between turns there is no turn to
-    /// show it in: one the session's turn started is declined, so the subagent waits on nobody,
-    /// and one the Mac's did is the Mac's to answer.
+    /// A request of subagent `agent`, whose thread is its own. It is of the turn that started
+    /// the subagent: while that one runs, it is handled as a request of it, which waits for it.
+    /// Once it is over there is no turn to show it in, and it is never shown as another turn's:
+    /// one the session's turn started is declined, so the subagent waits on nobody, and one the
+    /// Mac's did, or that may be the Mac's, is the Mac's to answer.
     async fn subagent_request(&mut self, id: Value, method: &str, p: &Value, agent: &str) {
-        let Some(began) = self.started.get(agent).cloned() else {
-            return;
+        let Some(began) = self.work.iter().find(|w| w.id == agent).cloned() else {
+            // It started while the daemon didn't follow the thread.
+            return self.unshown(id, method, Owner::Unsure, None);
         };
-        if let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) {
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.id.as_ref() == Some(&began.turn))
+        {
             let mut p = p.clone();
+            p[ASKED_BY] = json!([agent, p.get("turnId")]);
             p["threadId"] = json!(self.thread);
-            p["turnId"] = json!(turn);
+            p["turnId"] = json!(began.turn);
             return Box::pin(self.request(id, method, &p)).await;
         }
-        let owner = if self.macs.contains(&began) {
-            Owner::Mac
-        } else {
-            Owner::Ours
+        let owner = match began.owner {
+            WorkOwner::Ours => Owner::Ours,
+            WorkOwner::Mac => Owner::Mac,
+            WorkOwner::Unsure => Owner::Unsure,
         };
         self.unshown(id, method, owner, None);
     }
@@ -2585,12 +2639,22 @@ impl Thread {
                 }
             }
             ("item/started", Some("subAgentActivity")) if s("kind") == Some("started") => {
-                if let (Some(kid), Some(turn)) =
-                    (s("agentThreadId"), self.started.get(agent).cloned())
-                {
-                    self.started.insert(kid.to_owned(), turn);
+                // One it started itself is of the turn that started it.
+                let turn = self
+                    .work
+                    .iter()
+                    .find(|w| w.id == agent)
+                    .map(|w| w.turn.clone());
+                if let (Some(kid), Some(turn)) = (s("agentThreadId"), turn) {
+                    let kid = kid.to_owned();
+                    self.began(&kid, &turn, true);
                 }
             }
+            ("turn/completed", _) => {
+                let turn = p.pointer("/turn/id").and_then(Value::as_str);
+                self.subagent_over(agent, turn);
+            }
+            ("thread/closed", _) => self.subagent_over(agent, None),
             ("item/completed", Some(_)) => {
                 let id = s("id").unwrap_or_default();
                 self.patches.remove(id);
@@ -2599,6 +2663,41 @@ impl Thread {
             ("serverRequest/resolved", _) => self.resolved(p),
             ("thread/status/changed", _) => self.ask_work(false),
             _ => {}
+        }
+    }
+
+    /// Turn `turn` of subagent `agent` is over (`None`: any it ran), and its requests with it:
+    /// those open on devices expire.
+    fn subagent_over(&mut self, agent: &str, turn: Option<&str>) {
+        let its = |by: &Option<(String, String)>| {
+            by.as_ref()
+                .is_some_and(|(a, t)| a == agent && turn.is_none_or(|turn| t == turn))
+        };
+        self.parked.retain(|(_, _, p)| !its(&asked_by(p)));
+        let over: Vec<String> = self
+            .asking
+            .iter()
+            .filter(|(_, a)| its(&a.agent))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in over {
+            let a = self.asking.remove(&k).expect("listed");
+            self.e().owned_approval_cancelled(&self.sid, a.key);
+        }
+    }
+
+    /// The session's turn is over, and a subagent it started still waits for an answer: its
+    /// request has no turn to be shown in any more. Declined, so it waits on nobody, but for the
+    /// Mac's to answer.
+    fn decline_subagents(&mut self) {
+        let waiting: Vec<Value> = self
+            .asking
+            .values()
+            .filter(|a| a.agent.is_some() && a.owner == Owner::Ours)
+            .map(|a| a.id.clone())
+            .collect();
+        for id in waiting {
+            self.send(json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "decline"}}));
         }
     }
 
@@ -2696,6 +2795,7 @@ impl Thread {
                         item,
                         owner,
                         turn: p.get("turnId").and_then(Value::as_str).map(str::to_owned),
+                        agent: asked_by(p),
                     },
                 );
                 self.idle_since = None;
@@ -2749,7 +2849,7 @@ impl Thread {
         if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
             if let Some(t) = thread
                 && self.open
-                && (self.started.contains_key(t) || self.running.contains_key(t))
+                && (self.work.iter().any(|w| w.id == t) || self.running.contains_key(t))
             {
                 self.subagent_said(method, p, t);
             }
@@ -3234,12 +3334,13 @@ impl Thread {
             };
             self.turn_is(owner).await;
         }
+        // Whose the turn is holds for what it leaves running.
+        self.settle_work();
         let Some(t) = self.turn.take() else {
             return;
         };
         // Codex resolves a turn's requests with its end.
         self.left.retain(|(_, _, turn)| *turn != t.id);
-        self.note_macs(&t);
         self.turns += 1;
         if let Some(id) = &t.id {
             self.note_ended(id);
@@ -3258,6 +3359,7 @@ impl Thread {
         if let Some(text) = &t.last_text {
             input["last_assistant_message"] = json!(text);
         }
+        self.decline_subagents();
         self.after_turn();
         let reply = self.hook("Stop", input).await;
         self.ask_work(false);
@@ -3266,6 +3368,8 @@ impl Thread {
 
     /// Turn `id` is over: a late word of it is past.
     fn note_ended(&mut self, id: &str) {
+        // One End left, not told, needs no telling any more.
+        self.work.retain(|w| w.id != id);
         if self.ended.iter().any(|e| e == id) {
             return;
         }
@@ -3374,39 +3478,54 @@ impl Thread {
         self.end_by = None;
         let (tx, connector) = (self.ev_tx.clone(), connector.clone());
         let rpc = (self.open && self.tx.is_some()).then(|| work::Rpc::Driver(tx.clone()));
-        let (cwd, whose) = (self.cwd.clone(), self.whose());
+        let cwd = self.cwd.clone();
+        let mut known = work::Known::new(Some(tx.clone()), self.whose());
         tokio::spawn(async move {
-            let r = work::end(rpc, &*connector, &cwd, whose).await;
+            let r = work::end(rpc, &*connector, &cwd, &mut known).await;
             let _ = tx.send(Event::Ended(r));
         });
     }
 
     /// What the thread ran has ended, or isn't known to have.
-    async fn ended(&mut self, r: Result<bool, Text>) {
+    async fn ended(&mut self, r: Result<work::Left, Text>) {
         self.end_runs = false;
         self.close_ends = false;
         if !std::mem::take(&mut self.ending) {
             // The thread is let go of either way.
-            if let Err(why) = r {
-                tracing::warn!(sid = %self.sid, %why, "what the thread runs isn't known to have ended");
+            match r {
+                Ok(left) if !left.unsure.is_empty() => {
+                    tracing::warn!(sid = %self.sid, unsure = ?left.unsure, "the thread may run something of the session");
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    tracing::warn!(sid = %self.sid, %why, "what the thread runs isn't known to have ended");
+                }
             }
             return self.unsubscribe();
         }
+        let follows = !self.closing;
         match r {
             // The engine lets the thread go.
-            Ok(left) => self.e().codex_ended(&self.sid, self.run, left),
-            Err(why) => {
-                self.e()
-                    .codex_end_failed(&self.sid, self.run, why, !self.closing);
-                if self.closing {
-                    return self.unsubscribe();
-                }
-                if self.turn.is_none() {
-                    self.idle_since.get_or_insert_with(Instant::now);
-                    let again = self.e().owned_rewait(&self.sid, self.run);
-                    self.take(again).await;
-                }
+            Ok(left) if left.unsure.is_empty() => {
+                return self.e().codex_ended(&self.sid, self.run, left.mac);
             }
+            Ok(left) => {
+                let (named, more) = left.named();
+                work::tell(&mut self.work, named);
+                self.sync_work();
+                self.e()
+                    .codex_end_unsure(&self.sid, self.run, named, more, follows);
+            }
+            Err(why) => self.e().codex_end_failed(&self.sid, self.run, why, follows),
+        }
+        if !follows {
+            return self.unsubscribe();
+        }
+        self.ask_work(false);
+        if self.turn.is_none() {
+            self.idle_since.get_or_insert_with(Instant::now);
+            let again = self.e().owned_rewait(&self.sid, self.run);
+            self.take(again).await;
         }
     }
 
@@ -3429,9 +3548,13 @@ impl Thread {
         while self.end_runs {
             tokio::select! {
                 Some(e) = ev_rx.recv() => {
-                    // Its requests have no connection of the driver's any more: dropped.
-                    if let Event::Ended(r) = e {
-                        self.ended(r).await;
+                    match e {
+                        Event::Ended(r) => self.ended(r).await,
+                        Event::Whose(tx) => {
+                            let _ = tx.send(self.whose());
+                        }
+                        // Its requests have no connection of the driver's any more: dropped.
+                        _ => {}
                     }
                 }
                 m = rx.recv() => if matches!(m, Some(ToDriver::Shutdown) | None) {
@@ -3445,38 +3568,120 @@ impl Thread {
     /// doesn't wait for it.
     fn after_stop(&mut self, turn: String) {
         self.stopping_work += 1;
-        let (tx, whose) = (self.ev_tx.clone(), self.whose());
+        let tx = self.ev_tx.clone();
+        let mut known = work::Known::new(Some(tx.clone()), self.whose());
         tokio::spawn(async move {
-            let r = work::after_stop(work::Rpc::Driver(tx.clone()), whose, turn).await;
+            let r = work::after_stop(work::Rpc::Driver(tx.clone()), &mut known, turn).await;
             let _ = tx.send(Event::Stopped(r));
         });
     }
 
     /// Whose the thread's work is, as far as the driver knows.
     fn whose(&self) -> work::Whose {
-        let mut macs = self.macs.clone();
-        if let Some(id) = self
-            .turn
-            .as_ref()
-            .filter(|t| t.is_macs())
-            .and_then(|t| t.id.clone())
-        {
-            macs.insert(id);
-        }
+        let turn = match &self.turn {
+            Some(t) => t.id.clone().map(|id| {
+                // One taken for the daemon's is, here: a compaction's, which no message opens.
+                let owner = match t.owner {
+                    Owner::Ours => WorkOwner::Ours,
+                    _ => self.work_owner(&id),
+                };
+                (id, owner)
+            }),
+            None => self
+                .stored_turn
+                .as_ref()
+                .map(|(id, o)| (id.clone(), o.of_work())),
+        };
         work::Whose {
             thread: self.thread.clone(),
             sent: self.sent.clone(),
-            started: self.started.clone(),
-            macs,
+            turn,
+            work: self.work.clone(),
         }
     }
 
-    /// Turn `t`, over, was the Mac's: so is what it started.
-    fn note_macs(&mut self, t: &Turn) {
-        if t.is_macs()
-            && let Some(id) = &t.id
+    /// Whose what turn `turn` started is: settled for the turn that runs by what settles whose
+    /// it is, and for one before by what it started then.
+    fn work_owner(&self, turn: &str) -> WorkOwner {
+        if turn == work::BEFORE || self.typed.as_deref() == Some(turn) {
+            return WorkOwner::Mac;
+        }
+        if let Some(t) = self
+            .turn
+            .as_ref()
+            .filter(|t| t.id.as_deref() == Some(turn) && t.verified)
         {
-            self.macs.insert(id.clone());
+            return match t.owner {
+                Owner::Ours => WorkOwner::Ours,
+                // A turn with no message isn't told by whose it was taken to be (Codex may have
+                // begun it itself).
+                Owner::Mac if t.prompt.is_some() => WorkOwner::Mac,
+                _ => WorkOwner::Unsure,
+            };
+        }
+        self.work
+            .iter()
+            .find(|w| w.turn == turn && w.id != turn && w.owner != WorkOwner::Unsure)
+            .map_or(WorkOwner::Unsure, |w| w.owner)
+    }
+
+    /// Turn `turn` started command or subagent `id`. Seen to start, it is known: that replaces
+    /// what was taken from finding it running (`BEFORE`, or as End left it), unless less is
+    /// known of the turn.
+    fn began(&mut self, id: &str, turn: &str, agent: bool) {
+        if id.is_empty() {
+            return;
+        }
+        if let Some(at) = self.work.iter().position(|w| w.id == id) {
+            let was = &self.work[at];
+            let guessed = was.turn == work::BEFORE || was.turn.is_empty();
+            let runs = self
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.id.as_deref() == Some(turn));
+            if !guessed
+                || turn == work::BEFORE
+                || (!runs && self.work_owner(turn) == WorkOwner::Unsure)
+            {
+                return;
+            }
+            self.work.remove(at);
+        }
+        // The subagents stay listed, idle or not: the oldest go (their ids are UUIDv7).
+        if self.work.len() >= MAX_WORK
+            && let Some(at) = (0..self.work.len()).min_by_key(|i| &self.work[*i].id)
+        {
+            self.work.remove(at);
+        }
+        self.work.push(CodexWork {
+            id: id.to_owned(),
+            turn: turn.to_owned(),
+            owner: self.work_owner(turn),
+            agent,
+            given: None,
+            told: false,
+        });
+    }
+
+    /// Whose the turn that runs is, once that is settled, holds for what it started.
+    fn settle_work(&mut self) {
+        let Some(turn) = self.turn.as_ref().and_then(|t| t.id.clone()) else {
+            return;
+        };
+        let owner = self.work_owner(&turn);
+        if owner != WorkOwner::Unsure {
+            for w in self.work.iter_mut().filter(|w| w.turn == turn) {
+                w.owner = owner;
+            }
+        }
+    }
+
+    /// The engine stores what the thread's turns started.
+    fn sync_work(&mut self) {
+        self.settle_work();
+        if self.bound && self.work != self.told_work {
+            self.told_work = self.work.clone();
+            self.e().codex_work(&self.sid, self.run, &self.work);
         }
     }
 
@@ -3490,17 +3695,14 @@ impl Thread {
         let s = |k: &str| item.get(k).and_then(Value::as_str);
         match (method, s("type")) {
             ("item/started", Some("commandExecution")) => {
-                if let Some(id) = s("id") {
-                    self.started.insert(id.to_owned(), turn.to_owned());
-                }
-                // A command the user typed in the terminal (`!make`): its turn has no message.
                 if s("source") == Some("userShell") {
-                    self.macs.insert(turn.to_owned());
+                    self.typed = Some(turn.to_owned());
                 }
+                self.began(s("id").unwrap_or_default(), turn, false);
             }
             ("item/completed", Some("commandExecution")) => {
                 let id = s("id").unwrap_or_default();
-                self.started.remove(id);
+                self.work.retain(|w| w.id != id);
                 if let Some(command) = self.running.remove(id).flatten() {
                     // One a stop or End ended isn't news.
                     if self.stopping_work == 0 && !self.leaving() {
@@ -3510,9 +3712,23 @@ impl Thread {
                     self.ask_work(false);
                 }
             }
-            ("item/started", Some("subAgentActivity")) if s("kind") == Some("started") => {
-                if let Some(agent) = s("agentThreadId") {
-                    self.started.insert(agent.to_owned(), turn.to_owned());
+            ("item/started", Some("subAgentActivity")) => {
+                let agent = s("agentThreadId").unwrap_or_default();
+                match s("kind") {
+                    Some("started") => self.began(agent, turn, true),
+                    // Work given to one another's turn started is of both.
+                    Some("interacted") if agent != self.thread => {
+                        let owner = self.work_owner(turn);
+                        if let Some(w) = self.work.iter_mut().find(|w| w.id == agent) {
+                            if w.turn != turn {
+                                w.given = Some(turn.to_owned());
+                            }
+                            if w.owner != owner {
+                                w.owner = WorkOwner::Unsure;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -3534,14 +3750,19 @@ impl Thread {
         }
         self.asking_work = true;
         let first = std::mem::take(&mut self.first_work);
-        let (tx, thread) = (self.ev_tx.clone(), self.thread.clone());
+        let (tx, thread, turns) = (self.ev_tx.clone(), self.thread.clone(), self.turns);
         tokio::spawn(async move {
             let r = work::running(&work::Rpc::Driver(tx.clone()), &thread).await;
-            let _ = tx.send(Event::Work { first, idle, r });
+            let _ = tx.send(Event::Work {
+                first,
+                idle,
+                turns,
+                r,
+            });
         });
     }
 
-    fn work_read(&mut self, first: bool, idle: bool, r: Result<Vec<Value>, Text>) {
+    fn work_read(&mut self, first: bool, idle: bool, turns: u64, r: Result<Vec<Value>, Text>) {
         self.asking_work = false;
         let again = std::mem::take(&mut self.work_again);
         let quiet = !self.leaving() && self.open && !self.busy();
@@ -3550,12 +3771,30 @@ impl Thread {
                 let id = |t: &Value| t.get("id").and_then(Value::as_str).map(str::to_owned);
                 if first && !self.known {
                     // Nothing of the session's ran as the thread was opened: it is the Mac's.
-                    for id in list.iter().filter_map(id) {
-                        self.started.entry(id).or_insert(work::BEFORE.to_owned());
+                    for t in &list {
+                        match t.get("top").and_then(Value::as_str) {
+                            Some(top) => self.began(top, work::BEFORE, true),
+                            None => self.began(&id(t).unwrap_or_default(), work::BEFORE, false),
+                        }
                     }
-                    self.macs.insert(work::BEFORE.to_owned());
                 }
                 self.known = true;
+                if self.turn.is_none() && turns == self.turns {
+                    // Between turns the list is all there is: a command not in it has ended. A
+                    // subagent stays known, and is news again if it runs later.
+                    let listed = |i: &str| list.iter().any(|t| id(t).as_deref() == Some(i));
+                    self.work
+                        .retain(|w| w.agent || w.id == w.turn || listed(&w.id));
+                }
+                // One runs while it or a subagent under it does.
+                let tops: Vec<&str> = list
+                    .iter()
+                    .filter_map(|t| t.get("top").and_then(Value::as_str))
+                    .collect();
+                for w in self.work.iter_mut().filter(|w| w.agent) {
+                    w.told &= tops.contains(&w.id.as_str());
+                }
+                self.sync_work();
                 // During a turn its own commands are listed too: devices see those as its
                 // tool calls, and the rest once it is over.
                 if self.turn.is_none() && !self.leaving() {
@@ -3674,14 +3913,6 @@ impl Thread {
     }
 }
 
-impl Turn {
-    /// Known to be the Mac's: the message that opened it is another client's. A turn with no
-    /// message isn't told by that (Codex may have begun it itself).
-    fn is_macs(&self) -> bool {
-        self.owner == Owner::Mac && self.verified && self.prompt.is_some()
-    }
-}
-
 /// What the daemon says of itself in `initialize`. `thread/settings/update`, turns'
 /// collaboration modes and `thread/backgroundTerminals/*` are experimental.
 fn initialize_params() -> Value {
@@ -3698,6 +3929,16 @@ fn user_client(t: &Value) -> Option<Option<String>> {
         .iter()
         .find(|i| i.get("type").and_then(Value::as_str) == Some("userMessage"))
         .map(|i| i.get("clientId").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// Where a subagent's request, handled as one of the turn that started it, keeps the
+/// subagent's thread and its own turn.
+const ASKED_BY: &str = "denreiAskedBy";
+
+fn asked_by(p: &Value) -> Option<(String, String)> {
+    let by = p.get(ASKED_BY)?;
+    let s = |i: usize| by.get(i).and_then(Value::as_str).unwrap_or("").to_owned();
+    Some((s(0), s(1)))
 }
 
 /// Codex's version in its `userAgent` (`<originator>/<version> (…)`).

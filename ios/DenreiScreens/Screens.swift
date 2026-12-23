@@ -645,6 +645,8 @@ final class Screens: XCTestCase {
         open(app, "shop")
         sleep(1)
         try check(app, "09-voice-input")
+        // For a look at how the words appear, recorded from outside.
+        if environment["DENREI_TALK"] != nil { sleep(8) }
     }
 
     @MainActor func test10Launch() throws {
@@ -795,6 +797,7 @@ final class Screens: XCTestCase {
     @MainActor private func launch(_ demo: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["DENREI_DEMO_SCREENS"] = demo
+        if let talk = environment["DENREI_TALK"] { app.launchEnvironment["DENREI_DEMO_TALK"] = talk }
         app.launchArguments = japanese
             ? ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"] : ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if large {

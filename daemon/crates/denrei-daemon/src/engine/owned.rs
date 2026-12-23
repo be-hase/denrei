@@ -297,8 +297,10 @@ impl Engine {
             check_idle,
             dir: l.rec.dir.clone(),
             ran: l.rec.turn_ran || l.rec.resume.is_some(),
-            known: l.rec.codex_open,
+            known: l.rec.codex_unread(),
             sent: l.rec.codex_sent.clone(),
+            work: l.rec.codex_work.clone(),
+            turn: l.rec.codex_turn.clone().map(|(id, _, owner)| (id, owner)),
             ending: false,
         };
         let lid = l.rec.id.clone();
@@ -390,7 +392,7 @@ impl Engine {
         {
             let run = l.run;
             // Codex: one whose End was confirmed has nothing left to interrupt.
-            let interrupt = l.rec.agent == Agent::Claude || l.rec.codex_open;
+            let interrupt = l.rec.agent == Agent::Claude || l.rec.codex_unread();
             self.owned_actions.push(OwnedAction::Close {
                 sid,
                 run,
@@ -1085,6 +1087,11 @@ impl Engine {
         if turn {
             self.set_turn(sid, TurnState::Idle, None);
         }
+        // Codex: an End that came as the run gave up, which its driver took no notice of, goes
+        // on in a run of its own.
+        if held == Some(Held::Daemon) && self.ending(sid) {
+            self.codex_open_to_end(sid);
+        }
         self.commit();
     }
 
@@ -1187,7 +1194,7 @@ impl Engine {
             || s.rec.stop_requested
             || !s.approvals.is_empty()
             || !s.queue.is_empty()
-            || self.side.asks(sid)
+            || self.side.asks_run(run)
             || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some());
         if busy {
             return false;
@@ -1197,7 +1204,7 @@ impl Engine {
         tracing::info!(sid, "the conversation was idle; letting it go");
         if let Some(l) = self.owned_launch_mut(sid) {
             // Codex: the driver found nothing running in the thread.
-            l.rec.codex_open = false;
+            l.rec.codex_nothing_runs();
         }
         self.owned_close(sid, Held::Released, false);
         self.commit();
@@ -2125,6 +2132,11 @@ impl Engine {
         self.sessions
             .get(sid)
             .map_or_else(Vec::new, |s| s.approvals.iter().map(|a| a.key).collect())
+    }
+
+    pub fn stored_codex_work(&self, sid: &str) -> Vec<crate::store::CodexWork> {
+        self.owned_launch(sid)
+            .map_or_else(Vec::new, |l| l.rec.codex_work.clone())
     }
 
     pub fn session_turn_gen(&self, sid: &str) -> i64 {

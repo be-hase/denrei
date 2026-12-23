@@ -169,6 +169,7 @@ fixed! {
     codex_connection_lost = "the connection to Codex's app-server was lost";
     codex_still_runs = "Codex still runs what the session started";
     session_ending = "denrei is ending this session";
+    codex_unsure_turn = "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.";
     codex_left_at_mac = "What was started at the Mac in this conversation goes on there.";
     file_changed_denied = "the file changed since this request was shown, so it was denied";
     wait_ended_denied = "the wait for this request ended, so it was denied";
@@ -741,6 +742,16 @@ impl Text {
         .with_text("reason", reason)
     }
 
+    /// Notice `launch.stop_failed`: End ended what the session started, but for `what`, which
+    /// may have been started at the Mac.
+    pub fn codex_unsure_work(what: &str) -> Self {
+        Self::coded(
+            "codex_unsure_work",
+            format!("Still running, and maybe started at the Mac, so denrei left it: {what}. End again to end it too."),
+        )
+        .with("what", what)
+    }
+
     /// Notice `approval.unshown`: Codex asked something no device can answer.
     pub fn codex_unshown_request(method: &str) -> Self {
         Self::coded(
@@ -998,6 +1009,7 @@ impl Text {
             Text::codex_exited(&Text::codex_connection_lost()),
             Text::codex_turn_refused(&Text::plain("turn/start: thread not found")),
             Text::codex_interrupt_failed(&Text::plain("no active turn")),
+            Text::codex_unsure_work("`npm run dev`"),
             Text::codex_work_left(&Text::codex_still_runs()),
             Text::codex_unshown_request("mcpServer/elicitation/request"),
             Text::codex_unshown_declined("item/permissions/requestApproval"),

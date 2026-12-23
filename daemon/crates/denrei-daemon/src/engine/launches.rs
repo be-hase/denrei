@@ -754,6 +754,8 @@ impl Engine {
             codex_sent: None,
             turn_ran: false,
             codex_open: false,
+            codex_check: false,
+            codex_work: Vec::new(),
             created_at: now,
             updated_at: now,
         };

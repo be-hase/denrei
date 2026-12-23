@@ -46,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0034_transcript_echoes.sql"),
     include_str!("../migrations/0035_transcript_open_reply.sql"),
     include_str!("../migrations/0036_codex_open.sql"),
+    include_str!("../migrations/0037_codex_work.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -270,8 +271,43 @@ pub struct LaunchRec {
     /// started may run in it: not once it was let go of with nothing running, or its End was
     /// confirmed.
     pub codex_open: bool,
+    /// Codex: a daemon that didn't look at what the thread ran let go of it: End asks Codex.
+    pub codex_check: bool,
+    /// Codex: what the thread's turns started that may outlive them.
+    pub codex_work: Vec<CodexWork>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Whose a turn of a Codex thread is, and what it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkOwner {
+    /// The session's: an instruction of a device's began the turn.
+    Ours,
+    /// A terminal's at the Mac.
+    Mac,
+    /// Not told.
+    Unsure,
+}
+
+/// A command or subagent a turn of a Codex thread started.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CodexWork {
+    /// The command's item, or the subagent's thread. (A turn End couldn't tell whose it is
+    /// stands by its own id.)
+    pub id: String,
+    /// The turn that started it.
+    pub turn: String,
+    pub owner: WorkOwner,
+    #[serde(default)]
+    pub agent: bool,
+    /// A subagent: the turn that gave it work last, if another than the one that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
+    /// Devices were told that it may be the Mac's, so End left it: the next End ends it.
+    #[serde(default)]
+    pub told: bool,
 }
 
 /// An image the daemon stores (docs/spec/05-protocol.md#attachments).
@@ -443,10 +479,10 @@ impl Store {
                            restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail,
                            waking, restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
                            dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
-                           codex_sent, codex_open)
+                           codex_sent, codex_open, codex_check, codex_work)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36,
-                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47)
+                           ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
@@ -464,7 +500,8 @@ impl Store {
                            dir_ino = excluded.dir_ino, dir_path = excluded.dir_path,
                            codex_turn = excluded.codex_turn, codex_turn_gen = excluded.codex_turn_gen,
                            codex_turn_owner = excluded.codex_turn_owner, turn_ran = excluded.turn_ran,
-                           codex_sent = excluded.codex_sent, codex_open = excluded.codex_open",
+                           codex_sent = excluded.codex_sent, codex_open = excluded.codex_open,
+                           codex_check = excluded.codex_check, codex_work = excluded.codex_work",
                         params![
                             l.id,
                             l.device_id,
@@ -517,7 +554,9 @@ impl Store {
                             l.codex_turn.as_ref().map(|t| t.2.as_str()),
                             l.turn_ran,
                             l.codex_sent,
-                            l.codex_open
+                            l.codex_open,
+                            l.codex_check,
+                            serde_json::to_string(&l.codex_work).unwrap_or_else(|_| "[]".into())
                         ],
                     )?;
                 }
@@ -690,7 +729,7 @@ impl Store {
                     settings_pending, prev_model, prev_effort, prev_mode, reason_detail, waking,
                     restart_reason, restart_stopping, mode_unknown, resume, owned, owned_started,
                     dir_dev, dir_ino, dir_path, codex_turn, codex_turn_gen, codex_turn_owner, turn_ran,
-                    codex_sent, codex_open
+                    codex_sent, codex_open, codex_check, codex_work
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -766,6 +805,8 @@ impl Store {
                 turn_ran: r.get(44)?,
                 codex_sent: r.get(45)?,
                 codex_open: r.get(46)?,
+                codex_check: r.get(47)?,
+                codex_work: serde_json::from_str(&r.get::<_, String>(48)?).unwrap_or_default(),
             })
         })?;
         rows.collect()
@@ -1737,6 +1778,40 @@ mod shown_tests {
             store.load_launches().unwrap()[0].codex_sent.as_deref(),
             Some("c1")
         );
+    }
+
+    /// A bound Codex launch opened by a daemon that didn't look at what its thread ran is to be
+    /// checked at its End; what the turns started is stored.
+    #[test]
+    fn codex_launches_opened_before_are_to_be_checked() {
+        for (opened, check) in [(1, true), (0, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("denrei.db");
+            launch_at_schema(&path, 36);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE launches SET owned = 1, owned_started = ?1",
+                [opened],
+            )
+            .unwrap();
+            drop(conn);
+            let mut store = Store::open(&path).unwrap();
+            let mut l = store.load_launches().unwrap().remove(0);
+            assert_eq!((l.codex_check, l.codex_open), (check, false));
+            assert!(l.codex_work.is_empty());
+            l.codex_work = vec![CodexWork {
+                id: "c1".into(),
+                turn: "t1".into(),
+                owner: WorkOwner::Mac,
+                agent: false,
+                given: None,
+                told: true,
+            }];
+            store
+                .apply(&[StoreOp::Launch(Box::new(l.clone()))])
+                .unwrap();
+            assert_eq!(store.load_launches().unwrap()[0].codex_work, l.codex_work);
+        }
     }
 
     /// A database at schema 11, with `shown` already there or not.
