@@ -204,6 +204,10 @@ impl Rig {
             m["request"]["hooks"]["PreToolUse"][0]["hookCallbackIds"][0],
             PRE_TOOL_HOOK
         );
+        assert_eq!(
+            m["request"]["hooks"]["Stop"][0]["hookCallbackIds"][0],
+            STOP_HOOK
+        );
         p.write(initialized(&m, "2.1.354", "default")).await;
         p
     }
@@ -548,6 +552,172 @@ async fn an_idle_process_is_let_go_and_started_again_with_resume() {
     assert!(p.spec.resume);
     assert_eq!(user_text(&p.read().await.unwrap()), Some("again"));
     assert_eq!(rig.held().as_deref(), Some("daemon"));
+    rig.driver.abort();
+}
+
+impl Fake {
+    /// The turn's end, with what Claude Code's `Stop` hook lists as scheduled.
+    async fn stop(&mut self, crons: Value) {
+        self.write(
+            json!({"type": "control_request", "request_id": "stop", "request": {
+            "subtype": "hook_callback", "callback_id": STOP_HOOK,
+            "input": {"hook_event_name": "Stop", "background_tasks": [], "session_crons": crons}}}),
+        )
+        .await;
+        let answer = self.read().await.unwrap();
+        assert_eq!(answer["response"]["request_id"], "stop", "{answer}");
+        assert_eq!(answer["response"]["response"], json!({}));
+        self.write(result("done")).await;
+    }
+
+    async fn tasks(&mut self, tasks: Value, waiting: Value) {
+        self.write(
+            json!({"type": "system", "subtype": "background_tasks_changed",
+            "tasks": tasks, "waiting_task_ids": waiting}),
+        )
+        .await;
+    }
+
+    /// Whether the driver keeps the process for a while longer than `release_after`.
+    async fn kept(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(500), self.input.next_line())
+            .await
+            .is_err()
+    }
+}
+
+/// A rig whose processes go once idle for 100 ms, and the first turn of one, begun.
+async fn begun() -> (Rig, Fake) {
+    let mut rig = Rig::new(Duration::from_millis(100));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    (rig, p)
+}
+
+#[tokio::test]
+async fn a_process_with_something_scheduled_is_kept() {
+    let (rig, mut p) = begun().await;
+    p.stop(
+        json!([{"id": "c1", "schedule": "*/5 * * * *", "recurring": true,
+        "prompt": "Check the build", "next_fire_at": 1798017848983.034}]),
+    )
+    .await;
+    assert!(p.kept().await);
+    // Devices see it with what runs besides the turn.
+    let shown = lock(&rig.engine).session(SID).unwrap().background;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        (shown[0].kind.as_str(), shown[0].description.as_str()),
+        ("schedule", "Check the build")
+    );
+    // Its turn, which Claude Code starts by itself, takes it off: idle from then on.
+    p.write(init(&rig.repo)).await;
+    p.stop(json!([])).await;
+    assert!(p.read().await.is_none());
+    assert!(
+        lock(&rig.engine)
+            .session(SID)
+            .unwrap()
+            .background
+            .is_empty()
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn what_an_interrupted_turn_scheduled_is_kept_too() {
+    let (rig, mut p) = begun().await;
+    let call = |id: &str, name: &str, input: Value| {
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+    };
+    let done = |id: &str, r: Value| {
+        json!({"type": "user", "tool_use_result": r, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
+    };
+    let at = crate::util::now_ms() as f64 + 60_000.5;
+    p.write(call("t1", "ScheduleWakeup", json!({"prompt": "go on"})))
+        .await;
+    p.write(done("t1", json!({"scheduledFor": at}))).await;
+    p.write(call("t2", "CronCreate", json!({"prompt": "look"})))
+        .await;
+    p.write(done(
+        "t2",
+        json!({"id": "c1", "recurring": true, "nextFireAt": at}),
+    ))
+    .await;
+    // No `Stop` hook: the turn was interrupted.
+    p.write(result("")).await;
+    assert!(p.kept().await);
+    // Both taken back in the next turn, which is interrupted as well.
+    p.write(init(&rig.repo)).await;
+    p.write(call("t3", "CronDelete", json!({"id": "c1"}))).await;
+    p.write(done("t3", json!({"id": "c1"}))).await;
+    p.write(call("t4", "ScheduleWakeup", json!({"stop": true})))
+        .await;
+    p.write(done("t4", json!({"scheduledFor": 0}))).await;
+    p.write(result("")).await;
+    assert!(p.read().await.is_none());
+    rig.driver.abort();
+}
+
+#[test]
+fn a_prompt_scheduled_once_is_given_up_long_after_it_was_due() {
+    let mut list: Vec<Schedule> = [
+        json!({"id": "a", "recurring": false, "prompt": "x", "next_fire_at": 1000.5}),
+        json!({"id": "b", "recurring": true, "prompt": "y", "next_fire_at": 1000.5}),
+    ]
+    .iter()
+    .filter_map(Schedule::read)
+    .collect();
+    let mut left = |now: i64| {
+        assert!(still_scheduled(&mut list, now));
+        list.iter().map(|s| s.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(left(500), ["a", "b"]);
+    // The Mac slept past it: Claude Code gets to start it before it is given up.
+    assert_eq!(left(1000 + SCHEDULE_GRACE_MS), ["a", "b"]);
+    assert_eq!(left(1000 + SCHEDULE_GRACE_MS), ["b"]);
+    // One that comes again and again stays, whatever its time says.
+    assert_eq!(left(i64::MAX / 2), ["b"]);
+}
+
+#[tokio::test]
+async fn a_task_moved_to_the_background_later_keeps_the_process() {
+    let (rig, mut p) = begun().await;
+    let agent = json!({"task_id": "a1", "task_type": "local_agent", "subagent_type": "Explore",
+        "description": "Look around"});
+    let mut started = agent.clone();
+    started["type"] = json!("system");
+    started["subtype"] = json!("task_started");
+    started["tool_use_id"] = json!("t1");
+    started["is_backgrounded"] = json!(false);
+    p.write(started).await;
+    p.tasks(json!([agent]), Value::Null).await;
+    p.stop(json!([])).await;
+    assert!(p.kept().await);
+    let shown = lock(&rig.engine).session(SID).unwrap().background;
+    assert_eq!(shown[0].agent_type.as_deref(), Some("Explore"));
+    // It ended its turn, and goes on once the command it left running ends.
+    p.tasks(
+        json!([{"task_id": "b1", "task_type": "local_bash", "description": "sleep"}]),
+        json!(["a1"]),
+    )
+    .await;
+    assert!(p.kept().await);
+    p.tasks(json!([]), json!(["a1"])).await;
+    assert!(p.kept().await);
+    // What runs elsewhere doesn't need the process, which goes after the last turn.
+    p.write(init(&rig.repo)).await;
+    p.tasks(
+        json!([{"task_id": "r1", "task_type": "remote_agent", "off_host": true}]),
+        Value::Null,
+    )
+    .await;
+    p.stop(json!([])).await;
+    assert!(p.read().await.is_none());
     rig.driver.abort();
 }
 

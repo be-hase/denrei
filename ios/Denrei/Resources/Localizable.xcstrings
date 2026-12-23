@@ -453,6 +453,16 @@
         }
       }
     },
+    "%lld scheduled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定%lld件"
+          }
+        }
+      }
+    },
     "%lld sessions need you" : {
       "localizations" : {
         "en" : {
@@ -3951,6 +3961,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "MacのQRコードを読み取る"
+          }
+        }
+      }
+    },
+    "Scheduled: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定：%@"
           }
         }
       }

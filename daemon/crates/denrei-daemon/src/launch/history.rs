@@ -4,7 +4,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denrei_proto::Text;
 use serde_json::{Value, json};
@@ -13,6 +13,8 @@ use super::{Locations, codex_cwd, head_lines, is_marked, is_uuid, mtime_ms, open
 
 /// How many conversations a page has at most.
 pub const PAGE: usize = 25;
+/// How many of Claude Code's transcripts a page opens at most.
+const MAX_LOOKS: usize = 200;
 /// How much of the end of a Claude transcript is read for its title.
 const TAIL: u64 = 256 * 1024;
 /// How long a title is at most, in characters.
@@ -36,8 +38,6 @@ pub struct Past {
     pub updated_at: i64,
     /// Claude Code: its transcript, read whole, has nothing said in it (`claude_told`).
     pub empty: bool,
-    /// Claude Code: its place in the list, which the cursor of a page that starts at it is.
-    pub at: usize,
 }
 
 /// A title as shown: the first line of `text` that isn't empty, with runs of white space
@@ -56,8 +56,13 @@ pub fn raw_title(text: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// `clean_title` with at most `max` characters.
+/// `clean_title` with at most `max` characters. The list of images denrei puts after an
+/// instruction is no part of it: left out here, after the masking, so a mask that reaches
+/// into it still matches.
 fn clean_title_to(text: &str, max: usize) -> Option<String> {
+    let text = text
+        .split_once(crate::engine::ATTACHED)
+        .map_or(text, |(text, _)| text);
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     let mut out: Vec<char> = Vec::new();
     let mut space = false;
@@ -93,8 +98,8 @@ pub fn launch_title(prompt: &str) -> Option<String> {
 
 /// Whether `title` is only the name of directory `dir`, or of the one a worktree Claude Code
 /// made (`<dir>/.claude/worktrees/<name>`) is of. Conversations are given such a name when
-/// they have none of their own (an earlier version of denrei launches them so), and it tells nothing in a list of
-/// that directory's: it counts as no title.
+/// they have none of their own (an earlier version of denrei launches them so), and it tells
+/// nothing in a list of that directory's: it counts as no title.
 pub fn is_dir_name(title: &str, dir: &str) -> bool {
     let named = |d: &str| {
         Path::new(d)
@@ -111,52 +116,42 @@ pub fn is_dir_name(title: &str, dir: &str) -> bool {
 }
 
 /// The page of what is left of `listed` once the engine has left out what isn't shown, with
-/// its cursor: at most `PAGE`, and then the place of the first one after them. With no more
-/// than that, `next`, the cursor the agent gave.
+/// its cursor: at most `PAGE`, and then the place after the last of them. With no more than
+/// that, `next`, the cursor read with them (only Claude Code's list is ever longer).
 pub fn cut(mut listed: Vec<Past>, next: Option<String>) -> (Vec<Past>, Option<String>) {
-    let Some(over) = listed.get(PAGE) else {
+    if listed.len() <= PAGE {
         return (listed, next);
-    };
-    let next = Some(over.at.to_string());
+    }
     listed.truncate(PAGE);
+    let next = listed.last().map(|p| claude_cursor(p.updated_at, &p.id));
     (listed, next)
 }
 
 // ------------------------------------------------------------------------- Claude Code
 
-/// Claude Code's transcripts of conversations in `dir` (a resolved path), or in one of its
-/// agents' `worktrees` (`agent_worktrees`), newest first.
+/// A transcript in a project directory: its conversation's id, and when it was last written.
+struct Transcript {
+    path: PathBuf,
+    id: String,
+    at: i64,
+}
+
+/// The transcripts that may be of conversations in one of `dirs` (resolved paths), newest
+/// first, not opened.
 /// Claude Code keeps a project directory for each working directory; those looked in are
-/// the projects whose newest transcript ran in `dir` (as for the candidates) and the one
-/// named after `dir` as Claude Code names them. Of those, each transcript whose own
-/// recorded `cwd` resolves to `dir`: a project can hold transcripts of other directories.
-/// Only regular files named by a session id, in directories that aren't links;
-/// subagents' transcripts are in directories of their own.
-pub fn claude_transcripts(loc: &Locations, dir: &str, worktrees: &[String]) -> Vec<(PathBuf, i64)> {
-    let dirs: Vec<&str> = std::iter::once(dir)
-        .chain(worktrees.iter().map(String::as_str))
-        .collect();
-    let mut resolved: std::collections::HashMap<String, bool> = Default::default();
-    let mut runs_in_dir = |cwd: &str| {
-        *resolved.entry(cwd.to_owned()).or_insert_with(|| {
-            Path::new(cwd).is_absolute()
-                && std::fs::canonicalize(cwd)
-                    .ok()
-                    .and_then(|r| r.to_str().map(|r| dirs.contains(&r)))
-                    .unwrap_or(false)
-        })
-    };
-    let named: Vec<String> = std::iter::once(dir)
-        .chain(worktrees.iter().map(String::as_str))
-        .map(project_name)
-        .collect();
+/// the projects whose newest transcript ran in one of `dirs` (as for the candidates) and
+/// those named after them as Claude Code names them. Only regular files named by a session
+/// id, in directories that aren't links; subagents' transcripts are in directories of their
+/// own.
+fn claude_transcripts(loc: &Locations, dirs: &mut Dirs) -> Vec<Transcript> {
+    let named: Vec<String> = dirs.dirs.iter().map(|d| project_name(d)).collect();
     let mut out = Vec::new();
     for (project, cwd, _) in super::claude_projects(loc) {
         let by_name = project
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| named.iter().any(|m| m == n));
-        if !by_name && !runs_in_dir(&cwd) {
+        if !by_name && !dirs.lead_to(&cwd) {
             continue;
         }
         for path in super::entries(&project, false) {
@@ -167,13 +162,50 @@ pub fn claude_transcripts(loc: &Locations, dir: &str, worktrees: &[String]) -> V
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.is_file() && super::claude_cwd(&path).is_some_and(|c| runs_in_dir(&c)) {
-                out.push((path, mtime_ms(&meta)));
+            if meta.is_file() {
+                out.push(Transcript {
+                    id: id.to_owned(),
+                    at: mtime_ms(&meta),
+                    path,
+                });
             }
         }
     }
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.sort_by(|a, b| {
+        b.at.cmp(&a.at)
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     out
+}
+
+/// The directories a list is of, and where the paths looked at lead.
+struct Dirs<'a> {
+    dirs: Vec<&'a str>,
+    resolved: std::collections::HashMap<String, bool>,
+}
+
+impl<'a> Dirs<'a> {
+    fn new(dir: &'a str, worktrees: &'a [String]) -> Self {
+        Self {
+            dirs: std::iter::once(dir)
+                .chain(worktrees.iter().map(String::as_str))
+                .collect(),
+            resolved: Default::default(),
+        }
+    }
+
+    /// Whether `cwd` resolves to one of them.
+    fn lead_to(&mut self, cwd: &str) -> bool {
+        let dirs = &self.dirs;
+        *self.resolved.entry(cwd.to_owned()).or_insert_with(|| {
+            Path::new(cwd).is_absolute()
+                && std::fs::canonicalize(cwd)
+                    .ok()
+                    .and_then(|r| r.to_str().map(|r| dirs.contains(&r)))
+                    .unwrap_or(false)
+        })
+    }
 }
 
 /// The name Claude Code gives the project directory of working directory `dir`: each
@@ -184,38 +216,60 @@ fn project_name(dir: &str) -> String {
         .collect()
 }
 
-/// Claude Code's conversations in `dir` from `cursor` (an index; `None`: the first), with
-/// their titles: up to one more than a page of those with something said in them, and the
-/// empty ones among them, or all there are. Whether an empty one is shown is the engine's to
-/// say (it may run), and then `cut` makes the page. `None`: not a cursor of this list.
+/// The cursor of the page after conversation `id`, last written at `at`: its place in the
+/// order of the list, so that it holds whatever is written or deleted meanwhile.
+fn claude_cursor(at: i64, id: &str) -> String {
+    format!("{at}|{id}")
+}
+
+/// Claude Code's conversations in `dir` after `cursor` (`None`: from the first), with their
+/// titles, newest first: up to one more than a page of those with something said in them,
+/// and the empty ones among them. Whether an empty one is shown is the engine's to say (it
+/// may run), and then `cut` makes the page. A conversation is one of `dir`'s when the `cwd`
+/// its transcript records resolves to it: a project can hold transcripts of other
+/// directories. At most `MAX_LOOKS` transcripts are opened, and none after `until` but the
+/// first: the cursor then goes on after the last one looked at. `None`: not a cursor of
+/// this list.
 pub fn claude_page(
     loc: &Locations,
     dir: &str,
     worktrees: &[String],
     cursor: Option<&str>,
+    until: Instant,
 ) -> Option<(Vec<Past>, Option<String>)> {
-    let all = claude_transcripts(loc, dir, worktrees);
-    let start = match cursor {
-        Some(c) => c.parse::<usize>().ok().filter(|&n| n <= all.len())?,
-        None => 0,
+    let after = match cursor {
+        Some(c) => {
+            let (at, id) = c.split_once('|')?;
+            Some((at.parse::<i64>().ok()?, Some(id).filter(|id| is_uuid(id))?))
+        }
+        None => None,
     };
+    let mut dirs = Dirs::new(dir, worktrees);
+    let left = claude_transcripts(loc, &mut dirs)
+        .into_iter()
+        .skip_while(|t| after.is_some_and(|(at, id)| (-t.at, t.id.as_str()) <= (-at, id)));
     let mut out = Vec::new();
     let mut said = 0;
-    for (at, (path, updated_at)) in all.into_iter().enumerate().skip(start) {
-        let (title, empty) = claude_told(&path, dir);
+    let mut last: Option<String> = None;
+    for (looks, t) in left.enumerate() {
+        if looks >= MAX_LOOKS || (looks > 0 && Instant::now() >= until) {
+            return Some((out, last));
+        }
+        last = Some(claude_cursor(t.at, &t.id));
+        if !super::claude_cwd(&t.path).is_some_and(|c| dirs.lead_to(&c)) {
+            continue;
+        }
+        let (title, empty) = claude_told(&t.path, dir);
         out.push(Past {
-            id: path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            id: t.id,
             title,
-            updated_at,
+            updated_at: t.at,
             empty,
-            at,
         });
         said += usize::from(!empty);
         if said > PAGE {
-            break;
+            // `cut` leaves the one too many for the next page.
+            return Some((out, last));
         }
     }
     Some((out, None))
@@ -247,25 +301,53 @@ fn user_prompt(v: &Value) -> Option<String> {
 }
 
 /// The instruction of a device in a record Claude Code wrote of the plugin's `Stop` hook,
-/// which delivers them to a session at a terminal. Without the list of its images, so it is
-/// empty for images alone.
+/// which delivers them to a session at a terminal: whole, with the list of its images.
 fn device_instruction(v: &Value) -> Option<&str> {
     let text = v.pointer("/message/content")?.as_str()?;
-    let sent = text
-        .strip_prefix("Stop hook feedback:\n")?
-        .strip_prefix(crate::engine::PREFIX)?;
-    Some(
-        sent.split_once(crate::engine::ATTACHED)
-            .map_or(sent, |(text, _)| text),
-    )
+    text.strip_prefix("Stop hook feedback:\n")?
+        .strip_prefix(crate::engine::PREFIX)
+}
+
+/// Whether `text` is, whole, what Claude Code writes of a command it runs itself: the
+/// command (`<command-name>/model</command-name>`, then its `<command-message>` and
+/// `<command-args>`), or what it said (`<local-command-stdout>`…). A custom command's record
+/// starts with `<command-message>`. Text a user typed that only begins like one isn't.
+fn local_command(text: &str) -> bool {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix("<local-command-") {
+        return rest.split_once('>').is_some_and(|(kind, body)| {
+            !kind.is_empty()
+                && kind.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                && body.find("</local-command-").is_some_and(|end| {
+                    body[end..]
+                        .strip_prefix("</local-command-")
+                        .and_then(|r| r.strip_prefix(kind))
+                        == Some(">")
+                })
+        });
+    }
+    let command = || {
+        let (name, rest) = text
+            .strip_prefix("<command-name>/")?
+            .split_once("</command-name>")?;
+        let (message, rest) = rest
+            .trim_start()
+            .strip_prefix("<command-message>")?
+            .split_once("</command-message>")?;
+        let args = rest
+            .trim_start()
+            .strip_prefix("<command-args>")?
+            .strip_suffix("</command-args>")?;
+        Some(!name.is_empty() && name == message && !args.contains("</command-args>"))
+    };
+    command() == Some(true)
 }
 
 /// What a record of a Claude transcript shows was said in the conversation.
 #[derive(Debug, PartialEq, Eq)]
 enum Said {
     /// Nothing: Claude Code's own records, and the commands it runs itself (`/resume`,
-    /// `/model`). A custom command, which is for the model, starts with `<command-message>`
-    /// and is a prompt.
+    /// `/model`; `local_command`). A custom command, which is for the model, is a prompt.
     Nothing,
     /// The check prompt an earlier version of denrei launched a session with.
     Check,
@@ -277,10 +359,9 @@ enum Said {
 
 fn said(v: &Value) -> Said {
     let text = |t: &str| {
-        let t = t.trim_start();
-        if t.is_empty() || t.starts_with("<command-name>") || t.starts_with("<local-command-") {
+        if t.trim().is_empty() || local_command(t) {
             Said::Nothing
-        } else if is_marked(t) {
+        } else if is_marked(t.trim_start()) {
             Said::Check
         } else {
             Said::Prompt
@@ -523,7 +604,6 @@ pub fn codex_page(result: &Value, dirs: &[&str]) -> (Vec<Past>, Option<String>) 
                 updated_at: t.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) * 1000,
                 // Codex leaves out threads nothing was said in itself.
                 empty: false,
-                at: 0,
             })
         })
         .collect();
@@ -764,7 +844,7 @@ mod tests {
             json!({"type": "mode", "cwd": "/x"}),
             json!({"type": "user", "isMeta": true, "message": {"content": "Caveat: …"}}),
             user(json!(
-                "<command-name>/model</command-name>\n<command-message>model</command-message>"
+                "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>opus</command-args>"
             )),
             user(
                 json!([{"type": "text", "text": "<local-command-stdout>ok</local-command-stdout>"}]),
@@ -776,6 +856,18 @@ mod tests {
         for said in [
             user(json!("hello")),
             user(json!("<div> is broken")),
+            // Typed, and only beginning as Claude Code's record of a command does.
+            user(json!(
+                "<command-name>/model</command-name> is what it printed"
+            )),
+            user(json!("<command-name>/model</command-name>")),
+            user(json!(
+                "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>\nWhy?"
+            )),
+            user(json!(
+                "<local-command-stdout>ok</local-command-stdout> what is this?"
+            )),
+            user(json!("<local-command-stdout>ok")),
             user(json!(
                 "<command-message>review</command-message>\n<command-name>/review</command-name>"
             )),
@@ -828,6 +920,10 @@ mod tests {
         let long = json!({"type": "attachment", "text": "x".repeat(TAIL as usize)});
         write(&p, &[opened[0].clone(), long, opened[2].clone()]);
         assert!(!claude_told(&p, "/x").1);
+    }
+
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(60)
     }
 
     fn write(path: &Path, lines: &[Value]) {
@@ -892,13 +988,16 @@ mod tests {
         );
         std::fs::create_dir_all(&loc.claude).unwrap();
         std::os::unix::fs::symlink(&elsewhere, loc.claude.join("projects")).unwrap();
-        let (page, _) = claude_page(&loc, cwd, &[], None).unwrap();
+        let (page, _) = claude_page(&loc, cwd, &[], None, later()).unwrap();
         assert!(page.is_empty());
         assert_eq!(claude_transcript(&loc, a), None);
         // The same tree, not linked, is read.
         std::fs::remove_file(loc.claude.join("projects")).unwrap();
         std::fs::rename(&elsewhere, loc.claude.join("projects")).unwrap();
-        assert_eq!(claude_page(&loc, cwd, &[], None).unwrap().0.len(), 1);
+        assert_eq!(
+            claude_page(&loc, cwd, &[], None, later()).unwrap().0.len(),
+            1
+        );
         assert!(claude_transcript(&loc, a).is_some());
 
         let id = "01a29b1c-2614-7d71-9349-f4a87b8c52f6";
@@ -968,7 +1067,7 @@ mod tests {
             proj.join(format!("{e}.jsonl")),
         )
         .unwrap();
-        let (page, next) = claude_page(&loc, cwd, &[], None).unwrap();
+        let (page, next) = claude_page(&loc, cwd, &[], None, later()).unwrap();
         let got: Vec<(&str, Option<&str>)> = page
             .iter()
             .map(|p| (p.id.as_str(), p.title.as_deref()))
@@ -983,7 +1082,17 @@ mod tests {
         );
         assert_eq!(claude_transcript(&loc, e), None);
         assert_eq!(next, None);
-        assert!(claude_page(&loc, cwd, &[], Some("9")).is_none());
+        for bad in [
+            "9",
+            "1|",
+            "x|0b1f6c2e-1111-4222-8333-444455556666",
+            "1|../a",
+        ] {
+            assert!(
+                claude_page(&loc, cwd, &[], Some(bad), later()).is_none(),
+                "{bad}"
+            );
+        }
         let path = claude_transcript(&loc, b).unwrap();
         assert_eq!(super::super::claude_cwd(&path), Some(cwd.to_owned()));
         assert_eq!(claude_transcript(&loc, "nope"), None);
@@ -1030,5 +1139,93 @@ mod tests {
         assert!(!cursor_rejected(
             &json!({"code": -32603, "message": "state db unavailable"})
         ));
+    }
+
+    /// A project of `n` transcripts of `cwd`, the newest first by number, each with `line`.
+    fn project(loc: &Locations, cwd: &str, n: usize, line: impl Fn(usize) -> Value) {
+        let dir = loc.claude.join("projects").join(project_name(cwd));
+        let now = std::time::SystemTime::now();
+        for i in 0..n {
+            let path = dir.join(format!("{}.jsonl", numbered(i)));
+            write(&path, &[line(i)]);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(i as u64))
+                .unwrap();
+        }
+    }
+
+    fn numbered(n: usize) -> String {
+        format!("0b1f6c2e-1111-4222-8333-{n:012}")
+    }
+
+    fn lab() -> (tempfile::TempDir, Locations, String) {
+        let home = tempfile::tempdir().unwrap();
+        let work = std::fs::canonicalize(home.path()).unwrap().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let loc = Locations {
+            home: home.path().into(),
+            claude: home.path().join(".claude"),
+            codex: home.path().join(".codex"),
+        };
+        let cwd = work.to_str().unwrap().to_owned();
+        (home, loc, cwd)
+    }
+
+    #[test]
+    fn a_page_opens_so_many_transcripts_and_goes_on_where_it_stopped() {
+        let (_home, loc, cwd) = lab();
+        // Opened and closed again, but for the last.
+        let n = MAX_LOOKS + 10;
+        project(&loc, &cwd, n, |i| {
+            if i + 1 == n {
+                json!({"type": "user", "cwd": cwd, "message": {"content": "the oldest"}})
+            } else {
+                json!({"type": "mode", "cwd": cwd})
+            }
+        });
+        let page = |cursor: Option<&str>, until| {
+            claude_page(&loc, &cwd, &[], cursor, until).expect("its cursor")
+        };
+        let (first, next) = page(None, later());
+        assert_eq!(first.len(), MAX_LOOKS);
+        assert!(first.iter().all(|p| p.empty));
+        let (rest, end) = page(next.as_deref(), later());
+        assert_eq!((rest.len(), end), (10, None));
+        assert_eq!(rest[0].id, numbered(MAX_LOOKS));
+        assert_eq!(rest[9].title.as_deref(), Some("the oldest"));
+        // Out of time: one is read, so that the pages still get to the end.
+        let (one, next) = page(None, Instant::now());
+        assert_eq!(one.len(), 1);
+        let (two, _) = page(next.as_deref(), Instant::now());
+        assert_eq!(two[0].id, numbered(1));
+    }
+
+    #[test]
+    fn a_cursor_holds_whatever_is_deleted_or_written_meanwhile() {
+        let (_home, loc, cwd) = lab();
+        project(
+            &loc,
+            &cwd,
+            40,
+            |i| json!({"type": "user", "cwd": cwd, "message": {"content": format!("task {i}")}}),
+        );
+        let (listed, next) = claude_page(&loc, &cwd, &[], None, later()).unwrap();
+        let (first, next) = cut(listed, next);
+        assert_eq!(first.len(), PAGE);
+        // One of the first page's is deleted, the last of it included, and one is written.
+        let dir = loc.claude.join("projects").join(project_name(&cwd));
+        for gone in [3, PAGE - 1] {
+            std::fs::remove_file(dir.join(format!("{}.jsonl", numbered(gone)))).unwrap();
+        }
+        write(
+            &dir.join(format!("{}.jsonl", numbered(5))),
+            &[json!({"type": "user", "cwd": cwd, "message": {"content": "more"}})],
+        );
+        let (rest, _) = claude_page(&loc, &cwd, &[], next.as_deref(), later()).unwrap();
+        let ids: Vec<String> = rest.into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, (PAGE..40).map(numbered).collect::<Vec<_>>());
     }
 }

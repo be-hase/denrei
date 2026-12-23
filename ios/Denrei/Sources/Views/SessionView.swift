@@ -968,6 +968,9 @@ private struct StatusLine: View {
     /// What else runs: its background tasks and subagents.
     private var others: Int { RunningSheet.entries(summary).count }
 
+    /// All of it is scheduled for later: nothing runs now.
+    private var onlyScheduled: Bool { RunningSheet.entries(summary).allSatisfy(\.scheduled) }
+
     var body: some View {
         Group {
             if let side = host.outdated, host.state != .online {
@@ -989,8 +992,12 @@ private struct StatusLine: View {
                 activityLine(activity)
             } else if others > 0 {
                 Button(action: showRunning) {
-                    line(Text("\(others) running in the background"), icon: Image(systemName: "square.stack.3d.up"),
-                         more: true)
+                    if onlyScheduled {
+                        line(Text("\(others) scheduled"), icon: Image(systemName: "clock"), more: true)
+                    } else {
+                        line(Text("\(others) running in the background"), icon: Image(systemName: "square.stack.3d.up"),
+                             more: true)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Shows what runs")
@@ -1093,8 +1100,8 @@ private struct StatusLine: View {
     }
 }
 
-/// What a session runs besides its turn: its subagents, and the background tasks a turn left
-/// running.
+/// What a session runs besides its turn: its subagents, the background tasks a turn left
+/// running, and what is scheduled in it for later.
 private struct RunningSheet: View {
     let session: SessionModel
     @Environment(\.dismiss) private var dismiss
@@ -1103,17 +1110,22 @@ private struct RunningSheet: View {
         var id: String
         var icon: String
         var text: String
+        /// A prompt the agent scheduled for later.
+        var scheduled = false
     }
 
     static func entries(_ summary: SessionSummary) -> [Entry] {
         guard summary.rc, summary.status != .closed else { return [] }
         let tasks = summary.background.map { task in
-            Entry(id: "task-" + task.id, icon: task.kind == "subagent" ? "person.2" : "terminal",
-                  text: task.kind == "subagent"
-                      ? subagent(task.agentType, task.description)
-                      : task.description.isEmpty
-                          ? String(localized: "A background command")
-                          : String(localized: "In the background: \(task.description)"))
+            let (icon, text) = switch task.kind {
+            case "schedule": ("clock", String(localized: "Scheduled: \(task.description)"))
+            case "subagent": ("person.2", subagent(task.agentType, task.description))
+            default:
+                ("terminal", task.description.isEmpty
+                    ? String(localized: "A background command")
+                    : String(localized: "In the background: \(task.description)"))
+            }
+            return Entry(id: "task-" + task.id, icon: icon, text: text, scheduled: task.kind == "schedule")
         }
         // The subagents of the running turn; a background one is listed above.
         let subagents = summary.subagents.filter { a in !summary.background.contains { $0.id == a.id } }.map {

@@ -368,6 +368,33 @@ final class Screens: XCTestCase {
         XCTAssert(row.label.contains("v7"))
     }
 
+    /// New session with a resume the Mac didn't answer: Change the Request picks its agent, its
+    /// directory and its conversation again.
+    @MainActor func test35UnansweredResume() throws {
+        let app = launch("resume")
+        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        app.staticTexts["Studio Mac"].tap()
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        let change = app.buttons[japanese ? "リクエストを変更" : "Change the Request"].firstMatch
+        for _ in 0..<8 where !(change.exists && change.isHittable) { app.swipeUp(velocity: .slow) }
+        try check(app, "35-unanswered-resume")
+        change.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "会話" : "Conversation")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeDown(velocity: .slow) }
+        sleep(1)
+        XCTAssert(row.label.contains("v7"), row.label)
+        try check(app, "35b-unanswered-resume-changed")
+        // Another directory gives it up.
+        app.staticTexts["my-app"].firstMatch.tap()
+        sleep(1)
+        XCTAssertFalse(row.label.contains("v7"), row.label)
+        // The sessions behind the sheet have one of that name too.
+        app.staticTexts.matching(identifier: "api-server").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        sleep(1)
+        XCTAssertFalse(row.label.contains("v7"), row.label)
+    }
+
     /// A launched Claude Code session open at the Mac: its row, and its screen with the Mac's
     /// turn and an instruction that waits; the session's menu, and Open on Mac's sheet with
     /// the command that opens it there.

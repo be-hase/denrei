@@ -644,8 +644,6 @@ pub struct Engine {
     records_seen: Option<Option<Vec<crate::owned::Live>>>,
     /// The agents' commands (Claude Code, Codex) as that request found them.
     mac_programs: (Option<String>, Option<String>),
-    /// The titles that request read in transcripts, as they were read, by session.
-    mac_titles: HashMap<String, String>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
     /// The agents' commands, for what launch commands read off the lock (`set_launch_bins`).
@@ -1052,7 +1050,6 @@ impl Engine {
             mac_handoffs: HashMap::new(),
             records_seen: None,
             mac_programs: (None, None),
-            mac_titles: HashMap::new(),
             launch_reads: None,
             launch_bins: None,
             command_clock: None,

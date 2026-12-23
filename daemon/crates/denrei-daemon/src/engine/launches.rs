@@ -770,7 +770,10 @@ impl Engine {
                 .or_else(launch_name),
         };
         match agent {
-            Agent::Claude => self.owned_launch_start(&launch_id, title),
+            Agent::Claude => {
+                let transcript = reads.resume_transcript.as_deref();
+                self.owned_launch_start(&launch_id, title, transcript);
+            }
             Agent::Codex => self.codex_launch_start(&launch_id, title),
         }
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
@@ -805,13 +808,11 @@ impl Engine {
             return Err(("busy", Text::resume_running()));
         }
         if agent == Agent::Claude {
-            let Some(Some(out)) = &reads.agents else {
+            let Some(Some(roster)) = &reads.agents else {
                 return Err(("unavailable", Text::history_unreadable()));
             };
-            match launch::agents::in_use(out, conv, reads.service_gone) {
-                Some(false) => {}
-                Some(true) => return Err(("busy", Text::resume_running())),
-                None => return Err(("unavailable", Text::history_unreadable())),
+            if roster.in_use(conv) {
+                return Err(("busy", Text::resume_running()));
             }
         }
         Ok(dir)
@@ -903,25 +904,21 @@ impl Engine {
         };
         // Claude Code: without its roster, no conversation can be shown as one that doesn't
         // run.
-        let service_gone = reads.service_gone;
-        let agents = reads.agents.flatten();
-        if agent == Agent::Claude && !agents.as_deref().is_some_and(launch::agents::is_roster) {
+        let roster = reads.agents.flatten();
+        if agent == Agent::Claude && roster.is_none() {
             return err(id, "unavailable", Text::history_unreadable());
         }
         // One nothing was said in is left out, unless it may run or denrei has more of it.
-        let runs = |p: &launch::history::Past, sid: &str| {
-            self.conversation_held(agent, &p.id, None)
-                || self.owned_at_mac(sid)
-                || agents.as_deref().is_some_and(|out| {
-                    launch::agents::in_use(out, &p.id, service_gone) == Some(true)
-                })
-        };
+        let elsewhere =
+            |p: &launch::history::Past| roster.as_ref().is_some_and(|r| r.in_use(&p.id));
         let listed = page
             .into_iter()
             .filter(|p| {
                 let sid = format!("{}:{}", agent.as_str(), p.id);
                 !p.empty
-                    || runs(p, &sid)
+                    || elsewhere(p)
+                    || self.conversation_held(agent, &p.id, None)
+                    || self.owned_at_mac(&sid)
                     || self
                         .sessions
                         .get(&sid)
@@ -935,9 +932,7 @@ impl Engine {
                 let sid = format!("{}:{}", agent.as_str(), p.id);
                 let s = self.sessions.get(&sid);
                 let held = self.conversation_held(agent, &p.id, None);
-                let elsewhere = agents.as_deref().is_some_and(|out| {
-                    launch::agents::in_use(out, &p.id, service_gone) == Some(true)
-                });
+                let elsewhere = elsewhere(&p);
                 // Open in a process the daemon doesn't run: at the Mac.
                 let at_mac = self.owned_at_mac(&sid)
                     || (agent == Agent::Claude

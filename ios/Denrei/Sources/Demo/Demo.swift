@@ -27,7 +27,8 @@ enum Demo: String {
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
     case commands
-    /// A closed session whose conversation can be resumed, besides the others.
+    /// A closed session whose conversation can be resumed, besides the others, and a resume
+    /// asked for in New Session that the Mac didn't answer.
     case resume
     /// The shop session open at the Mac, so instructions wait for it to be closed there.
     case atMac = "at-mac"
@@ -112,6 +113,10 @@ enum Demo: String {
                                       "記事のフロントマターから `feed.xml` を作るようにしました。")]),
             ])
         case .resume:
+            studio.unansweredLaunch = UnansweredLaunch(request: LaunchRequest(
+                agent: .codex, candidate: LaunchCandidate(name: "api-server", path: "/Users/me/src/api-server", lastUsed: 0, git: true),
+                worktree: false, prompt: say("Now the tests.", "次はテストをお願い。"),
+                resume: "first-5", resumeTitle: say("Upgrade the router to v7", "ルーターをv7に上げる")))
             let s = "claude:7c2e41d0-billing"
             var closed = summary(s, "claude", "billing", rc: false)
             closed["status"] = "closed"

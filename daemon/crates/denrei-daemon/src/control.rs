@@ -587,6 +587,8 @@ async fn launch_reads(
         (e.launch_locations(), e.launch_bins())
     };
     let (want_resume, want_history) = (resume.is_some(), history.clone());
+    // Before the time runs out, so that what was read by then still answers.
+    let until = std::time::Instant::now() + HISTORY_TIMEOUT.mul_f32(0.7);
     let mut reads = bounded_read(
         format!("history:{}", agent.as_str()),
         HISTORY_TIMEOUT,
@@ -595,6 +597,7 @@ async fn launch_reads(
                 resume.as_deref(),
                 history.as_ref().map(|c| c.as_deref()),
                 &loc,
+                until,
             );
             match page {
                 Some((query, cursor)) => reads.paged(query.as_deref(), cursor.as_deref()),
@@ -611,7 +614,6 @@ async fn launch_reads(
         match agent {
             Agent::Claude if want_resume || want_history.is_some() => {
                 reads.agents = Some(bins.claude_agents().await);
-                reads.service_gone = bins.claude_service_gone();
             }
             Agent::Codex => {
                 if let Some(cursor) = want_history {
@@ -1379,11 +1381,27 @@ const RESUME_POLL: Duration = Duration::from_millis(100);
 /// How long a request of the Mac's may take to read Claude Code's session records and find
 /// the agents' commands, off the engine lock: what isn't read by then reads as unreadable.
 const MAC_SCAN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long `resume.list` may take to read titles in transcripts, beside that: the
+/// conversations whose title isn't read by then are listed without.
+const MAC_TITLES_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `resume.list`, with what it reads read off the lock first.
 async fn mac_list(engine: &SharedEngine) -> Result<Vec<crate::engine::MacConversation>, String> {
-    let seen = mac_seen(engine).await;
-    lock(engine).mac_conversations(&seen)
+    let untitled = lock(engine).mac_untitled();
+    let titles = async {
+        if untitled.is_empty() {
+            return Default::default();
+        }
+        // It stops by itself before the time runs out, with the titles it has.
+        let until = std::time::Instant::now() + MAC_TITLES_TIMEOUT.mul_f32(0.7);
+        bounded_read("mac:titles".into(), MAC_TITLES_TIMEOUT, move || {
+            untitled.read(until)
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let (seen, titles) = tokio::join!(mac_seen(engine), titles);
+    lock(engine).mac_conversations(&seen, titles)
 }
 
 /// Reads what a request of the Mac's needs off the engine lock (`Engine::mac_scan`).

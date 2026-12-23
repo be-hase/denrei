@@ -189,6 +189,7 @@ struct ResumeTests {
 
     @Test func theConversationPickedStaysUntilAnotherDirectoryIsPicked() async {
         let choice = ConversationChoice()
+        choice.move(to: "/w/app", of: .claude)
         await choice.load { cursor in
             #expect(cursor == nil)
             return page(["a", "b"], cursor: "2")
@@ -205,13 +206,13 @@ struct ResumeTests {
             Issue.record("asked for a page there isn't")
             return page([])
         }
-        choice.picked = choice.list.conversations[1]
+        choice.pick(choice.list.conversations[1])
         // The connection lost and back: listed anew, still picked.
         choice.notConnected()
         #expect(choice.list.conversations.isEmpty && choice.error != nil && choice.picked?.id == "b")
         await choice.load { _ in page(["a"]) }
         #expect(choice.error == nil && choice.picked?.id == "b")
-        choice.reset()
+        choice.move(to: "/w/other", of: .claude)
         #expect(choice.list.conversations.isEmpty && choice.picked == nil)
     }
 
@@ -224,7 +225,7 @@ struct ResumeTests {
         #expect(choice.list.conversations.map(\.id) == ["a"] && choice.list.cursor == "1")
         // Another directory is picked while its answer is under way.
         await choice.load(more: true) { _ in
-            choice.reset()
+            choice.move(to: "/w/other", of: .claude)
             return page(["late"])
         }
         #expect(choice.list.conversations.isEmpty && !choice.loading && choice.error == nil)
@@ -235,6 +236,104 @@ struct ResumeTests {
             Issue.record("asked a Mac that doesn't know")
             return page([])
         }
+    }
+
+    @Test func aPageWithNothingToShowIsFollowedByTheNext() async {
+        let choice = ConversationChoice()
+        var asked: [String?] = []
+        await choice.load { cursor in
+            asked.append(cursor)
+            return switch cursor {
+            case nil: page([], cursor: "1")
+            case "1": page([], cursor: "2")
+            default: page(["a"], cursor: "3")
+            }
+        }
+        #expect(asked == [nil, "1", "2"] && choice.list.conversations.map(\.id) == ["a"] && choice.list.cursor == "3")
+        // While searching, up to one that matches; the others are listed all the same.
+        asked = []
+        await choice.load(more: true, shows: { $0.id == "d" }) { cursor in
+            asked.append(cursor)
+            return switch cursor {
+            case "3": page(["b"], cursor: "4")
+            case "4": page([], cursor: "5")
+            case "5": page(["c", "d"], cursor: "6")
+            default: page([])
+            }
+        }
+        #expect(asked == ["3", "4", "5"] && choice.list.conversations.map(\.id) == ["a", "b", "c", "d"])
+        // Not without end: the user asks for more.
+        asked = []
+        await choice.load(more: true, shows: { _ in false }) { cursor in
+            asked.append(cursor)
+            return page([], cursor: (cursor ?? "") + "+")
+        }
+        #expect(asked.count == ConversationChoice.pages && choice.list.cursor != nil && !choice.loading && choice.error == nil)
+    }
+
+    @Test func aCursorTheMacNoLongerTakesStartsTheListAgain() async {
+        let choice = ConversationChoice()
+        await choice.load { _ in page(["a", "gone"], cursor: "50") }
+        choice.pick(choice.list.conversations[0])
+        var asked: [String?] = []
+        await choice.load(more: true) { cursor in
+            asked.append(cursor)
+            guard cursor == nil else { throw HostConnection.CommandFailed(code: "bad_request", message: nil) }
+            return page(["new", "a"], cursor: "7")
+        }
+        #expect(asked == ["50", nil] && choice.error == nil && !choice.loading)
+        #expect(choice.list.conversations.map(\.id) == ["new", "a"] && choice.list.cursor == "7" && choice.picked?.id == "a")
+        // Refused for something else: said.
+        await choice.load { _ in throw HostConnection.CommandFailed(code: "bad_request", message: nil) }
+        #expect(choice.error != nil)
+    }
+
+    @Test func aRequestPutBackPicksItsConversationAgain() async throws {
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go on", resume: "b", resumeTitle: "Fix it")
+        // As stored, across a restart of the app.
+        let stored = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        let kept = try #require(stored.kept)
+        #expect(kept.candidate.path == "/w/app" && kept.conversation.id == "b" && kept.conversation.title == "Fix it")
+        #expect(LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "").kept == nil)
+
+        let choice = ConversationChoice()
+        choice.keep(kept)
+        // The directories are listed: none is picked yet.
+        choice.move(to: nil, of: .claude)
+        #expect(choice.picked == nil && choice.kept == kept)
+        choice.move(to: "/w/app", of: .claude)
+        #expect(choice.picked?.id == "b")
+        // Its directory listed anew (a search of them, say), and picked again.
+        choice.move(to: nil, of: .claude)
+        choice.move(to: "/w/app", of: .claude)
+        #expect(choice.picked?.id == "b")
+        // Only New Conversation gives it up, or another directory or agent.
+        choice.pick(nil)
+        choice.move(to: "/w/app", of: .claude)
+        #expect(choice.picked == nil && choice.kept == nil)
+        choice.keep(kept)
+        choice.move(to: "/w/other", of: .claude)
+        choice.move(to: "/w/app", of: .claude)
+        #expect(choice.picked == nil)
+        choice.keep(kept)
+        choice.move(to: nil, of: .codex)
+        #expect(choice.kept == nil)
+
+        // Kept without its title (by an earlier version of the app): the list has it.
+        choice.keep(LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", resume: "b").kept)
+        choice.move(to: "/w/app", of: .claude)
+        await choice.load { _ in
+            PastConversations(conversations: [PastConversation(id: "b", title: "Listed", running: false)], cursor: nil)
+        }
+        #expect(choice.picked?.title == "Listed")
+    }
+
+    @Test func theLockKeepsTheConversationPicked() throws {
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: false)
+        let kept = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", resume: "b").kept
+        let form = LaunchForm(editing: true, conversation: kept)
+        #expect(form.kept(locked: true, taken: false)?.given(over: LaunchForm()).conversation == kept)
     }
 
     @Test func pastConversationsAreGroupedByDayAndSearchedByTitle() throws {

@@ -364,6 +364,19 @@ Through `denrei dev-client` with a `DENREI_HOME` of its own, in a scratch direct
 - `thread/list` with a cursor that isn't one of its answers an error, code -32600, "invalid cursor: …".
 - `codex exec resume --remote unix:// --skip-git-repo-check <thread id> <prompt>` of a thread `codex exec` started goes on with the same thread (one rollout), on the local app-server daemon. `exec resume` takes no `-s`, `-C` or `--approve-for-me`.
 
+### 2026-12-23, Claude Code 2.1.357: schedules and background tasks in the daemon's kind of process
+
+`claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`, in a scratch directory, with Haiku and hook callbacks registered through `initialize`:
+
+- **Schedules fire.** With nothing written to its input, the process started a turn for `CronCreate` (`* * * * *`) every minute, about 20 seconds after each was due, and for `ScheduleWakeup` (60 seconds) 27 seconds late: a `command_lifecycle` (`state: started`, `wakeup_source` `schedule_wakeup` or `loop_wakeup`), then `UserPromptSubmit`, `system`/`init` and a `result`, as for any turn.
+- **What is said of them.** The tools' results have `id`, `recurring` and `nextFireAt` (`CronCreate`), or `scheduledFor` (`ScheduleWakeup`, without an id), in ms, with a fraction. The input of a `Stop` callback, which comes before the `result`, has `session_crons`: every schedule pending, with `id`, `schedule`, `recurring`, `prompt`, `next_fire_at`, and `loop: true` for a wakeup. One that came once is gone from the `Stop` of its turn. No message of the stream lists them.
+- **They outlive the process.** After its input was closed and the conversation resumed with `--resume`, `session_crons` had the recurring one again, and it fired. One that was to come once and was due while no process ran was gone after the resume, and didn't fire.
+- **Background tasks.** `background_tasks_changed` lists all of them (`tasks`: `task_id`, `task_type` `local_bash` or `local_agent`, `description`, `subagent_type`) each time one starts, ends or moves to the background. Its description in the binary says to replace one's list with each, and that nothing is sent at startup. It is in the binaries of 2.1.346 and later.
+  - A command that ran into its `timeout` went on in the background: its first `task_started` came then, with `is_backgrounded: true`.
+  - A foreground subagent has a `task_started` with `is_backgrounded: false` as it starts. Moved (here by the control request `background_tasks`), it got `background_tasks_changed` and a `task_updated` with `patch: {"is_backgrounded": true}`, and no second `task_started`.
+  - A background subagent that ended its turn with a command of its own running left `tasks` and stood in `waiting_task_ids` until the command ended and it went on.
+  - A `Monitor` is a `local_bash` there, and `type` `monitor` in a `Stop`'s `background_tasks`.
+
 ### 2026-12-20, Claude Code 2.1.353: background tasks and subagents
 
 - `SubagentStart` has `agent_id` and `agent_type`. `SubagentStop` adds `agent_transcript_path`, `last_assistant_message`, `stop_hook_active` and `background_tasks`. A subagent's hooks, tool hooks included, carry its `agent_id` and the session's latest `prompt_id` (a background subagent's, after its turn ended, that of the prompt that came since).

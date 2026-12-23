@@ -348,6 +348,7 @@ impl Rig {
                 resume.as_deref(),
                 history.as_ref().map(|c| c.as_deref()),
                 &loc,
+                std::time::Instant::now() + Duration::from_secs(60),
             )
         });
         e.set_launch_reads(reads);

@@ -930,7 +930,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
 /// A background task an agent left running (`session.updated` `background`).
 public struct BackgroundTask: Decodable, Sendable, Equatable, Identifiable {
     public var id: String
-    /// `shell`, `subagent`, or another kind the agent names.
+    /// `shell`, `subagent`, `schedule` (a prompt scheduled in the session, its
+    /// `description`), or another kind the agent names.
     public var kind: String
     /// What the agent said it does.
     public var description: String

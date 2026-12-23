@@ -8,7 +8,10 @@ use crate::owned::OwnedAction;
 // What `control` does: what the Mac's requests need is read off the lock first.
 fn list(e: &mut Engine) -> Result<Vec<crate::engine::MacConversation>, String> {
     let seen = e.mac_scan().read();
-    e.mac_conversations(&seen)
+    let titles = e
+        .mac_untitled()
+        .read(Instant::now() + Duration::from_secs(60));
+    e.mac_conversations(&seen, titles)
 }
 
 fn release(
@@ -76,6 +79,11 @@ fn a_conversation_without_a_title_is_listed_with_its_transcripts() {
         Some(path.to_string_lossy().into_owned());
     let title = listed(&mut e, LSID).title.unwrap();
     assert!(title.starts_with("Use [REDACTED"), "{title}");
+    // Out of time for the titles: listed without, and nothing else is lost.
+    let titles = e.mac_untitled().read(Instant::now());
+    let seen = e.mac_scan().read();
+    let untitled = e.mac_conversations(&seen, titles).unwrap();
+    assert_eq!((untitled.len(), &untitled[0].title), (1, &None));
     // Claude Code reporting that name again changes no title.
     e.sessions.get_mut(LSID).unwrap().rec.title = Some("Fix it".into());
     e.owned_title(LSID, "repo");
@@ -320,15 +328,17 @@ fn what_the_macs_requests_read_is_read_before_they_are_handled() {
         }]),
         claude: Some("/opt/claude".into()),
         codex: None,
-        titles: Default::default(),
     };
-    let list = e.mac_conversations(&seen).unwrap();
+    let list = e.mac_conversations(&seen, Default::default()).unwrap();
     assert_eq!(list[0].held, "mac");
     assert_eq!(list[0].program.as_deref(), Some("/opt/claude"));
     // Records that couldn't be read: not shown free.
     e.owned_mac(LSID, false);
     let unread = crate::engine::MacSeen::default();
-    assert_eq!(e.mac_conversations(&unread).unwrap()[0].held, "releasing");
+    assert_eq!(
+        e.mac_conversations(&unread, Default::default()).unwrap()[0].held,
+        "releasing"
+    );
     assert_eq!(
         e.mac_release(LSID, None, None, &unread).unwrap().state,
         "releasing"

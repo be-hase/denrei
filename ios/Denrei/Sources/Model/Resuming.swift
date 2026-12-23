@@ -20,17 +20,33 @@ struct PastConversation: Identifiable, Equatable {
 
     /// Whether it may be picked to resume.
     var available: Bool { !running && !atMac }
+
+    /// Whether its title has `query`, or there is none.
+    func matches(_ query: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || title?.localizedStandardContains(query) == true
+    }
 }
 
 /// The past conversations of the directory picked in New Session, and which of them goes on.
 @MainActor @Observable
 final class ConversationChoice {
+    /// A past conversation to pick again once its agent and directory are: of a request put
+    /// back in the form (its answer didn't come, say, before the app restarted), or of a form
+    /// the lock closed.
+    struct Kept: Equatable {
+        var agent: Agent
+        var candidate: LaunchCandidate
+        var conversation: PastConversation
+    }
+
     /// The pages loaded so far, newest first.
     private(set) var list = PastConversations(conversations: [], cursor: nil)
     private(set) var loading = false
     private(set) var error: String?
     /// The conversation picked to go on with; nil: a new conversation.
-    var picked: PastConversation?
+    private(set) var picked: PastConversation?
+    private(set) var kept: Kept?
     /// Only the latest request's answer is used, and only it ends the spinner or shows an
     /// error.
     private var requests = HistoryRequests()
@@ -38,42 +54,84 @@ final class ConversationChoice {
     /// The Mac doesn't list past conversations (an older one).
     var unsupported: Bool { requests.unsupported }
 
-    /// Another directory or agent: what was listed and picked isn't its, and an answer still
-    /// to come is dropped.
-    func reset() {
-        clear()
-        picked = nil
+    /// The user picked `conversation` (nil: a new one), in place of whatever was kept.
+    func pick(_ conversation: PastConversation?) {
+        picked = conversation
+        kept = nil
     }
 
-    private func clear() {
+    /// Keeps `kept` to pick once its directory is; nil: nothing more is.
+    func keep(_ kept: Kept?) { self.kept = kept }
+
+    /// Another directory or agent (`path` nil: none is picked): what was listed and picked
+    /// isn't its, and an answer still to come is dropped. What is kept is picked with its own
+    /// directory, waits while none is, and is given up for another.
+    func move(to path: String?, of agent: Agent) {
+        clear()
+        if let kept, kept.agent != agent || (path != nil && kept.candidate.path != path) { self.kept = nil }
+        picked = path == nil ? nil : kept?.conversation
+    }
+
+    /// The directory of what is kept is picked: so is its conversation.
+    func pickKept() {
+        if let kept, picked?.id != kept.conversation.id { picked = kept.conversation }
+    }
+
+    /// Nothing is listed: there is no Mac or directory to ask for it. What was picked stays.
+    func clear() {
         _ = requests.begin()
         list = PastConversations(conversations: [], cursor: nil)
         loading = false
         error = nil
     }
 
+    /// The most pages one request asks for: a page may have nothing to show, with more after
+    /// it.
+    static let pages = 10
+
     /// The first page, in place of what was listed (`more`: the next one), from `ask`, which
-    /// takes the page's cursor. What was picked stays: the list is asked for again when the
-    /// Mac is connected again, and the form mustn't change under the user.
-    func load(more: Bool = false, ask: (String?) async throws -> PastConversations) async {
+    /// takes the page's cursor. While a page brings nothing new that `shows` (a search
+    /// matches, say), the one after it is asked for too, up to `pages` of them. What was
+    /// picked stays: the list is asked for again when the Mac is connected again, and the
+    /// form mustn't change under the user.
+    func load(
+        more: Bool = false, shows: (PastConversation) -> Bool = { _ in true },
+        ask: (String?) async throws -> PastConversations
+    ) async {
         if !more { clear() }
         guard !unsupported, !more || list.cursor != nil else { return }
         let asked = requests.begin()
         loading = true
         error = nil
         defer { if requests.isLatest(asked) { loading = false } }
-        do {
-            let page = try await ask(more ? list.cursor : nil)
-            guard requests.isLatest(asked) else { return }
-            // A page may repeat one the list has, if the Mac's list changed in between.
-            let known = Set(list.conversations.map(\.id))
-            list.conversations += page.conversations.filter { !known.contains($0.id) }
-            list.cursor = page.cursor
-        } catch let failed as HostConnection.CommandFailed where failed.code == "unsupported" {
-            requests.refused(asked)
-        } catch {
-            guard requests.isLatest(asked) else { return }
-            self.error = error.userText
+        for _ in 0..<Self.pages {
+            let cursor = list.cursor
+            do {
+                let page = try await ask(cursor)
+                guard requests.isLatest(asked) else { return }
+                // A page may repeat one the list has, if the Mac's list changed in between.
+                let known = Set(list.conversations.map(\.id))
+                let new = page.conversations.filter { !known.contains($0.id) }
+                list.conversations += new
+                list.cursor = page.cursor
+                // One kept without its title.
+                if let picked, picked.title == nil, let listed = new.first(where: { $0.id == picked.id }) {
+                    self.picked = listed
+                }
+                if page.cursor == nil || page.cursor == cursor || new.contains(where: shows) { return }
+            } catch let failed as HostConnection.CommandFailed where failed.code == "unsupported" {
+                requests.refused(asked)
+                return
+            } catch let failed as HostConnection.CommandFailed where failed.code == "bad_request" && cursor != nil {
+                // The Mac no longer takes the cursor (denrei for Mac was updated, say): the
+                // list from the start.
+                guard requests.isLatest(asked) else { return }
+                list = PastConversations(conversations: [], cursor: nil)
+            } catch {
+                guard requests.isLatest(asked) else { return }
+                self.error = error.userText
+                return
+            }
         }
     }
 
@@ -95,7 +153,6 @@ struct ConversationDay: Identifiable, Equatable {
     static func days(
         _ conversations: [PastConversation], matching query: String = "", now: Date = .now, calendar: Calendar = .current
     ) -> [ConversationDay] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
         func day(_ c: PastConversation) -> Day {
             guard let updated = c.updated else { return .earlier }
@@ -103,7 +160,7 @@ struct ConversationDay: Identifiable, Equatable {
             if updated >= calendar.startOfDay(for: now) { return .today }
             return yesterday.map { calendar.isDate(updated, inSameDayAs: $0) } == true ? .yesterday : .earlier
         }
-        let shown = conversations.filter { query.isEmpty || $0.title?.localizedStandardContains(query) == true }
+        let shown = conversations.filter { $0.matches(query) }
         let byDay = Dictionary(grouping: shown, by: day)
         return [Day.today, .yesterday, .earlier].compactMap { day in
             byDay[day].map { ConversationDay(id: day, conversations: $0) }

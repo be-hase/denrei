@@ -64,17 +64,40 @@ pub struct MacConversation {
 }
 
 /// What a request of the Mac's reads off the engine lock (`Engine::mac_scan`): Claude Code's
-/// session records, where the agents' commands are, and what conversations without a title
-/// are called.
+/// session records, and where the agents' commands are.
 #[derive(Debug, Clone)]
 pub struct MacScan {
     sessions: std::path::PathBuf,
     claude: Option<std::path::PathBuf>,
     codex: Option<std::path::PathBuf>,
     home: std::path::PathBuf,
-    /// The conversations without a title, whose transcripts are read for one: the session,
-    /// the transcript and the directory.
-    untitled: Vec<(String, std::path::PathBuf, String)>,
+}
+
+/// The conversations without a title (`Engine::mac_untitled`), newest first, whose
+/// transcripts are read for one: the session, the transcript and the directory.
+#[derive(Debug, Clone, Default)]
+pub struct Untitled(Vec<(String, std::path::PathBuf, String)>);
+
+/// The titles found for them, as read, by session.
+pub type Titles = HashMap<String, String>;
+
+impl Untitled {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Blocking file I/O: call it off the engine lock. No transcript is opened after
+    /// `until`.
+    pub fn read(&self, until: Instant) -> Titles {
+        self.0
+            .iter()
+            .take_while(|_| Instant::now() < until)
+            .filter_map(|(sid, path, cwd)| {
+                let title = crate::launch::history::claude_title(path, cwd)?;
+                Some((sid.clone(), title))
+            })
+            .collect()
+    }
 }
 
 /// What a [`MacScan`] found.
@@ -84,8 +107,6 @@ pub struct MacSeen {
     pub(super) records: Option<Vec<crate::owned::Live>>,
     pub(super) claude: Option<String>,
     pub(super) codex: Option<String>,
-    /// The titles found for the scan's `untitled`, as read.
-    pub(super) titles: HashMap<String, String>,
 }
 
 impl MacScan {
@@ -99,14 +120,6 @@ impl MacScan {
             records: crate::owned::live_records(&self.sessions),
             claude: bin(Agent::Claude, &self.claude),
             codex: bin(Agent::Codex, &self.codex),
-            titles: self
-                .untitled
-                .iter()
-                .filter_map(|(sid, path, cwd)| {
-                    let title = crate::launch::history::claude_title(path, cwd)?;
-                    Some((sid.clone(), title))
-                })
-                .collect(),
         }
     }
 }
@@ -151,22 +164,32 @@ impl Engine {
             claude: self.cfg.claude_bin.clone(),
             codex: self.cfg.codex_bin.clone(),
             home: self.locations.home.clone(),
-            untitled: self
-                .sessions
-                .values()
-                .filter(|s| {
-                    s.rec.agent == Agent::Claude
-                        && s.rec.status == SessionStatus::Active
-                        && s.rec.label.is_none()
-                        && s.own_title().is_none()
-                        && self.is_owned(&s.rec.id)
-                })
+        }
+    }
+
+    /// The conversations `resume.list` lists that have no title, for it to read one of.
+    pub fn mac_untitled(&self) -> Untitled {
+        let mut untitled: Vec<&Session> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.rec.agent == Agent::Claude
+                    && s.rec.status == SessionStatus::Active
+                    && s.rec.label.is_none()
+                    && s.own_title().is_none()
+                    && self.is_owned(&s.rec.id)
+            })
+            .collect();
+        untitled.sort_by_key(|s| std::cmp::Reverse(s.rec.last_active_at));
+        Untitled(
+            untitled
+                .into_iter()
                 .filter_map(|s| {
                     let path = s.rec.transcript_path.as_deref()?.into();
                     Some((s.rec.id.clone(), path, s.rec.cwd.clone()))
                 })
                 .collect(),
-        }
+        )
     }
 
     /// Handles a request of the Mac's with what was read off the lock for it (`seen`): no
@@ -176,7 +199,6 @@ impl Engine {
     fn mac_with<T>(&mut self, seen: &MacSeen, f: impl FnOnce(&mut Self) -> T) -> T {
         self.records_seen = Some(seen.records.clone());
         self.mac_programs = (seen.claude.clone(), seen.codex.clone());
-        self.mac_titles = seen.titles.clone();
         let out = f(self);
         self.records_seen = None;
         out
@@ -184,12 +206,16 @@ impl Engine {
 
     /// The conversations devices started or resumed that the daemon runs, newest first. A
     /// Claude Code conversation shown free is checked against Claude Code's session records
-    /// first, as before an attach hint is given.
-    pub fn mac_conversations(&mut self, seen: &MacSeen) -> Result<Vec<MacConversation>, String> {
-        self.mac_with(seen, Self::mac_conversations_now)
+    /// first, as before an attach hint is given. `titles`: those read for the ones without.
+    pub fn mac_conversations(
+        &mut self,
+        seen: &MacSeen,
+        titles: Titles,
+    ) -> Result<Vec<MacConversation>, String> {
+        self.mac_with(seen, |e| e.mac_conversations_now(&titles))
     }
 
-    fn mac_conversations_now(&mut self) -> Result<Vec<MacConversation>, String> {
+    fn mac_conversations_now(&mut self, titles: &Titles) -> Result<Vec<MacConversation>, String> {
         let mut sids: Vec<String> = self
             .sessions
             .values()
@@ -200,13 +226,13 @@ impl Engine {
         sids.sort_by_key(|sid| std::cmp::Reverse(self.sessions[sid].rec.last_active_at));
         let list = sids
             .iter()
-            .filter_map(|sid| self.mac_conversation(sid))
+            .filter_map(|sid| self.mac_conversation(sid, titles))
             .collect();
         self.mac_commit()?;
         Ok(list)
     }
 
-    fn mac_conversation(&mut self, sid: &str) -> Option<MacConversation> {
+    fn mac_conversation(&mut self, sid: &str, titles: &Titles) -> Option<MacConversation> {
         let (lid, device) = {
             let l = self.owned_launch(sid)?;
             (l.rec.id.clone(), l.rec.device_name.clone())
@@ -235,7 +261,7 @@ impl Engine {
                 .or(s.own_title())
                 .map(str::to_owned)
                 .or_else(|| {
-                    let read = self.redactor.text(self.mac_titles.get(sid)?);
+                    let read = self.redactor.text(titles.get(sid)?);
                     crate::launch::history::clean_title(&read)
                 }),
             cwd: s.rec.cwd.clone(),

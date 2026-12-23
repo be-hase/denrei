@@ -776,6 +776,73 @@ const SETTINGS_WAIT: Duration = Duration::from_secs(30);
 const LINE_MAX: usize = 64 * 1024 * 1024;
 /// The callback id of the daemon's `PreToolUse` hook, registered with `initialize`.
 const PRE_TOOL_HOOK: &str = "denrei_pre_tool_use";
+/// The callback id of its `Stop` hook, which says what is scheduled in the process.
+const STOP_HOOK: &str = "denrei_stop";
+/// How long after it was due a prompt scheduled once still counts as to come: Claude Code
+/// starts one up to half a minute late, and later still when the Mac slept.
+const SCHEDULE_GRACE_MS: i64 = 5 * 60 * 1000;
+/// The id a `ScheduleWakeup` is kept under until a `Stop` names it.
+const WAKEUP: &str = "wakeup";
+
+/// Something Claude Code left running in the background, which goes with its process.
+#[derive(Debug, Clone, PartialEq)]
+struct Task {
+    id: String,
+    /// `shell` or `subagent`.
+    kind: &'static str,
+    description: String,
+    agent_type: Option<String>,
+}
+
+/// A prompt scheduled in the process (`CronCreate`, `ScheduleWakeup`, `/loop`): only a
+/// running process starts its turn.
+#[derive(Debug, Clone, PartialEq)]
+struct Schedule {
+    id: String,
+    prompt: String,
+    /// For one that comes once: when (ms since the epoch), if Claude Code says. `None`: it
+    /// comes again and again, or when isn't known.
+    once_at: Option<i64>,
+    /// It was due at the idle timer's last look already.
+    overdue: bool,
+}
+
+impl Schedule {
+    /// One of a `Stop` hook's `session_crons`.
+    fn read(v: &Value) -> Option<Self> {
+        let recurring = v.get("recurring").and_then(Value::as_bool) == Some(true);
+        Some(Self {
+            id: v.get("id")?.as_str()?.to_owned(),
+            prompt: v
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            once_at: ms(v, "next_fire_at").filter(|_| !recurring),
+            overdue: false,
+        })
+    }
+}
+
+/// Whether a prompt of `schedules` is still to come, at `now` (ms since the epoch). One that
+/// comes once and is long overdue, also at the look before, isn't any more and is left out:
+/// its turn was interrupted, say, so that no `Stop` told it was over.
+fn still_scheduled(schedules: &mut Vec<Schedule>, now: i64) -> bool {
+    schedules.retain_mut(|s| {
+        let over = s.overdue && s.once_at.is_some_and(|at| at + SCHEDULE_GRACE_MS <= now);
+        s.overdue = s.once_at.is_some_and(|at| at <= now);
+        !over
+    });
+    !schedules.is_empty()
+}
+
+/// Time `key` of `v`, which Claude Code gives in ms with a fraction.
+fn ms(v: &Value, key: &str) -> Option<i64> {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .filter(|t| *t > 0.0)
+        .map(|t| t as i64)
+}
 
 struct Driver {
     engine: SharedEngine,
@@ -811,8 +878,13 @@ struct Driver {
     pre: HashMap<String, Value>,
     /// Tool uses seen, by id: name and input.
     tools: HashMap<String, (String, Value)>,
-    /// Background tasks running: id, type, description.
-    background: Vec<(String, String, String)>,
+    /// The background tasks running, as Claude Code last listed them
+    /// (`background_tasks_changed`).
+    background: Vec<Task>,
+    /// Background subagents that Claude Code starts again once a command of theirs ends.
+    waiting_agents: bool,
+    /// The prompts scheduled, as the latest `Stop` listed them, and those of the turn since.
+    schedules: Vec<Schedule>,
     /// Subagents' tool uses (by the tool use that started each).
     subagents: HashMap<String, String>,
     /// Control requests of the daemon's that change a setting, by id: which, to what, and
@@ -940,6 +1012,8 @@ async fn drive(
         pre: HashMap::new(),
         tools: HashMap::new(),
         background: Vec::new(),
+        waiting_agents: false,
+        schedules: Vec::new(),
         subagents: HashMap::new(),
         pending: HashMap::new(),
         interrupts: HashMap::new(),
@@ -998,7 +1072,10 @@ async fn drive(
             },
             () = sleep_until(idle_at), if idle_at.is_some() => {
                 d.idle_since = None;
-                lock(&engine).owned_idle(&d.sid, d.run);
+                // A schedule's turn is still to come: only this process starts it.
+                if !still_scheduled(&mut d.schedules, crate::util::now_ms()) {
+                    lock(&engine).owned_idle(&d.sid, d.run);
+                }
                 // Checked again after the next turn, if it isn't let go.
                 d.idle_since = Some(Instant::now());
             }
@@ -1148,7 +1225,7 @@ async fn sleep_until(at: Option<Instant>) {
 impl Driver {
     /// Something keeps the process from being idle.
     fn busy(&self) -> bool {
-        self.turn || !self.asking.is_empty() || !self.background.is_empty()
+        self.turn || !self.asking.is_empty() || !self.background.is_empty() || self.waiting_agents
     }
 
     async fn write(&mut self, msg: &Value) -> bool {
@@ -1192,10 +1269,13 @@ impl Driver {
             .control(
                 json!({
                     "subtype": "initialize",
-                    "hooks": {"PreToolUse": [{
-                        "hookCallbackIds": [PRE_TOOL_HOOK],
-                        "onFailure": "block",
-                    }]},
+                    "hooks": {
+                        "PreToolUse": [{
+                            "hookCallbackIds": [PRE_TOOL_HOOK],
+                            "onFailure": "block",
+                        }],
+                        "Stop": [{"hookCallbackIds": [STOP_HOOK]}],
+                    },
                 }),
                 None,
             )
@@ -1553,6 +1633,7 @@ impl Driver {
             }
             ("system", "task_started") => self.task_started(&msg).await,
             ("system", "task_notification") => self.task_ended(&msg).await,
+            ("system", "background_tasks_changed") => self.tasks_changed(&msg),
             ("conversation_reset", _) => {
                 lock(&self.engine).owned_reset(&self.sid);
             }
@@ -1687,6 +1768,9 @@ impl Driver {
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if !is_error {
+                self.note_schedule(&name, &tool_input, structured.unwrap_or(&Value::Null));
+            }
             let mut response = match structured {
                 Some(v) if v.is_object() => v.clone(),
                 _ => json!({"content": block.get("content").cloned().unwrap_or(Value::Null)}),
@@ -1706,14 +1790,79 @@ impl Driver {
         }
     }
 
+    /// The result `r` of a tool that schedules: kept until the next `Stop` lists what is
+    /// scheduled, which an interrupted turn doesn't have.
+    fn note_schedule(&mut self, tool: &str, input: &Value, r: &Value) {
+        let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let (id, once_at) = match tool {
+            "CronCreate" => {
+                let recurring = r.get("recurring").and_then(Value::as_bool) == Some(true);
+                let Some(id) = text(r, "id") else { return };
+                (id, ms(r, "nextFireAt").filter(|_| !recurring))
+            }
+            "ScheduleWakeup" => {
+                self.schedules.retain(|s| s.id != WAKEUP);
+                let Some(at) = ms(r, "scheduledFor") else {
+                    return;
+                };
+                (WAKEUP.to_owned(), Some(at))
+            }
+            "CronDelete" => {
+                let id = text(input, "id");
+                self.schedules.retain(|s| Some(&s.id) != id.as_ref());
+                return;
+            }
+            _ => return,
+        };
+        self.schedules.retain(|s| s.id != id);
+        self.schedules.push(Schedule {
+            id,
+            prompt: text(input, "prompt").unwrap_or_default(),
+            once_at,
+            overdue: false,
+        });
+    }
+
+    /// The background tasks Claude Code runs now, all of them: also one that began in the
+    /// foreground and was moved to the background since. Those that run elsewhere
+    /// (`off_host`) don't need this process.
+    fn tasks_changed(&mut self, msg: &Value) {
+        let was = self.busy();
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        self.background = msg
+            .get("tasks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|t| t.get("off_host").and_then(Value::as_bool) != Some(true))
+            .filter_map(|t| {
+                let agent = s(t, "task_type").as_deref() == Some("local_agent");
+                Some(Task {
+                    id: s(t, "task_id").filter(|id| !id.is_empty())?,
+                    kind: if agent { "subagent" } else { "shell" },
+                    description: s(t, "description").unwrap_or_default(),
+                    agent_type: s(t, "subagent_type").filter(|_| agent),
+                })
+            })
+            .collect();
+        self.waiting_agents = msg
+            .get("waiting_task_ids")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty());
+        if self.busy() {
+            self.idle_since = None;
+        } else if was || self.idle_since.is_none() {
+            self.idle_since = Some(Instant::now());
+        }
+    }
+
     async fn task_started(&mut self, msg: &Value) {
         let s = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let (task, tool_use, kind) = (s("task_id"), s("tool_use_id"), s("task_type"));
         if task.is_empty() {
             return;
         }
-        let agent = kind == "local_agent";
-        if agent {
+        if kind == "local_agent" {
             if !tool_use.is_empty() {
                 self.subagents.insert(tool_use, task.clone());
             }
@@ -1721,11 +1870,6 @@ impl Driver {
             input["agent_id"] = json!(task);
             input["agent_type"] = json!(s("subagent_type"));
             self.hook("SubagentStart", input).await;
-        }
-        if msg.get("is_backgrounded").and_then(Value::as_bool) == Some(true) {
-            let kind = if agent { "subagent" } else { "shell" };
-            self.background
-                .push((task, kind.to_owned(), s("description")));
         }
     }
 
@@ -1735,16 +1879,11 @@ impl Driver {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let was = self.background.len();
-        self.background.retain(|(id, _, _)| *id != task);
         if self.subagents.values().any(|t| *t == task) {
             self.subagents.retain(|_, t| *t != task);
             let mut input = self.input("SubagentStop");
             input["agent_id"] = json!(task);
             self.hook("SubagentStop", input).await;
-        }
-        if was != self.background.len() && !self.busy() {
-            self.idle_since.get_or_insert_with(Instant::now);
         }
     }
 
@@ -1756,14 +1895,16 @@ impl Driver {
         if let Some(text) = msg.get("result").and_then(Value::as_str) {
             input["last_assistant_message"] = json!(text);
         }
-        input["background_tasks"] = Value::Array(
-            self.background
-                .iter()
-                .map(|(id, kind, description)| {
-                    json!({"id": id, "type": kind, "status": "running", "description": description})
-                })
-                .collect(),
-        );
+        let tasks = self.background.iter().map(|t| {
+            json!({"id": t.id, "type": t.kind, "status": "running",
+                "description": t.description, "agent_type": t.agent_type})
+        });
+        // What is scheduled is shown with them: it goes on by itself too.
+        let schedules = self.schedules.iter().map(|s| {
+            json!({"id": s.id, "type": denrei_proto::SCHEDULE, "status": "running",
+                "description": s.prompt})
+        });
+        input["background_tasks"] = tasks.chain(schedules).collect();
         let reply = self.hook("Stop", input).await;
         if !self.busy() {
             self.idle_since = Some(Instant::now());
@@ -1893,6 +2034,14 @@ impl Driver {
     /// unsafe mode) answer it, before Claude Code's own permission rules apply.
     async fn hook_callback(&mut self, id: &str, req: &Value) {
         let input = req.get("input").cloned().unwrap_or(json!({}));
+        if req.get("callback_id").and_then(Value::as_str) == Some(STOP_HOOK) {
+            // The turn ends: its `result` follows.
+            if let Some(list) = input.get("session_crons").and_then(Value::as_array) {
+                self.schedules = list.iter().filter_map(Schedule::read).collect();
+            }
+            self.respond(id, json!({})).await;
+            return;
+        }
         let pre = req.get("callback_id").and_then(Value::as_str) == Some(PRE_TOOL_HOOK)
             && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse");
         if !pre {

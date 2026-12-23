@@ -9,6 +9,7 @@
 //! interactive one, a terminal at the Mac, has a `status`, `busy` or `idle`, and its `pid`.
 //! Both carry the session id (`sessionId`).
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -16,59 +17,55 @@ use serde_json::Value;
 /// How long the read may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// For session `uuid` (of an ended launch, or one a wake stops): whether output `out` of
-/// `claude agents --json --all` shows a process of it that may run. An interactive entry
-/// may (it is open in a terminal); so may a background one that is `working`, whatever
-/// else is known; so may any other background one that isn't `done` or `stopped`, unless
-/// the background service doesn't run (`service_gone`: one Claude Code retired still reads
-/// `blocked`); and so may an entry that names no session (it may be this one). A session
-/// not listed runs nothing. `None`: output that isn't a JSON array.
-pub fn may_run(out: &[u8], uuid: &str, service_gone: bool) -> Option<bool> {
-    let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(out) else {
-        return None;
-    };
-    Some(entries.iter().any(|e| {
-        let named = e.get("sessionId").and_then(Value::as_str);
-        if named.is_some_and(|id| !id.is_empty() && !id.eq_ignore_ascii_case(uuid)) {
-            return false;
-        }
-        match (field(e, "kind"), field(e, "state")) {
-            (Some("background"), Some("done" | "stopped")) => false,
-            (Some("background"), Some("working")) => true,
-            (Some("background"), _) => !service_gone,
-            _ => true,
-        }
-    }))
+/// What `claude agents --json --all` printed, by session: which conversations are in use.
+#[derive(Debug, Clone, Default)]
+pub struct Roster {
+    /// The sessions (in lower case) with a process that may run, or that is there.
+    in_use: HashSet<String>,
+    /// An entry that may run names no session: it may be any.
+    unnamed: bool,
 }
 
-/// Whether `out` is what `claude agents --json --all` prints: a JSON array.
-pub fn is_roster(out: &[u8]) -> bool {
-    matches!(serde_json::from_slice::<Value>(out), Ok(Value::Array(_)))
-}
-
-/// For session `uuid` to resume: whether output `out` of `claude agents --json --all`
-/// shows a process of it that may run (`may_run`) or that is there, idle: a background
-/// entry `done` with a `pid` or a `status`. Claude Code resumes a session whose process is
-/// there as a copy. With the background service known gone (`service_gone`, read after
-/// `out`), no background process of it is there: only a `working` entry, or an
-/// interactive one, is in use. `None`: output that isn't a JSON array.
-pub fn in_use(out: &[u8], uuid: &str, service_gone: bool) -> Option<bool> {
-    let runs = may_run(out, uuid, service_gone)?;
-    if service_gone {
-        return Some(runs);
+impl Roster {
+    /// Reads the output `out`; `None`: it isn't a JSON array.
+    ///
+    /// An entry may run when it is an interactive one (it is open in a terminal), a
+    /// background one that is `working`, whatever else is known, and any other background
+    /// one that isn't `done` or `stopped`, unless the background service doesn't run
+    /// (`service_gone`, read after `out`: one Claude Code retired still reads `blocked`).
+    /// Claude Code resumes a session whose process is there, idle, as a copy: so a background
+    /// entry `done` with a `pid` or a `status` is in use too, unless the service is gone.
+    pub fn new(out: &[u8], service_gone: bool) -> Option<Self> {
+        let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(out) else {
+            return None;
+        };
+        let mut roster = Self::default();
+        for e in &entries {
+            let named = field(e, "sessionId").filter(|id| !id.is_empty());
+            let runs = match (field(e, "kind"), field(e, "state")) {
+                (Some("background"), Some("done" | "stopped")) => {
+                    named.is_some() && !service_gone && alive(e)
+                }
+                (Some("background"), Some("working")) => true,
+                (Some("background"), _) => !service_gone,
+                _ => true,
+            };
+            match named {
+                _ if !runs => {}
+                Some(id) => {
+                    roster.in_use.insert(id.to_ascii_lowercase());
+                }
+                None => roster.unnamed = true,
+            }
+        }
+        Some(roster)
     }
-    let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(out) else {
-        return None;
-    };
-    Some(
-        runs || entries.iter().any(|e| {
-            e.get("sessionId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.eq_ignore_ascii_case(uuid))
-                && field(e, "kind") == Some("background")
-                && alive(e)
-        }),
-    )
+
+    /// Whether something of conversation `uuid` may run, or is there. One not listed runs
+    /// nothing.
+    pub fn in_use(&self, uuid: &str) -> bool {
+        self.unnamed || self.in_use.contains(&uuid.to_ascii_lowercase())
+    }
 }
 
 /// A `done` entry whose process is still there: it has a `pid`, or a `status` (which only
@@ -86,6 +83,10 @@ mod tests {
     use super::*;
 
     const UUID: &str = "6957dcd3-a1a2-45c8-8a1a-d00a968439f3";
+
+    fn in_use(out: &[u8], uuid: &str, service_gone: bool) -> Option<bool> {
+        Roster::new(out, service_gone).map(|r| r.in_use(uuid))
+    }
 
     /// What `claude agents --json --all` printed on a Mac with a few background sessions
     /// and two terminals (directories and names shortened).
@@ -121,12 +122,15 @@ mod tests {
             (sample("done"), false, false),
         ] {
             assert_eq!(
-                may_run(out.as_bytes(), UUID, gone),
+                in_use(out.as_bytes(), UUID, gone),
                 Some(runs),
                 "{out} {gone}"
             );
         }
-        assert_eq!(may_run(b"oops", UUID, true), None);
+        // An entry that names no session may be any.
+        let unnamed = br#"[{"kind":"interactive","status":"busy"}]"#;
+        assert_eq!(in_use(unnamed, UUID, true), Some(true));
+        assert_eq!(in_use(b"oops", UUID, true), None);
     }
 
     #[test]

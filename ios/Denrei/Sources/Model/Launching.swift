@@ -17,10 +17,12 @@ struct LaunchRequest: Equatable {
     var settings: LaunchSettings
     /// The agent's conversation to go on with (`resume`), in place of a new one.
     var resume: String?
+    /// Its title, to show when the request is put back in the form; the Mac isn't sent it.
+    var resumeTitle: String?
 
     init(
         agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
-        settings: LaunchSettings = LaunchSettings(), resume: String? = nil
+        settings: LaunchSettings = LaunchSettings(), resume: String? = nil, resumeTitle: String? = nil
     ) {
         self.agent = agent
         self.candidate = candidate
@@ -30,6 +32,14 @@ struct LaunchRequest: Equatable {
         self.attachments = attachments
         self.settings = settings
         self.resume = resume
+        self.resumeTitle = resumeTitle
+    }
+
+    /// The past conversation it goes on with, for the form to pick again.
+    var kept: ConversationChoice.Kept? {
+        resume.map {
+            .init(agent: agent, candidate: candidate, conversation: PastConversation(id: $0, title: resumeTitle, running: false))
+        }
     }
 }
 
@@ -134,7 +144,7 @@ extension LaunchRequest {
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, resumeTitle }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -149,7 +159,8 @@ extension LaunchRequest: Codable {
                 model: try c.decodeIfPresent(String.self, forKey: .model),
                 effort: try c.decodeIfPresent(String.self, forKey: .effort),
                 mode: try c.decodeIfPresent(String.self, forKey: .mode)),
-            resume: try c.decodeIfPresent(String.self, forKey: .resume))
+            resume: try c.decodeIfPresent(String.self, forKey: .resume),
+            resumeTitle: try c.decodeIfPresent(String.self, forKey: .resumeTitle))
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -165,6 +176,7 @@ extension LaunchRequest: Codable {
         try c.encodeIfPresent(settings.effort, forKey: .effort)
         try c.encodeIfPresent(settings.mode, forKey: .mode)
         try c.encodeIfPresent(resume, forKey: .resume)
+        try c.encodeIfPresent(resumeTitle, forKey: .resumeTitle)
     }
 }
 
@@ -445,6 +457,8 @@ struct LaunchForm {
     var worktrees: [String: Bool] = [:]
     /// The settings as set for each agent.
     var settings: [String: SettingsDraft] = [:]
+    /// The past conversation picked, with its directory.
+    var conversation: ConversationChoice.Kept?
 
     /// What is kept as the form closes: all of it when the lock closed it (even emptied: an
     /// emptied change of a request is still a change), nothing after Cancel or a launch.
@@ -461,6 +475,7 @@ struct LaunchForm {
         out.agent = agent
         out.worktrees.merge(worktrees) { _, saved in saved }
         out.settings.merge(settings) { _, saved in saved }
+        out.conversation = conversation
         if editing { out.editing = true }
         return out
     }

@@ -351,11 +351,15 @@ pub struct SessionSummary {
     pub subagents: Vec<Subagent>,
 }
 
+/// The kind of a `BackgroundTask` that is a prompt the agent scheduled for later.
+pub const SCHEDULE: &str = "schedule";
+
 /// A background task an agent left running (`session.updated` `background`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BackgroundTask {
     pub id: String,
-    /// `shell`, `subagent`, or another kind the agent names.
+    /// `shell`, `subagent`, `schedule` (a prompt scheduled in the session, which is its
+    /// `description`), or another kind the agent names.
     pub kind: String,
     /// What the agent said it does.
     #[serde(default, skip_serializing_if = "String::is_empty")]

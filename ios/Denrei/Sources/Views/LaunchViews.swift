@@ -97,7 +97,9 @@ struct NewSessionView: View {
                 if showsHistory {
                     Section {
                         NavigationLink {
-                            ConversationPicker(choice: conversation) { more in Task { await loadHistory(more: more) } }
+                            ConversationPicker(choice: conversation) { more, shows in
+                                Task { await loadHistory(more: more, shows: shows) }
+                            }
                         } label: {
                             LabeledContent("Conversation") {
                                 Text(conversation.picked?.name ?? String(localized: "New Conversation"))
@@ -221,6 +223,7 @@ struct NewSessionView: View {
             loading = false
             // Only what is listed can be picked.
             selected = nil
+            conversation.move(to: nil, of: agent)
         }
         .task(id: generation) {
             // Typing: wait for a pause before asking the Mac.
@@ -291,7 +294,7 @@ struct NewSessionView: View {
         }
         .onChange(of: selected) { _, c in
             // What was picked in another directory can't be resumed here.
-            conversation.reset()
+            conversation.move(to: c?.path, of: agent)
             // Each directory's own choice: off until chosen for it.
             worktree = c.map { (worktrees[Self.key(agent, $0.path)] ?? false) && $0.git } ?? false
             remember()
@@ -358,10 +361,11 @@ struct NewSessionView: View {
         }
     }
 
-    /// Whether the choice of conversation shows: a directory is picked, and the Mac lists its past
-    /// conversations.
+    /// Whether the choice of conversation shows: a directory is picked, and the Mac lists its
+    /// past conversations, or one of a request put back is picked.
     private var showsHistory: Bool {
-        selected != nil && selectedAgent == agent && host.resumeAgents.contains(agent) && !conversation.unsupported
+        selected != nil && selectedAgent == agent
+            && (conversation.picked != nil || host.resumeAgents.contains(agent) && !conversation.unsupported)
     }
 
     private struct HistoryFor: Equatable {
@@ -373,9 +377,9 @@ struct NewSessionView: View {
 
     /// The first page of the picked directory's past conversations (from `.task`, whenever
     /// the directory changes), or the next.
-    private func loadHistory(more: Bool) async {
+    private func loadHistory(more: Bool, shows: (PastConversation) -> Bool = { _ in true }) async {
         guard let path = selectedAgent == agent ? selected?.path : nil, host.resumeAgents.contains(agent) else {
-            conversation.reset()
+            conversation.clear()
             return
         }
         guard more || host.state == .online else {
@@ -383,7 +387,7 @@ struct NewSessionView: View {
             return
         }
         let agent = agent
-        await conversation.load(more: more) { cursor in
+        await conversation.load(more: more, shows: shows) { cursor in
             try await host.history(agent: agent, path: path, cursor: cursor)
         }
     }
@@ -414,6 +418,7 @@ struct NewSessionView: View {
             let known = Set(candidates.map(\.path))
             candidates += page.candidates.filter { !known.contains($0.path) }
             cursor = page.cursor
+            pickKept()
         } catch let failed as HostConnection.CommandFailed where failed.code == "bad_request" && from != nil {
             // The Mac's list changed, and the cursor with it: the list from the start.
             guard generation == asked else { return }
@@ -423,6 +428,17 @@ struct NewSessionView: View {
             guard generation == asked else { return }
             loadError = LaunchRefusal.text(error, for: .candidates)
         }
+    }
+
+    /// Picks the directory of the past conversation kept, and that conversation with it, once
+    /// its agent's directories are listed. One not on the pages loaded is listed first: the
+    /// Mac checks it as any other.
+    private func pickKept() {
+        guard let kept = conversation.kept, kept.agent == agent, listed == ListKey(agent: agent, query: ""), !candidates.isEmpty else { return }
+        if !candidates.contains(where: { $0.path == kept.candidate.path }) { candidates.insert(kept.candidate, at: 0) }
+        selected = candidates.first { $0.path == kept.candidate.path }
+        selectedAgent = agent
+        conversation.pickKept()
     }
 
     /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
@@ -446,7 +462,7 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings,
-                resume: conversation.picked?.id)
+                resume: conversation.picked?.id, resumeTitle: conversation.picked?.title)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
@@ -540,7 +556,8 @@ struct NewSessionView: View {
                 images.forgetUploads()
             }
             if failed.code == "not_found" {
-                // No longer a candidate: show the list as it is now.
+                // No longer a candidate, or no such conversation: show the list as it is now.
+                conversation.keep(nil)
                 selected = nil
                 generation += 1
             }
@@ -621,7 +638,14 @@ struct NewSessionView: View {
 
     /// The form's own state, as the lock keeps it.
     private var form: LaunchForm {
-        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees, settings: settings)
+        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees, settings: settings,
+                   conversation: keptConversation)
+    }
+
+    /// The past conversation picked, with its directory, or one still kept.
+    private var keptConversation: ConversationChoice.Kept? {
+        guard let picked = conversation.picked, let selected, selectedAgent == agent else { return conversation.kept }
+        return .init(agent: agent, candidate: selected, conversation: picked)
     }
 
     /// The settings for the agent picked.
@@ -646,13 +670,16 @@ struct NewSessionView: View {
         host.launchDraft = nil
         // Still changing the request it was changing (the form as saved, nothing put back
         // from the request): if the Mac took that one meanwhile, its answer says so without
-        // closing the change. The directory and Worktree are picked again from the list.
+        // closing the change. The directory and Worktree are picked again from the list, but
+        // for a past conversation's, which is picked with it.
         let given = draft.given(over: form)
         prompt = given.prompt
         images = given.images
         editing = given.editing
         agent = given.agent
         worktrees = given.worktrees
+        conversation.keep(given.conversation)
+        pickKept()
         // The catalogs may have come while the form was closed.
         settings = given.settings.mapValues { draft in
             var draft = draft
@@ -670,7 +697,8 @@ struct NewSessionView: View {
     }
 
     /// Puts a request given up back in the form, to change and send anew: the agent and the
-    /// prompt (the directory is picked again from the list as it is now).
+    /// prompt (the directory is picked again from the list as it is now), and the past
+    /// conversation it goes on with, with its directory.
     private func restore(_ attempt: UnansweredLaunch) {
         let r = attempt.request
         worktrees[Self.key(r.agent, r.candidate.path)] = r.worktree
@@ -682,6 +710,8 @@ struct NewSessionView: View {
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
         images.keep(attempt.request.attachments, from: host.host.id)
+        conversation.keep(r.kept)
+        pickKept()
     }
 }
 

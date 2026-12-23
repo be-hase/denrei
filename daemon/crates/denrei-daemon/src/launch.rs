@@ -415,21 +415,20 @@ pub struct Reads {
     pub resume: Option<Result<String, Text>>,
     /// Claude Code, for `resume`: the conversation's title as its transcript has it.
     pub resume_title: Option<String>,
+    /// Claude Code, for `resume`: that transcript.
+    pub resume_transcript: Option<PathBuf>,
     /// `launch.start` with `resume` whose path isn't a candidate: the candidate it stands
     /// for, the path being a worktree an agent made of that candidate's repository.
     pub resume_candidate: Option<String>,
     /// `launch.history`: the page asked for (`None` inside: not a cursor of this list), or
     /// why it couldn't be read.
     pub conversations: Option<Result<Option<HistoryPage>, Text>>,
-    /// Claude Code, for `resume` and `launch.history`: what `claude agents --json --all`
-    /// printed (`None` inside: it couldn't be read).
-    pub agents: Option<Option<Vec<u8>>>,
+    /// Claude Code, for `resume` and `launch.history`: which conversations are in use, as
+    /// `claude agents --json --all` says (`None` inside: it couldn't be read).
+    pub agents: Option<Option<agents::Roster>>,
     /// `launch.history`: the worktrees agents made of the directory's repository, whose
     /// conversations are listed with the directory's (`history::agent_worktrees`).
     pub worktrees: Vec<String>,
-    /// Claude Code, read right after `agents`: its background service is known gone
-    /// (`claude_service_gone`), so no background process runs.
-    pub service_gone: bool,
     /// `launch.start`: what the directories it may run in are (the resolved path, and the
     /// directory a resume goes on in), as read with the rest.
     pub dirs: Vec<DirMark>,
@@ -639,11 +638,11 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         page: None,
         resume: None,
         resume_title: None,
+        resume_transcript: None,
         resume_candidate: None,
         conversations: None,
         agents: None,
         worktrees: Vec::new(),
-        service_gone: false,
         dirs: Vec::new(),
     };
     if let Some(Ok(p)) = reads.resolved.clone() {
@@ -655,12 +654,13 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
 impl Reads {
     /// What `launch.start` with `resume` (the conversation's id), or Claude Code's
     /// `launch.history` (its `cursor`), reads besides, in the directory named (resolved).
-    /// Blocking.
+    /// Blocking; the history stops at `until`.
     pub fn with_history(
         mut self,
         resume: Option<&str>,
         history: Option<Option<&str>>,
         loc: &Locations,
+        until: std::time::Instant,
     ) -> Self {
         let Some(Ok(dir)) = self.resolved.clone() else {
             return self;
@@ -673,7 +673,9 @@ impl Reads {
             let recorded = match self.agent {
                 Agent::Claude => history::claude_transcript(loc, id).map(|path| {
                     self.resume_title = history::claude_title(&path, &dir);
-                    claude_cwd(&path)
+                    let cwd = claude_cwd(&path);
+                    self.resume_transcript = Some(path);
+                    cwd
                 }),
                 Agent::Codex => history::codex_conversation_cwd(loc, id),
             };
@@ -689,8 +691,13 @@ impl Reads {
         if let Some(cursor) = history {
             self.worktrees = history::agent_worktrees(&dir, loc);
             if self.agent == Agent::Claude {
-                self.conversations =
-                    Some(Ok(history::claude_page(loc, &dir, &self.worktrees, cursor)));
+                self.conversations = Some(Ok(history::claude_page(
+                    loc,
+                    &dir,
+                    &self.worktrees,
+                    cursor,
+                    until,
+                )));
             }
         }
         self
@@ -777,20 +784,21 @@ pub struct Bins {
 }
 
 impl Bins {
-    /// What `claude agents --json --all` prints (`None`: no `claude`, or it failed), for
-    /// the conversations `launch.history` lists and the one `launch.start` resumes. It
-    /// needs no terminal and starts nothing.
-    pub async fn claude_agents(&self) -> Option<Vec<u8>> {
+    /// What `claude agents --json --all` prints (`None`: no `claude`, it failed, or it
+    /// printed something else), for the conversations `launch.history` lists and the one
+    /// `launch.start` resumes. It needs no terminal and starts nothing.
+    pub async fn claude_agents(&self) -> Option<agents::Roster> {
         let bin = self.get(Agent::Claude)?;
-        models::run_in_place(&bin, &["agents", "--json", "--all"], agents::TIMEOUT)
+        let out = models::run_in_place(&bin, &["agents", "--json", "--all"], agents::TIMEOUT)
             .await
             .inspect_err(|e| tracing::info!(error = %e, "claude agents failed"))
-            .ok()
-    }
-
-    /// Whether Claude Code's background service is known gone (`claude_service_gone`).
-    pub fn claude_service_gone(&self) -> bool {
-        claude_service_gone(&self.claude_config)
+            .ok()?;
+        // Read right after it: whether the background service is known gone, so that no
+        // background process runs. The output may be megabytes long.
+        let config = self.claude_config.clone();
+        tokio::task::spawn_blocking(move || agents::Roster::new(&out, claude_service_gone(&config)))
+            .await
+            .ok()?
     }
 
     /// Codex's threads in `dir` (`launch.history`); `None`: Codex rejected the cursor.

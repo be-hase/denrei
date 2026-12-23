@@ -81,9 +81,10 @@ impl Lab {
                     resume.as_deref(),
                     history.as_ref().map(|c| c.as_deref()),
                     &self.locations(),
+                    std::time::Instant::now() + Duration::from_secs(60),
                 );
             if agent == Agent::Claude && (resume.is_some() || history.is_some()) {
-                r.agents = Some(Some(agents.to_vec()));
+                r.agents = Some(crate::launch::agents::Roster::new(agents, false));
             }
             r
         });

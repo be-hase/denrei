@@ -155,15 +155,20 @@ impl Engine {
 
     /// `launch.start` of Claude Code: launch `lid` (stored, starting) is bound at once to
     /// the session of its conversation, a new one or the one it resumes, its instruction is
-    /// queued there, and its process starts. `title`: the session's name.
-    pub(super) fn owned_launch_start(&mut self, lid: &str, title: Option<String>) {
+    /// queued there, and its process starts. `title`: the session's name. `resumed`: the
+    /// transcript of the conversation it resumes, as the command's reads found it.
+    pub(super) fn owned_launch_start(
+        &mut self,
+        lid: &str,
+        title: Option<String>,
+        resumed: Option<&std::path::Path>,
+    ) {
         let rec = self.launches[lid].rec.clone();
         let conversation = rec.resume.clone().unwrap_or_else(new_conversation);
         let sid = format!("claude:{conversation}");
         // A worktree's directory is known once Claude Code runs in it (`owned_init`).
         let transcript = match &rec.resume {
-            Some(_) => crate::launch::history::claude_transcript(&self.locations, &conversation)
-                .and_then(|p| p.to_str().map(str::to_owned)),
+            Some(_) => resumed.and_then(|p| p.to_str().map(str::to_owned)),
             None if rec.worktree => None,
             None => crate::launch::history::claude_transcript_path(&self.locations, &rec.cwd, &sid),
         };
@@ -1158,7 +1163,8 @@ impl Engine {
             || !s.approvals.is_empty()
             || !s.queue.is_empty()
             || s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
-            || !s.background.is_empty();
+            // The driver knows what is scheduled, and asks only once nothing is.
+            || s.background.iter().any(|t| t.kind != denrei_proto::SCHEDULE);
         if busy {
             return;
         }

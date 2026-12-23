@@ -669,6 +669,42 @@ fn titles_are_masked_whole_and_names_given_masked() {
         );
         assert_eq!(r.data.unwrap()["conversations"][0]["title"], want);
     }
+    // A device's instruction to a session at a terminal: the list of its images, which is no
+    // part of the title, goes only after the masking, which it may be the end of.
+    let mut e = lab.engine(Config {
+        redact_extra_patterns: vec![r"(?s)KEY-.*images".into()],
+        ..Config::default()
+    });
+    for (sent, want) in [
+        (
+            format!("See KEY-1{}: /a.png", crate::engine::ATTACHED),
+            json!("See [REDACTED]: /a.png"),
+        ),
+        (
+            format!("Look{} (view)", crate::engine::ATTACHED),
+            json!("Look"),
+        ),
+        (format!("{} (view)", crate::engine::ATTACHED), Value::Null),
+    ] {
+        std::fs::write(
+            lab.root.join(format!("claude/projects/p0/{UUID}.jsonl")),
+            format!(
+                "{}\n",
+                json!({"type": "user", "cwd": lab.repo, "sessionId": UUID, "isMeta": true,
+                    "message": {"content": format!("Stop hook feedback:\n[denrei] {sent}")}})
+            ),
+        )
+        .unwrap();
+        let r = lab.command(
+            &mut e,
+            &cmd(CommandOp::LaunchHistory {
+                agent: Agent::Claude,
+                path: lab.repo.clone(),
+                cursor: None,
+            }),
+        );
+        assert_eq!(r.data.unwrap()["conversations"][0]["title"], want);
+    }
     // The name a new Claude launch gives Claude Code is masked, then cut.
     let key = "sk-abcdefghijklmnopqrstuvwxyz012345";
     let r = lab.start(

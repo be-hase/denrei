@@ -147,8 +147,8 @@ struct ResumeSheet: View {
 /// on with (docs/spec/07-ios-app.md#new-session). Picking one goes back to the form.
 struct ConversationPicker: View {
     let choice: ConversationChoice
-    /// Asks for the first page again, or for the next one.
-    let load: (_ more: Bool) -> Void
+    /// Asks for the first page again, or for the next one with one to show.
+    let load: (_ more: Bool, _ shows: @escaping (PastConversation) -> Bool) -> Void
     @State private var query = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -159,7 +159,7 @@ struct ConversationPicker: View {
             if !searching {
                 Section {
                     row(picked: choice.picked == nil) {
-                        choice.picked = nil
+                        choice.pick(nil)
                     } label: {
                         Label("New Conversation", systemImage: "plus.bubble")
                     }
@@ -171,7 +171,7 @@ struct ConversationPicker: View {
                 Section {
                     ForEach(day.conversations) { c in
                         row(picked: choice.picked?.id == c.id) {
-                            choice.picked = c
+                            choice.pick(c)
                         } label: {
                             PastConversationLabel(conversation: c)
                         }
@@ -193,6 +193,11 @@ struct ConversationPicker: View {
         .textInputAutocapitalization(.never)
         .navigationTitle("Conversation")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func load(more: Bool) {
+        let query = query
+        load(more) { $0.matches(query) }
     }
 
     private func row(picked: Bool, pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
@@ -229,11 +234,11 @@ struct ConversationPicker: View {
         } else if let error = choice.error {
             VStack(alignment: .leading, spacing: 6) {
                 Text(error).foregroundStyle(.secondary)
-                Button("Try Again") { load(choice.list.cursor != nil) }
+                Button("Try Again") { load(more: choice.list.cursor != nil) }
             }
         } else if choice.list.cursor != nil {
             Section {
-                Button("Load More") { load(true) }
+                Button("Load More") { load(more: true) }
             } footer: {
                 // The titles are searched here, not on the Mac.
                 if searching { Text("Only the conversations loaded so far are searched.") }
