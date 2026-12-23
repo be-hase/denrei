@@ -169,12 +169,6 @@ struct SessionView: View {
             ToolbarItem(placement: .principal) {
                 SessionHeader(host: host, session: session)
             }
-            if session.hasSettings {
-                ToolbarItem(placement: .secondaryAction) {
-                    // Open also while it can't change: the sheet shows the settings, and why.
-                    Button("Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
-                }
-            }
             if session.commandAtMac(in: host) != nil {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
@@ -427,7 +421,7 @@ struct SessionView: View {
         run(.sessionRename(session: session.id, label: name.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 
-    /// `/plan`: the settings it runs with, in Plan mode, as Settings… would apply them.
+    /// `/plan`: the settings it runs with, in Plan mode, as Model and Effort would apply them.
     private func plan() {
         Task {
             do {
@@ -439,7 +433,7 @@ struct SessionView: View {
     }
 
     /// Changes the session's permission mode, with its model and effort as they are, as
-    /// Settings…'s Apply would; what the Mac says happens next is a notice.
+    /// Model and Effort's Apply would; what the Mac says happens next is a notice.
     private func apply(mode: String?) async throws {
         let current = session.summary.launchSettings
         let settings = LaunchSettings(model: current.model, effort: current.effort, mode: mode)
@@ -1169,7 +1163,7 @@ private struct RunningSheet: View {
             .navigationTitle("Running")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
             .onChange(of: Self.entries(summary).isEmpty) { _, empty in if empty { dismiss() } }
         }
@@ -1456,7 +1450,7 @@ private struct DiffSheet: View {
                     }
                     .toggleStyle(.button)
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
         }
     }

@@ -355,7 +355,7 @@ struct ImageViewer: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
             .toolbarBackground(.hidden, for: .navigationBar)

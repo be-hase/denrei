@@ -93,8 +93,8 @@ struct SettingsView: View {
             .onChange(of: readRepliesAloud) { _, v in Settings.shared.readRepliesAloud = v }
             .onChange(of: handsFree) { _, v in Settings.shared.handsFree = v }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { dismiss() }
                 }
             }
             .alert("Set a passcode first", isPresented: $needsPasscode) {

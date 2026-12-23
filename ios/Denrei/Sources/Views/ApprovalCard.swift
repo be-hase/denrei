@@ -52,7 +52,7 @@ struct ApprovalCard: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { reviewing = false }
+                            Button(role: .close) { reviewing = false }
                         }
                     }
             }

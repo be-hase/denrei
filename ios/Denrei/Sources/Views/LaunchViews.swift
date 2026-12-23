@@ -1016,7 +1016,7 @@ struct EndSessionsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
                 ToolbarItem(placement: .bottomBar) {
                     if ending {
@@ -1125,6 +1125,8 @@ struct EndSessionsView: View {
 /// a launched session's Settings.
 struct LaunchSettingsFields: View {
     @Binding var draft: SettingsDraft
+    /// Without the permission mode, where it has a button of its own (a session's composer).
+    var modeless = false
 
     var body: some View {
         // Picked through `pick`, which fits the effort to the model.
@@ -1156,7 +1158,7 @@ struct LaunchSettingsFields: View {
                 Text(verbatim: draft.effortLabel(effort)).tag(String?.some(effort))
             }
         }
-        if !draft.modes.isEmpty {
+        if !modeless, !draft.modes.isEmpty {
             NavigationLink {
                 ModeList(agent: draft.agent, modes: draft.modes, defaultOffered: draft.modeDefaultOffered,
                          selection: $draft.mode)
@@ -1201,7 +1203,7 @@ struct LaunchSettingsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LaunchSettingsFields(draft: $draft)
+                    LaunchSettingsFields(draft: $draft, modeless: true)
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         if let blocked { Text(blocked) }
@@ -1216,7 +1218,7 @@ struct LaunchSettingsSheet: View {
                 }
                 .disabled(sending)
             }
-            .navigationTitle("Settings")
+            .navigationTitle("Model and Effort")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(sending)
             .toolbar {

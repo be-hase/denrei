@@ -38,7 +38,7 @@ struct ModeRow: View {
     }
 }
 
-/// The modes to pick from in a settings form (New session, Settings…): picking one goes back.
+/// The modes to pick from in a settings form (New session, Resume): picking one goes back.
 struct ModeList: View {
     let agent: Agent
     let modes: [String]
@@ -88,7 +88,7 @@ struct ModeButton: View {
 }
 
 /// "Choose Mode": a launched session's permission modes, the current one checked. Picking
-/// another applies it at once, with the session's model and effort, as Settings… would;
+/// another applies it at once, with the session's model and effort, as Model and Effort would;
 /// while settings can't change, the rows are off and the reason shows.
 struct ModeSheet: View {
     let host: HostConnection
@@ -129,8 +129,8 @@ struct ModeSheet: View {
             .navigationTitle("Choose Mode")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    if applying != nil { ProgressView() } else { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if applying != nil { ProgressView() } else { Button(role: .close) { dismiss() } }
                 }
             }
         }
