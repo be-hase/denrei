@@ -206,8 +206,14 @@ struct SessionView: View {
             }
             if session.endable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
-                        .disabled(host.state != .online)
+                    Group {
+                        if session.endAsks(in: host) {
+                            Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
+                        } else {
+                            Button("Remove from List", systemImage: "minus.circle") { end() }
+                        }
+                    }
+                    .disabled(host.state != .online)
                 }
             }
             if session.resumable(in: host) {
@@ -1104,7 +1110,7 @@ private struct StatusLine: View {
 
     @ViewBuilder
     private func activityLine(_ activity: TurnActivity) -> some View {
-        let since = session.turnSince
+        let since = session.activitySince
         let others = others
         // At the largest text sizes the time and the rest go under the state, and wrap.
         let large = typeSize.isAccessibilitySize
@@ -1160,7 +1166,7 @@ private struct StatusLine: View {
     @ViewBuilder
     private func indicator(_ activity: TurnActivity) -> some View {
         switch activity {
-        case .approval:
+        case .approval, .waitingAtMac:
             Image(systemName: "hand.raised")
         case .thinking, .tool, .stopping:
             ThinkingDots(animated: !reduceMotion)

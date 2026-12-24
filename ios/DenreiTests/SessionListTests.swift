@@ -132,13 +132,43 @@ struct SessionListTests {
         #expect(idle.endAsks(in: host))
     }
 
+    /// What was started at the Mac goes on there: nothing is lost by leaving it.
+    @Test func leavingWhatTheMacRunsAsksNothing() throws {
+        let host = FakeHosts().connection
+        let on = #""surface":"launched","rc":true,"status":"active","turn":"#
+        #expect(try !session(on + #""running","turn_at_mac":true,"background":[{"id":"k","kind":"subagent","by":"mac"}]"#).endAsks(in: host))
+        // One that may be the session's, or a turn of its own, is.
+        #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"unsure"}]"#).endAsks(in: host))
+        #expect(try session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).endAsks(in: host))
+        let atMac = #""held":"mac","mac":{"place":"terminal","state":"busy"}"#
+        #expect(try !session(on + #""idle","background":[{"id":"b","kind":"schedule"}]"#, launch: atMac).endAsks(in: host))
+        #expect(try session(on + #""idle","queue":1"#, launch: atMac).endAsks(in: host))
+    }
+
+    /// A turn at the Mac puts the session where a turn of its own would.
+    @Test func aTurnAtTheMacShowsAsOne() throws {
+        func atMac(_ state: String) throws -> SessionModel {
+            try session(#""surface":"launched","rc":true,"status":"active","turn":"idle""#,
+                        launch: #""held":"mac","mac":{"place":"terminal","state":"\#(state)","since":1000}"#)
+        }
+        let busy = try atMac("busy"), waiting = try atMac("waiting")
+        #expect(busy.summary.section == .running && busy.activity == .thinking)
+        #expect(busy.activitySince == Date(timeIntervalSince1970: 1))
+        #expect(waiting.summary.section == .needsYou && waiting.activity == .waitingAtMac)
+        for state in ["idle", "background", "suspended", "unknown"] {
+            let s = try atMac(state)
+            #expect(s.summary.section == .idle && s.activity == nil)
+        }
+        #expect(!busy.stoppable)
+    }
+
     @Test func oneOpenAtTheMacStaysOpenThere() throws {
         let host = FakeHosts().connection
         host.models = [.claude: []]
         host.resumeAgents = [.claude]
         let on = #""surface":"launched","rc":true,"status":"active","turn":"idle""#
         let atMac = try session(on, launch: #""held":"mac""#)
-        let stays = String(localized: "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first.")
+        let stays = String(localized: "This session ends here, and its conversation stays open at the Mac.")
         #expect(atMac.endMessage(in: host) == stays && !atMac.endAsks(in: host))
         // Ended: until the Mac says it was closed there.
         let ended = try session(#""surface":"launched","rc":false,"status":"active","turn":"idle""#, launch: #""held":"mac""#)
@@ -154,7 +184,7 @@ struct SessionListTests {
         #expect(some.hasPrefix(String(localized: "Their agents stop on the Mac, and work under way is interrupted.")))
         #expect(some.hasSuffix(String(localized: "The ones open at the Mac stay open there.")))
         #expect(EndSessionsView.endMessage([item(true)], in: host)
-            == String(localized: "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first."))
+            == String(localized: "These sessions end here, and their conversations stay open at the Mac."))
         #expect(!EndSessionsView.endMessage([item(false)], in: host).contains(String(localized: "The ones open at the Mac stay open there.")))
     }
 

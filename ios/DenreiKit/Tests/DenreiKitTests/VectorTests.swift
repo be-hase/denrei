@@ -689,6 +689,7 @@ import Testing
         #expect(atMac.launchHeld == "mac" && atMac.attachHint == nil)
         var terminal = AtMac(place: .terminal, state: .waiting, hold: "q3ZkX0pXb1mY2tq0b1cJ5g")
         terminal.remote = true
+        terminal.since = Date(timeIntervalSince1970: 1_765_700_000)
         #expect(atMac.launchMac == terminal && terminal.working)
         // One the Mac can't close has no name to close it by.
         #expect(AtMac(.object(["place": .string("terminal"), "hold": .string("h")]))?.hold == nil)
@@ -728,12 +729,12 @@ import Testing
               case .sessionUpdated(let running) = event.body
         else { Issue.record("session_running isn't a session.updated event"); return }
         #expect(running.surface == .terminal && running.turn == .awaitingApproval && running.launchID == nil)
-        #expect(running.turnGen == 42 && running.aside)
+        #expect(running.turnGen == 42 && running.aside && running.turnAtMac)
         #expect(running.title == nil)
         #expect(running.background == [
             BackgroundTask(
                 id: "a1e745a84c9b23f96", kind: "subagent", description: "Look for the config loader",
-                agentType: "Explore"),
+                agentType: "Explore", by: "mac"),
             BackgroundTask(id: "b5k2x9", kind: "shell", description: "npm run dev"),
         ])
         #expect(running.subagents == [Subagent(id: "a1e745a84c9b23f96", agentType: "Explore")])

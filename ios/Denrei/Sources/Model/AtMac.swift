@@ -31,6 +31,7 @@ extension AtMac {
             case (nil, true): String(localized: "Working in Another Codex")
             }
         }
+        if mac?.state == .waiting { return String(localized: "Waiting at the Mac") }
         return mac?.working == true ? String(localized: "Working at the Mac") : String(localized: "Open at the Mac")
     }
 }

@@ -22,9 +22,11 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Thinking (an agent) | 考え中 | While its turn runs with no tool running |
 | Stop, interrupt (a turn) | 停止 | |
 | End (a session) | 終了 | Its agent stops, and the conversation stays (会話は残り、いつでも再開できます). The state Ended: 終了済み. Ending several: End Sessions, セッションを終了 |
+| Remove from List (a session) | 一覧から外す | In place of End where ending it stops nothing at the Mac. It goes to 終了済み too |
 | Resume (a conversation) | 再開 | The Resume sheet and button: 再開. New session's choice of Conversation: 会話; its first row New Conversation: 新しい会話 |
 | Open on Mac (a session) | Macで開く | Shows the command that opens its conversation in a terminal at the Mac. What older Macs say of letting go of a conversation: 手放す |
 | Open at the Mac (a conversation) | Macで使用中 | Open in a terminal at the Mac, so instructions wait for it to be closed there. One that may be running: 使用中 (In use) |
+| Waiting at the Mac (a conversation) | Macで確認待ち | Its turn there waits for an answer: an approval, or a question |
 | Archived, Unarchive (a Codex conversation) | アーカイブされています、アーカイブを解除 | Put away in the ChatGPT app or with `codex archive` |
 | Working at the Mac (a conversation) | Macで作業中 | A turn of it runs there |
 | Continue Here (a conversation open at the Mac) | ここで続ける | Closes it in the terminal there. While it works: Stop and Continue Here 停止してここで続ける, When It's Done 終わったら続ける |

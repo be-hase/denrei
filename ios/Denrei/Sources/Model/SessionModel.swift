@@ -134,6 +134,8 @@ enum TurnActivity: Equatable {
     /// shown (a path relative to the session's directory) and whole, for VoiceOver.
     case tool(name: String, about: String, whole: String)
     case approval
+    /// A turn at the Mac waits for an answer there: an approval, or a question.
+    case waitingAtMac
     case stopping
 
     var text: String {
@@ -141,6 +143,7 @@ enum TurnActivity: Equatable {
         case .thinking: String(localized: "Thinking…")
         case let .tool(name, about, _): Self.running(name, about)
         case .approval: String(localized: "Waiting for your approval")
+        case .waitingAtMac: String(localized: "Waiting for your answer at the Mac")
         case .stopping: String(localized: "Stopping…")
         }
     }
@@ -539,15 +542,26 @@ final class SessionModel: Identifiable {
         switch summary.turn {
         case .awaitingApproval: return .approval
         case .stopping: return .stopping
-        case .running:
-            if let tool = running.last {
-                let item = TimelineItem.Tool(id: tool.id, name: tool.name, summary: tool.summary, input: .null)
-                return .tool(name: tool.name, about: item.about(under: summary.cwd), whole: item.about)
-            }
-            return .thinking
-        default: return nil
+        case .running: return working
+        default: break
+        }
+        // What has it at the Mac runs the turn.
+        return switch summary.launchMac?.state {
+        case .waiting: .waitingAtMac
+        case .busy: working
+        default: nil
         }
     }
+
+    /// The tool that runs, or thinking.
+    private var working: TurnActivity {
+        guard let tool = running.last else { return .thinking }
+        let item = TimelineItem.Tool(id: tool.id, name: tool.name, summary: tool.summary, input: .null)
+        return .tool(name: tool.name, about: item.about(under: summary.cwd), whole: item.about)
+    }
+
+    /// Since when that goes on: the turn's start, or at the Mac, since when it is so there.
+    var activitySince: Date? { summary.turn == .idle ? summary.launchMac?.since : turnSince }
 
     /// The delivery an instruction's row shows.
     func delivery(of item: TimelineItem) -> Delivery? {
@@ -1037,7 +1051,12 @@ extension SessionSummary {
         if status == .closed || !rc { return .ended }
         if turn == .awaitingApproval { return .needsYou }
         if turn == .running || turn == .stopping { return .running }
-        return .idle
+        // A turn of what has it at the Mac, which isn't the session's.
+        switch launchMac?.state {
+        case .waiting: return .needsYou
+        case .busy: return .running
+        default: return .idle
+        }
     }
 }
 

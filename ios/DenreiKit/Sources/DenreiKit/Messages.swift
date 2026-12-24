@@ -983,6 +983,8 @@ public struct AtMac: Sendable, Equatable {
 
     public var place: Place
     public var state: State
+    /// Since when it is in that state, if the Mac knows.
+    public var since: Date?
     /// Names the terminal's process, when the Mac can close it for this device to go on
     /// (`TakeOver`); nil when it can't.
     public var hold: String?
@@ -1017,6 +1019,7 @@ public struct AtMac: Sendable, Equatable {
         }
         place = Place(rawValue: text("place")) ?? .unknown
         state = State(rawValue: text("state")) ?? .unknown
+        if case .integer(let ms)? = o["since"] { since = Date(timeIntervalSince1970: Double(ms) / 1000) }
         if o["take_over"] == .bool(true), !text("hold").isEmpty { hold = text("hold") }
         remote = o["remote"] == .bool(true)
         whenIdle = o["when_idle"] == .bool(true)
@@ -1103,6 +1106,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var background: [BackgroundTask] = []
     /// The subagents running now, oldest first.
     public var subagents: [Subagent] = []
+    /// The turn that runs was started at the Mac.
+    public var turnAtMac = false
 
     /// A background subagent runs: the agent goes on by itself when it finishes, and an
     /// instruction sent meanwhile waits for that turn to end.
@@ -1135,6 +1140,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }
         background = c.get("background", [])
         subagents = c.get("subagents", [])
+        turnAtMac = c.get("turn_at_mac", false)
     }
 }
 
@@ -1148,12 +1154,16 @@ public struct BackgroundTask: Decodable, Sendable, Equatable, Identifiable {
     public var description: String
     /// A subagent's type, such as `Explore`.
     public var agentType: String?
+    /// `mac` for one started at the Mac, `unsure` for one that may have been: ending the session
+    /// leaves it. Nil for the session's own.
+    public var by: String?
 
-    public init(id: String, kind: String, description: String = "", agentType: String? = nil) {
+    public init(id: String, kind: String, description: String = "", agentType: String? = nil, by: String? = nil) {
         self.id = id
         self.kind = kind
         self.description = description
         self.agentType = agentType
+        self.by = by
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1162,6 +1172,7 @@ public struct BackgroundTask: Decodable, Sendable, Equatable, Identifiable {
         kind = c.get("kind", "")
         description = c.get("description", "")
         agentType = c.opt("agent_type")
+        by = c.opt("by")
     }
 }
 

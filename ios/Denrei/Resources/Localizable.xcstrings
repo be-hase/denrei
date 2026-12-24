@@ -4374,6 +4374,16 @@
         }
       }
     },
+    "Remove from List" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一覧から外す"
+          }
+        }
+      }
+    },
     "Remove image" : {
       "localizations" : {
         "ja" : {
@@ -6015,12 +6025,12 @@
         }
       }
     },
-    "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first." : {
+    "These sessions end here, and their conversations stay open at the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "これらのセッションはここでは終了しますが、会話はMacで開いたままになります。あとでこのデバイスで再開するには、先にMacで閉じてください。"
+            "value" : "これらのセッションはここで終了します。会話はMacで開いたままです。"
           }
         }
       }
@@ -6218,12 +6228,12 @@
         }
       }
     },
-    "This session ends here, and its conversation stays open at the Mac. To resume it on this device later, close it at the Mac first." : {
+    "This session ends here, and its conversation stays open at the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このセッションはここでは終了しますが、会話はMacで開いたままになります。あとでこのデバイスで再開するには、先にMacで閉じてください。"
+            "value" : "このセッションはここで終了します。会話はMacで開いたままです。"
           }
         }
       }
@@ -6650,6 +6660,16 @@
         }
       }
     },
+    "Waiting at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで確認待ち"
+          }
+        }
+      }
+    },
     "Waiting for the Mac before this can be answered…" : {
       "localizations" : {
         "ja" : {
@@ -6666,6 +6686,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macの確認を待っています…"
+          }
+        }
+      }
+    },
+    "Waiting for your answer at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで確認を待っています"
           }
         }
       }

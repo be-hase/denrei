@@ -1122,7 +1122,7 @@ struct EndSessionsView: View {
     /// What ending `items` does. Those open at the Mac go on there.
     static func endMessage(_ items: [Item], in host: HostConnection) -> String {
         if !items.isEmpty, items.allSatisfy(\.openAtMac) {
-            return String(localized: "These sessions end here, and their conversations stay open at the Mac. To resume them on this device later, close them at the Mac first.")
+            return String(localized: "These sessions end here, and their conversations stay open at the Mac.")
         }
         var lines = [
             String(localized: "Their agents stop on the Mac, and work under way is interrupted."),

@@ -265,7 +265,12 @@ struct SessionsView: View {
             case .resume: Button("Resume") { resuming = s }.tint(.accentColor)
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
-            case .end: Button("End") { end(s) }.tint(.red)
+            case .end:
+                if s.endAsks(in: host) {
+                    Button("End") { end(s) }.tint(.red)
+                } else {
+                    Button("Remove from List") { end(s) }.tint(.gray)
+                }
             case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.orange)
             case .rename: Button("Rename") { rename(s) }
             }
@@ -284,7 +289,11 @@ struct SessionsView: View {
             Button("Disconnect", systemImage: "bolt.horizontal.circle") { disconnecting = s }
         }
         if actions.contains(.end) {
-            Button("End", systemImage: "xmark.circle", role: .destructive) { end(s) }
+            if s.endAsks(in: host) {
+                Button("End", systemImage: "xmark.circle", role: .destructive) { end(s) }
+            } else {
+                Button("Remove from List", systemImage: "minus.circle") { end(s) }
+            }
         }
     }
 
