@@ -1674,7 +1674,6 @@ pub(crate) mod tests {
             transcript: None,
             turn_gen: None,
             base: None,
-            arrival: None,
         });
     }
 
@@ -2257,7 +2256,6 @@ pub(crate) mod tests {
             diff_token: None,
             transcript: None,
             turn_gen: None,
-            arrival: None,
         });
         assert!(matches!(reply, HookReply::PermWait(_)));
         let asked = lock(&fx.engine)

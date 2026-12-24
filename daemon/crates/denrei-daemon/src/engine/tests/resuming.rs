@@ -1114,7 +1114,7 @@ fn an_instruction_written_before_the_daemon_lost_track_isnt_caught_up_as_the_pcs
     let HookReply::Deliver(d) = super::launching::started(&mut e, LSID, spawn.run) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     append(&[
         json!({"type": "user", "message": {"content": d.text}}),
         said("going"),

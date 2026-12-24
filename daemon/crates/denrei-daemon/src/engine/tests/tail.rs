@@ -371,7 +371,7 @@ fn more_sessions_than_are_read_at_once_take_turns() {
         let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
             panic!("expected a delivery")
         };
-        assert!(e.confirm_delivery(&d).is_some());
+        assert!(e.confirm_delivery(&d));
     }
     let mut seen = HashSet::new();
     for _ in 0..2 {

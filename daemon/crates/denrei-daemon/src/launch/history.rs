@@ -303,12 +303,12 @@ fn user_prompt(v: &Value) -> Option<String> {
     (!text.trim_start().starts_with('<')).then_some(text)
 }
 
-/// The instruction of a device in a record Claude Code wrote of the plugin's `Stop` hook,
-/// which delivers them to a session at a terminal: whole, with the list of its images.
+/// The instruction of a device in a record Claude Code wrote of a plugin's `Stop` hook, by
+/// which denrei up to 0.1.4 delivered them to a session at a terminal: whole, with the list of
+/// its images.
 fn device_instruction(v: &Value) -> Option<&str> {
     let text = v.pointer("/message/content")?.as_str()?;
-    text.strip_prefix("Stop hook feedback:\n")?
-        .strip_prefix(crate::engine::PREFIX)
+    text.strip_prefix("Stop hook feedback:\n[denrei] ")
 }
 
 /// Whether `text` is, whole, what Claude Code writes of a command it runs itself: the

@@ -28,7 +28,6 @@ use crate::util::{now_ms, truncate_chars};
 
 pub const STOP_REASON: &str =
     "Stopped from denrei. Do not use more tools; report the current state and finish.";
-pub const PREFIX: &str = "[denrei] ";
 /// What the list of an instruction's images starts with, after its text.
 pub const ATTACHED: &str = "\n\n[denrei] Attached images";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
@@ -65,15 +64,6 @@ pub struct HookCall {
     /// A permission request for a file edit: the files it would change, as read (with the
     /// diff, from the same bytes) outside the lock. `None` when not read (in time).
     pub base: Option<crate::diff::Base>,
-    /// When the hook arrived (`next_arrival`), before anything was read for it; `None`:
-    /// as it is handled.
-    pub arrival: Option<u64>,
-}
-
-/// A stamp in the order hooks arrive at the daemon.
-pub fn next_arrival() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Ends what a revoked device has open (its connections, channels and internet attempts).
@@ -167,7 +157,6 @@ pub struct StopWait {
     pub sid: String,
     pub waiter: u64,
     pub rx: mpsc::UnboundedReceiver<WaitSignal>,
-    pub deadline: Instant,
 }
 
 #[derive(Debug)]
@@ -222,11 +211,8 @@ pub enum CloseReason {
 struct Waiter {
     id: u64,
     tx: mpsc::UnboundedSender<WaitSignal>,
-    deadline: Instant,
     /// The instruction handed to this waiter and not yet acknowledged.
     delivering: Option<String>,
-    /// The turn whose `Stop` hook waits (Codex names it).
-    turn: Option<String>,
 }
 
 struct Approval {
@@ -299,9 +285,6 @@ pub struct Session {
     inflight: Vec<InflightTool>,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
-    /// Codex: an instruction handed to the `Stop` hook and the turn it continues, until a
-    /// later hook shows whether Codex continued with it.
-    sent: Option<(PromptRec, Option<String>)>,
     /// Codex: allows from devices awaiting their final check (`owned_finish_allow`).
     allowing: Vec<Allowing>,
     /// The seq of the event that started the latest turn at the PC: a reply to an earlier
@@ -333,15 +316,6 @@ pub struct Session {
     /// No turn runs: the one shown as awaiting approval only stands for what background
     /// subagents ask for (`Engine::aside_turn`).
     aside: bool,
-    /// The generation a turn of the agent's own background work followed
-    /// (`Engine::background_turn`).
-    background_from: Option<i64>,
-    /// When (`Engine::hook_arrival`) the `Stop` that ended the latest turn arrived.
-    idle_since: u64,
-    /// Claude Code: prompt ids that are the current turn's too (with the turn's generation):
-    /// those before a task notification became the turn's latest prompt, the latest last.
-    /// Hooks that came in before it still name one of them.
-    prompts_before: Option<(i64, Vec<String>)>,
     /// A Codex thread the daemon runs: the device whose stop waits for its driver to send
     /// the interrupt, and the generation it stops (in memory). The approvals the stop
     /// denies are denied only once the interrupt is sent (`codex_interrupt_sent`), so a stop
@@ -380,7 +354,6 @@ impl Session {
             inflight: Vec::new(),
             last_final: None,
             sent_summary: None,
-            sent: None,
             allowing: Vec::new(),
             pc_turn_seq,
             bound: HashSet::new(),
@@ -392,9 +365,6 @@ impl Session {
             background: Vec::new(),
             subagents: Vec::new(),
             aside: false,
-            background_from: None,
-            idle_since: 0,
-            prompts_before: None,
             stop_denies: None,
             mac_echo: false,
         }
@@ -438,12 +408,10 @@ impl Session {
         )
     }
 
-    /// Its transcript is read between hooks: rc on, a turn that runs (or is stopping) and
-    /// is mirrored, known since the daemon started (`synced`: a turn from before a restart
-    /// may have ended meanwhile), and a transcript that was there when last read.
+    /// Its transcript is read between hooks: rc on, a turn that runs (or is stopping), and a
+    /// transcript that was there when last read.
     fn tail_followed(&self) -> bool {
         self.rec.rc
-            && self.rec.synced
             && self.rec.status == SessionStatus::Active
             && (self.turn_active() || self.rec.turn == TurnState::Stopping)
             && !self.tail_gone
@@ -515,10 +483,6 @@ pub struct Engine {
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
     hook_turn_gen: Option<i64>,
-    /// When the current hook arrived (`HookCall::arrival`).
-    hook_arrival: u64,
-    /// Codex: the current `Stop` ended the turn without the instruction handed to it.
-    hook_discarded: bool,
     /// The base of the approval being shown, for its digest (`emit`).
     approval_base: Option<Value>,
     /// The current command's check of an approval's files (`set_base_check`).
@@ -616,10 +580,6 @@ pub struct Engine {
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
-}
-
-fn block(reason: impl Into<String>) -> Option<Value> {
-    Some(json!({"decision": "block", "reason": reason.into()}))
 }
 
 /// `t` masked: its English and every value of its detail. When masking changed the English,
@@ -816,22 +776,6 @@ fn session_rules(agent: Agent, suggestions: Option<&Value>) -> Option<Value> {
     }
 }
 
-/// Whether Codex turn id `b` is newer than `a`, when both are UUIDv7 (ordered by time).
-fn turn_newer(a: &str, b: &str) -> Option<bool> {
-    let v7 = |s: &str| {
-        s.len() == 36
-            && s.as_bytes()[14] == b'7'
-            && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-    };
-    (v7(a) && v7(b)).then(|| b.to_ascii_lowercase() > a.to_ascii_lowercase())
-}
-
-fn prompt_id(input: &Value) -> Option<String> {
-    s_str(input, "prompt_id")
-        .or_else(|| s_str(input, "turn_id"))
-        .map(str::to_owned)
-}
-
 /// JSON pointers the hook client left out because they were too large.
 fn omitted(input: &Value) -> Vec<String> {
     input
@@ -895,8 +839,6 @@ impl Engine {
             attach_token: 0,
             hook_transcript: None,
             hook_turn_gen: None,
-            hook_arrival: 0,
-            hook_discarded: false,
             approval_base: None,
             base_checked: None,
             handed_over: VecDeque::new(),
@@ -1459,11 +1401,11 @@ impl Engine {
 
     // ---------------------------------------------------------------- shared transitions
 
-    /// An instruction acknowledged by a hook process is confirmed by any later hook (Claude
-    /// Code; Codex's are settled by `settle_sent`).
+    /// An instruction given to Claude Code's process is confirmed by anything it reports
+    /// after. (Codex's answer names the turn it runs in.)
     fn hook_seen(&mut self, sid: &str) {
         // A hook from before the instruction's turn began confirms nothing.
-        if self.stop_from_before(sid) {
+        if self.is_from_before(sid) {
             return;
         }
         if let Some(s) = self.sessions.get_mut(sid)
@@ -1478,7 +1420,6 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        s.sent = None;
         let Some(cmd) = s.rec.delivery_command_id.take() else {
             return;
         };
@@ -1798,7 +1739,6 @@ impl Engine {
             return false;
         };
         s.rec.rc
-            && s.rec.synced
             && s.rec.status == SessionStatus::Active
             && s.rec.agent == Agent::Claude
             && !s.turn_active()
@@ -2140,12 +2080,9 @@ impl Engine {
             transcript,
             turn_gen,
             base,
-            arrival,
         } = call;
-        self.hook_arrival = arrival.unwrap_or_else(next_arrival);
         self.hook_transcript = transcript;
         self.hook_turn_gen = turn_gen;
-        self.hook_discarded = false;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
@@ -2154,47 +2091,26 @@ impl Engine {
         if diff.is_some() && diff_token != self.diff_token(&sid) {
             diff = None;
         }
+        let stale = self.is_from_before(&sid);
         // A subagent starting or stopping only changes what the session shows as running.
         if matches!(event.as_str(), "SubagentStart" | "SubagentStop") {
-            // A start handled after a newer turn or rc on began (its hook waited meanwhile)
-            // is of what came before.
-            if event == "SubagentStop" || !self.stop_from_before(&sid) {
+            // A start handled after a newer turn began is of what came before.
+            if event == "SubagentStop" || !stale {
                 self.on_subagent(&sid, &event, &input);
             }
             return HookReply::Done(None);
         }
-        if self.sessions.contains_key(&sid) {
-            self.touch(&sid);
-            // A late hook from an earlier turn reports an old mode. Input (a new turn's
-            // included) is always current.
-            let prompt = event == "UserPromptSubmit";
-            // Codex input of an older turn, handled late, reports an old mode too.
-            let stale = (!prompt && self.is_stale_hook(&sid, &input))
-                || (prompt && self.is_older_codex_turn(&sid, &input))
-                || (event == "Stop"
-                    && self.stop_from_before(&sid)
-                    && !self.codex_newer_turn(&sid, &input))
-                || (!prompt && self.stale_gen(&sid, &input));
-            if !stale && !prompt {
-                if self.is_unseen_turn(&sid, &input) {
-                    self.unseen_turn(&sid, &input);
-                } else {
-                    self.unseen_turn_rc_off(&sid, &input);
-                }
-            }
-            if !stale {
-                // Any current report can be the first of a switch to an unsafe mode.
-                self.check_unsafe(&sid, &input);
-            }
-        }
-        if agent == Agent::Codex
-            && !(matches!(event.as_str(), "UserPromptSubmit")
-                && self.is_older_codex_turn(&sid, &input))
-        {
-            self.settle_sent(&sid, &event, &input);
+        self.touch(&sid);
+        // Any current report can be the first of a switch to an unsafe mode; one from an earlier
+        // turn reports an old one.
+        if !stale {
+            self.check_unsafe(&sid, &input);
         }
         match event.as_str() {
-            "UserPromptSubmit" => HookReply::Done(self.on_prompt(&sid, &input)),
+            "UserPromptSubmit" => {
+                self.on_prompt(&sid, &input);
+                HookReply::Done(None)
+            }
             "PreToolUse" => {
                 // Reads of denrei's attachment files: only a session's own. A call of the
                 // daemon's own process fails closed, whatever its launch is now (ended by rc
@@ -2210,7 +2126,10 @@ impl Engine {
                     }
                 }
             }
-            "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
+            "PostToolUse" => {
+                self.on_post_tool(&sid, &input);
+                HookReply::Done(None)
+            }
             "PermissionRequest" => self.on_permission_request(&sid, &input, diff, base),
             "Stop" => self.on_stop(&sid, &input),
             _ => HookReply::Done(None),
@@ -2394,199 +2313,35 @@ impl Engine {
         );
     }
 
-    /// The first hook after an unsynced period tells the daemon what the agent is doing.
-    fn resync_running(&mut self, sid: &str, input: &Value) {
-        // A hook of an earlier turn tells nothing about the current one.
-        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
+    /// A tool call or a request with no turn running is of one that began unseen: the wait is
+    /// over, and an instruction offered to it stays queued, unless it answered an earlier event
+    /// (`drop_bound_replies`).
+    fn turn_seen(&mut self, sid: &str, input: &Value) {
+        // One of an earlier turn, or of what goes on beside it, tells nothing about it.
+        if self.is_from_before(sid) || self.of_background_agent(sid, input) {
             return;
         }
-        // Nor does what goes on beside it.
-        if self.of_background_agent(sid, input) {
-            return;
+        if self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.turn == TurnState::Idle)
+        {
+            self.release_waiter(sid);
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
         }
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        // Codex names the turn in every hook; Claude Code only when a prompt is submitted.
-        let seen = match s.rec.agent {
-            Agent::Codex => prompt_id(input),
-            Agent::Claude => None,
-        };
-        if s.rec.synced {
-            // Claude Code: a background subagent's hook between turns is the agent's own work.
-            if s.rec.agent == Agent::Claude
-                && s.rec.turn == TurnState::Idle
-                && s.waiter.is_none()
-                && s_str(input, "agent_id").is_some_and(|a| {
-                    s.background
-                        .iter()
-                        .any(|t| t.kind == "subagent" && t.id == a)
-                })
-            {
-                self.background_turn(sid, prompt_id(input));
-                return;
-            }
-            // A late hook of the Codex turn that already ended starts nothing.
-            if s.rec.turn == TurnState::Idle && (seen.is_none() || seen != s.rec.turn_prompt_id) {
-                // A turn we didn't see start (for example input queued at the PC during a wait).
-                // The wait is over: an instruction offered to it and not yet acknowledged
-                // stays queued, unless it answered an earlier event (`drop_bound_replies`).
-                s.rec.turn_prompt_id = seen;
-                self.release_waiter(sid);
-                self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-            }
-            return;
-        }
-        s.rec.synced = true;
-        self.dirty.insert(sid.to_owned());
-        // Codex naming the turn last seen: the same turn goes on (its generation, state
-        // and start stay); a turn that already ended sends no more hooks.
-        if seen.is_some() && seen == s.rec.turn_prompt_id {
-            if s.rec.turn == TurnState::Idle {
-                return;
-            }
-            let state = s.rec.turn;
-            self.set_turn(sid, state, None);
-            return;
-        }
-        let other_turn = seen.is_some();
-        s.rec.turn_prompt_id = seen;
-        // A stop asked for an earlier turn is not this one's.
-        let state = if s.rec.turn == TurnState::Stopping && !other_turn {
-            TurnState::Stopping
-        } else {
-            if other_turn {
-                s.rec.stop_requested = false;
-            }
-            TurnState::Running
-        };
-        self.set_turn(sid, state, Some(Origin::Pc));
     }
 
-    /// A `Stop` or `PermissionRequest` from a PC turn other than the current one: the user
-    /// already started a newer turn, so it must not end or block that one.
-    fn is_stale_hook(&self, sid: &str, input: &Value) -> bool {
-        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
-            return false;
-        };
-        let before = s
-            .prompts_before
-            .as_ref()
-            .is_some_and(|(g, list)| *g == s.rec.turn_gen && list.contains(&pid));
-        let stale = s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
-            *cur != pid
-                && !before
-                && match turn_newer(cur, &pid) {
-                    // Codex turn ids tell which turn is older, after a restart too.
-                    Some(newer) => !newer,
-                    None => {
-                        s.rec.synced
-                            && s.rec.turn_origin == Some(Origin::Pc)
-                            && s.rec.turn != TurnState::Idle
-                    }
-                }
-        });
-        if stale {
-            tracing::debug!(sid, "ignored a hook from an earlier turn");
-        }
-        stale
-    }
-
-    /// A hook that arrived in an earlier turn generation than the current one: of an
-    /// earlier turn, unless it names the current Codex turn (which a device continued).
-    fn stale_gen(&self, sid: &str, input: &Value) -> bool {
-        self.before_the_stop(sid)
-            || self.stop_from_before(sid)
-                && !self.codex_newer_turn(sid, input)
-                && !self.sessions.get(sid).is_some_and(|s| {
-                    s.rec.agent == Agent::Codex
-                        && prompt_id(input).is_some()
-                        && prompt_id(input) == s.rec.turn_prompt_id
-                })
-                && !self.of_background_turn(sid, input)
-    }
-
-    /// Claude Code: a hook that arrived before the `Stop` that ended the latest turn, handled
-    /// after it (its reads took a while), is of the turn that ended. (Claude's `Stop` starts
-    /// no generation, and its hooks name no turn of their own.)
-    fn before_the_stop(&self, sid: &str) -> bool {
-        self.sessions.get(sid).is_some_and(|s| {
-            s.rec.agent == Agent::Claude
-                && s.rec.turn == TurnState::Idle
-                && self.hook_arrival < s.idle_since
-        })
-    }
-
-    /// Claude Code: a background subagent's hook that arrived between turns, while another
-    /// hook started the turn of the agent's own background work, is of that turn.
-    fn of_background_turn(&self, sid: &str, input: &Value) -> bool {
-        let Some(s) = self.sessions.get(sid) else {
-            return false;
-        };
-        s.rec.agent == Agent::Claude
-            && s.background_from
-                .is_some_and(|g| self.hook_turn_gen == Some(g) && s.rec.turn_gen == g + 1)
-            && self.hook_arrival > s.idle_since
-            && s_str(input, "agent_id").is_some_and(|a| {
-                s.background
-                    .iter()
-                    .any(|t| t.kind == "subagent" && t.id == a)
-            })
-    }
-
-    /// A Codex hook naming a turn newer than the current one (UUIDv7 order): current,
-    /// whatever generation it arrived in.
-    fn codex_newer_turn(&self, sid: &str, input: &Value) -> bool {
-        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
-            return false;
-        };
-        s.rec.agent == Agent::Codex
-            && s.rec
-                .turn_prompt_id
-                .as_ref()
-                .is_some_and(|cur| turn_newer(cur, &pid) == Some(true))
-    }
-
-    /// Codex input of a turn older than the current one (its hook was handled late): it
-    /// starts nothing and settles nothing.
-    fn is_older_codex_turn(&self, sid: &str, input: &Value) -> bool {
-        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
-            return false;
-        };
-        s.rec.agent == Agent::Codex
-            && s.rec
-                .turn_prompt_id
-                .as_ref()
-                .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false))
-    }
-
-    /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
-    /// an earlier turn, and must not end or wait in the newer one.
-    fn stop_from_before(&self, sid: &str) -> bool {
+    /// What is being handled was reported in an earlier turn than the current one (it waited on
+    /// what is read for it): it must not end, open or wait for anything in the newer one.
+    fn is_from_before(&self, sid: &str) -> bool {
         self.hook_turn_gen
             .is_some_and(|g| self.sessions.get(sid).is_some_and(|s| s.rec.turn_gen != g))
     }
 
-    /// Codex names the turn in every hook. A current hook (not stale) naming another turn
-    /// than the one last seen belongs to a turn that started at the PC unseen (its input's
-    /// hook was missed, or came while the daemon was down): what the earlier turn left,
-    /// a stop asked for it included, is over before the hook is handled.
-    fn is_unseen_turn(&self, sid: &str, input: &Value) -> bool {
-        let Some(s) = self.sessions.get(sid) else {
-            return false;
-        };
-        s.rec.agent == Agent::Codex
-            && self.rc_is_on(sid)
-            && matches!(
-                (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
-                (Some(pid), Some(cur)) if pid != *cur
-            )
-    }
-
-    /// A turn started at the PC that no input hook showed: as `on_prompt` does for a new
-    /// turn, the previous one is over.
-    fn unseen_turn(&mut self, sid: &str, input: &Value) {
-        tracing::debug!(sid, "a turn started at the PC unseen");
+    /// A turn nothing showed before its end (`on_stop`): as `on_prompt` does for a new turn, the
+    /// previous one is over.
+    fn unseen_turn(&mut self, sid: &str) {
+        tracing::debug!(sid, "a turn ran unseen");
         self.release_waiter(sid);
         self.report_unknown_delivery(sid);
         self.close_approvals(sid, ApprovalResolution::Pc);
@@ -2594,105 +2349,43 @@ impl Engine {
             return;
         };
         s.inflight.clear();
-        s.rec.stop_requested = false;
-        s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-        // The hook being handled belongs to the turn it just started.
+        // What is being handled belongs to the turn it just started.
         if let Some(s) = self.sessions.get(sid) {
             self.hook_turn_gen = Some(s.rec.turn_gen);
         }
     }
 
-    /// As `unseen_turn`, for a session with rc off: only what the earlier turn left, a
-    /// stop asked for it above all, is over. Its turns aren't followed otherwise.
-    fn unseen_turn_rc_off(&mut self, sid: &str, input: &Value) {
-        let Some(s) = self.sessions.get(sid) else {
+    /// A prompt typed at the Mac in a Codex thread the daemon has open: a turn of the PC starts.
+    fn on_prompt(&mut self, sid: &str, input: &Value) {
+        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
+        // One that a version of denrei with marked prompts left at Codex: it isn't the user's.
+        if crate::launch::is_marked(&prompt) {
+            tracing::info!(sid, "ignored a marked prompt");
+            return;
+        }
+        let Some(turn) = self.sessions.get(sid).map(|s| s.rec.turn) else {
             return;
         };
-        let pid = prompt_id(input);
-        if s.rec.agent != Agent::Codex
-            || self.rc_is_on(sid)
-            || pid.is_none()
-            || pid == s.rec.turn_prompt_id
-        {
-            return;
-        }
-        let leftover = s.rec.stop_requested || s.rec.turn == TurnState::Stopping;
-        let s = self.sessions.get_mut(sid).expect("checked");
-        s.rec.turn_prompt_id = pid;
-        s.rec.stop_requested = false;
-        self.dirty.insert(sid.to_owned());
-        if leftover {
-            tracing::debug!(sid, "a turn started at the PC unseen ended a stop");
-            self.close_approvals(sid, ApprovalResolution::Pc);
-            self.set_turn(sid, TurnState::Idle, None);
-        }
-    }
-
-    fn on_prompt(&mut self, sid: &str, input: &Value) -> Option<Value> {
-        // One that a version of denrei with marked prompts left at Codex: it isn't the user's.
-        if crate::launch::is_marked(s_str(input, "prompt").unwrap_or("")) {
-            tracing::info!(sid, "ignored a marked prompt");
-            return None;
-        }
-        let pid = prompt_id(input);
-        // Input of an older Codex turn handled late: what came after it stands.
-        if self.is_older_codex_turn(sid, input) {
-            tracing::debug!(sid, "ignored input of an earlier turn");
-            return None;
-        }
-        let turn = self.sessions.get(sid)?.rec.turn;
-        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
-        let is_user = !prompt.trim_start().starts_with("<task-notification>");
         if !self.rc_is_on(sid) {
             // New input at the PC confirms a stop that was still pending.
             if turn == TurnState::Stopping {
                 self.set_turn(sid, TurnState::Idle, None);
             }
-            let s = self.sessions.get_mut(sid)?;
-            let new_turn = pid.is_none() || pid != s.rec.turn_prompt_id;
-            let leftover = s.rec.stop_requested || !s.approvals.is_empty();
-            if is_user && leftover && new_turn {
-                // A new turn: what the previous one left (a deferred stop, requests answered
-                // at the PC) no longer applies to it.
-                s.rec.stop_requested = false;
-                s.inflight.clear();
-                self.dirty.insert(sid.to_owned());
-                self.close_approvals(sid, ApprovalResolution::Pc);
-            }
-            return None;
+            return;
         }
-        if self.check_unsafe(sid, input) {
-            return None;
-        }
-        if !is_user {
+        if prompt.trim_start().starts_with("<task-notification>") {
             // Not the user taking over: the agent goes on with what finished.
-            self.on_task_notification(sid, pid, &prompt);
-            return None;
+            self.on_task_notification(sid, &prompt);
+            return;
         }
-        let s = &self.sessions[sid];
-        // Codex names the turn, so more input for it is known after a restart too.
-        let same_turn = (s.rec.synced || s.rec.agent == Agent::Codex)
-            && s.turn_active()
-            && pid.is_some()
-            && pid == s.rec.turn_prompt_id;
-        if same_turn && !self.sessions[sid].rec.synced {
-            let s = self.sessions.get_mut(sid).expect("checked");
-            s.rec.synced = true;
-            self.dirty.insert(sid.to_owned());
-        }
-        if !same_turn {
-            // A new turn at the PC ends the previous one.
-            self.release_waiter(sid);
-            self.report_unknown_delivery(sid);
-            self.close_approvals(sid, ApprovalResolution::Pc);
-            let s = self.sessions.get_mut(sid).expect("checked");
-            s.inflight.clear();
-            s.rec.stop_requested = false;
-            s.rec.synced = true;
-            s.rec.turn_prompt_id = pid;
-            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-        }
+        // A new turn at the PC ends the previous one.
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Pc);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        s.inflight.clear();
+        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
         self.pull_transcript(sid, None);
         if !prompt.trim().is_empty() {
             let text = self.clip(&prompt, MAX_EVENT_TEXT);
@@ -2708,7 +2401,6 @@ impl Engine {
                 },
             );
         }
-        None
     }
 
     /// Connects session `sid` of a conversation a device launches, in directory `cwd`: a new
@@ -2747,7 +2439,6 @@ impl Engine {
                 turn: TurnState::Idle,
                 turn_gen: floor,
                 turn_origin: None,
-                turn_prompt_id: None,
                 delivery_command_id: None,
                 stop_requested: false,
                 approval_seq: floor,
@@ -2781,7 +2472,6 @@ impl Engine {
         s.rec.rc_epoch_at = now;
         s.rec.synced = true;
         s.rec.stop_requested = false;
-        s.rec.turn_prompt_id = None;
         s.rec.last_active_at = now;
         s.inflight.clear();
         // Where mirroring starts is the caller's to say; the end of the transcript, as it is when
@@ -2804,10 +2494,9 @@ impl Engine {
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
-        // A late hook of an earlier turn must not change the current one; while a stop is
-        // underway it is denied all the same, since which turn it is may be unclear (a
-        // resync after a restart starts a generation within the same turn).
-        let stale = self.is_stale_hook(sid, input) || self.stale_gen(sid, input);
+        // A late call of an earlier turn must not change the current one; while a stop is
+        // underway it is denied all the same.
+        let stale = self.is_from_before(sid);
         let s = self.sessions.get_mut(sid)?;
         if !stale && s.rec.stop_requested && s.open_or_handed_back() == 0 {
             // A stop deferred behind a PC approval takes effect now, even if rc is off.
@@ -2830,7 +2519,7 @@ impl Engine {
             return None;
         }
         self.hook_seen(sid);
-        self.resync_running(sid, input);
+        self.turn_seen(sid, input);
         self.pull_transcript(sid, None);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -2868,16 +2557,18 @@ impl Engine {
         None
     }
 
-    fn on_post_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
+    fn on_post_tool(&mut self, sid: &str, input: &Value) {
         let rc = self.rc_is_on(sid);
         if rc {
             self.hook_seen(sid);
-            self.resync_running(sid, input);
+            self.turn_seen(sid, input);
         }
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
-        let s = self.sessions.get_mut(sid)?;
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
         if let Some(id) = &tool_use_id {
             s.inflight.retain(|t| t.tool_use_id.as_ref() != Some(id));
             // A request handed back to the terminal and allowed there.
@@ -2905,7 +2596,7 @@ impl Engine {
             }
         }
         if !rc {
-            return None;
+            return;
         }
         self.pull_transcript(sid, None);
         let image = self.hook_image_ref(sid);
@@ -2918,7 +2609,6 @@ impl Engine {
                 image,
             },
         );
-        None
     }
 
     fn on_permission_request(
@@ -2940,15 +2630,15 @@ impl Engine {
                 message: STOP_REASON.into(),
             })));
         }
-        // Of an earlier turn (or read while a newer one began): left to the PC.
-        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
+        // Read while a newer turn began: of the earlier one, which is over.
+        if self.is_from_before(sid) {
             return HookReply::Done(None);
         }
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
         }
         self.hook_seen(sid);
-        self.resync_running(sid, input);
+        self.turn_seen(sid, input);
         if aside && self.sessions[sid].rec.turn == TurnState::Idle {
             self.aside_turn(sid);
         }
@@ -3241,13 +2931,8 @@ impl Engine {
             return HookReply::Done(None);
         };
         let was_stopping = s.rec.turn == TurnState::Stopping;
-        let resync = !s.rec.synced;
-        // A Stop of an earlier turn (or of one an interrupt ended) ends nothing, whether rc
-        // is on or not.
-        if self.is_stale_hook(sid, input) {
-            return HookReply::Done(None);
-        }
-        if self.stop_from_before(sid) {
+        // One of an earlier turn ends nothing, whether rc is on or not.
+        if self.is_from_before(sid) {
             tracing::debug!(sid, "ignored a Stop from before a newer turn");
             return HookReply::Done(None);
         }
@@ -3263,33 +2948,16 @@ impl Engine {
             }
             return HookReply::Done(None);
         }
+        // Claude Code ended a turn that nothing showed.
         let s = &self.sessions[sid];
-        let named = (s.rec.agent == Agent::Codex)
-            .then(|| prompt_id(input))
-            .flatten();
-        let same_turn = named.is_some() && named == s.rec.turn_prompt_id;
-        // The turn this Stop ends ran unseen, a new generation its final reply belongs to:
-        // after a gap, unless Codex names the same turn as before; or (Claude, whose Stop
-        // names no turn) when no turn was running, since input at the PC during a wait
-        // starts one without a prompt hook. (Codex turns named otherwise were handled as
-        // the hook came in.)
-        let unseen = if resync {
-            !same_turn
-        } else {
-            s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
-        };
-        if unseen {
-            self.unseen_turn(sid, input);
+        if s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle {
+            self.unseen_turn(sid);
         }
         self.hook_seen(sid);
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
         self.pull_transcript(sid, final_text.as_deref());
         let s = self.sessions.get_mut(sid).expect("rc on");
-        // A turn that ended without the instruction handed to it has no reply to it: the text
-        // is the one before.
-        if !self.hook_discarded
-            && let Some(text) = final_text.filter(|t| !t.trim().is_empty())
-        {
+        if let Some(text) = final_text.filter(|t| !t.trim().is_empty()) {
             s.last_final = Some(text.clone());
             self.emit(
                 sid,
@@ -3302,10 +2970,8 @@ impl Engine {
         let asked_aside = self.close_turns_approvals(sid);
         let background = self.running_background(input);
         let s = self.sessions.get_mut(sid).expect("rc on");
-        s.idle_since = self.hook_arrival;
         s.inflight.clear();
         s.rec.stop_requested = false;
-        s.rec.synced = true;
         // What still runs after the turn: Claude Code's background tasks; a subagent that
         // isn't one of them has ended with the turn (Codex waits for its subagents in it).
         s.subagents.retain(|a| {
@@ -3317,11 +2983,6 @@ impl Engine {
             s.background = background;
             self.dirty.insert(sid.to_owned());
         }
-        let s = self.sessions.get_mut(sid).expect("rc on");
-        if s.rec.agent == Agent::Codex {
-            // The turn whose Stop hook waits, also when it is the first hook seen after a gap.
-            s.rec.turn_prompt_id = prompt_id(input).or(s.rec.turn_prompt_id.take());
-        }
         if was_stopping {
             self.emit(
                 sid,
@@ -3330,58 +2991,17 @@ impl Engine {
         }
         self.set_turn(sid, TurnState::Idle, None);
 
-        // An owned process that goes now (a release asked for, or the conversation opened at
-        // the Mac meanwhile) waits for nothing.
-        let owned = self.is_owned(sid);
+        // A process that goes now (a release asked for, or the conversation opened at the Mac
+        // meanwhile) waits for nothing.
         let run = input.get("denrei_run").and_then(Value::as_u64);
-        if owned && self.owned_turn_over(sid, run) {
+        if self.owned_turn_over(sid, run) {
             return HookReply::Done(None);
         }
-
-        // Wait for the next instruction.
-        self.release_waiter(sid);
-        let id = self.next_id();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let deadline = Instant::now()
-            + if owned {
-                owned::OWNED_WAIT
-            } else {
-                self.cfg.stop_wait
-            };
-        let s = self.sessions.get_mut(sid).expect("rc on");
-        s.waiter = Some(Waiter {
-            id,
-            tx,
-            deadline,
-            delivering: None,
-            turn: prompt_id(input),
-        });
         if asked_aside {
             self.aside_turn(sid);
         }
-        match self.take_for_delivery(sid) {
-            Some(d) => HookReply::Deliver(d),
-            // A background subagent still runs: the hook returns, so that Claude Code takes up
-            // its result when it finishes (it can't while the hook waits). What a device sends
-            // meanwhile is delivered at the next Stop. Background shells don't count: one may
-            // run for good, like a server, and the hook would never wait again.
-            // An owned process takes input any time: it waits on.
-            None if !owned
-                && self.sessions[sid]
-                    .background
-                    .iter()
-                    .any(|t| t.kind == "subagent") =>
-            {
-                self.release_waiter(sid);
-                HookReply::Done(None)
-            }
-            None => HookReply::StopWait(StopWait {
-                sid: sid.to_owned(),
-                waiter: id,
-                rx,
-                deadline,
-            }),
-        }
+        // Wait for the next instruction, or take the one queued.
+        self.owned_wait(sid)
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
@@ -3402,13 +3022,12 @@ impl Engine {
             .queue
             .front()
             .is_some_and(|p| !self.attachments_kept(&p.attachments));
-        let owned = self.is_owned(sid);
         let s = self.sessions.get_mut(sid)?;
-        if !s.rec.rc || !s.rec.synced {
+        if !s.rec.rc {
             return None;
         }
         let w = s.waiter.as_mut()?;
-        if w.delivering.is_some() || Instant::now() >= w.deadline {
+        if w.delivering.is_some() {
             return None;
         }
         let p = s.queue.front()?;
@@ -3433,10 +3052,7 @@ impl Engine {
             return self.take_for_delivery(sid);
         }
         w.delivering = Some(p.command_id.clone());
-        // In a conversation the daemon runs, every instruction is a device's: unmarked.
-        let prefix = if owned { "" } else { PREFIX };
-        let (waiter, command_id, mut text) =
-            (w.id, p.command_id.clone(), format!("{prefix}{}", p.text));
+        let (waiter, command_id, mut text) = (w.id, p.command_id.clone(), p.text.clone());
         let compact =
             s.rec.agent == Agent::Codex && p.command.as_ref().is_some_and(|c| c.name == "compact");
         let ids = p.attachments.clone();
@@ -3468,39 +3084,27 @@ impl Engine {
         r
     }
 
-    /// The `Stop` hook's wait ended: its time ran out, or the hook process went away (it
-    /// doesn't wait, or was ended: by the user at the Mac, or with its session).
-    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64) {
-        if let Some(s) = self.sessions.get_mut(sid) {
-            s.waiter.take_if(|w| w.id == waiter);
-        }
-    }
-
-    /// The hook acknowledged an instruction. Returns the hook output, or `None` if the
-    /// instruction was withdrawn in the meantime (stop, rc off).
-    pub fn confirm_delivery(&mut self, d: &Delivery) -> Option<Value> {
+    /// The driver claims the instruction offered to it, right before it writes it. False if it
+    /// was withdrawn in the meantime (stop, rc off).
+    pub fn confirm_delivery(&mut self, d: &Delivery) -> bool {
         if self.stopped || self.store_failed {
-            return None;
+            return false;
         }
-        let out = self.confirm_delivery_inner(d);
+        let claimed = self.confirm_delivery_inner(d).is_some();
         self.commit();
-        if self.store_failed {
-            // Not recorded as delivered: it stays queued on disk, so it must not run now and
-            // again after a restart.
-            return None;
-        }
-        out
+        // Not recorded as delivered: it stays queued on disk, so it must not run now and again
+        // after a restart.
+        claimed && !self.store_failed
     }
 
-    fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
+    fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<()> {
         let sid = d.sid.as_str();
-        let owned = self.is_owned(sid);
         // Checked again at the claim: a conversation opened at the Mac since the offer (the
         // offer made the process count as busy, so the watcher kept it for a turn that
         // never came) takes nothing more. The instruction stays queued until the
         // conversation is closed there, and the driver, waiting again, lets the process go
         // (`owned_rewait`).
-        let at_mac = owned && self.owned_queued_for_mac(sid);
+        let at_mac = self.owned_queued_for_mac(sid);
         let s = self.sessions.get_mut(sid)?;
         let ours = s.waiter.as_ref().is_some_and(|w| {
             w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
@@ -3514,34 +3118,18 @@ impl Engine {
             }
             return None;
         }
-        let turn = s.waiter.take().and_then(|w| w.turn);
+        s.waiter = None;
         let p = s.queue.pop_front().expect("checked");
         s.bound.remove(&p.command_id);
         s.rec.delivery_command_id = Some(p.command_id.clone());
         // The agent writes it to its transcript as a prompt, which a catch-up or the
         // reading of a conversation open at the Mac shouldn't take for the PC's (kept until
         // the turn's end has passed it, `pull_transcript`).
-        if owned {
-            s.rec
-                .transcript_echoes
-                .push(transcript::prompt_key(&d.text));
-            let over = s.rec.transcript_echoes.len().saturating_sub(MAX_ECHOES);
-            s.rec.transcript_echoes.drain(..over);
-        }
-        // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
-        // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
-        let state = if owned {
-            // A process of the daemon's: delivered once it is written to its input
-            // (`owned_written`), or once Codex has taken the turn, whatever it reports of it
-            // before then.
-            let _ = turn;
-            PromptState::Sent
-        } else if s.rec.agent == Agent::Codex {
-            s.sent = Some((p.clone(), turn));
-            PromptState::Sent
-        } else {
-            PromptState::Delivered
-        };
+        s.rec
+            .transcript_echoes
+            .push(transcript::prompt_key(&d.text));
+        let over = s.rec.transcript_echoes.len().saturating_sub(MAX_ECHOES);
+        s.rec.transcript_echoes.drain(..over);
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Prompt(PromptRec {
             state: PromptRowState::Delivered,
@@ -3549,9 +3137,11 @@ impl Engine {
         }));
         self.emit(
             sid,
-            EventBody::prompt_state(p.command_id.clone(), state, None, None),
+            // Delivered once it is written to the process (`owned_written`), or once Codex has
+            // taken the turn, whatever it reports of it before then.
+            EventBody::prompt_state(p.command_id.clone(), PromptState::Sent, None, None),
         );
-        if owned && let Some(l) = self.owned_launch_mut(sid) {
+        if let Some(l) = self.owned_launch_mut(sid) {
             l.unacked.insert(p.command_id.clone(), l.run);
         }
         if !d.compact {
@@ -3600,60 +3190,10 @@ impl Engine {
         // A background subagent asked for something since it was offered.
         self.carry_aside(sid);
         self.positions_changed(sid);
-        block(d.text.clone())
+        Some(())
     }
 
-    /// Codex: whether an instruction sent through the `Stop` hook was taken up, from the next
-    /// hooks of the session. A tool hook or a `PermissionRequest` of the turn whose `Stop`
-    /// hook took it, or that turn's next `Stop` with `stop_hook_active`, shows Codex
-    /// continued with it: delivered. Input that starts another turn, that turn's `Stop`
-    /// without `stop_hook_active`, or the end of the session shows it didn't: discarded.
-    /// Hooks of other turns (a late one from an earlier turn) and more input for the same
-    /// turn settle nothing.
-    fn settle_sent(&mut self, sid: &str, event: &str, input: &Value) {
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        let Some((_, turn)) = &s.sent else {
-            return;
-        };
-        let pid = prompt_id(input);
-        let same_turn = turn.is_none() || pid.is_none() || pid == *turn;
-        let continued = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
-        let delivered = match event {
-            "UserPromptSubmit" if !same_turn => false,
-            _ if !same_turn => return,
-            "PreToolUse" | "PostToolUse" | "PermissionRequest" => true,
-            "Stop" => continued,
-            _ => return,
-        };
-        let (p, _) = s.sent.take().expect("checked");
-        s.rec.delivery_command_id = None;
-        self.dirty.insert(sid.to_owned());
-        if delivered {
-            self.emit(
-                sid,
-                EventBody::prompt_state(p.command_id, PromptState::Delivered, None, None),
-            );
-        } else {
-            self.hook_discarded = event == "Stop";
-            self.ops.push(StoreOp::Prompt(PromptRec {
-                state: PromptRowState::Discarded,
-                ..p.clone()
-            }));
-            self.emit(
-                sid,
-                EventBody::prompt_state(
-                    p.command_id,
-                    PromptState::Discarded,
-                    Some(Text::not_continued()),
-                    None,
-                ),
-            );
-        }
-    }
-
-    /// The hook acknowledged, but its result couldn't be written: delivery is unknown.
+    /// It was claimed, but couldn't be written: delivery is unknown.
     pub fn delivery_unknown(&mut self, d: &Delivery) {
         if self
             .sessions
@@ -3663,15 +3203,6 @@ impl Engine {
         {
             self.report_unknown_delivery(&d.sid);
             self.commit();
-        }
-    }
-
-    /// The hook went away before acknowledging: the instruction stays queued.
-    pub fn delivery_failed(&mut self, d: &Delivery) {
-        if let Some(s) = self.sessions.get_mut(&d.sid)
-            && s.waiter.as_ref().is_some_and(|w| w.id == d.waiter)
-        {
-            s.waiter = None;
         }
     }
 
@@ -3775,10 +3306,10 @@ impl Engine {
         }
     }
 
-    /// A `<task-notification>` prompt: a background task finished, and Claude Code goes on
-    /// with it in a turn of its own. That turn belongs to whoever started the one that left the
-    /// task running, so its approvals wait as long.
-    fn on_task_notification(&mut self, sid: &str, pid: Option<String>, prompt: &str) {
+    /// A `<task-notification>` prompt: a background task finished, and the agent goes on with it
+    /// in a turn of its own. (The daemon's Claude Code processes tell it otherwise,
+    /// `owned_init`; a prompt of this form in a Codex thread is taken so.)
+    fn on_task_notification(&mut self, sid: &str, prompt: &str) {
         let field = |name: &str| {
             let open = format!("<{name}>");
             let start = prompt.find(&open)? + open.len();
@@ -3799,24 +3330,7 @@ impl Engine {
         }
         let s = self.sessions.get_mut(sid).expect("checked");
         if s.rec.turn == TurnState::Idle && s.waiter.is_none() {
-            self.background_turn(sid, pid);
-        } else if s.rec.turn != TurnState::Idle && pid.is_some() && pid != s.rec.turn_prompt_id {
-            // The running (or stopping) turn goes on with it, and its next hooks name its
-            // prompt; those that came in before still name the one before.
-            if let Some(old) = s.rec.turn_prompt_id.take() {
-                let gen_ = s.rec.turn_gen;
-                match &mut s.prompts_before {
-                    Some((g, list)) if *g == gen_ => {
-                        list.push(old);
-                        if list.len() > MAX_RUNNING {
-                            list.remove(0);
-                        }
-                    }
-                    other => *other = Some((gen_, vec![old])),
-                }
-            }
-            s.rec.turn_prompt_id = pid;
-            self.dirty.insert(sid.to_owned());
+            self.background_turn(sid);
         }
         if let Some(summary) = summary {
             let text = self.clip(&summary, MAX_RUNNING_TEXT);
@@ -3833,29 +3347,16 @@ impl Engine {
     }
 
     /// Claude Code: a turn the agent starts by itself between turns, for its background work
-    /// (a task's result, or a background subagent's tool call). It belongs to whoever started
-    /// the latest turn, so its approvals wait as long. As with a turn started at the PC,
-    /// replies to what came before no longer answer it.
-    fn background_turn(&mut self, sid: &str, pid: Option<String>) {
+    /// (a task's result) or a schedule that is due. It belongs to whoever started the latest
+    /// turn, so its approvals wait as long. As with a turn started at the PC, replies to what
+    /// came before no longer answer it.
+    fn background_turn(&mut self, sid: &str) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
         let origin = s.rec.turn_origin.unwrap_or(Origin::Pc);
-        s.background_from = Some(s.rec.turn_gen);
-        s.prompts_before = s
-            .rec
-            .turn_prompt_id
-            .clone()
-            .map(|p| (s.rec.turn_gen + 1, vec![p]));
         s.inflight.clear();
-        s.rec.stop_requested = false;
-        s.rec.synced = true;
-        s.rec.turn_prompt_id = pid;
         self.set_turn(sid, TurnState::Running, Some(origin));
-        // The hook being handled belongs to the turn it just started.
-        if let Some(s) = self.sessions.get(sid) {
-            self.hook_turn_gen = Some(s.rec.turn_gen);
-        }
         // `set_turn` does this for a PC turn.
         if origin != Origin::Pc
             && let Some(s) = self.sessions.get_mut(sid)
@@ -4182,9 +3683,6 @@ impl Engine {
         if s.rec.status != SessionStatus::Active || !s.rec.rc {
             return err("rc_off", Text::session_rc_off());
         }
-        if !s.rec.synced {
-            return err("unsynced", Text::unsynced());
-        }
         if self.sent_too_long_ago(sent_at) {
             return err("stale", Text::stale());
         }
@@ -4313,19 +3811,16 @@ impl Engine {
             } => {
                 // A slash command: what is delivered is written here from it, unless the
                 // instruction is refused anyway (below).
-                let live = self.check_live(sid, cmd.sent_at);
-                let checked = match &live {
-                    Ok(()) => true,
-                    Err(r) => r.code.as_deref() == Some("unsynced"),
-                };
                 let built = match command {
-                    Some(c) if checked => match self.agent_command_text(sid, c) {
-                        Ok(t) => Some(t),
-                        Err(r) => {
-                            self.reject_prompt(sid, id, &r);
-                            return r;
+                    Some(c) if self.check_live(sid, cmd.sent_at).is_ok() => {
+                        match self.agent_command_text(sid, c) {
+                            Ok(t) => Some(t),
+                            Err(r) => {
+                                self.reject_prompt(sid, id, &r);
+                                return r;
+                            }
                         }
-                    },
+                    }
                     _ => None,
                 };
                 let text = built.as_ref().unwrap_or(text);

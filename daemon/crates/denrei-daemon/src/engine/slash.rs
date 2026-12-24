@@ -62,7 +62,7 @@ impl Engine {
     }
 
     /// The session's agent and directory, if instruction `cmd` (with `command`) would be
-    /// taken were its command checked: its session connected and synced,
+    /// taken were its command checked: its session connected,
     /// and the instruction fresh, no replay, and admissible as sent (`epoch` and
     /// `after_seq`, a stop from the same sender, its images). `received` is when it came;
     /// `offset` the channel's clock offset, `None` for a sealed command (its own window);
@@ -90,7 +90,7 @@ impl Engine {
             return None;
         }
         let s = self.sessions.get(sid)?;
-        if s.rec.status != SessionStatus::Active || !s.rec.rc || !s.rec.synced {
+        if s.rec.status != SessionStatus::Active || !s.rec.rc {
             return None;
         }
         let sent = match offset {

@@ -1063,12 +1063,8 @@ pub(crate) async fn run_hook(
     mut input: Value,
 ) -> HookReply {
     let engine = engine.clone();
-    // When and in which turn it was reported, before anything is read for it.
-    let arrival = crate::engine::next_arrival();
-    let turn_gen = {
-        let e = lock(&engine);
-        e.hook_turn_gen(agent, &input)
-    };
+    // In which turn it was reported, before anything is read for it.
+    let turn_gen = lock(&engine).hook_turn_gen(agent, &input);
     // An image in a tool's result, for `image_wanted`, unless the driver found one.
     let image = (event == "PostToolUse" && input.get("denrei_image").is_none())
         .then(|| input.get("tool_response"))
@@ -1118,7 +1114,6 @@ pub(crate) async fn run_hook(
             transcript,
             turn_gen,
             base,
-            arrival: Some(arrival),
         });
         e.set_hook_read(None);
         let unused = e.take_unused_image().zip(e.attachments_dir());

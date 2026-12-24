@@ -2512,7 +2512,7 @@ impl Thread {
     async fn send_delivery(&mut self, mut d: Delivery) {
         loop {
             self.waiter = None;
-            if self.e().confirm_delivery(&d).is_some() {
+            if self.e().confirm_delivery(&d) {
                 break;
             }
             let again = self.e().owned_rewait(&self.sid, self.run);

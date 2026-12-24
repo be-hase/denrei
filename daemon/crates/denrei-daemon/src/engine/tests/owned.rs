@@ -89,7 +89,7 @@ fn a_launch_binds_at_once_and_its_process_takes_the_instruction() {
         panic!("expected the instruction")
     };
     assert_eq!(d.text, "fix the build");
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     assert_eq!(turn_of(&e, LSID), TurnState::Running);
     let evs = drain(&mut events);
     assert!(
@@ -1375,7 +1375,7 @@ fn a_conversation_let_go_of_tells_devices_nothing() {
     let HookReply::Deliver(d) = started(&mut e, LSID, next) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     e.owned_init(LSID, next, None, Some("default"));
     let HookReply::StopWait(_w) = turn_ends(&mut e) else {
         panic!("expected a wait")
@@ -1406,7 +1406,7 @@ fn a_stop_between_an_offer_and_its_claim_leaves_the_process_waiting() {
         generation: None,
     };
     assert!(e.command("phone", &cmd(stop)).ok);
-    assert!(e.confirm_delivery(&d).is_none());
+    assert!(!e.confirm_delivery(&d));
     assert!(e.sessions[LSID].waiter.is_none());
     // The driver waits again, so the next instruction is delivered.
     let HookReply::StopWait(w) = e.owned_rewait(LSID, run) else {
@@ -1417,7 +1417,7 @@ fn a_stop_between_an_offer_and_its_claim_leaves_the_process_waiting() {
         panic!("expected the instruction")
     };
     assert_eq!(d.text, "two");
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     // Not for a process that isn't the current one.
     assert!(matches!(
         e.owned_rewait(LSID, run + 1),
@@ -1444,7 +1444,7 @@ fn a_release_or_the_mac_while_an_offer_stood_lets_the_process_go_when_the_claim_
         generation: None,
     };
     assert!(e.command("phone", &cmd(stop)).ok);
-    assert!(e.confirm_delivery(&d).is_none());
+    assert!(!e.confirm_delivery(&d));
     // No turn comes: it goes now.
     assert!(matches!(e.owned_rewait(LSID, run), HookReply::Done(None)));
     assert_eq!(held(&e).as_deref(), Some("releasing"));
@@ -1488,7 +1488,7 @@ fn an_instruction_is_known_in_the_transcript_by_the_text_the_agent_got() {
         .rec
         .transcript_echoes
         .clear();
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     // The agent writes what it was given, the images' block included.
     assert_eq!(
         e.sessions[LSID].rec.transcript_echoes,
@@ -1514,7 +1514,7 @@ fn an_offer_isnt_claimed_once_the_conversation_is_opened_at_the_mac() {
     terminal_record(&lab);
     // The claim fails, and the instruction stays queued; the driver, waiting again, lets the
     // process go to the Mac.
-    assert!(e.confirm_delivery(&d).is_none());
+    assert!(!e.confirm_delivery(&d));
     assert_eq!(e.session(LSID).unwrap().queue, 1);
     assert_eq!(e.sessions[LSID].rec.turn, TurnState::Idle);
     assert!(matches!(e.owned_rewait(LSID, run), HookReply::Done(None)));
@@ -1647,7 +1647,7 @@ fn an_instruction_is_delivered_once_written_even_after_its_turn_reported_first()
     let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     // The turn's first tool call is handled before the writer's word.
     claude_hook(
         &mut e,
@@ -1685,7 +1685,7 @@ fn each_instruction_waits_for_its_own_write_even_once_the_next_is_taken() {
     let StopPoll::Deliver(a) = e.stop_poll(LSID, w.waiter) else {
         panic!("expected the first instruction")
     };
-    assert!(e.confirm_delivery(&a).is_some());
+    assert!(e.confirm_delivery(&a));
     assert!(lab_send(&mut e, LSID, "two").ok);
     // The first turn ends, and the next instruction is taken, before the first write is
     // answered.
@@ -1699,7 +1699,7 @@ fn each_instruction_waits_for_its_own_write_even_once_the_next_is_taken() {
         HookReply::Deliver(b) => b,
         _ => panic!("expected the second instruction"),
     };
-    assert!(e.confirm_delivery(&b).is_some());
+    assert!(e.confirm_delivery(&b));
     e.owned_written(LSID, &a.command_id);
     e.owned_written(LSID, &b.command_id);
     let delivered: Vec<String> = drain(&mut events)
@@ -1769,7 +1769,7 @@ fn an_end_during_a_turn_opened_at_the_mac_leaves_it_the_macs() {
     let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     // Opened at the Mac during the turn, then ended.
     e.owned_mac(LSID, Some(MacHold::TERMINAL));
     assert!(e.launches[&id].mac_open);
@@ -1993,7 +1993,7 @@ fn an_instruction_of_a_run_let_go_of_is_delivered_after_the_next_run_started() {
     let StopPoll::Deliver(a) = e.stop_poll(LSID, w.waiter) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&a).is_some());
+    assert!(e.confirm_delivery(&a));
     // Let go of with an interrupt; the next instruction starts the next run before the
     // first run's write is answered.
     assert!(release(&mut e, true).ok);
@@ -2469,7 +2469,7 @@ fn a_process_whose_conversation_was_closed_at_the_mac_again_is_kept_at_the_turns
         let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
             panic!("expected the instruction")
         };
-        assert!(e.confirm_delivery(&d).is_some());
+        assert!(e.confirm_delivery(&d));
         e.owned_mac(LSID, Some(MacHold::TERMINAL));
         assert!(e.launches[&id].mac_open);
         e.take_owned_actions();
@@ -2517,7 +2517,7 @@ fn a_delivered_instruction_stays_delivered_after_a_restart() {
             let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
                 panic!("expected the instruction")
             };
-            assert!(e.confirm_delivery(&d).is_some());
+            assert!(e.confirm_delivery(&d));
             if written {
                 e.owned_written(LSID, &d.command_id);
             }

@@ -124,7 +124,6 @@ pub struct SessionRec {
     pub turn: TurnState,
     pub turn_gen: i64,
     pub turn_origin: Option<Origin>,
-    pub turn_prompt_id: Option<String>,
     pub delivery_command_id: Option<String>,
     pub stop_requested: bool,
     pub approval_seq: i64,
@@ -728,7 +727,7 @@ impl Store {
     pub fn load_sessions(&self) -> rusqlite::Result<Vec<SessionRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
-                    turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
+                    turn_state, turn_gen, turn_origin, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
                     transcript_path, transcript_offset, title, transcript_file,
                     transcript_echoes, transcript_reply_at
@@ -1456,18 +1455,18 @@ fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite:
     Ok(())
 }
 
-/// `check_turn`, which an earlier version used, is cleared.
+/// `check_turn` and `turn_prompt_id`, which an earlier version used, are cleared.
 fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
-           synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
+           synced, turn_state, turn_gen, turn_origin, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
            title, transcript_file, transcript_echoes, transcript_reply_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
-           turn_origin = excluded.turn_origin, turn_prompt_id = excluded.turn_prompt_id,
+           turn_origin = excluded.turn_origin, turn_prompt_id = NULL,
            delivery_command_id = excluded.delivery_command_id, stop_requested = excluded.stop_requested,
            approval_seq = excluded.approval_seq, last_active_at = excluded.last_active_at,
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
@@ -1490,7 +1489,6 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             enum_str(&s.turn),
             s.turn_gen,
             s.turn_origin.as_ref().map(enum_str),
-            s.turn_prompt_id,
             s.delivery_command_id,
             s.stop_requested,
             s.approval_seq,
@@ -1528,24 +1526,23 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
         turn: enum_from(&r.get::<_, String>(11)?)?,
         turn_gen: r.get(12)?,
         turn_origin: turn_origin.as_deref().map(enum_from).transpose()?,
-        turn_prompt_id: r.get(14)?,
-        delivery_command_id: r.get(15)?,
-        stop_requested: r.get(16)?,
-        approval_seq: r.get(17)?,
-        created_by: enum_from(&r.get::<_, String>(18)?)?,
-        created_at: r.get(19)?,
-        last_active_at: r.get(20)?,
-        closed_at: r.get(21)?,
-        last_seq: r.get(22)?,
-        transcript_path: r.get(23)?,
-        transcript_offset: r.get::<_, i64>(24)?.max(0) as u64,
-        title: r.get(25)?,
-        transcript_file: r.get(26)?,
+        delivery_command_id: r.get(14)?,
+        stop_requested: r.get(15)?,
+        approval_seq: r.get(16)?,
+        created_by: enum_from(&r.get::<_, String>(17)?)?,
+        created_at: r.get(18)?,
+        last_active_at: r.get(19)?,
+        closed_at: r.get(20)?,
+        last_seq: r.get(21)?,
+        transcript_path: r.get(22)?,
+        transcript_offset: r.get::<_, i64>(23)?.max(0) as u64,
+        title: r.get(24)?,
+        transcript_file: r.get(25)?,
         transcript_echoes: r
-            .get::<_, Option<String>>(27)?
+            .get::<_, Option<String>>(26)?
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default(),
-        transcript_reply_at: r.get::<_, Option<i64>>(28)?.map(|o| o.max(0) as u64),
+        transcript_reply_at: r.get::<_, Option<i64>>(27)?.map(|o| o.max(0) as u64),
     })
 }
 
@@ -1570,7 +1567,6 @@ mod tests {
             turn: TurnState::AwaitingApproval,
             turn_gen: 3,
             turn_origin: Some(Origin::Device),
-            turn_prompt_id: Some("p".into()),
             delivery_command_id: None,
             stop_requested: false,
             approval_seq: 2,
@@ -1630,24 +1626,31 @@ mod tests {
         assert_eq!(store.meta("kept").unwrap().as_deref(), Some("x"));
     }
 
-    /// A session an earlier version stored with a launch's check turn: it loads, and its next
-    /// write clears that.
+    /// A session an earlier version stored with what only a terminal's session had: it loads,
+    /// and its next write clears that.
     #[test]
-    fn a_check_turn_of_an_earlier_version_is_cleared() {
+    fn what_an_earlier_version_kept_of_a_terminals_session_is_cleared() {
         let mut store = Store::open_in_memory().unwrap();
         store.apply(&[StoreOp::Session(Box::new(rec()))]).unwrap();
         store
             .conn
-            .execute("UPDATE sessions SET check_turn = 1", [])
+            .execute(
+                "UPDATE sessions SET check_turn = 1, turn_prompt_id = 'p'",
+                [],
+            )
             .unwrap();
         let loaded = store.load_sessions().unwrap();
         assert_eq!(loaded, [rec()]);
         store.apply(&[StoreOp::Session(Box::new(rec()))]).unwrap();
         let left: i64 = store
             .conn
-            .query_row("SELECT check_turn FROM sessions", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM sessions WHERE check_turn = 0 AND turn_prompt_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(left, 0);
+        assert_eq!(left, 1);
     }
 
     #[test]

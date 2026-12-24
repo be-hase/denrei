@@ -213,7 +213,7 @@ fn an_instruction_being_handed_over_from_a_revoked_device_isnt_delivered() {
         panic!("expected a delivery")
     };
     e.revoke_device("phone").unwrap();
-    assert_eq!(e.confirm_delivery(&handed), None);
+    assert!(!e.confirm_delivery(&handed));
     assert_eq!(turn(&e), TurnState::Idle);
     assert_eq!(e.session(SID).unwrap().queue, 0);
 }

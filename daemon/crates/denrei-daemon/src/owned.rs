@@ -1950,7 +1950,7 @@ impl Driver {
         }
         loop {
             self.waiter = None;
-            if lock(&self.engine).confirm_delivery(&d).is_some() {
+            if lock(&self.engine).confirm_delivery(&d) {
                 break;
             }
             // Withdrawn between the offer and the claim (a stop): the process waits again,

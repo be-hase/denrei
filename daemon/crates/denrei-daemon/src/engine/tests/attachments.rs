@@ -214,7 +214,7 @@ fn an_upload_is_resumed_checked_and_sent() {
         "{}",
         d.text
     );
-    e.confirm_delivery(&d).unwrap();
+    assert!(e.confirm_delivery(&d));
     let shown = drain(&mut events).into_iter().find_map(|b| match b {
         EventBody::MessageUser { attachments, .. } => Some(attachments),
         _ => None,
@@ -252,7 +252,7 @@ fn images_are_not_masked() {
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
     };
-    e.confirm_delivery(&d).unwrap();
+    assert!(e.confirm_delivery(&d));
     let (text, shown) = drain(&mut events)
         .into_iter()
         .find_map(|b| match b {
@@ -288,7 +288,7 @@ fn a_long_message_keeps_its_images() {
     };
     // The agent gets all of it.
     assert!(d.text.contains(&text));
-    e.confirm_delivery(&d).unwrap();
+    assert!(e.confirm_delivery(&d));
     let ev = drain(&mut events)
         .into_iter()
         .find(|b| matches!(b, EventBody::MessageUser { .. }))

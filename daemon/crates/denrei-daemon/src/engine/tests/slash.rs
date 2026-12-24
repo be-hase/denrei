@@ -100,7 +100,7 @@ fn a_command_goes_to_the_agent_by_its_name_and_arguments() {
         panic!("expected a delivery")
     };
     assert_eq!(d.text, "/hello Carol");
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     let mirrored = drain(&mut events).into_iter().find_map(|b| match b {
         EventBody::MessageUser { text, command, .. } => Some((text, command)),
         _ => None,
@@ -437,7 +437,7 @@ fn codex_compacts_through_its_thread_in_turn() {
         panic!("expected a delivery")
     };
     assert!(d.compact && d.text == "$compact", "{d:?}");
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     e.owned_written(CSID, &d.command_id);
     e.owned_compacted(CSID, None, None);
     let reply = codex_hook(&mut e, &rollout, "Stop", json!({"stop_hook_active": false}));

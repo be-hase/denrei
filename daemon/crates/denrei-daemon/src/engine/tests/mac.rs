@@ -112,7 +112,7 @@ fn a_conversation_nothing_was_said_in_isnt_handed_to_a_terminal() {
     let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
         panic!("expected the instruction")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
     // Given, and not begun: an interrupt of that turn finds nothing to open either.
     let r = release(&mut e, LSID, None, None).unwrap();
     assert_eq!(r.state, "busy");

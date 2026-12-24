@@ -952,8 +952,8 @@ impl Engine {
         r
     }
 
-    /// Owned session `sid` waits for an instruction, with no turn ending (its process just
-    /// started): a waiter that no time ends, or the instruction queued.
+    /// Owned session `sid` waits for an instruction, for as long as its process stays (until
+    /// `release_after` lets it go), or takes the one queued.
     pub(super) fn owned_wait(&mut self, sid: &str) -> HookReply {
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
@@ -961,16 +961,13 @@ impl Engine {
         self.release_waiter(sid);
         let id = self.next_id();
         let (tx, rx) = mpsc::unbounded_channel();
-        let deadline = Instant::now() + OWNED_WAIT;
         let Some(s) = self.sessions.get_mut(sid) else {
             return HookReply::Done(None);
         };
         s.waiter = Some(Waiter {
             id,
             tx,
-            deadline,
             delivering: None,
-            turn: None,
         });
         match self.take_for_delivery(sid) {
             Some(d) => HookReply::Deliver(d),
@@ -978,7 +975,6 @@ impl Engine {
                 sid: sid.to_owned(),
                 waiter: id,
                 rx,
-                deadline,
             }),
         }
     }
@@ -2767,7 +2763,3 @@ thread_local! {
     pub(super) static NEXT_CONVERSATION: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
-
-/// How long an owned session's waiter waits: as good as for ever (the process stays until
-/// `release_after` lets it go).
-pub(super) const OWNED_WAIT: Duration = Duration::from_secs(10 * 365 * 24 * 3600);

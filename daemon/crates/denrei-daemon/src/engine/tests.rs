@@ -43,7 +43,6 @@ fn call(event: &str, input: Value) -> HookCall {
         transcript: None,
         turn_gen: None,
         base: None,
-        arrival: None,
     }
 }
 
@@ -145,7 +144,7 @@ fn deliver(e: &mut Engine, w: &mut StopWait, text: &str) {
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
     };
-    assert!(e.confirm_delivery(&d).is_some());
+    assert!(e.confirm_delivery(&d));
 }
 
 /// The turn that runs ends: the process waits for the next instruction.
@@ -213,7 +212,7 @@ fn queued_instruction_is_delivered_at_stop() {
     match hook(&mut e, "Stop", json!({"last_assistant_message": "done"})) {
         HookReply::Deliver(d) => {
             assert_eq!(d.text, "next");
-            assert!(e.confirm_delivery(&d).is_some());
+            assert!(e.confirm_delivery(&d));
         }
         _ => panic!("expected a delivery"),
     }
@@ -1023,7 +1022,7 @@ fn a_turn_seen_first_in_a_tool_hook_ends_the_offer_of_a_bound_reply() {
         json!({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_use_id": "t9"}),
     ));
     assert_eq!(turn(&e), TurnState::Running);
-    assert!(e.confirm_delivery(&d).is_none(), "no longer offered");
+    assert!(!e.confirm_delivery(&d), "no longer offered");
     assert_eq!(
         e.session(SID).unwrap().queue,
         0,

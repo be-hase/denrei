@@ -97,7 +97,7 @@ impl Engine {
             .is_some_and(|s| s.rec.turn == TurnState::Idle || s.aside);
         if current && idle && self.rc_is_on(sid) {
             self.release_waiter(sid);
-            self.background_turn(sid, None);
+            self.background_turn(sid);
             self.carry_aside(sid);
         }
     }

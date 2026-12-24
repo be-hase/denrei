@@ -178,7 +178,7 @@ pub(super) fn bound_claude(lab: &Lab, e: &mut Engine, prompt: &str) -> String {
     let id = start_claude(lab, e, prompt);
     let run = opened(e).run;
     if let HookReply::Deliver(d) = started(e, LSID, run) {
-        assert!(e.confirm_delivery(&d).is_some());
+        assert!(e.confirm_delivery(&d));
         // Its turn begins (`system/init`).
         e.owned_init(LSID, run, None, Some("default"));
     }
@@ -433,7 +433,7 @@ pub(super) fn codex_launch(lab: &Lab, e: &mut Engine, rollout: &str, prompt: &st
     assert_eq!(spawn.sid, format!("launch:{id}"));
     match codex_opened(e, &id, spawn.run, &lab.repo, rollout) {
         crate::engine::CodexStart::Wait(HookReply::Deliver(d)) => {
-            assert!(e.confirm_delivery(&d).is_some());
+            assert!(e.confirm_delivery(&d));
             e.owned_written(CSID, &d.command_id);
         }
         crate::engine::CodexStart::Wait(HookReply::StopWait(_)) => assert!(prompt.is_empty()),
