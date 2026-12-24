@@ -492,6 +492,11 @@ figcaption strong {
   margin: 1.25rem 0 1.25rem;
 }
 
+/* Four cards: two rows of two, not three and one left over. */
+.cards.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .cards li {
   margin: 0;
   background: var(--bg-soft);
@@ -1008,6 +1013,7 @@ figcaption strong {
   }
 
   .cards,
+  .cards.two,
   .sees,
   .mac-shots {
     grid-template-columns: minmax(0, 1fr);
