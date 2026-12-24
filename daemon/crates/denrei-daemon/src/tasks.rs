@@ -164,8 +164,11 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
                 Err(r) => {
                     // A command of a process at the Mac.
                     let place = lock(engine).agents_place(s);
-                    let (place, id_) = (place.filter(|p| p.since.is_some()), task.clone());
-                    let read = move || crate::owned::commands::output(&place?.log, &id_);
+                    let task = task.clone();
+                    let read = move || {
+                        let place = place?;
+                        crate::owned::commands::output(&place.log, place.since, &task)
+                    };
                     let redactor = lock(engine).redactor().clone();
                     return match tokio::task::spawn_blocking(read).await.ok().flatten() {
                         Some((Some(raw), state)) => data(serde_json::to_value(TaskOutput {

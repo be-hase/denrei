@@ -40,6 +40,7 @@ impl Place {
         let mut found = self.files();
         found.sort_by_key(|(_, changed)| std::cmp::Reverse(*changed));
         let (mut running, mut ended) = (Vec::new(), Vec::new());
+        found.retain(|(id, _)| fit(id, redactor));
         for (id, changed) in found {
             // One not written to since the process started doesn't run in it.
             let may_run = self.since.is_some_and(|since| changed >= since);
@@ -70,13 +71,7 @@ impl Place {
     /// The commands the process at the Mac that has the conversation runs in the background, and
     /// ran.
     fn commands(&self, redactor: &Redactor) -> Vec<TaskInfo> {
-        match self.since {
-            Some(since) => super::commands::all(&self.log, since, redactor),
-            None => {
-                super::commands::forget(&self.log);
-                Vec::new()
-            }
-        }
+        super::commands::all(&self.log, self.since, redactor)
     }
 
     /// Those that run.
@@ -88,7 +83,7 @@ impl Place {
 
     /// Subagent `id`, if it has files.
     pub fn one(&self, id: &str, redactor: &Redactor) -> Option<TaskInfo> {
-        let changed = changed(&self.log(id))?;
+        let changed = changed(&self.log(id)).filter(|_| fit(id, redactor))?;
         self.read(id, changed, redactor)
     }
 
@@ -103,8 +98,7 @@ impl Place {
         };
         let named = |name: &str| {
             let id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
-            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-            (!id.is_empty() && id.chars().all(plain)).then(|| id.to_owned())
+            Some(id.to_owned())
         };
         entries
             .filter_map(|e| {
@@ -154,6 +148,7 @@ impl Place {
             agent_type: text("agentType"),
             started_at,
             ended_at: (!runs).then_some(changed),
+            by: runs.then(|| "mac".into()),
             calls: work.as_ref().map(|(n, _)| *n),
             tool: work
                 .and_then(|(_, tool)| tool)
@@ -161,6 +156,12 @@ impl Place {
             ..TaskInfo::default()
         })
     }
+}
+
+/// Whether `id`, from Claude Code's files, may name a task to devices.
+pub(super) fn fit(id: &str, redactor: &Redactor) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.is_empty() && id.len() <= 64 && id.chars().all(plain) && redactor.text(id) == id
 }
 
 /// When the file at `path` was last written to (ms since the Unix epoch).
@@ -311,6 +312,7 @@ pub fn joined(tasks: Vec<TaskInfo>, files: Vec<TaskInfo>, most: usize) -> Vec<Ta
         rest.into_iter().partition(|t| t.state == "scheduled");
     ended.sort_by_key(|t| std::cmp::Reverse(t.ended_at));
     ended.truncate(most);
+    running.sort_by_key(|t| t.started_at.unwrap_or(i64::MAX));
     running.extend(scheduled);
     running.extend(ended);
     running

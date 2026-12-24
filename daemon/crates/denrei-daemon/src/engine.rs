@@ -391,7 +391,7 @@ impl Session {
     /// What runs in the background, here or at the Mac.
     fn all_background(&self) -> Vec<denrei_proto::BackgroundTask> {
         let mut all = self.background.clone();
-        for a in &self.mac_agents {
+        for a in self.mac_agents.iter().filter(|_| self.rec.rc) {
             let known =
                 all.iter().any(|t| t.id == a.id) || self.subagents.iter().any(|s| s.id == a.id);
             if !known && all.len() < MAX_RUNNING {

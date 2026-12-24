@@ -698,7 +698,9 @@ async fn subagents_at_the_mac_are_listed_and_followed() {
 
     // A command it left in the background, with what that writes.
     let own = lock(&rig.engine).agents_place(SID).unwrap().log;
-    let wrote = rig._dir.path().join(UUID).join("tasks/b7.output");
+    let project = own.parent().unwrap().file_name().unwrap();
+    let wrote = rig._dir.path().join("tmp").join(project).join(UUID);
+    let wrote = wrote.join("tasks/b7.output");
     std::fs::create_dir_all(wrote.parent().unwrap()).unwrap();
     std::fs::write(&wrote, "listening").unwrap();
     let now = "2026-12-24T01:02:04Z";
