@@ -73,6 +73,8 @@ pub(super) struct Launch {
     /// it opens reads the transcript from its start (in memory: after a restart, from where
     /// mirroring stopped, which is the file's end).
     pub catch_up_start: bool,
+    /// How many reads of it from its start found nothing (`Engine::at_mac_unread`).
+    pub unread_tries: u8,
     /// The run a catch-up was applied for: where reading goes on is where it stopped.
     pub caught_up_run: u64,
     /// Opened at the Mac during a turn: the process goes when it ends.
@@ -322,6 +324,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         unacked: Default::default(),
         release_after_turn: false,
         catch_up_start: false,
+        unread_tries: 0,
         caught_up_run: 0,
         mac_open: false,
         mac: None,
@@ -841,6 +844,12 @@ impl Engine {
         }
         if copy && (agent != Agent::Codex || resume.is_none()) {
             let why = Text::plain("only a Codex conversation is copied");
+            return err(id, "bad_request", why);
+        }
+        let written = prompt.is_some_and(|p| !p.trim().is_empty()) || !attachments.is_empty();
+        if read && (agent != Agent::Claude || resume.is_none() || written) {
+            let why =
+                Text::plain("only a Claude Code conversation is opened to be read, with no prompt");
             return err(id, "bad_request", why);
         }
         let mut cwd = candidate.path.clone();

@@ -1052,7 +1052,7 @@ A launch's `state`:
 - A Claude Code conversation goes on in the daemon's process with the settings given ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)).
 - A daemon that doesn't know the field ignores it and starts a new conversation; `launch.models` says whether it takes it (`resume`, below).
 
-`read: true` with `resume`, for Claude Code, opens a conversation that something at the Mac has as it is there, with nothing closed ([02-agent-adapters](02-agent-adapters.md#opened-to-be-read)): the session is `held` `mac` from the start. It is sent without a prompt, and only where `launch.history` says so (`mac.read`). A daemon that doesn't know the field refuses with `busy`.
+`read: true` with `resume`, for Claude Code, opens a conversation that something at the Mac has as it is there, with nothing closed ([02-agent-adapters](02-agent-adapters.md#opened-to-be-read)): the session is `held` `mac` from the start. It is sent without a prompt or images (`bad_request` with one, and for Codex), and only where `launch.history` says so (`mac.read`). A daemon that doesn't know the field refuses with `busy`.
 
 #### Copying
 

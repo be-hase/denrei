@@ -907,8 +907,12 @@ pub async fn follow_transcripts(engine: SharedEngine) {
             let read = bounded_read(key, TRANSCRIPT_TIMEOUT, move || read.read()).await;
             lock(&engine).caught_up(&sid, run, want, read);
         }
-        let wants = lock(&engine).tails_wanted();
-        if wants.is_empty() {
+        // Asked at once: while either has something, no change is told (`Engine::commit`).
+        let (wants, unread) = {
+            let mut e = lock(&engine);
+            (e.tails_wanted(), !e.at_mac_unread().is_empty())
+        };
+        if wants.is_empty() && !unread {
             if changes.changed().await.is_err() {
                 return;
             }

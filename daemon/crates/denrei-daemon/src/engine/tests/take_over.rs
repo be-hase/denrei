@@ -431,6 +431,48 @@ fn a_past_conversation_open_at_the_mac_is_opened_to_be_read() {
     assert_eq!(closes(&mut e), [(idle.name().unwrap(), false)]);
 }
 
+/// What was said shows also when the first read finds nothing, or the Mac closes it before.
+#[test]
+fn one_opened_to_be_read_is_read_in_the_end() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let busy = MacHold::closable(77, Doing::Busy);
+    assert!(start(&lab, &mut e, 77, &busy, None, None, true).ok);
+    // Too slow, or not readable: tried again, and not followed from its end meanwhile.
+    for read in [None, Some(crate::transcript::CaughtUp::Refused)] {
+        let (sid, run, want) = e.at_mac_unread().remove(0);
+        e.caught_up(&sid, run, want, read);
+        assert!(e.tails_wanted().is_empty());
+    }
+    // Closed at the Mac while it is read.
+    let (sid, run, want) = e.at_mac_unread().remove(0);
+    e.owned_mac(LSID, None);
+    let read = want.read();
+    e.caught_up(&sid, run, want, Some(read));
+    let said = drain(&mut events);
+    assert!(
+        said.iter().any(
+            |b| matches!(b, EventBody::MessageUser { text, .. } if text == "Fix the login bug")
+        ),
+        "{said:?}"
+    );
+    assert!(e.at_mac_unread().is_empty() && e.take_owned_actions().is_empty());
+}
+
+/// It is only opened: an instruction with it is refused, and so is one of Codex.
+#[test]
+fn nothing_is_sent_with_one_opened_to_be_read() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let mut e = lab.engine(Config::default());
+    let busy = MacHold::closable(77, Doing::Busy);
+    let r = start(&lab, &mut e, 77, &busy, Some("go"), None, true);
+    assert_eq!(r.code.as_deref(), Some("bad_request"), "{r:?}");
+    assert!(e.launches.is_empty());
+}
+
 /// Closed at the Mac by its user: nothing starts until something is sent.
 #[test]
 fn one_opened_to_be_read_starts_nothing_once_it_is_free() {

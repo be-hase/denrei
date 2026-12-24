@@ -67,6 +67,9 @@ pub(super) fn resume_hint(sid: &str) -> Option<String> {
     Some(format!("claude --resume {uuid}"))
 }
 
+/// How often a conversation opened to be read is tried to be read from its start.
+const MAX_UNREAD_TRIES: u8 = 20;
+
 impl Engine {
     /// Hands the engine the queue of the owned processes' driver (`crate::owned`).
     pub fn set_owned_driver(&mut self, tx: mpsc::UnboundedSender<OwnedAction>) {
@@ -541,13 +544,19 @@ impl Engine {
     /// The reads that show what was said so far in conversations opened while something at the Mac
     /// has them (`launch.start` with `read`, or closed there only once it is done), each with its
     /// session and run. From then on they are followed as any that is open there (`mac_followed`).
+    /// One closed there before it was read is still read, unless the daemon opens it, which reads it
+    /// itself; and a read that finds nothing is made again, a few times.
     pub fn at_mac_unread(&self) -> Vec<(String, u64, transcript::CatchUpWant)> {
         self.sessions
             .keys()
             .filter_map(|sid| {
-                let l = self
-                    .owned_launch(sid)
-                    .filter(|l| l.held == Held::Mac && l.catch_up_start)?;
+                let l = self.owned_launch(sid).filter(|l| {
+                    matches!(l.held, Held::Mac | Held::Released)
+                        && l.rec.agent == Agent::Claude
+                        && l.rec.state == LaunchState::Bound
+                        && l.catch_up_start
+                        && l.unread_tries < MAX_UNREAD_TRIES
+                })?;
                 let want = self.unmirrored_wanted(sid, None, false, false)?;
                 Some((
                     sid.clone(),
@@ -609,16 +618,16 @@ impl Engine {
         want: transcript::CatchUpWant,
         read: Option<transcript::CaughtUp>,
     ) -> Vec<String> {
-        let held = if want.at_mac {
-            Held::Mac
+        let held: &[Held] = if want.at_mac {
+            &[Held::Mac, Held::Released]
         } else if want.follow {
-            Held::Released
+            &[Held::Released]
         } else {
-            Held::Daemon
+            &[Held::Daemon]
         };
         let fits = self
             .owned_launch(sid)
-            .is_some_and(|l| l.run == run && l.held == held)
+            .is_some_and(|l| l.run == run && held.contains(&l.held))
             && self.sessions.get(sid).is_some_and(|s| {
                 !s.turn_active()
                     && s.rec.turn != TurnState::Stopping
@@ -627,8 +636,14 @@ impl Engine {
         if !fits {
             return Vec::new();
         }
+        let found = matches!(read, Some(transcript::CaughtUp::Read { .. }));
         if let Some(l) = self.owned_launch_mut(sid) {
-            l.catch_up_start = false;
+            if want.at_mac && !found {
+                // Not followed from its end, which would pass over all of it.
+                l.unread_tries += 1;
+            } else {
+                l.catch_up_start = false;
+            }
         }
         let (rest, exchanges, left_out, cut, end, mark, ended, open) = match read {
             Some(transcript::CaughtUp::Read {
