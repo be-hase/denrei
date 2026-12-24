@@ -1646,6 +1646,43 @@ module lifecycle_test {
       .then(leftoverDone(1, true))
       .expect(ok and L1.held == Released and not(L1.leftover))
 
+  // Ended during a turn, and the daemon restarted before the process exited:
+  // nothing reports the turn's end, so it is over once the leftover is dealt
+  // with, gone or not, and the session can be closed then.
+  run endedMidTurn =
+    claudeLaunchTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(confirm("d1"))
+  run killedAfterEndMidTurnTest =
+    endedMidTurn
+      .then(restartKilled(true))
+      .expect(ok and sess(st, "s2").turn == Stopping)
+      .then(send("d1", Close, false, C))   // 3: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Active)
+      .then(confirm("d1"))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
+      .then(send("d1", Close, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Closed)
+  run killedAfterEndMidTurnStaysTest =
+    endedMidTurn
+      .then(restartKilled(true))
+      .then(leftoverDone(1, false))
+      .expect(ok and L1.held == Leftover and sess(st, "s2").turn == Idle)
+
+  // With nothing of the process left to deal with, it is over at once.
+  run restartAfterEndMidTurnTest =
+    endedMidTurn
+      .then(restart)
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
+  run killedAfterEndMidTurnUnknownTest =
+    endedMidTurn
+      .then(restartKilled(false))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
+
   // A resume is refused while the leftover isn't known to be gone, and binds
   // once it is.
   run killedAfterEndResumeTest =

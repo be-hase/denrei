@@ -10,7 +10,7 @@
 // names match the ones 03 uses (Active, Idle, Running, AwaitingApproval,
 // Stopping, handle(Prompt), launchBind, ...). Every invariant
 // listed in 03 under "Invariants (checked by the model)" is a named `val`
-// below; so are eleven of launched sessions (02, Where a Claude Code
+// below; so are those of launched sessions (02, Where a Claude Code
 // conversation is; Settings), and `allInvariants` is the conjunction of them
 // all.
 //
@@ -2056,7 +2056,9 @@ module lifecycle {
   // has read the session records (`ownedScan`) or a process of it has
   // started; one open at the Mac is seen there then. It stays rc on.
   // A turn that was under way is over (its approvals expired
-  // above), and devices get `turn.stopped`. A bound Claude launch that ran
+  // above), and devices get `turn.stopped`. So is a stop of a session that had
+  // gone rc off, at once or, with a leftover of it, once that is dealt with
+  // (`leftoverDone`): nothing reports its end. A bound Claude launch that ran
   // as a background session of an earlier version (`owned` false) ends, and
   // its session goes rc off. Runs are numbered anew (from 0: none).
   // Channels drop; sealed commands in flight and the stored command results survive.
@@ -2115,7 +2117,11 @@ module lifecycle {
                      { ...L1, held: if (left.contains(l)) Releasing else Released, releasingTo: Released }
                    else L1
                  }),
-                 sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
+                 sessions: SESSIONS.mapBy(s => {
+                   val ss = st2.sessions.get(s)
+                   { ...ss, offered: 0, offerRun: 0, rewaitRun: 0,
+                     turn: if (ss.rc or leftIn.contains(s)) ss.turn else Idle }
+                 }),
                  live: SESSIONS.mapBy(s => 0),
                  missed: SESSIONS.mapBy(s => false),
                  closeWhenIdle: SESSIONS.mapBy(s => ""),
@@ -2158,7 +2164,9 @@ module lifecycle {
   // those `releasing` with no process asked for. An instruction queued
   // meanwhile (it asked for no process) then starts one if the conversation
   // is let go of, is dropped if the leftover holds it, and waits for the Mac
-  // while it is open there.
+  // while it is open there. A session that went rc off before the restart
+  // with a stop still to be confirmed is over with it, gone or not: nothing
+  // reports the end of its turn.
   action leftoverDone(l: int, gone: bool): bool = {
     val L = st.launches.get(l)
     val s = L.session
@@ -2175,22 +2183,25 @@ module lifecycle {
       else if (K.releasingTo == Released) readRecords(setL(acc, k, { ...K, held: Released }), k)
       else setL(acc, k, { ...K, held: K.releasingTo })
     })
+    val over = not(sess(st1, s).rc) and not(LAUNCHES.exists(k =>
+      st1.launches.get(k).session == s and st1.launches.get(k).owned and st1.launches.get(k).held == Releasing))
+    val st2 = if (over) setS(st1, s, { ...sess(st1, s), turn: Idle }) else st1
     // What was queued meanwhile: let go of, it starts a process (unless the
     // conversation is kept for a hand-off, whose end takes it up); held by
     // the leftover, it is dropped; at the Mac, it waits.
-    val b = ownedOf(st1, s)
-    val held = getOr(st1.launches, b, UNUSED_LAUNCH).held
-    val queued = b > 0 and sess(st1, s).queue.length() > 0
+    val b = ownedOf(st2, s)
+    val held = getOr(st2.launches, b, UNUSED_LAUNCH).held
+    val queued = b > 0 and sess(st2, s).queue.length() > 0
     all {
       L.leftover,
       L.leftoverDue or gone,
-      st' = if (not(queued) or (held == Released and st1.reserved.get(s) > 0)) st1
+      st' = if (not(queued) or (held == Released and st2.reserved.get(s) > 0)) st2
             else if (held == Released) {
-              val st2 = startProcess(st1, s)
-              { ...st2, events: st2.events.union(Set("startAfterLeftover")) }
+              val st3 = startProcess(st2, s)
+              { ...st3, events: st3.events.union(Set("startAfterLeftover")) }
             }
-            else if (held == Leftover) discardQueue(st1, s)
-            else st1,
+            else if (held == Leftover) discardQueue(st2, s)
+            else st2,
     }
   }
 
@@ -2719,7 +2730,6 @@ module lifecycle {
   val closesOnlyForPaired: bool =
     SESSIONS.forall(s => st.closeWhenIdle.get(s) == "" or authorized(st, st.closeWhenIdle.get(s)))
 
-  // Every invariant 03 lists, and those of launched sessions.
   // A Codex launch being ended is still bound, its session connected, with
   // nothing queued: it isn't shown as ended while its agent may run on.
   val endingStaysBound: bool =
@@ -2731,6 +2741,17 @@ module lifecycle {
       }
     })
 
+  // A stop shown by a session that is rc off, which can't be closed meanwhile,
+  // has something that ends it: its Codex thread, its process, or the driver
+  // dealing with what a restart left of it.
+  val endedStopEnds: bool =
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      (ss.status == Active and not(ss.rc) and ss.turn == Stopping) implies
+        (placeOf(st, s) == 0 or st.live.get(s) > 0 or leftoverDueOf(st, s))
+    })
+
+  // Every invariant 03 lists, and those of launched sessions.
   val allInvariants: bool = and {
     atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
     awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
@@ -2740,7 +2761,7 @@ module lifecycle {
     knownWriterNotReleased,
     releasingEnds,
     lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, knowsWhatTheMacSaid,
-    stopsAtMacOnlyWhenAsked, closesOnlyForPaired, endingStaysBound,
+    stopsAtMacOnlyWhenAsked, closesOnlyForPaired, endingStaysBound, endedStopEnds,
   }
 
   // ---------------------------------------------------------------------------

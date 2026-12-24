@@ -176,7 +176,7 @@ CREATE TABLE sessions (
   rc                  INTEGER NOT NULL,    -- 1 = on
   rc_epoch            INTEGER NOT NULL,    -- +1 on each rc on
   rc_epoch_at         INTEGER NOT NULL,    -- when the current epoch began
-  synced              INTEGER NOT NULL,    -- 1, but for a session that had ended before the daemon restarted (0)
+  synced              INTEGER NOT NULL,    -- 0 from a daemon restart until recovery has settled the session, else 1
   turn_state          TEXT NOT NULL,       -- idle | running | awaiting_approval | stopping
   turn_gen            INTEGER NOT NULL,    -- +1 for each new turn
   turn_origin         TEXT,                -- pc | device

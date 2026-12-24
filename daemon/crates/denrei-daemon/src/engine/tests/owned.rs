@@ -782,6 +782,58 @@ fn after_a_daemon_restart_the_conversation_goes_on_at_the_next_instruction() {
 }
 
 #[test]
+fn a_session_ended_during_a_turn_is_over_once_its_leftover_is_dealt_with() {
+    // The process is ended, can't be ended, or can't be told apart from another.
+    for gone in [Some(true), Some(false), None] {
+        let lab = Lab::new();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("denrei.db");
+        let id = {
+            let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+            e.set_launch_locations(lab.locations());
+            let id = bound_claude(&lab, &mut e, "go");
+            let end = CommandOp::SessionEnd {
+                s: Some(LSID.into()),
+                launch: None,
+            };
+            assert!(e.command("phone", &cmd(end)).ok);
+            if gone.is_none() {
+                e.launches.get_mut(&id).unwrap().rec.exec_start = None;
+                e.launch_changed(&id);
+            }
+            e.commit();
+            id
+        };
+        // The daemon went before the process had: nothing tells of the turn's end.
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        e.end_attached_sessions();
+        let close =
+            |e: &mut Engine| e.command("phone", &cmd(CommandOp::SessionClose { s: LSID.into() }));
+        let mut events = e.subscribe();
+        if let Some(gone) = gone {
+            // Its stop is under way until the process is dealt with.
+            assert_eq!(e.session(LSID).unwrap().turn, TurnState::Stopping);
+            assert_eq!(close(&mut e).code.as_deref(), Some("busy"));
+            e.owned_leftover_done(&id, 4242, gone);
+            assert!(drain(&mut events).iter().any(|b| matches!(
+                b,
+                EventBody::TurnUpdated {
+                    state: TurnState::Idle,
+                    ..
+                }
+            )));
+        }
+        let s = e.session(LSID).unwrap();
+        assert!(!s.rc && s.synced);
+        assert_eq!(s.turn, TurnState::Idle);
+        let r = close(&mut e);
+        assert!(r.ok, "{gone:?}: {r:?}");
+        assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+    }
+}
+
+#[test]
 fn an_instruction_before_a_leftover_is_gone_starts_after_it() {
     let lab = Lab::new();
     let dir = tempfile::tempdir().unwrap();
