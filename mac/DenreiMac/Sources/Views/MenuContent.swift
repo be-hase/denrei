@@ -129,7 +129,7 @@ struct SettingsItems: View {
         let terminals = Terminals.installed
         if terminals.count > 1 {
             Picker("Open Conversations In", selection: Binding(get: { model.terminal }, set: { model.terminal = $0 })) {
-                Text("Default (\(Terminals.standardName ?? "Terminal"))").tag(String?.none)
+                Text("Default (\(Terminals.standard?.name ?? "Terminal"))").tag(String?.none)
                 ForEach(terminals) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
             }
             .pickerStyle(.menu)

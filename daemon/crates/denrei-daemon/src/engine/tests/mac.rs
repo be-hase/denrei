@@ -92,6 +92,49 @@ fn a_conversation_without_a_title_is_listed_with_its_transcripts() {
 }
 
 #[test]
+fn a_conversation_nothing_was_said_in_isnt_handed_to_a_terminal() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    start_claude(&lab, &mut e, "");
+    let run = opened(&mut e).run;
+    let HookReply::StopWait(w) = started(&mut e, LSID, run) else {
+        panic!("expected a wait")
+    };
+    let c = listed(&mut e, LSID);
+    assert!(c.empty && !c.busy);
+    let r = release(&mut e, LSID, None, None).unwrap();
+    assert_eq!((r.state, r.command), ("empty", None));
+    assert!(r.message.unwrap().contains("first prompt"));
+    // Nothing was let go of, and it takes its first prompt as before.
+    assert_eq!(listed(&mut e, LSID).held, "daemon");
+    assert!(e.take_owned_actions().is_empty());
+    assert!(lab_send(&mut e, LSID, "go").ok);
+    let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+        panic!("expected the instruction")
+    };
+    assert!(e.confirm_delivery(&d).is_some());
+    // Given, and not begun: an interrupt of that turn finds nothing to open either.
+    let r = release(&mut e, LSID, None, None).unwrap();
+    assert_eq!(r.state, "busy");
+    assert_eq!(release(&mut e, LSID, r.turn, None).unwrap().state, "empty");
+    assert_eq!(turn_of(&e, LSID), TurnState::Running);
+    e.owned_init(LSID, run, None, Some("default"));
+    assert!(!listed(&mut e, LSID).empty);
+    let r = release(&mut e, LSID, r.turn, None).unwrap();
+    assert_eq!(r.state, "releasing");
+    // Let go of when idle and still empty: the same.
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    start_claude(&lab, &mut e, "");
+    let run = opened(&mut e).run;
+    started(&mut e, LSID, run);
+    assert!(e.owned_idle(LSID, run));
+    e.owned_exited(LSID, run, None);
+    assert_eq!(listed(&mut e, LSID).held, "released");
+    assert_eq!(release(&mut e, LSID, None, None).unwrap().state, "empty");
+}
+
+#[test]
 fn a_claude_conversation_is_listed_and_handed_to_a_terminal() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());

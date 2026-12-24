@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
-use super::Bins;
+use super::{Bins, DirMark};
 
 /// How long a list is used before a device's request reads it again.
 pub const FRESH: Duration = Duration::from_secs(10 * 60);
@@ -1174,14 +1174,17 @@ pub async fn codex_skills(
 }
 
 /// What `/context` or `/usage` says, from `claude -p`: `/context` of the session `resume`
-/// names, on a fork of it that isn't written (in `cwd`, where its project is), `/usage` from
-/// `/`. Neither calls a model, and nothing of the session changes.
+/// names, on a fork of it that isn't written (in `cwd`, where its project is, if that is still
+/// the directory `known`), `/usage` from `/`. Neither calls a model, and nothing of the session changes.
 pub async fn claude_report(
     bin: &Path,
     name: &str,
     resume: Option<&str>,
     cwd: &str,
+    known: Option<&DirMark>,
 ) -> Result<String, Text> {
+    let deadline = Instant::now() + REPORT_TIMEOUT;
+    let _slot = slot(&READ_SLOTS, deadline).await.map_err(Text::plain)?;
     let mut args: Vec<String> = [
         "-p",
         "--no-session-persistence",
@@ -1198,7 +1201,7 @@ pub async fn claude_report(
             if !super::is_uuid(uuid) {
                 return Err(Text::session_not_uuid());
             }
-            if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
+            if DirMark::still(cwd, known).is_none() {
                 return Err(Text::session_moved());
             }
             args.extend([
@@ -1217,8 +1220,8 @@ pub async fn claude_report(
         &args,
         Path::new(dir),
         Vec::new(),
-        REPORT_TIMEOUT,
-        Some(&READ_SLOTS),
+        deadline - Instant::now(),
+        None,
         None,
         |v| {
             if v.get("type").and_then(Value::as_str) == Some("result") {
@@ -1242,42 +1245,61 @@ fn side_question(question: &str) -> String {
 }
 
 /// `/btw <question>`: the answer of `claude -p` on a fork of the session `uuid` names that
-/// isn't written (in `cwd`, where its project is), with no tools, no hook and no MCP server.
-/// It calls the model; nothing of the session changes, so it can run while a turn runs.
-pub async fn claude_ask(bin: &Path, uuid: &str, cwd: &str, question: &str) -> Result<String, Text> {
+/// isn't written (in `cwd`, where its project is, if that is still the directory `known`), with
+/// no tools, no hook and no MCP server. The question goes to its input: every process of the
+/// Mac can read another's arguments. It calls the model; nothing of the session changes, so it
+/// can run while a turn runs.
+pub async fn claude_ask(
+    bin: &Path,
+    uuid: &str,
+    cwd: &str,
+    known: Option<&DirMark>,
+    question: &str,
+) -> Result<String, Text> {
+    let deadline = Instant::now() + ASK_TIMEOUT;
     if !super::is_uuid(uuid) {
         return Err(Text::session_not_uuid());
     }
-    if super::resolve_dir(cwd).as_deref() != Ok(cwd) {
+    let _slot = slot(&ASK_SLOTS, deadline).await.map_err(Text::plain)?;
+    if DirMark::still(cwd, known).is_none() {
         return Err(Text::session_moved());
     }
     let args: Vec<String> = vec![
         "-p".to_owned(),
         "--no-session-persistence".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
         "--output-format".to_owned(),
-        "json".to_owned(),
+        "stream-json".to_owned(),
+        "--verbose".to_owned(),
         "--strict-mcp-config".to_owned(),
         "--settings".to_owned(),
         NO_HOOKS.to_owned(),
-        // One value: `--tools` takes several, and would take the prompt for one.
+        // One value: `--tools` takes several.
         "--tools=".to_owned(),
         "--resume".to_owned(),
         uuid.to_owned(),
         "--fork-session".to_owned(),
-        side_question(question),
     ];
+    let input = json!({
+        "type": "user",
+        "message": {"role": "user", "content": side_question(question)},
+        "parent_tool_use_id": null,
+    });
     let mut result: Option<Value> = None;
     let ran = run_lines(
         bin,
         &args,
         Path::new(cwd),
-        Vec::new(),
-        ASK_TIMEOUT,
-        Some(&ASK_SLOTS),
+        vec![input.to_string()],
+        deadline - Instant::now(),
         None,
+        None,
+        // Its input stays open until then, and it would wait for more.
         |v| {
             if v.get("type").and_then(Value::as_str) == Some("result") {
                 result = Some(v);
+                return Flow::Done;
             }
             Flow::Next
         },
@@ -1300,7 +1322,10 @@ fn report_result(result: Option<Value>, ran: Result<Ran, String>) -> Result<Stri
     };
     let text = r.get("result").and_then(Value::as_str).unwrap_or_default();
     if r.get("is_error").and_then(Value::as_bool) == Some(true) || !ran.ok {
-        let why = super::first_line(text).or(ran.err);
+        let error = r.pointer("/errors/0").and_then(Value::as_str);
+        let why = super::first_line(text)
+            .or_else(|| super::first_line(error.unwrap_or_default()))
+            .or(ran.err);
         return Err(why.map(Text::plain).unwrap_or_else(Text::it_failed));
     }
     if text.trim().is_empty() {
@@ -1326,6 +1351,17 @@ pub struct Ran {
     pub err: Option<String>,
 }
 
+/// A place among `slots`, by `deadline`.
+async fn slot(
+    slots: &'static tokio::sync::Semaphore,
+    deadline: Instant,
+) -> Result<tokio::sync::SemaphorePermit<'static>, String> {
+    tokio::time::timeout_at(deadline, slots.acquire())
+        .await
+        .map_err(|_| "it took too long".to_owned())?
+        .map_err(|_| "closed".to_owned())
+}
+
 /// How often `run_lines` asks whether it was cancelled.
 const CANCEL_POLL: Duration = Duration::from_millis(500);
 
@@ -1349,12 +1385,7 @@ pub async fn run_lines(
 ) -> Result<Ran, String> {
     let deadline = Instant::now() + limit;
     let _slot = match slots {
-        Some(s) => Some(
-            tokio::time::timeout_at(deadline, s.acquire())
-                .await
-                .map_err(|_| "it took too long".to_owned())?
-                .map_err(|_| "closed".to_owned())?,
-        ),
+        Some(s) => Some(slot(s, deadline).await?),
         None => None,
     };
     if cancel.is_some_and(|c| c()) {
@@ -1393,7 +1424,10 @@ pub async fn run_lines(
         }
     };
     if !input.is_empty() {
-        stdin = write(&mut stdin, input).await;
+        // More than a pipe holds waits until the command reads it.
+        stdin = tokio::time::timeout_at(deadline, write(&mut stdin, input))
+            .await
+            .map_err(|_| "it took too long".to_owned())?;
     } else {
         stdin = None;
     }

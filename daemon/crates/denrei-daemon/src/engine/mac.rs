@@ -59,6 +59,9 @@ pub struct MacConversation {
     pub busy: bool,
     /// Being handed to a terminal already.
     pub handoff: bool,
+    /// Nothing was said in it yet: there is no conversation for a terminal to open.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub empty: bool,
     /// The agent's command, as launches find it (`launch.claude`, `launch.codex`, else the
     /// usual places); `None` when none is found.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,7 +139,8 @@ pub struct MacRelease {
     /// daemon's process is still ending; ask again (`mac_handoff_poll`). `busy`: a turn
     /// runs (`turn`), and its interrupt wasn't asked for, so nothing was changed.
     /// `superseded`: a device took the conversation up again, or the hand-off expired.
-    /// `mac`, `leftover`: as `held` says; nothing opens it.
+    /// `mac`, `leftover`: as `held` says; nothing opens it. `empty`: nothing was said in it yet,
+    /// so nothing could; it stays the daemon's (`message` says so).
     pub state: &'static str,
     pub cwd: String,
     /// While `busy`: the turn's generation, which an interrupt names.
@@ -323,6 +327,7 @@ impl Engine {
                 .map(|m| *m),
             busy,
             handoff: self.mac_handoff_holds(sid),
+            empty: self.owned_unbegun(sid),
             program: self.mac_program(agent),
             last_active_at: s.rec.last_active_at,
         })
@@ -385,6 +390,17 @@ impl Engine {
         if busy && interrupt != Some(turn) {
             out.state = "busy";
             out.turn = Some(turn);
+            return Ok(out);
+        }
+        // Nothing to resume: let go of, `claude --resume` would find no conversation, and what
+        // the daemon's process has begun for the device would be gone.
+        if self.owned_unbegun(&sid) {
+            out.state = "empty";
+            out.message = Some(
+                "nothing was said in this conversation yet, so there is nothing to open here; \
+                 send its first prompt from your device, then try again"
+                    .into(),
+            );
             return Ok(out);
         }
         let command_id = format!("mac-{}", self.next_id());

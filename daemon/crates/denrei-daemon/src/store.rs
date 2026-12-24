@@ -258,7 +258,8 @@ pub struct LaunchRec {
     /// process resumes it; Codex: the daemon has opened the thread, so a later open doesn't
     /// read it for a turn first.
     pub owned_started: bool,
-    /// Codex: the directory it runs in, from when it was bound.
+    /// The directory its conversation runs in, once it is known: for a first start in a new
+    /// worktree, the one that is made of.
     pub dir: Option<crate::launch::DirMark>,
     /// Codex: the turn the daemon last knew of, by Codex's id, with the session's turn
     /// generation it is and whose it is (`ours`, `mac`, `unsure`, `unknown`: not told yet).

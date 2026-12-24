@@ -577,6 +577,132 @@ async fn an_idle_process_is_let_go_and_started_again_with_resume() {
     rig.driver.abort();
 }
 
+impl Rig {
+    /// Another checkout is put where `repo` was.
+    fn replace_repo(&self) {
+        replace(&self.repo);
+    }
+
+    /// The process `p`, idle, is let go of, and gone.
+    async fn released(&self, p: &mut Fake) {
+        p.let_go().await;
+        p.exit(None);
+        self.until("it is released", |e| {
+            e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("released")
+        })
+        .await;
+    }
+
+    /// The next instruction starts nothing, and says why.
+    async fn refused_for_its_directory(&mut self) {
+        let mut events = lock(&self.engine).subscribe();
+        assert!(self.send("go on").ok);
+        let why = loop {
+            let ev = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+            if let EventBody::Notice { code, text, .. } = ev.unwrap().body
+                && code == "session.exited"
+            {
+                break text;
+            }
+        };
+        assert!(why.contains("isn't the one it ran in"), "{why}");
+        assert!(self.procs.try_recv().is_err());
+        assert_eq!(lock(&self.engine).session(SID).unwrap().queue, 0);
+    }
+}
+
+fn replace(dir: &str) {
+    std::fs::rename(dir, format!("{dir}-moved")).unwrap();
+    std::fs::create_dir_all(format!("{dir}/.git")).unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_isnt_resumed_in_another_checkout_at_its_path() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.write_transcript();
+    rig.released(&mut p).await;
+    rig.replace_repo();
+    rig.refused_for_its_directory().await;
+    // The one it ran in is back: it goes on.
+    std::fs::remove_dir_all(&rig.repo).unwrap();
+    std::fs::rename(format!("{}-moved", rig.repo), &rig.repo).unwrap();
+    assert!(rig.send("again").ok);
+    let mut p = rig.proc().await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("again"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_worktree_claude_code_made_is_the_one_it_goes_on_in() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    crate::engine::set_next_conversation(UUID);
+    let r = rig.command(CommandOp::LaunchStart {
+        agent: Agent::Claude,
+        path: rig.repo.clone(),
+        worktree: true,
+        prompt: Some("go".into()),
+        attachments: vec![],
+        model: None,
+        effort: None,
+        mode: None,
+        resume: None,
+        take_over: None,
+        copy: false,
+    });
+    assert!(r.ok, "{r:?}");
+    let mut p = rig.proc().await;
+    assert!(p.spec.worktree);
+    p.read().await.unwrap();
+    let tree = format!("{}/.claude/worktrees/one", rig.repo);
+    std::fs::create_dir_all(&tree).unwrap();
+    p.write(init(&tree)).await;
+    p.write(result("done")).await;
+    rig.released(&mut p).await;
+    rig.write_transcript();
+    assert!(rig.send("again").ok);
+    let mut p = rig.proc().await;
+    assert_eq!(
+        (p.spec.cwd.as_str(), p.spec.worktree),
+        (tree.as_str(), false)
+    );
+    p.read().await.unwrap();
+    p.write(init(&tree)).await;
+    p.write(result("done")).await;
+    rig.released(&mut p).await;
+    replace(&tree);
+    rig.refused_for_its_directory().await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_conversation_whose_directory_isnt_known_yet_goes_on_and_keeps_it() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.write_transcript();
+    rig.released(&mut p).await;
+    // As a launch an earlier version stored.
+    lock(&rig.engine).forget_dir(SID);
+    assert!(rig.send("again").ok);
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    rig.until("it is known", |e| e.runs_in(SID).is_some()).await;
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    rig.released(&mut p).await;
+    rig.replace_repo();
+    rig.refused_for_its_directory().await;
+    rig.driver.abort();
+}
+
 impl Fake {
     /// The turn's end, with what Claude Code's `Stop` hook lists as scheduled.
     async fn stop(&mut self, crons: Value) {

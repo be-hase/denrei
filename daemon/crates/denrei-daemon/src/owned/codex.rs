@@ -11,12 +11,12 @@
 
 mod tasks;
 mod work;
+mod worktree;
 
 pub use work::Unsure;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -660,8 +660,13 @@ pub(super) async fn drive(
         failure: None,
     };
     if spec.worktree {
-        match make_worktree(&engine, &spec).await {
-            Ok(dir) => t.cwd = dir,
+        let home = lock(&engine).launch_locations().codex;
+        match worktree::make(&home, &spec, &mut rx, worktree::LIMIT).await {
+            Ok(worktree::Made::At(dir)) => t.cwd = dir,
+            Ok(worktree::Made::LetGo) => {
+                t.closing = true;
+                return t.end();
+            }
             Err(why) => {
                 t.failure = Some(why);
                 return t.end();
@@ -674,7 +679,7 @@ pub(super) async fn drive(
     }
     // The directory the launch was bound in, never one found at its path since: one put in
     // its place while no run had the thread (let go of when idle, or a restart) isn't it. A
-    // worktree just made is the one Git made, checked in `make_worktree`.
+    // worktree just made is the one Git made, checked in `worktree::make`.
     t.dir = if spec.worktree {
         crate::launch::dir_identity(&t.cwd)
     } else {
@@ -4803,52 +4808,6 @@ fn questions_text(p: &Value) -> String {
         text.push('\n');
     }
     text.trim_end().to_owned()
-}
-
-/// Makes the worktree a new Codex launch runs in, as `codex --worktree` does: a detached
-/// linked worktree of the directory's repository, under `$CODEX_HOME/worktrees/<launch>/`.
-async fn make_worktree(engine: &SharedEngine, spec: &super::Spawn) -> Result<String, Text> {
-    let home = lock(engine).launch_locations().codex;
-    // Made of the directory `launch.start` read, never of one put at its path since: checked
-    // right before Git runs, and the worktree must be of that directory's repository.
-    let changed = || Text::dir_changed(&spec.cwd);
-    if !spec.dir.as_ref().is_some_and(|m| m.holds(&spec.cwd)) {
-        return Err(changed());
-    }
-    let common =
-        crate::launch::common_git_dir(std::path::Path::new(&spec.cwd)).ok_or_else(changed)?;
-    let name = std::path::Path::new(&spec.cwd)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "worktree".to_owned());
-    let dir: PathBuf = home.join("worktrees").join(&spec.launch).join(name);
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Text::plain(e.to_string()))?;
-    }
-    let mut git = tokio::process::Command::new("git");
-    git.arg("-C")
-        .arg(&spec.cwd)
-        .args(["worktree", "add", "--detach"])
-        .arg(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let out = git
-        .output()
-        .await
-        .map_err(|e| Text::plain(format!("git worktree: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let why = crate::launch::last_line(&err).unwrap_or_else(|| "git worktree failed".into());
-        return Err(Text::plain(why));
-    }
-    let real = std::fs::canonicalize(&dir).map_err(|e| Text::plain(e.to_string()))?;
-    if crate::launch::common_git_dir(&real).as_ref() != Some(&common) {
-        return Err(changed());
-    }
-    real.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| Text::plain("the worktree's path isn't UTF-8"))
 }
 
 #[cfg(test)]

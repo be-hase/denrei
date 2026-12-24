@@ -782,6 +782,16 @@
         }
       }
     },
+    "Needs its first prompt from your iPhone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneからの最初の指示待ち"
+          }
+        }
+      }
+    },
     "Never connected" : {
       "localizations" : {
         "ja" : {

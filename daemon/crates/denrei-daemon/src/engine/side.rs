@@ -346,6 +346,7 @@ impl Engine {
             agent,
             conversation: sid.split_once(':').map_or("", |(_, c)| c).to_owned(),
             cwd,
+            dir: self.owned_dir(sid),
             question: text.to_owned(),
             history,
             run,

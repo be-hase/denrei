@@ -387,7 +387,7 @@ mod closing {
 
         async fn close(&self, hold: &str, interrupt: bool) -> Closing {
             let dir = self.mac.dir.path().join("sessions");
-            close_terminal(dir, ID.into(), hold.into(), interrupt, Vec::new).await
+            close_terminal(dir, ID.into(), hold.into(), interrupt, Vec::new, || true).await
         }
 
         fn lives(&self) -> bool {
@@ -431,6 +431,17 @@ mod closing {
         assert_ne!(next, hold);
         assert!(matches!(t.close(&hold, true).await, Closing::Kept(_)));
         assert_eq!(t.close(&next, false).await, Closing::Closed);
+    }
+
+    #[tokio::test]
+    async fn one_no_longer_to_be_closed_isnt_signalled() {
+        let mac = mac();
+        let t = Terminal::open(&mac, &[]);
+        let dir = mac.dir.path().join("sessions");
+        let hold = t.hold().unwrap();
+        let how = close_terminal(dir, ID.into(), hold, true, Vec::new, || false).await;
+        assert_eq!(how, Closing::Withdrawn);
+        assert!(t.lives());
     }
 
     #[tokio::test]

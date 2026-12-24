@@ -1226,3 +1226,41 @@ fn a_catch_up_masks_what_it_shows_as_it_was_written() {
     assert_eq!(shown.len(), 2, "{shown:?}");
     assert!(shown.iter().all(|m| !m.contains("TOKEN")), "{shown:?}");
 }
+
+/// A terminal's session that denrei 0.1.4 followed, with part of a reply mirrored as the daemon
+/// was updated.
+#[test]
+fn the_rest_of_a_reply_an_earlier_version_mirrored_in_part_is_caught_up() {
+    let line = |v: Value| format!("{v}\n");
+    let said = |t: &str| {
+        line(json!({"type": "assistant",
+            "message": {"content": [{"type": "text", "text": t}]}}))
+    };
+    for under_way in [true, false] {
+        let lab = Lab::new();
+        transcript(&lab);
+        let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+        let mut text = std::fs::read_to_string(&path).unwrap() + &said("shown already");
+        let mirrored = text.len() as u64;
+        text += &said("the end of it");
+        text += &line(json!({"type": "user", "message": {"content": "later"}}));
+        text += &said("ok");
+        std::fs::write(&path, text).unwrap();
+        let mut e = lab.engine(Config::default());
+        let input = json!({"session_id": UUID, "cwd": lab.repo, "transcript_path": path});
+        let (pc, terminal) = (Origin::Pc, Surface::Terminal);
+        e.connect_turn(Agent::Claude, LSID, &input, None, pc, terminal, under_way);
+        e.sessions.get_mut(LSID).unwrap().rec.transcript_offset = mirrored;
+        e.end_attached_sessions();
+        let r = resume(&lab, &mut e, b"[]", "c1");
+        assert!(r.ok, "{r:?}");
+        let spawn = opened(&mut e);
+        let after = last_seq(&e, LSID);
+        catch_up(&mut e, LSID, spawn.run);
+        let mut shown = messages_after(&e, LSID, after);
+        if under_way {
+            assert_eq!(shown.remove(0), "final: the end of it");
+        }
+        assert_eq!(shown, ["pc: later", "final: ok"]);
+    }
+}
