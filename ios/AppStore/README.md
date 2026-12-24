@@ -75,7 +75,7 @@ Look at every screenshot before uploading: a banner of the system's own can stil
 ## App Review
 
 - **Sign-in required:** no. The app has no accounts.
-- **Notes:** `metadata/review_information/notes.txt`, with the link to a video of the app in use. The reviewers can't use the app without a Mac running an agent, so the video shows every step on real devices: installing denrei for Mac, pairing, `/denrei:on`, following a session, sending an instruction, an approval in the app, and connecting over the internet. Upload it where a link plays without signing in (an unlisted video, or a file in the attachment field of App Review Information).
+- **Notes:** `metadata/review_information/notes.txt`, with the link to a video of the app in use. The reviewers can't use the app without a Mac running an agent, so the video shows every step on real devices: installing denrei for Mac, pairing, starting a session in the app, following it, sending an instruction, an approval in the app, resuming a past conversation, opening one in a terminal at the Mac, and connecting over the internet. The notes' steps start with using Claude Code once in a directory: the app lists only directories where the agent has been used. Upload it where a link plays without signing in (an unlisted video, or a file in the attachment field of App Review Information).
 - **Contact:** the publisher's name, phone and email, entered in App Store Connect only.
 
 ## Submitting

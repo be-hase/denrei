@@ -1,27 +1,31 @@
 denrei is a remote control for the coding agents Claude Code and Codex, running on your own Mac.
 
-Start a session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From your iPhone you can then:
+From the app, start a session in one of your recent project directories on the Mac, or resume a past conversation there, one you began at the Mac included. You can then:
 
 • Follow along: the agent's replies, the tools it runs and the diffs it makes, as they happen.
-• Approve or deny tool calls, with Face ID first if you like. A request asked while you are away waits until you answer it or are back at the Mac.
-• Send the next instruction: type it, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.
-• Back in the app, your Macs usually connect again in seconds, and a widget shows the sessions that wait for you.
-• Stop the agent's current turn.
-• Start a new session in one of your recent project directories, with the model and effort you choose.
+• Approve or deny tool calls, with Face ID first if you like. A request waits for your answer.
+• Send the next instruction: type it, dictate it and see the words as you say them (recognized on the iPhone), add images and screenshots, or share from other apps.
+• Ask in a side chat: questions about the conversation that add nothing to it, also while the agent works.
+• See background tasks: the commands and subagents that run beside the turn, and what they wrote. Stop them one by one or all at once.
+• Stop the agent's current turn. The conversation stays.
+• Run commands: type / for the session's own commands and skills, and built-ins such as /compact, /context and /diff.
+• Choose the model, effort and permission mode when you start, and change them later.
+• Back in the app, your Macs usually connect again in seconds. A widget shows the last known number of sessions that need you.
 
-Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.
+ONE CONVERSATION ON BOTH
+Back at your desk, open the conversation in a terminal on the Mac, from the menu of denrei for Mac or with the command denrei resume. Later, go on with it on the iPhone.
 
 DIRECT AND END-TO-END ENCRYPTED
-On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted messages, such as the ones that set the connection up. Your conversations go only between your iPhone and your Mac, over a channel encrypted with keys only your devices hold. denrei sends no notifications.
+On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted messages, such as the ones that set the connection up. Your conversations go only between your own devices, over a channel encrypted with keys only your iPhone and your Mac hold. denrei sends no push notifications.
 
 NO ACCOUNT
 denrei has no account to create and no subscription. Pair your iPhone with your Mac once, by scanning a QR code and checking that the same six words appear on both.
 
 WHAT YOU NEED
 • denrei for Mac, a free menu bar app: https://denrei.hsbrysk.dev/
-• macOS 26 or later
-• Claude Code or Codex on the Mac, installed and signed in, with the denrei plugin
+• A Mac with macOS 26 or later, awake while you use the app
+• Claude Code (2.1.354 or later) or Codex (0.179.0 or later) on the Mac, installed and signed in
 
-denrei hooks into the sessions you already run; the agents' own permission systems stay in force. It is open source, under the MIT or Apache 2.0 license: https://github.com/be-hase/denrei
+denrei runs your sessions with the Claude Code and Codex on your Mac, with your own settings and sign-in, and installs nothing in them. The agents' own permission systems stay in force. denrei is open source, under the MIT or Apache 2.0 license: https://github.com/be-hase/denrei
 
 denrei is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude Code is a trademark of Anthropic. Codex is a trademark of OpenAI.

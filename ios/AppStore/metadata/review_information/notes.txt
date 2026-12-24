@@ -2,12 +2,14 @@ denrei is a companion app. It controls Claude Code and Codex, coding agents that
 
 A video of the app in use, from pairing to approving a tool call: <VIDEO URL>
 
-To try it yourself, you need a Mac with macOS 26 and Claude Code installed and signed in (Codex works the same way, with its own plugin):
-1. Install denrei for Mac (brew install --cask be-hase/tap/denrei, or the zip from the link above) and open it. It appears in the menu bar.
-2. Install the plugin: claude plugin marketplace add be-hase/denrei, then claude plugin install denrei@denrei.
-3. With the iPhone and the Mac on the same Wi-Fi, choose Pair a Device… in the menu bar app. In the iOS app, tap Pair a Mac and scan the QR code. Check that the six words match, and confirm on both.
-4. In a terminal, start claude in any directory and type /denrei:on. The session appears in the app. Send an instruction from the app; when the agent asks to run a tool, the session in the app asks for approval. There are no notifications: what waits for the user shows in the app and in its widget.
-5. To try the internet path, turn off Wi-Fi on the iPhone (cellular data) with the Mac still online: the app connects to the Mac over the internet when the two networks allow a direct connection. If they don't, the app says so and suggests Personal Hotspot.
+To try it yourself, you need a Mac with macOS 26 or later and Claude Code (2.1.354 or later), installed and signed in. Codex (0.179.0 or later) works the same way.
+1. Install denrei for Mac (brew install --cask be-hase/tap/denrei, or the zip from the link above) and open it. It appears in the menu bar. Allow access to the local network when macOS asks.
+2. In a terminal, go to a project directory (any folder but the home folder), run claude, accept its question about trusting the folder, send it a message, and quit it with /exit. The app lists the directories where Claude Code has been used on the Mac, so this puts the directory on the list. Nothing is installed in Claude Code.
+3. With the iPhone and the Mac on the same Wi-Fi, choose Pair a New Device… in the menu bar app. In the iOS app, tap Pair a Mac, scan the QR code, and allow access to the local network. Check that the six words are the same on both, then tap Words match on the iPhone and click Words Match on the Mac.
+4. In the app, open the Mac and tap +. Pick Claude Code and the directory from step 2, write an instruction such as "Create a file hello.txt that says hello", and tap Launch. The session opens. When Claude Code asks to write the file, the app shows the request with buttons to deny or allow it. Nothing is sent as a notification: what waits for the user shows in the app and in its widget.
+5. To resume a conversation instead, such as the one from step 2, tap + again, pick the directory, and choose the conversation under Conversation.
+6. Back at the Mac, choose the conversation under Conversations from your iPhone in the menu bar app, then Open in a Terminal: the same conversation goes on there.
+7. To try the internet path, turn off Wi-Fi on the iPhone (cellular data) with the Mac still online: the app connects to the Mac over the internet when the two networks allow a direct connection. If they don't, the app says so and suggests Personal Hotspot.
 
 Permissions:
 - Camera: scanning the pairing QR code, and taking photos to send to the agent.

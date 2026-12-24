@@ -1,1 +1,1 @@
-coding,agent,AI,remote,terminal,developer,approve,CLI,programming,hooks,session
+coding,agent,AI,remote,terminal,developer,approve,CLI,programming,session,diff,dictation,command
