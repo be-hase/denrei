@@ -158,7 +158,7 @@
     <p class="prose">経路は、接続のたびにアプリが選びます。どの経路でも、会話はiPhoneとMacだけが持つ鍵でエンドツーエンドに暗号化されます。Macがスリープしておらず、denrei for Macが起動している必要があります。</p>
     <ul class="legend" role="list">
       <li><svg viewBox="0 0 42 12" aria-hidden="true"><path class="d-chan" d="M3 6h36"/></svg>会話（エンドツーエンドで暗号化）</li>
-      <li><svg viewBox="0 0 42 12" aria-hidden="true"><path class="d-setup" d="M2 6h38"/></svg>ゲートウェイが中継する、暗号化されたメッセージ</li>
+      <li><svg viewBox="0 0 42 12" aria-hidden="true"><path class="d-setup" d="M2 6h38"/></svg>ゲートウェイが中継する、接続に必要な情報（暗号化）</li>
     </ul>
 
     <div class="paths">
@@ -194,13 +194,13 @@
         <figure>
           <svg class="d" viewBox="0 0 360 250" role="img" aria-labelledby="d2-t" aria-describedby="d2-d">
             <title id="d2-t">インターネット経由</title>
-            <desc id="d2-d">別々のネットワークにあるiPhoneとMac。接続の準備などに使う暗号化されたメッセージは、iPhoneからdenreiのゲートウェイを通ってMacに届き、返事も同じ道を戻ります。会話は、iPhoneとMacを直接結ぶ別の接続を通り、ゲートウェイは通りません。</desc>
+            <desc id="d2-d">別々のネットワークにあるiPhoneとMac。接続に必要な情報は暗号化され、iPhoneからdenreiのゲートウェイを通ってMacに届き、返事も同じ道を戻ります。会話は、iPhoneとMacを直接結ぶ別の接続を通り、ゲートウェイは通りません。</desc>
             <path class="d-setup" d="M70 142L132 62"/>
             <path class="d-setup" d="M228 62L282 148"/>
             <rect class="d-gw" x="105" y="14" width="150" height="48" rx="12"/>
             <text class="t-strong" x="180" y="35" text-anchor="middle">denreiのゲートウェイ</text>
             <text class="t-small" x="180" y="51" text-anchor="middle">Cloudflare Worker</text>
-            <text class="t-small" x="180" y="92" text-anchor="middle">メッセージを数通</text>
+            <text class="t-small" x="180" y="92" text-anchor="middle">接続に必要な情報を</text>
             <text class="t-small" x="180" y="106" text-anchor="middle">中継するだけ</text>
             <path class="d-chan" d="M96 180H246"/>
             <use href="#d-lock" x="158" y="167" width="26" height="26"/>
@@ -214,7 +214,7 @@
         </figure>
         <div>
           <h4><span class="num">2</span>インターネット経由</h4>
-          <p>Macはdenreiのゲートウェイにつながったままになります。ゲートウェイが中継するのは、接続の準備やペアリングの登録解除などに使う、暗号化された数通のメッセージだけです。そのあとiPhoneとMacは、WebRTCのデータチャネルで直接つながります。</p>
+          <p>Macはdenreiのゲートウェイにつながったままになります。ゲートウェイが中継するのは、お互いのネットワークアドレスなど接続に必要な情報と、ペアリングや登録解除の連絡だけです。どれも暗号化されています。そのあとiPhoneとMacは、WebRTCのデータチャネルで直接つながります。</p>
           <ul>
             <li>セッションの通信路がゲートウェイやほかのサーバーを通ることはありません。</li>
             <li>両方のネットワークが直接の接続を通さない場合はつながらず、アプリがそう表示します。そのときは、MacをiPhoneのインターネット共有につないでください。</li>
@@ -226,14 +226,14 @@
         <figure>
           <svg class="d" viewBox="0 0 360 290" role="img" aria-labelledby="d3-t" aria-describedby="d3-d">
             <title id="d3-t">ハブ経由</title>
-            <desc id="d3-d">同じネットワークにある2台のMac。1台はハブで、もう1台はローカルネットワークだけで使う設定のMacです。後者はゲートウェイにつながっていません。外にいるiPhoneは、ゲートウェイを通して接続を準備し、インターネット経由でハブとつながります。ハブは暗号化された会話を、中身を読まずにもう1台のMacへ転送します。暗号化はiPhoneとそのMacのあいだで行われます。</desc>
+            <desc id="d3-d">同じネットワークにある2台のMac。1台はハブで、もう1台はローカルネットワークだけで使う設定のMacです。後者はゲートウェイにつながっていません。外にいるiPhoneは、ゲートウェイを通して接続に必要な情報をやり取りし、インターネット経由でハブとつながります。ハブは暗号化された会話を、中身を読まずにもう1台のMacへ転送します。暗号化はiPhoneとそのMacのあいだで行われます。</desc>
             <rect class="d-net" x="8" y="136" width="344" height="146" rx="16"/>
             <text class="t-strong" x="344" y="124" text-anchor="end">同じネットワーク</text>
             <path class="d-setup" d="M96 46H186"/>
             <path class="d-setup" d="M208 68L101 165"/>
             <rect class="d-gw" x="190" y="20" width="150" height="48" rx="12"/>
             <text class="t-strong" x="265" y="41" text-anchor="middle">denreiのゲートウェイ</text>
-            <text class="t-small" x="265" y="57" text-anchor="middle">メッセージの中継だけ</text>
+            <text class="t-small" x="265" y="57" text-anchor="middle">接続に必要な情報だけ</text>
             <path class="d-chan" d="M70 84V166"/>
             <path class="d-chan" d="M112 196H246"/>
             <use href="#d-lock" x="166" y="183" width="26" height="26"/>
@@ -261,7 +261,7 @@
     </div>
 
     <h3 class="sub" id="gateway">ゲートウェイにわかること</h3>
-    <p class="prose">ゲートウェイは小さなCloudflare Workerです。暗号化されたメッセージを受け取るとすぐに転送します。中継するものは受け取る側に向けて暗号化され、受け取った側の中でだけ復号されます。</p>
+    <p class="prose">ゲートウェイは小さなCloudflare Workerです。接続に必要な情報や、ペアリングと登録解除の連絡を、受け取るとすぐに転送します。中継するものは受け取る側に向けて暗号化され、受け取った側の中でだけ復号されます。</p>
     <div class="sees">
       <div class="yes">
         <h4>わかること</h4>
@@ -270,13 +270,13 @@
           <li>Macとデバイスの公開署名鍵と、デバイスからの送信を認めるMacの許可</li>
           <li>リクエストごとのIPアドレス、日時、大きさ</li>
         </ul>
-        <p class="foot">メッセージの本文もリクエストのログも残しません。メモリの中にだけ、レート制限のカウンターを1分ほど、最近のリクエストのIDを2分ほど持ちます。</p>
+        <p class="foot">中継した内容もリクエストのログも残しません。メモリの中にだけ、レート制限のカウンターを1分ほど、最近のリクエストのIDを2分ほど持ちます。</p>
       </div>
       <div class="no">
         <h4>わからないこと</h4>
         <ul role="list">
           <li>会話。セッションの通信路はゲートウェイを通りません。</li>
-          <li>中継するメッセージの中身。ゲートウェイには復号できません。</li>
+          <li>中継するものの中身。ゲートウェイには復号できません。</li>
           <li>アカウント、名前、メールアドレス。そもそもありません。</li>
         </ul>
         <p class="foot">denreiはプッシュ通知を送りません。</p>
@@ -328,7 +328,7 @@
     <h2 id="trust">確かめられるつくり</h2>
     <ul class="cards" role="list">
       <li><strong>エンドツーエンド暗号化</strong><span>iPhoneとMacのあいだの通信路は、この2台だけが持つ鍵で暗号化されます。iPhoneの署名鍵はSecure Enclaveから出ません。</span></li>
-      <li><strong>アカウント不要</strong><span>ペアリングは自分のデバイスどうしで行います。登録するものはなく、ゲートウェイはアカウントもメッセージも保存しません。</span></li>
+      <li><strong>アカウント不要</strong><span>ペアリングは自分のデバイスどうしで行います。登録するものはなく、ゲートウェイはアカウントも中継した内容も保存しません。</span></li>
       <li><strong>権限はエージェントが判断</strong><span>denreiがClaude CodeやCodexの権限の仕組みをゆるめることはありません。iPhoneから答えられるようにするだけです。</span></li>
       <li><strong>オープンソース</strong><span>アプリ、デーモン、ゲートウェイのすべてが1つのリポジトリにあり、MITまたはApache 2.0ライセンスで提供しています。</span></li>
       <li><strong>仕様を公開</strong><span>設計仕様、設計判断の記録、プロトコルの形式モデルもリポジトリにあります（英語）。</span></li>

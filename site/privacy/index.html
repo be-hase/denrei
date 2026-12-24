@@ -35,7 +35,7 @@
   <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, and the gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
   <div class="note">
-    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted messages, such as the ones that set up a connection over the internet, never the conversation. It keeps no messages and no request logs: only rate-limit counters that last about a minute, and recent message ids for about two minutes, both in memory. denrei sends no push notifications. We don't sell data, and don't share it for advertising or tracking.</p>
+    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted requests, such as the ones that set up a connection over the internet, never the conversation. It keeps nothing of them and no request logs: only rate-limit counters that last about a minute, and recent request ids for about two minutes, both in memory. denrei sends no push notifications. We don't sell data, and don't share it for advertising or tracking.</p>
   </div>
 
   <ol class="toc">
@@ -56,7 +56,7 @@
 
   <h2 id="collect">What we collect</h2>
   <p>denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form.</p>
-  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and holds only short-lived rate-limit counters and recent message ids, in memory.</p>
+  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and holds only short-lived rate-limit counters and recent request ids, in memory.</p>
   <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the denrei app lists two data types: <strong>Device ID</strong> (the device's public key) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The address is counted under an HMAC (a keyed hash) of it, never under the address itself; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
@@ -103,24 +103,24 @@
   <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
 
   <h2 id="gateway">The gateway</h2>
-  <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your iPhone and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays those messages. denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
+  <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your iPhone and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays that exchange. denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
   <h3>What it receives</h3>
   <ul>
     <li>From denrei for Mac, while it is connected: the Mac's public key, which it proves it holds, and pings every 30 seconds.</li>
-    <li>From a device, for each message: the Mac's permission for that device's key to send to it (the two public keys and an expiry), a random id, the time, and the message itself. Messages are encrypted for the receiving side, so the gateway can't read them. So is the Mac's reply, which goes back the same way.</li>
+    <li>From a device, for each request: the Mac's permission for that device's key to send to it (the two public keys and an expiry), a random id, the time, and the request itself. Requests are encrypted for the receiving side, so the gateway can't read them. So is the Mac's reply, which goes back the same way.</li>
     <li>The time and size of each request and connection, and the IP address it comes from.</li>
   </ul>
   <h3>What it keeps</h3>
   <ul>
-    <li>It hands each message to the Mac at once and returns the reply. It has no queue and stores no messages.</li>
-    <li>To prevent abuse, it counts requests for about a minute: under the sending device's public key, and under an HMAC (a keyed one-way hash) of the requesting IP address (the IPv4 address, or the /64 range of an IPv6 address), made with a key only the gateway holds. It remembers recent message ids for about two minutes, to refuse a message sent twice. All of this is held in memory, not stored.</li>
+    <li>It hands each request to the Mac at once and returns the reply. It has no queue and stores no requests.</li>
+    <li>To prevent abuse, it counts requests for about a minute: under the sending device's public key, and under an HMAC (a keyed one-way hash) of the requesting IP address (the IPv4 address, or the /64 range of an IPv6 address), made with a key only the gateway holds. It remembers recent request ids for about two minutes, to refuse a request sent twice. All of this is held in memory, not stored.</li>
     <li>The gateway of the official builds keeps no request logs: its logs and log exports are turned off, and its log lines contain no keys or addresses.</li>
   </ul>
   <p>Cloudflare operates the infrastructure the gateway runs on.</p>
 
   <h2 id="network">Connections</h2>
   <p>On the same network, the app finds your Mac with Bonjour. The Mac announces itself under a name that changes daily and that only your paired devices recognize.</p>
-  <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted messages, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
+  <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted requests, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
 
   <h2 id="updates">Update checks on the Mac</h2>
   <p>While it runs, denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Settings &gt; Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>

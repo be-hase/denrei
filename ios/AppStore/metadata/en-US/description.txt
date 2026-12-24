@@ -16,7 +16,7 @@ ONE CONVERSATION ON BOTH
 Back at your desk, open the conversation in a terminal on the Mac, from the menu of denrei for Mac or with the command denrei resume. Later, go on with it on the iPhone.
 
 DIRECT AND END-TO-END ENCRYPTED
-On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted messages, such as the ones that set the connection up. Your conversations go only between your own devices, over a channel encrypted with keys only your iPhone and your Mac hold. denrei sends no push notifications.
+On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted requests, such as the ones that set the connection up. Your conversations go only between your own devices, over a channel encrypted with keys only your iPhone and your Mac hold. denrei sends no push notifications.
 
 NO ACCOUNT
 denrei has no account to create and no subscription. Pair your iPhone with your Mac once, by scanning a QR code and checking that the same six words appear on both.
