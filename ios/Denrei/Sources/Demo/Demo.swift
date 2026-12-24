@@ -10,6 +10,8 @@ import SwiftUI
 enum Demo: String {
     /// The Macs and their sessions.
     case sessions
+    /// The same without the docs session: every section of the list fits on an iPhone's screen.
+    case sections
     /// The six words of a pairing.
     case pairing
     /// An instruction with an image in the composer.
@@ -88,7 +90,7 @@ enum Demo: String {
         default: break
         }
         let studio = host("Studio Mac", keys)
-        studio.demo(studioMessages(shop: demo.shopAtMac), path: .local)
+        studio.demo(studioMessages(shop: demo.shopAtMac, docs: demo != .sections), path: .local)
         studio.demoAnswer = answer
         let mini = host("Mac mini", keys)
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
@@ -130,7 +132,7 @@ enum Demo: String {
                 json(["t": "event", "s": "claude:docs", "seq": 500, "at": now - 120_000, "kind": "prompt.state",
                       "command_id": refused.commandID, "state": "rejected", "reason": "20 instructions are already waiting",
                       "detail": ["code": "queue_full", "waiting": 20]]),
-            ])
+            ], path: .local)
         case .commands:
             studio.demo(commandsMessages())
         case .side:
@@ -220,7 +222,7 @@ enum Demo: String {
                 return try? JSONDecoder().decode(
                     CommandResult.self, from: json(["t": "result", "ok": true, "data": ["launch": "k5c2q7copy"]]))
             }
-        case .pairing, .voice, .connections, .empty:
+        case .sections, .pairing, .voice, .connections, .empty:
             break
         }
     }
@@ -419,8 +421,8 @@ enum Demo: String {
         return json(["t": "welcome", "clock": now, "host": host, "sessions": sessions])
     }
 
-    private static func studioMessages(shop atMac: [String: Any]?) -> [Data] {
-        let sessions = [
+    private static func studioMessages(shop atMac: [String: Any]?, docs: Bool) -> [Data] {
+        var sessions = [
             summary("claude:login", "claude", "my-app", turn: "awaiting_approval", label: say("Login screen", "ログイン画面")),
             summary("codex:site", "codex", "website", turn: "awaiting_approval", title: say("Shorter page title", "ページタイトルの短縮")),
             summary("claude:api", "claude", "api-server", turn: "running", title: say("Discount endpoint", "割引のエンドポイント"), more: [
@@ -435,6 +437,7 @@ enum Demo: String {
             summary("codex:notes", "codex", "notes", title: say("Notes by date", "メモの日付順")),
             summary("claude:old", "claude", "playground", title: say("Try the new API", "新しいAPIを試す"), rc: false, held: "released"),
         ]
+        if !docs { sessions.removeAll { $0["id"] as? String == "claude:docs" } }
         var seq = 0
         func event(_ s: String, _ kind: String, minutes: Double, _ fields: [String: Any]) -> Data {
             seq += 1
@@ -591,7 +594,7 @@ enum Demo: String {
             ]),
         ]
         // Notices: the same one said again, and one to act on.
-        out += [
+        out += !docs ? [] : [
             event("claude:docs", "prompt.state", minutes: 90, ["command_id": "demo-docs-1", "state": "delivered"]),
             event("claude:docs", "message.user", minutes: 90, [
                 "origin": "device", "command_id": "demo-docs-1",
