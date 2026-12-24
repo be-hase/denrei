@@ -184,7 +184,7 @@ What is left running is shown to devices ([Subagents and background tasks](#suba
 
 #### Held by another Codex
 
-The Codex app (the ChatGPT app at the Mac), a `codex exec` or an editor runs its threads in an app-server of its own. The daemon neither takes such a thread over nor ends what has it; a device goes on in a copy ([ADR-0028](../adr/0028-going-on-in-a-copy.md)).
+The Codex app (the ChatGPT app at the Mac), a `codex exec` or an editor runs its threads in an app-server of its own. The daemon neither takes such a thread over nor ends what has it; a device goes on in a copy ([ADR-0028](../adr/0028-going-on-in-a-copy.md)). An app started to use the resident app-server ([08](08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too)) is another client of it, as the terminal is, and none of this applies.
 
 - **Who has it.** Whoever has a thread open keeps `$CODEX_HOME/thread-writer-locks/<thread>.lock` open. For a thread with such a file the daemon looks for the process that has it open, to write, among those called `codex`, then once among all. None: the file was left behind, and holds nothing. The resident app-server (its pid in `app-server-daemon/daemon.pid`, or an executable of its package) is the one denrei shares. Any other has the thread, and is named after the app its executable is in, if it is in one. The files are never opened, locked or removed. A turn runs there when the thread's rollout ends in one that began since that process started.
 - **When it is looked for.** Every 2 seconds for the bound sessions whose thread the daemon hasn't open, for the conversations of `launch.history`, for the one `launch.start` resumes, and as Codex refuses a resume.
