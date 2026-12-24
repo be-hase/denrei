@@ -20,12 +20,15 @@ const EDGE: u64 = 256 * 1024;
 /// The most of a transcript read at one look for the tools it called; the rest at the next.
 const COUNTED: u64 = 32 * 1024 * 1024;
 /// The longest title, type and tool name.
-const TEXT: usize = 200;
+pub(super) const TEXT: usize = 200;
 
-/// The subagents of a conversation, by where their files are.
+/// What a conversation runs in the background, by where its files are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
+    /// The subagents' files.
     pub dir: PathBuf,
+    /// The conversation's transcript.
+    pub log: PathBuf,
     /// When the process at the Mac that has the conversation started (ms since the Unix epoch),
     /// if one has.
     pub since: Option<i64>,
@@ -49,9 +52,31 @@ impl Place {
                 _ => {}
             }
         }
+        // What a process at the Mac runs besides them.
+        for c in self.commands(redactor) {
+            if c.state == "running" {
+                running.push(c);
+            } else {
+                ended.push(c);
+            }
+        }
+        ended.sort_by_key(|t| std::cmp::Reverse(t.ended_at));
+        ended.truncate(most);
         running.sort_by_key(|t| t.started_at);
         running.extend(ended);
         running
+    }
+
+    /// The commands the process at the Mac that has the conversation runs in the background, and
+    /// ran.
+    fn commands(&self, redactor: &Redactor) -> Vec<TaskInfo> {
+        match self.since {
+            Some(since) => super::commands::all(&self.log, since, redactor),
+            None => {
+                super::commands::forget(&self.log);
+                Vec::new()
+            }
+        }
     }
 
     /// Those that run.
@@ -152,6 +177,10 @@ fn part(path: &Path, from: SeekFrom, most: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     f.take(most).read_to_end(&mut buf).ok()?;
     Some(buf)
+}
+
+pub(super) fn part_from(path: &Path, from: u64, most: u64) -> Option<Vec<u8>> {
+    part(path, SeekFrom::Start(from), most)
 }
 
 /// What a transcript ends with.
@@ -343,6 +372,7 @@ mod tests {
         std::fs::write(dir.path().join("agent-..x.jsonl"), "").unwrap();
         let mut place = Place {
             dir: dir.path().to_owned(),
+            log: dir.path().join("none.jsonl"),
             since: Some(crate::util::now_ms() - 60_000),
         };
         let all = place.all(50, &redactor());

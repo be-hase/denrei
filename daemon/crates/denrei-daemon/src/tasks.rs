@@ -158,9 +158,24 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
             }
         }
         CommandOp::TaskOutput { s, task } => {
-            let (plan, state) = match lock(engine).task_output_plan(s, task) {
+            let plan = lock(engine).task_output_plan(s, task);
+            let (plan, state) = match plan {
                 Ok(p) => p,
-                Err(r) => return named(r),
+                Err(r) => {
+                    // A command of a process at the Mac.
+                    let place = lock(engine).agents_place(s);
+                    let (place, id_) = (place.filter(|p| p.since.is_some()), task.clone());
+                    let read = move || crate::owned::commands::output(&place?.log, &id_);
+                    let redactor = lock(engine).redactor().clone();
+                    return match tokio::task::spawn_blocking(read).await.ok().flatten() {
+                        Some((Some(raw), state)) => data(serde_json::to_value(TaskOutput {
+                            state: state.into(),
+                            ..show(&redactor, &raw)
+                        })),
+                        Some((None, _)) => CommandResult::err(id, "no_output", Text::task_unread()),
+                        None => named(r),
+                    };
+                }
             };
             let shown = match plan {
                 Plan::Kept(o) => Some(o),

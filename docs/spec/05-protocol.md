@@ -1196,7 +1196,7 @@ A side chat is asked beside the session's conversation, which never sees it ([02
 
 What an agent runs beside its turn ([02-agent-adapters](02-agent-adapters.md#background-tasks-on-a-device)). A summary's `background` and `subagents` name what runs; these commands say more of it, and end it. All go over a channel only. A field is named `task` because `id` is the command's own.
 
-**The list.** `tasks.list` answers for any session the daemon knows (`no_session` otherwise), an ended one included, with `data.tasks`: what runs, oldest first, then what is scheduled, then what has ended, the latest first.
+**The list.** `tasks.list` answers for any session the daemon knows (`no_session` otherwise), an ended one included, with `data.tasks`: what runs, here or at the Mac, oldest first, then what is scheduled, then what has ended, the latest first.
 
 | Field | Meaning |
 | --- | --- |

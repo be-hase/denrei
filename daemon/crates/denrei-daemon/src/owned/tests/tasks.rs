@@ -680,7 +680,7 @@ async fn subagents_at_the_mac_are_listed_and_followed() {
         (Some(1), Some("Grep"))
     );
     assert!(!all[0].can_stop);
-    let read = || {
+    let follow = || {
         ask(
             &rig,
             CommandOp::TaskLog {
@@ -692,21 +692,48 @@ async fn subagents_at_the_mac_are_listed_and_followed() {
         )
     };
     let of = |r: CommandResult| -> TaskLog { serde_json::from_value(r.data.unwrap()).unwrap() };
-    let l = of(read().await.unwrap());
+    let l = of(follow().await.unwrap());
     assert_eq!((l.items.len(), l.state.as_str()), (2, "running"));
     assert!(l.items[1].open);
+
+    // A command it left in the background, with what that writes.
+    let own = lock(&rig.engine).agents_place(SID).unwrap().log;
+    let wrote = rig._dir.path().join(UUID).join("tasks/b7.output");
+    std::fs::create_dir_all(wrote.parent().unwrap()).unwrap();
+    std::fs::write(&wrote, "listening").unwrap();
+    let now = "2026-12-24T01:02:04Z";
+    let lines = [
+        json!({"type": "assistant", "timestamp": now, "message": {"content": [
+            {"type": "tool_use", "id": "t7", "name": "Bash", "input": {"command": "npm run dev"}}]}}),
+        json!({"type": "user", "timestamp": now, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t7", "content": ""}]},
+            "toolUseResult": {"backgroundTaskId": "b7", "backgroundOutputPath": wrote}}),
+    ];
+    let mut text = std::fs::read_to_string(&own).unwrap();
+    text.extend(lines.iter().map(|l| format!("{l}\n")));
+    std::fs::write(&own, text).unwrap();
+    rig.until("the summary names both", |e| {
+        e.session(SID).unwrap().background.len() == 2
+    })
+    .await;
+    let o = read(output(&rig, "b7").await.unwrap());
+    assert_eq!(
+        (o.text.as_str(), o.state.as_str()),
+        ("listening", "running")
+    );
 
     said["finished"] = json!(true);
     std::fs::write(&meta, said.to_string()).unwrap();
     rig.until("it is over", |e| {
-        e.session(SID).unwrap().background.is_empty()
+        let left = e.session(SID).unwrap().background;
+        left.len() == 1 && left[0].id == "b7"
     })
     .await;
-    assert_eq!(list(&rig).await[0].state, "done");
+    assert_eq!(list(&rig).await[1].state, "done");
     // It goes on with more, and the terminal is closed meanwhile.
     std::fs::write(&meta, json!({"description": "Look around"}).to_string()).unwrap();
     rig.until("it runs again", |e| {
-        e.session(SID).unwrap().background.len() == 1
+        e.session(SID).unwrap().background.len() == 2
     })
     .await;
     std::fs::remove_file(file).unwrap();
@@ -715,7 +742,7 @@ async fn subagents_at_the_mac_are_listed_and_followed() {
     })
     .await;
     assert_eq!(list(&rig).await[0].state, "ended");
-    assert_eq!(of(read().await.unwrap()).state, "ended");
+    assert_eq!(of(follow().await.unwrap()).state, "ended");
     drop(p);
     watcher.abort();
     rig.driver.abort();

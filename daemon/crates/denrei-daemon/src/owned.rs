@@ -2829,7 +2829,7 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
                 }
                 lock(&engine).owned_mac(&w.sid, hold);
             }
-            // What its subagents do there, which no one tells the daemon.
+            // What runs in it there, which no one tells the daemon.
             let since = records
                 .iter()
                 .filter(|r| r.conversation.as_deref() == Some(w.conversation.as_str()))
@@ -2883,6 +2883,7 @@ const RECORD_RETRY: Duration = Duration::from_millis(100);
 
 pub mod agents;
 pub mod codex;
+pub mod commands;
 pub mod mac;
 mod tasks;
 #[cfg(test)]

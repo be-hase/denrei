@@ -208,7 +208,7 @@ pub(super) fn end_state(msg: &Value) -> &'static str {
 }
 
 /// `Background command "…" completed (exit code 0)`: Claude Code says it in words only.
-fn exit_code(summary: &str) -> Option<i64> {
+pub(super) fn exit_code(summary: &str) -> Option<i64> {
     let (_, code) = summary.rsplit_once("exit code ")?;
     let end = code
         .find(|c: char| !c.is_ascii_digit() && c != '-')
@@ -218,7 +218,7 @@ fn exit_code(summary: &str) -> Option<i64> {
 
 /// A command's output without the line Claude Code adds as it ends (`[exited with code 0]`,
 /// `[killed]`), which its state says.
-fn without_note(text: &str) -> &str {
+pub(super) fn without_note(text: &str) -> &str {
     let whole = text.trim_end();
     let Some(at) = whole.rfind("\n[").filter(|_| whole.ends_with(']')) else {
         return text;

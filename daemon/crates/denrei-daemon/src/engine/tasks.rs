@@ -412,6 +412,7 @@ impl Engine {
         let path = s.rec.transcript_path.as_deref()?;
         Some(Place {
             dir: std::path::Path::new(path.strip_suffix(".jsonl")?).join("subagents"),
+            log: path.into(),
             since: s.mac_since,
         })
     }
@@ -424,7 +425,7 @@ impl Engine {
         Some((self.agents_place(sid)?, self.redactor.clone()))
     }
 
-    /// The subagents that run at the Mac in session `sid`'s conversation: its summary names them.
+    /// The commands and subagents that run at the Mac in session `sid`'s conversation: its summary names them.
     pub fn mac_agents(&mut self, sid: &str, running: &[TaskInfo]) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
