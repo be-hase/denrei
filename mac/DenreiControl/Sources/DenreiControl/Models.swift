@@ -347,6 +347,18 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Which terminal app opens a `.command` file.
+public enum TerminalChoice {
+    public static let terminal = "com.apple.Terminal"
+
+    /// By bundle identifiers: the app `chosen` in the menu; else the one macOS opens such files
+    /// with (`standard`); each only if it is among `installed`, those known to run the file and
+    /// not show its text, as an editor does. Else Terminal, which every Mac has.
+    public static func pick(chosen: String?, standard: String?, installed: [String]) -> String {
+        [chosen, standard].compactMap(\.self).first(where: installed.contains) ?? terminal
+    }
+}
+
 /// The script a Terminal window runs to open a device's conversation: `denrei resume <id>` in
 /// its directory, on the control socket the app uses. It removes itself as it starts.
 public enum ResumeScript {
@@ -389,8 +401,9 @@ public enum ResumeScript {
         return url
     }
 
-    /// The command that does the same, to paste into a terminal: `denrei` is what runs it
-    /// there, by name or by path, and `socket` the control socket when it isn't the usual one.
+    /// The command that does the same, to paste into a terminal: `denrei` is the path of the
+    /// binary, since a name needs a link on the `PATH` of the shell it is pasted into, and
+    /// `socket` the control socket when it isn't the usual one.
     /// The directory needn't be said: `denrei resume` goes to the conversation's.
     public static func command(denrei: String, session: String, socket: String?) -> String {
         // The agent's own id of the conversation, as the iPhone shows it.

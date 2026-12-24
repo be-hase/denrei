@@ -339,6 +339,18 @@ import Testing
                 """)
     }
 
+    @Test func anEditorNeverOpensTheScript() {
+        let installed = ["com.apple.Terminal", "com.googlecode.iterm2"]
+        let pick = { TerminalChoice.pick(chosen: $0, standard: $1, installed: installed) }
+        #expect(pick(nil, "com.googlecode.iterm2") == "com.googlecode.iterm2")
+        #expect(pick("com.apple.Terminal", "com.googlecode.iterm2") == "com.apple.Terminal")
+        // The default for such files is an editor, or the one chosen was uninstalled.
+        #expect(pick(nil, "com.microsoft.VSCode") == "com.apple.Terminal")
+        #expect(pick("com.mitchellh.ghostty", "com.googlecode.iterm2") == "com.googlecode.iterm2")
+        #expect(pick(nil, nil) == "com.apple.Terminal")
+        #expect(TerminalChoice.pick(chosen: nil, standard: nil, installed: []) == "com.apple.Terminal")
+    }
+
     @Test func theLogHasNoNamesOfConversations() {
         let s = DaemonStatus(
             version: "0.2.0", continued: [.init(id: "c1", title: "Secret client", device: "iPhone")])
@@ -347,8 +359,11 @@ import Testing
         #expect(s.continued.first?.title == "Secret client")
     }
 
-    @Test func theCopiedCommandIsShortWhereItCanBe() {
-        #expect(ResumeScript.command(denrei: "denrei", session: "claude:b3372839-fda9", socket: nil) == "denrei resume b3372839-fda9")
+    @Test func theCopiedCommandNamesTheBinary() {
+        #expect(
+            ResumeScript.command(
+                denrei: "/Applications/denrei for Mac.app/Contents/Helpers/denrei", session: "claude:b3372839-fda9",
+                socket: nil) == "'/Applications/denrei for Mac.app/Contents/Helpers/denrei' resume b3372839-fda9")
         #expect(
             ResumeScript.command(
                 denrei: "/Applications/denrei for Mac.app/Contents/Helpers/denrei", session: "codex:019b", socket: "/tmp/a b/c.sock")

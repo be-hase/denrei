@@ -286,8 +286,8 @@ import os
     ///
     /// The window comes from a `.command` file opened through Launch Services, not from an
     /// AppleScript to Terminal: opening a file needs no permission to control another app
-    /// (Automation), which a script would ask for, and it goes to the app the user picked for
-    /// `.command` files. The file is created the user's alone, in the app's temporary
+    /// (Automation), which a script would ask for, and it goes to the terminal the user picked
+    /// (`Terminals.open`). The file is created the user's alone, in the app's temporary
     /// directory, and removes itself as it runs.
     func openInTerminal(_ c: DeviceConversation) {
         let helper = BuildInfo.helper
@@ -327,12 +327,13 @@ import os
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(
             ResumeScript.command(
-                denrei: CommandLineTool.word(helper: BuildInfo.helper), session: c.id,
+                denrei: BuildInfo.helper.path, session: c.id,
                 socket: moved ? paths.socket.path : nil),
             forType: .string)
     }
 
-    /// The terminal app conversations open in, by its bundle identifier; nil: macOS's choice.
+    /// The terminal app conversations open in, by its bundle identifier; nil: the default
+    /// (`Terminals.standard`).
     var terminal: String? = Terminals.chosen {
         didSet { Terminals.chosen = terminal }
     }
