@@ -1079,6 +1079,9 @@ async fn a_conversation_open_at_the_mac_is_followed_there_and_takes_what_waited_
             "stop_reason": "tool_use"}}),
         json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+        // What was sent to the API repeats it.
+        json!({"type": "api-request-blob", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit"}]}}),
         json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}}],
             "stop_reason": "tool_use"}}),

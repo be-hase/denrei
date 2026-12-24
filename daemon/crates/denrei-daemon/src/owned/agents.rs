@@ -269,6 +269,7 @@ impl Calls {
                 continue;
             };
             let blocks = v.pointer("/message/content").and_then(Value::as_array);
+            let blocks = blocks.filter(|_| crate::transcript::said(&v));
             for b in blocks.into_iter().flatten() {
                 let s = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or_default();
                 match s("type") {
@@ -342,7 +343,8 @@ mod tests {
         };
         let result = json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
-        let after = json!({"type": "api-request"});
+        let after = json!({"type": "api-request-blob", "message": {"content": [
+            {"type": "tool_use", "id": "t2", "name": "Tool2", "input": {}}]}});
         let lines = [first, call(1), result, call(2), last, after];
         let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
         let path = dir.join(format!("agent-{id}.jsonl"));
@@ -409,15 +411,14 @@ mod tests {
     #[test]
     fn calls_are_counted_on_as_a_transcript_grows() {
         let mut c = Calls::default();
-        let call =
-            json!({"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash"}]}});
+        let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash"}]}});
         let text = format!("{call}\n{{\"mess");
         c.read(text.as_bytes());
         assert_eq!(
             (c.count, c.offset, c.open.len()),
             (1, text.len() as u64 - 6, 1)
         );
-        let done = json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}});
+        let done = json!({"type": "assistant", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}});
         c.read(format!("{done}\n").as_bytes());
         assert_eq!((c.count, c.open.len()), (1, 0));
     }

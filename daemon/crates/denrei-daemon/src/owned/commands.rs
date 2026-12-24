@@ -202,7 +202,8 @@ impl Read {
             return;
         }
         let content = v.pointer("/message/content");
-        for b in content.and_then(Value::as_array).into_iter().flatten() {
+        let blocks = content.filter(|_| crate::transcript::said(v));
+        for b in blocks.and_then(Value::as_array).into_iter().flatten() {
             let s = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or_default();
             if s("type") == "tool_use" {
                 let of = |k: &str| {

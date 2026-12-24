@@ -237,8 +237,20 @@ impl Record {
     }
 }
 
+/// Whether Claude Code record `v` is a part of the conversation: others (what was sent to the
+/// API, say) may repeat what one has.
+pub fn said(v: &Value) -> bool {
+    matches!(
+        v.get("type").and_then(Value::as_str),
+        Some("user" | "assistant")
+    )
+}
+
 /// The tool calls in a Claude Code record, or their results.
 fn tools_of(mut v: Value) -> Vec<MacItem> {
+    if !said(&v) {
+        return Vec::new();
+    }
     let Some(Value::Array(blocks)) = v.pointer_mut("/message/content").map(Value::take) else {
         return Vec::new();
     };
