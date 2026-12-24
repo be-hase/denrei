@@ -29,6 +29,8 @@ struct TimelineItem: Identifiable {
         var image: Attachment?
         /// Its approval was denied, so it never ran (`ok` is false).
         var denied = false
+        /// It doesn't run any more, and nothing tells how it went (`ok` is nil).
+        var untold = false
     }
 
     /// The event's sequence number, or a local id for rows made on this device.

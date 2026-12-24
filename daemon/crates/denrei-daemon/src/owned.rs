@@ -2433,6 +2433,7 @@ impl Driver {
             let mut input = self.input("SubagentStart");
             input["agent_id"] = json!(task);
             input["agent_type"] = json!(s("subagent_type"));
+            input["description"] = json!(s("description"));
             self.hook("SubagentStart", input).await;
         }
     }
@@ -2448,6 +2449,7 @@ impl Driver {
             self.subagents.retain(|_, t| *t != task);
             let mut input = self.input("SubagentStop");
             input["agent_id"] = json!(task);
+            input["state"] = json!(tasks::end_state(msg));
             self.hook("SubagentStop", input).await;
         }
     }

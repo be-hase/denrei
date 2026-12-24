@@ -16,7 +16,7 @@ pub mod tasks;
 pub mod text;
 
 pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
-pub use tasks::{TaskInfo, TaskOutput, TasksList};
+pub use tasks::{LogItem, TaskInfo, TaskLog, TaskOutput, TasksList};
 pub use text::Text;
 
 use std::collections::BTreeMap;
@@ -1287,6 +1287,17 @@ pub enum CommandOp {
     /// The end of what task `task` wrote, running or ended.
     #[serde(rename = "task.output")]
     TaskOutput { s: String, task: String },
+    /// What subagent `task` was told, did and said: the latest of it, only what comes after item
+    /// `after`, or what comes before item `before`.
+    #[serde(rename = "task.log")]
+    TaskLog {
+        s: String,
+        task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
     /// Ends task `task`; without one, all that run and are the session's.
     #[serde(rename = "task.stop")]
     TaskStop {
@@ -1341,6 +1352,7 @@ impl CommandOp {
         "side.clear",
         "tasks.list",
         "task.output",
+        "task.log",
         "task.stop",
         "schedule.cancel",
         "vocab.get",

@@ -838,7 +838,7 @@ enum Demo: String {
                  "command": "npm run dev -- --port 4000", "started_at": minutes(14.2), "can_stop": true],
                 ["id": "a1", "kind": "subagent", "state": "running",
                  "title": say("Find every place a discount is applied", "割引を適用している箇所をすべて探す"),
-                 "agent_type": "Explore", "started_at": minutes(0.8), "can_stop": true],
+                 "agent_type": "Explore", "started_at": minutes(0.8), "can_stop": true, "calls": 5, "tool": "Bash"],
                 wakeup("w1", say("Check whether the deploy finished", "デプロイが終わったか確認する"), now + 1_200_000),
                 wakeup("w2", say("Check the build", "ビルドを確認する"), now + 3_000_000),
                 ["id": "c1", "kind": "schedule", "state": "scheduled", "title": say("Summarize the new issues", "新しいIssueをまとめる"),
@@ -853,6 +853,41 @@ enum Demo: String {
         case "codex:notes":
             return [["id": "m1", "kind": "shell", "state": "running", "title": "python3 -m http.server 8000",
                      "started_at": minutes(42), "can_stop": true, "by": "mac"]]
+        default: return []
+        }
+    }
+
+    /// What `task.log` says of a subagent.
+    private static func log(_ task: String) -> [[String: Any]] {
+        func call(_ id: Int, _ name: String, _ about: String, _ input: [String: Any], _ more: [String: Any] = ["ok": true]) -> [String: Any] {
+            ["id": "\(id)", "kind": "tool", "name": name, "summary": "\(name) \(about)", "input": input].merging(more) { _, b in b }
+        }
+        let root = "/Users/me/src/api-server/src"
+        switch task {
+        case "a1":
+            return [
+                ["id": "0", "kind": "prompt", "text": say(
+                    "Find every place in this repository where a discount is applied to an amount. Look at the cart, the checkout, the receipts and the e-mails.\n\nFor each, give the file and line, what amount it changes, and whether it rounds.\n\nOnly read: change nothing.",
+                    "このリポジトリで、金額に割引を適用している箇所をすべて探してください。カート、決済、領収書、メールを見てください。\n\nそれぞれについて、ファイルと行、変更される金額、端数処理の有無を挙げてください。\n\n読むだけにして、何も変更しないでください。")],
+                ["id": "1", "kind": "text", "text": say("I'll search for the discount code first.", "まず割引に関するコードを検索します。")],
+                call(2, "Grep", "discount", ["pattern": "discount"], ["ok": true, "excerpt": "src/cart.ts\nsrc/checkout.ts\nsrc/receipt.ts"]),
+                call(3, "Read", "\(root)/cart.ts", ["file_path": "\(root)/cart.ts"]),
+                call(4, "Read", "\(root)/mail/receipt.ts", ["file_path": "\(root)/mail/receipt.ts"], ["ok": false, "excerpt": "File does not exist."]),
+                ["id": "5", "kind": "text", "text": say(
+                    "Two places so far: `applyDiscount` in **cart.ts** and the total in **receipt.ts**. I'll check how each rounds.",
+                    "これまでに2か所あります。**cart.ts**の`applyDiscount`と、**receipt.ts**の合計です。端数処理を確認します。")],
+                call(6, "Read", "\(root)/receipt.ts", ["file_path": "\(root)/receipt.ts"]),
+                call(7, "Bash", "", ["command": "git log --oneline -5 -- src/receipt.ts"],
+                     ["summary": "Bash: git log --oneline -5 -- src/receipt.ts", "open": true]),
+            ]
+        case "a0":
+            return [
+                ["id": "0", "kind": "prompt", "text": say("Check what the discount endpoint answers for bad input.", "割引エンドポイントが不正な入力に何を返すか確認してください。")],
+                call(1, "Read", "\(root)/routes/discount.ts", ["file_path": "\(root)/routes/discount.ts"]),
+                ["id": "2", "kind": "text", "text": say(
+                    "The endpoint answers 400 for an unknown code and 409 for one already used. An expired code still gets 200: it needs a check.",
+                    "エンドポイントは、不明なコードに400、使用済みのコードに409を返します。期限切れのコードには200を返すので、確認の追加が必要です。")],
+            ]
         default: return []
         }
     }
@@ -987,6 +1022,10 @@ enum Demo: String {
                 return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": ["text": "", "state": "done"]]))
             }
             data = ["text": text, "state": "running", "truncated": task == "b1"]
+        case .taskLog(_, let task, let page):
+            var items = log(task)
+            if case .latest(let after?) = page { items = Array(items.drop { $0["id"] as? String != after }.dropFirst()) }
+            data = ["items": items, "state": task == "a1" ? "running" : "done"]
         case .taskStop(let session, let task, _):
             ended.formUnion(task.map { [$0] } ?? tasks(session).filter { $0["can_stop"] != nil && $0["by"] == nil }.compactMap { $0["id"] as? String })
             data = [:]

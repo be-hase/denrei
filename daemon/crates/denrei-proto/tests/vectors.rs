@@ -871,11 +871,11 @@ fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
         CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
-        LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState,
+        LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, LogItem,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
         ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState, SlashCommand,
-        Subagent, Surface, TakeOver, TaskInfo, TaskOutput, TasksList, Text, TurnState, Want,
-        Welcome,
+        Subagent, Surface, TakeOver, TaskInfo, TaskLog, TaskOutput, TasksList, Text, TurnState,
+        Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1380,6 +1380,17 @@ fn message_vectors() -> Value {
                         ..TaskInfo::default()
                     },
                     TaskInfo {
+                        id: "a5e462e0472933f12".into(),
+                        kind: "subagent".into(),
+                        state: "running".into(),
+                        title: "Find the parser".into(),
+                        started_at: Some(1_765_700_000_000),
+                        can_stop: true,
+                        calls: Some(12),
+                        tool: Some("Grep".into()),
+                        ..TaskInfo::default()
+                    },
+                    TaskInfo {
                         id: "exec-1".into(),
                         kind: "shell".into(),
                         state: "running".into(),
@@ -1436,6 +1447,64 @@ fn message_vectors() -> Value {
             })
             .ok(),
             ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000005", None)
+        }))
+        .unwrap(),
+        "task_log": cmd(CommandOp::TaskLog {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            task: "a5e462e0472933f12".into(),
+            after: Some("1024.0".into()),
+            before: None,
+        }),
+        "task_log_before": cmd(CommandOp::TaskLog {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            task: "a5e462e0472933f12".into(),
+            after: None,
+            before: Some("1024.0".into()),
+        }),
+        "task_log_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("10".into()),
+            data: serde_json::to_value(TaskLog {
+                items: vec![
+                    LogItem {
+                        id: "0.0".into(),
+                        kind: "prompt".into(),
+                        at: Some(1_765_700_000_000),
+                        text: Some("Find who parses dates".into()),
+                        ..LogItem::default()
+                    },
+                    LogItem {
+                        id: "812.0".into(),
+                        kind: "tool".into(),
+                        name: Some("Edit".into()),
+                        summary: Some("Edit /r/date.rs".into()),
+                        input: Some(json!({"file_path": "/r/date.rs"})),
+                        diff: Some("--- a//r/date.rs\n+++ b//r/date.rs\n@@ -1 +1 @@\n-a\n+b\n".into()),
+                        ok: Some(true),
+                        excerpt: Some("updated".into()),
+                        ..LogItem::default()
+                    },
+                    LogItem {
+                        id: "1024.0".into(),
+                        kind: "text".into(),
+                        text: Some("`date.rs` does.".into()),
+                        ..LogItem::default()
+                    },
+                    LogItem {
+                        id: "1390.0".into(),
+                        kind: "tool".into(),
+                        name: Some("Bash".into()),
+                        summary: Some("Bash: Run its tests".into()),
+                        input: Some(json!({"command": "cargo test date"})),
+                        open: true,
+                        ..LogItem::default()
+                    },
+                ],
+                earlier: true,
+                gap: true,
+                state: "running".into(),
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000006", None)
         }))
         .unwrap(),
         "task_stop": cmd(CommandOp::TaskStop {

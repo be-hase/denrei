@@ -1197,6 +1197,7 @@ impl Engine {
         if let Some(s) = self.sessions.get_mut(sid) {
             s.background.clear();
             s.subagents.clear();
+            s.agent_work.clear();
             self.dirty.insert(sid.to_owned());
         }
         let turn = self

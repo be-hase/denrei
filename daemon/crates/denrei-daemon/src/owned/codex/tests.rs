@@ -243,6 +243,8 @@ struct Work {
     past: Vec<(String, Option<Value>)>,
     /// Which turn of the thread gave which subagent more to do, or started it.
     given: Vec<(String, String)>,
+    /// What each subagent did and said, as `thread/items/list` has it, oldest first.
+    items: HashMap<String, Vec<Value>>,
     /// Whether reads of the thread and interrupts of its turn are answered here; else they
     /// are the test's to answer.
     answers: bool,
@@ -358,6 +360,14 @@ impl Work {
                 });
                 r["data"].as_array_mut().unwrap().extend(past);
                 r
+            }
+            "thread/items/list" if self.items.contains_key(&thread) => {
+                assert_eq!(p["sortDirection"], "desc");
+                let from: usize = p["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+                let to = from + p["limit"].as_u64().unwrap() as usize;
+                let all = &self.items[&thread];
+                let page: Vec<&Value> = all.iter().rev().skip(from).take(to - from).collect();
+                json!({"data": page, "nextCursor": (to < all.len()).then(|| to.to_string())})
             }
             "thread/items/list" => {
                 let of = self.given.iter().filter(|(t, _)| p["turnId"] == json!(t));
@@ -610,6 +620,7 @@ impl Rig {
             sides_rx,
         ));
         lock(&engine).set_owned_driver(tx);
+        lock(&engine).set_codex(fake.clone());
         let (side_tx, side_rx) = mpsc::unbounded_channel();
         let bins = crate::launch::Bins {
             claude: None,

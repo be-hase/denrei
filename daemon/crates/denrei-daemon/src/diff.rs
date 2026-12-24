@@ -227,6 +227,13 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
     tool_diff_based(tool, input, mask).0
 }
 
+/// The diff of an edit by its input alone, for one that was made some time ago: what it replaced
+/// and with what, or all of a file it wrote.
+pub fn input_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Option<String> {
+    let path = input.get("file_path").and_then(Value::as_str)?;
+    diff_of(tool, input, path, None, true, mask)
+}
+
 /// `tool_diff`, with the state of the file it was computed from (`file_state` of the
 /// same bytes).
 pub fn tool_diff_based(

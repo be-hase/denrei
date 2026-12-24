@@ -620,7 +620,7 @@ extension SessionView {
 }
 
 /// A reply, or a row the layout doesn't group.
-private struct TimelineRow: View {
+struct TimelineRow: View {
     let item: TimelineItem
 
     var body: some View {
@@ -1241,7 +1241,7 @@ struct SessionHeader: View {
 }
 
 /// Tool calls next to each other: one outlined box, a line between them.
-private struct ToolGroup: View {
+struct ToolGroup: View {
     let items: [TimelineItem]
     let cwd: String
     @Environment(\.displayScale) private var scale
@@ -1417,6 +1417,7 @@ private struct ToolRow: View {
     @ViewBuilder
     private var status: some View {
         switch tool.ok {
+        case nil where tool.untold: Image(systemName: "circle.dashed").foregroundStyle(.secondary)
         case nil: ProgressView().controlSize(.mini)
         case true?: Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
         case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(Color.warningText)
@@ -1502,6 +1503,7 @@ extension TimelineItem.Tool {
     /// How it goes, and the size of its change.
     var spokenState: String {
         let state = switch ok {
+        case nil where untold: String(localized: "Ended", comment: "A background task, when how it ended isn't known")
         case nil: String(localized: "Running")
         case true?: String(localized: "Done")
         case false?: String(localized: "Failed")

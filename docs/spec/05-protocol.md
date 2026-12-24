@@ -1209,10 +1209,27 @@ What an agent runs beside its turn ([02-agent-adapters](02-agent-adapters.md#bac
 | `exit?` | A command's exit code |
 | `by?` | `mac` for one started at the Mac, `unsure` for one that may have been; absent for the session's own |
 | `can_stop?` | `task.stop` ends it. Absent for a subagent the running turn waits for, which `turn.stop` ends |
+| `calls?`, `tool?` | A subagent that runs: how many tools it has called, when the daemon saw it start, and the one it waits for |
 | `next_at?`, `recurring?` | A schedule: when it comes next, and whether it comes again and again |
 | `cancel?` | A schedule: what `schedule.cancel` does. `together` cancels every one that says so; `ask` has the agent cancel it, in a turn |
 
-**The output.** `task.output` answers with `data`: `text` (8 KiB at most, plain and masked), `truncated?` (there was more before it), `binary?` (it isn't text, and `text` is empty) and the task's `state`. Refused: `not_found` for a task the Mac doesn't know, `no_output` when nothing was kept of one that ended, `unavailable` when it can't be read at the moment. The list leaves out the command lines of older tasks when it would be too long. A device asks again while it shows the output of a task that runs, and not otherwise.
+**The output.** `task.output` answers with `data`: `text` (8 KiB at most, plain and masked), `truncated?` (there was more before it), `binary?` (it isn't text, and `text` is empty) and the task's `state`. Refused: `not_found` for a task the Mac doesn't know, `no_output` when nothing was kept of one that ended, `unavailable` when it can't be read at the moment. The list leaves out the command lines of older tasks when it would be too long. A device asks again while it shows the output or the log of a task that runs, and for the list while it shows a subagent that runs, and not otherwise.
+
+**A subagent's log.** `task.log` answers with what subagent `task` was told, did and said, running or ended. Without more it is the latest of it; with `after`, an item's `id`, only what comes after that item; with `before`, what comes right before it. `data` has the `items`, oldest first, at most 40 and about 96 KiB; `earlier?` (there is more before the first); `gap?`; and the task's `state`.
+
+| Field of an item | Meaning |
+| --- | --- |
+| `id` | Names it in the next `task.log`, and says nothing else |
+| `kind` | `prompt` (what it was told), `text` (what it said, Markdown) or `tool`. A device leaves out a kind it doesn't know |
+| `at?` | ms since the Unix epoch |
+| `text?` | A `prompt`'s or `text`'s, cut to 12,000 characters |
+| `name?`, `summary?`, `input?`, `diff?`, `diff_detail?` | A tool's, as in `tool.started`; long strings in `input` are cut |
+| `ok?`, `excerpt?` | As in `tool.finished`. Without `ok` it runs, or how it went isn't known |
+| `open?` | It still runs, and the item changes once more |
+
+- A device that follows a log asks with the `id` of the last item before the first `open` one, or of the last item when none is, and puts the answer in place of all it has after that item. When that is before every item it has, it asks without `after`.
+- `gap` says that the items don't follow `after`: more came than fits, or the daemon doesn't find the item. They replace all the device has. Without a `gap`, an answer to `after` says nothing of `earlier`.
+- Refused: `not_found` for what isn't a subagent of the session, `unavailable` when the log can't be read. The device then shows `task.output`, as it does with a daemon that doesn't know `task.log` (`unsupported`).
 
 **Stopping.** `task.stop` ends `task`, or without it all that run and are the session's. It is answered once they are over: ok, also when they were already (`task_over`), or after 3 seconds `still_runs`. A repeat of a stop of all ends nothing more, and says how the first went by then. One started at the Mac, or that may have been, is refused (`of_mac`) unless `mac` is true, with which the device says that the user knows.
 

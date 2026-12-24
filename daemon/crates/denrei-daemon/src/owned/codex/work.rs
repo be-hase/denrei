@@ -17,6 +17,7 @@ use super::{Conn, Connector, Event, initialize_params, rpc_error, user_client};
 use crate::control::SharedEngine;
 use crate::redact::Redactor;
 use crate::store::{CodexWork, WorkOwner};
+use crate::task_log::{Entry, ITEMS, Log, Page, What, page_of};
 use crate::tasks::Raw;
 
 /// How long one request has for its answer.
@@ -93,7 +94,7 @@ impl Fault {
 
 impl Rpc {
     /// A connection of its own, initialized.
-    async fn open(connector: &dyn Connector, cwd: &str) -> Result<Rpc, Text> {
+    pub(super) async fn open(connector: &dyn Connector, cwd: &str) -> Result<Rpc, Text> {
         // The directory may be gone, and is only where the commands that connect run.
         let cwd = if std::path::Path::new(cwd).is_dir() {
             cwd
@@ -903,6 +904,100 @@ pub(super) fn said_in(items: &[Value], redactor: &Redactor) -> Raw {
         text: crate::tasks::agent_page(&calls, said),
         cut: false,
     }
+}
+
+/// Page `page` of what subagent `kid` did and said, with what it does now (`doing`), which Codex
+/// lists only once it is over. `None`: Codex doesn't say.
+pub(super) async fn log(
+    rpc: &Rpc,
+    kid: &str,
+    doing: Vec<Entry>,
+    page: &Page,
+    runs: bool,
+    redactor: &Redactor,
+) -> Option<Log> {
+    // From the latest back, as far as the page needs.
+    let mut back: Vec<Entry> = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..PAGES {
+        let r = rpc
+            .call(
+                "thread/items/list",
+                json!({"threadId": kid, "limit": ITEMS + 1, "sortDirection": "desc",
+                       "cursor": cursor}),
+            )
+            .await
+            .ok()?;
+        back.extend(r.get("data")?.as_array()?.iter().filter_map(entry_of));
+        cursor = r.get("nextCursor").cloned().unwrap_or(Value::Null);
+        let found = |id: &str| back.iter().position(|e| e.id == id);
+        let enough = match page {
+            Page::Last => back.len() > ITEMS,
+            Page::After(id) => back.len() > ITEMS || found(id).is_some(),
+            Page::Before(id) => found(id).is_some_and(|n| back.len() - n > ITEMS + 1),
+        };
+        if enough || cursor.is_null() {
+            break;
+        }
+    }
+    back.reverse();
+    for e in doing {
+        if !back.iter().any(|b| b.id == e.id) {
+            // Where it began, so that it stays there once it is over.
+            let later = |b: &Entry| b.at.is_some() && b.at > e.at;
+            let at = back.iter().position(later).unwrap_or(back.len());
+            back.insert(at, e);
+        }
+    }
+    Some(page_of(&back, !cursor.is_null(), page, runs, redactor))
+}
+
+/// What item `e.item` of turn `e.turnId` says, as `thread/items/list` and `item/started` have
+/// it.
+pub(super) fn entry_of(e: &Value) -> Option<Entry> {
+    let item = e.get("item")?;
+    let s = |k: &str| str_of(item, k);
+    let status = s("status").unwrap_or("completed");
+    let tool = |name: &str, input: Value, given: Value| What::Tool {
+        name: name.to_owned(),
+        input,
+        result: (status != "inProgress").then(|| {
+            let ok = status == "completed" && crate::diff::tool_ok(name, &given);
+            (ok, given)
+        }),
+    };
+    let what = match s("type")? {
+        "agentMessage" | "plan" => {
+            What::Text(s("text").filter(|t| !t.trim().is_empty())?.to_owned())
+        }
+        "userMessage" => {
+            let parts = item.get("content")?.as_array()?;
+            let texts: Vec<&str> = parts.iter().filter_map(|p| str_of(p, "text")).collect();
+            What::Prompt(Some(texts.join("\n")).filter(|t| !t.trim().is_empty())?)
+        }
+        "dynamicToolCall" => tool(
+            s("tool").unwrap_or("tool"),
+            item.get("arguments").cloned().unwrap_or(Value::Null),
+            item.get("contentItems").cloned().unwrap_or(Value::Null),
+        ),
+        "collabAgentToolCall" => tool(
+            s("tool").unwrap_or("agent"),
+            json!({"prompt": s("prompt")}),
+            Value::Null,
+        ),
+        "imageView" => tool("view_image", json!({"path": s("path")}), Value::Null),
+        _ => {
+            let (name, input) = super::tool_of(item)?;
+            let given = super::tool_response(&name, item);
+            tool(&name, input, given)
+        }
+    };
+    let ms = |v: &Value| v.get("startedAtMs").and_then(Value::as_i64);
+    Some(Entry {
+        id: format!("{}/{}", str_of(e, "turnId")?, s("id")?),
+        at: ms(e).or_else(|| ms(item)),
+        what,
+    })
 }
 
 /// What a subagent is called: the last part of its path (`/root/tests`) is the agent's name for

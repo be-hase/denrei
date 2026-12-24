@@ -292,6 +292,8 @@ pub struct Session {
     background: Vec<denrei_proto::BackgroundTask>,
     /// The subagents running now, from `SubagentStart` and `SubagentStop` (in memory).
     subagents: Vec<denrei_proto::Subagent>,
+    /// What those that run have done, as far as the daemon saw (in memory).
+    agent_work: HashMap<String, tasks::AgentWork>,
     /// No turn runs: the one shown as awaiting approval only stands for what background
     /// subagents ask for (`Engine::aside_turn`).
     aside: bool,
@@ -342,6 +344,7 @@ impl Session {
             tail_gone: false,
             background: Vec::new(),
             subagents: Vec::new(),
+            agent_work: HashMap::new(),
             aside: false,
             stop_denies: None,
             mac_echo: false,
@@ -509,6 +512,8 @@ pub struct Engine {
     command_lists: std::sync::Arc<crate::launch::slash::Lists>,
     /// What runs besides the turn in the sessions the daemon runs, by session.
     tasks: HashMap<String, tasks::Live>,
+    /// How Codex is reached, once the daemon has said (`set_codex`).
+    codex: Option<std::sync::Arc<dyn crate::owned::codex::Connector>>,
     /// What each of the latest `task.stop`s of all ended, by its `command_id`: a retry ends no
     /// more than that.
     task_stops: VecDeque<(String, Vec<String>)>,
@@ -797,6 +802,7 @@ impl Engine {
             claude_catalog: std::sync::Arc::new(crate::launch::models::Catalog::none()),
             command_lists: std::sync::Arc::new(crate::launch::slash::Lists::none()),
             tasks: HashMap::new(),
+            codex: None,
             task_stops: VecDeque::new(),
         };
         engine.recover()?;
@@ -1500,6 +1506,7 @@ impl Engine {
         // Not followed without rc: what a new launch finds running is learnt from its reports.
         s.background.clear();
         s.subagents.clear();
+        s.agent_work.clear();
         self.dirty.insert(sid.to_owned());
         // Its process goes, and so does its launch.
         self.owned_rc_off(sid, &reason);
@@ -2269,6 +2276,7 @@ impl Engine {
             // Learnt again from what its process reports.
             s.background.clear();
             s.subagents.clear();
+            s.agent_work.clear();
         }
         let first = !self.sessions.contains_key(sid);
         if first {
@@ -2383,6 +2391,9 @@ impl Engine {
         });
         let summary = self.masked_summary(&name, &tool_input);
         let shown = display_input(&self.masked(&tool_input));
+        if let (Some(agent), Some(call)) = (&agent_id, &tool_use_id) {
+            self.agent_calls(sid, agent, call, &name);
+        }
         self.emit(
             sid,
             EventBody::ToolStarted {
@@ -2405,6 +2416,9 @@ impl Engine {
         self.hook_seen(sid);
         self.turn_seen(sid, input);
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
+        if let (Some(agent), Some(call)) = (s_str(input, "agent_id"), &tool_use_id) {
+            self.agent_called(sid, agent, call);
+        }
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
         self.pull_transcript(sid, None);
@@ -3001,6 +3015,12 @@ impl Engine {
         let agent_type = s_str(input, "agent_type")
             .filter(|t| !t.is_empty())
             .map(|t| self.clip(t, MAX_RUNNING_TEXT));
+        if event == "SubagentStart" {
+            self.agent_began(sid, id, s_str(input, "description").unwrap_or(""));
+        } else {
+            let state = s_str(input, "state").unwrap_or("ended");
+            self.foreground_agent_over(sid, id, state);
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -3015,6 +3035,7 @@ impl Engine {
             });
         } else {
             s.subagents.retain(|a| a.id != id);
+            s.agent_work.remove(id);
             // A background subagent that ended is no longer one of the session's tasks.
             let tasks = s.background.len();
             s.background.retain(|t| t.id != id);
@@ -3507,6 +3528,7 @@ impl Engine {
             | CommandOp::SessionUnarchive { .. }
             | CommandOp::TasksList { .. }
             | CommandOp::TaskOutput { .. }
+            | CommandOp::TaskLog { .. }
             | CommandOp::TaskStop { .. }
             | CommandOp::AttachChunk { .. }
             | CommandOp::AttachEnd { .. }

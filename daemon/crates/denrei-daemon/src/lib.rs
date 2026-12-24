@@ -25,6 +25,7 @@ pub mod redact;
 pub mod relay;
 pub mod side;
 pub mod store;
+pub mod task_log;
 pub mod tasks;
 pub mod transcript;
 pub mod util;
@@ -96,6 +97,10 @@ pub async fn run(
     // And the Codex threads, on the user's own Codex app-server.
     let connector = Arc::new(owned::codex::AppServer { bins: bins.clone() });
     let (sides_tx, sides_rx) = tokio::sync::mpsc::unbounded_channel();
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_codex(connector.clone());
     let owned_task = tokio::spawn(owned::run(
         engine.clone(),
         owned_rx,

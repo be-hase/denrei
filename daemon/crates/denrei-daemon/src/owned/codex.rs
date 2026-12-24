@@ -3262,6 +3262,9 @@ impl Thread {
                 self.began(&kid, &turn, true);
             }
         }
+        if method == "item/started" {
+            self.subagent_calls(agent, p);
+        }
         match (method, s("type")) {
             ("item/started", Some("fileChange")) => {
                 if let (Some(id), Some(patch)) = (s("id"), patch_of(&item)) {
@@ -3276,6 +3279,7 @@ impl Thread {
             ("thread/closed", _) => self.subagent_over(agent, None),
             ("item/completed", Some(_)) => {
                 let id = s("id").unwrap_or_default();
+                self.subagent_called(agent, id);
                 self.patches.remove(id);
                 self.settle_answers(id, s("status"));
                 // Idle, it was still listed for this command.
@@ -4320,6 +4324,9 @@ impl Thread {
             told: false,
             missed: false,
         });
+        if agent && turn != work::BEFORE {
+            self.e().agent_began(&self.sid, id, "");
+        }
     }
 
     /// Whose the turn that runs is, once that is settled, holds for what it started.
@@ -4691,6 +4698,20 @@ fn open_error(method: &str, why: &str) -> Text {
 
 /// What the daemon says of itself in `initialize`. `thread/settings/update`, turns'
 /// collaboration modes and `thread/backgroundTerminals/*` are experimental.
+/// Page `page` of the log of subagent `kid`, on a connection of its own. `None`: Codex doesn't
+/// say.
+pub async fn subagent_log(
+    connector: &dyn Connector,
+    cwd: &str,
+    kid: &str,
+    page: &crate::task_log::Page,
+    runs: bool,
+    redactor: &crate::redact::Redactor,
+) -> Option<crate::task_log::Log> {
+    let rpc = work::Rpc::open(connector, cwd).await.ok()?;
+    work::log(&rpc, kid, Vec::new(), page, runs, redactor).await
+}
+
 fn initialize_params() -> Value {
     json!({
         "clientInfo": crate::launch::codex::client(),

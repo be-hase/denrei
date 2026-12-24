@@ -79,6 +79,42 @@ struct BackgroundTasksTests {
         #expect(tasks.running.map(\.id) == ["b3"] && tasks.ending.isEmpty)
     }
 
+    /// A subagent's page is read on from what may still change, and shows its calls together.
+    @Test func aSubagentsLogIsReadOn() async throws {
+        var asked: [SubagentLog.Asked] = []
+        let call = #"{"id":"2","kind":"tool","name":"Grep","summary":"Grep x","input":{"pattern":"x"}"#
+        let (host, model) = try host(session) { op in
+            guard case let .taskLog(_, "a1", page) = op else { return #"{"t":"result","ok":false,"code":"unavailable","message":"x"}"# }
+            asked.append(page)
+            return switch page {
+            case .latest(nil):
+                #"{"t":"result","ok":true,"data":{"state":"running","earlier":true,"items":[{"id":"1","kind":"text","text":"Looking."},\#(call),"open":true}]}}"#
+            case .latest:
+                #"{"t":"result","ok":true,"data":{"state":"done","items":[\#(call)},{"id":"3","kind":"tool","name":"Read","summary":"Read a","input":{},"ok":true},{"id":"4","kind":"text","text":"Found."}]}}"#
+            case .before:
+                #"{"t":"result","ok":true,"data":{"state":"done","items":[{"id":"0","kind":"prompt","text":"Find x"}]}}"#
+            }
+        }
+        let tasks = BackgroundTasks(host: host, session: model)
+        let subagent = SessionTask(id: "a1", kind: .subagent, state: .running)
+        #expect(await tasks.readLog(subagent) == .read(.running))
+        #expect(await tasks.readLog(subagent) == .read(.done))
+        #expect(await tasks.readLog(subagent, earlier: true) == .read(.done))
+        #expect(asked == [.latest(after: nil), .latest(after: "1"), .before("1")])
+        let parts = try #require(tasks.logs["a1"]).parts
+        #expect(parts.map(\.id) == ["0", "1", "tools-2", "4"])
+        guard case .prompt(_, "Find x") = parts[0], case .entry(.tools(let calls)) = parts[2],
+              case .tool(let grep) = calls[0].kind, case .tool(let read) = calls[1].kind,
+              case .entry(.item(let first)) = parts[1], case .assistant(_, false) = first.kind,
+              case .entry(.item(let last)) = parts[3], case .assistant("Found.", true) = last.kind
+        else { Issue.record("not as shown"); return }
+        // Over without a word on how it went: it isn't shown as running.
+        #expect(grep.untold && !read.untold && read.ok == true)
+        // One the Mac can't read: its page shows its output.
+        #expect(await tasks.readLog(SessionTask(id: "a2", kind: .subagent, state: .done)) == .none)
+        #expect(!tasks.logsUnsupported)
+    }
+
     @Test func anOlderMacOnlyNamesWhatRuns() async throws {
         let (host, model) = try host(session) { _ in #"{"t":"result","ok":false,"code":"unsupported","message":"x"}"# }
         let tasks = BackgroundTasks(host: host, session: model)

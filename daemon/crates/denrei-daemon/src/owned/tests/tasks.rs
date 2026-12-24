@@ -1,7 +1,7 @@
 //! What runs in Claude Code's background: a Stop leaves it, a device looks at it and ends it,
 //! and a background subagent works beside the turn.
 
-use denrei_proto::{TaskInfo, TaskOutput, TasksList};
+use denrei_proto::{TaskInfo, TaskLog, TaskOutput, TasksList};
 
 use super::*;
 
@@ -580,5 +580,61 @@ async fn schedules_are_cancelled_together_or_by_asking_claude() {
     p.write(init(&rig.repo)).await;
     p.stop(json!([])).await;
     until_background(&rig, 0).await;
+    rig.driver.abort();
+}
+
+/// A subagent the turn waits for: what it does is counted and read from its transcript, and it
+/// stays in the list once it has ended.
+#[tokio::test]
+async fn a_subagent_the_turn_waits_for_is_followed_and_kept() {
+    let (rig, mut p) = begun_for_long().await;
+    p.write(
+        json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+        "tool_use_id": "toolu_a", "task_type": "local_agent", "subagent_type": "Explore",
+        "description": "Look around"}),
+    )
+    .await;
+    p.write(
+        json!({"type": "control_request", "request_id": "hook-t1", "request": {
+        "subtype": "hook_callback", "callback_id": PRE_TOOL_HOOK, "input": {
+        "hook_event_name": "PreToolUse", "tool_name": "Grep", "tool_use_id": "t1",
+        "tool_input": {"pattern": "x"}, "agent_id": "a1"}}}),
+    )
+    .await;
+    p.read().await.unwrap();
+    let all = list(&rig).await;
+    assert_eq!(all[0].title, "Look around");
+    assert!(all[0].started_at.is_some() && !all[0].can_stop);
+    assert_eq!(
+        (all[0].calls, all[0].tool.as_deref()),
+        (Some(1), Some("Grep"))
+    );
+
+    let path = lock(&rig.engine).agent_transcript(SID, "a1").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let told = json!({"type": "user", "message": {"content": "Find x"}});
+    std::fs::write(&path, format!("{told}\n")).unwrap();
+    let op = || CommandOp::TaskLog {
+        s: SID.into(),
+        task: "a1".into(),
+        after: None,
+        before: None,
+    };
+    let log = |r: CommandResult| -> TaskLog { serde_json::from_value(r.data.unwrap()).unwrap() };
+    let l = log(ask(&rig, op()).await.unwrap());
+    assert_eq!((l.items.len(), l.state.as_str()), (1, "running"));
+    p.notified("a1", "completed", "").await;
+    rig.until("it has ended", |e| {
+        e.session(SID).unwrap().subagents.is_empty()
+    })
+    .await;
+    let all = list(&rig).await;
+    assert_eq!((all.len(), all[0].state.as_str()), (1, "done"), "{all:?}");
+    assert_eq!(all[0].title, "Look around");
+    let l = log(ask(&rig, op()).await.unwrap());
+    assert_eq!(
+        (l.items[0].kind.as_str(), l.state.as_str()),
+        ("prompt", "done")
+    );
     rig.driver.abort();
 }

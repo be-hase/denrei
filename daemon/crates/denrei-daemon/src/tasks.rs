@@ -6,12 +6,14 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use denrei_proto::{CommandOp, CommandResult, TaskInfo, TaskOutput, TasksList, Text};
+use denrei_proto::{CommandOp, CommandResult, TaskInfo, TaskLog, TaskOutput, TasksList, Text};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::control::SharedEngine;
+use crate::owned::codex::Connector;
 use crate::redact::{REDACTED, Redactor};
+use crate::task_log::{self, Log, Page};
 
 /// The most of a task's output a device is shown: its end.
 pub const SHOWN: usize = 8 * 1024;
@@ -19,6 +21,9 @@ pub const SHOWN: usize = 8 * 1024;
 pub const READ: usize = 64 * 1024;
 /// How long the agent has to say what a task wrote.
 const OUTPUT_WAIT: Duration = Duration::from_secs(3);
+/// How long the agent has for a page of a subagent's log: a connection to Codex may have to be
+/// made for it.
+const LOG_WAIT: Duration = Duration::from_secs(10);
 /// How long the tasks a device stopped have to end.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// How much of a subagent's transcript is read, from its end.
@@ -35,6 +40,14 @@ pub enum TaskAsk {
     Output {
         id: String,
         answer: oneshot::Sender<Raw>,
+    },
+    /// Page `page` of the log of subagent `id`, whether it `runs` or has ended. Dropped
+    /// unanswered: it can't be told.
+    Log {
+        id: String,
+        page: Page,
+        runs: bool,
+        answer: oneshot::Sender<Log>,
     },
     /// End these; answered once none of them runs.
     Stop {
@@ -77,6 +90,15 @@ pub enum Plan {
     Transcript(PathBuf),
 }
 
+/// Where a subagent's log is.
+pub enum LogPlan {
+    /// A Claude Code subagent's transcript.
+    Transcript(PathBuf),
+    /// Codex has it: asked through the driver, or on a connection of its own from this
+    /// directory.
+    Codex(Option<Door>, std::sync::Arc<dyn Connector>, String),
+}
+
 fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
     e.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -85,7 +107,10 @@ fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
 pub fn is_command(op: &CommandOp) -> bool {
     matches!(
         op,
-        CommandOp::TasksList { .. } | CommandOp::TaskOutput { .. } | CommandOp::TaskStop { .. }
+        CommandOp::TasksList { .. }
+            | CommandOp::TaskOutput { .. }
+            | CommandOp::TaskLog { .. }
+            | CommandOp::TaskStop { .. }
     )
 }
 
@@ -93,7 +118,7 @@ pub fn is_command(op: &CommandOp) -> bool {
 pub fn waits(op: &CommandOp) -> bool {
     matches!(
         op,
-        CommandOp::TaskOutput { .. } | CommandOp::TaskStop { .. }
+        CommandOp::TaskOutput { .. } | CommandOp::TaskLog { .. } | CommandOp::TaskStop { .. }
     )
 }
 
@@ -144,6 +169,28 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
                 None => CommandResult::err(id, "unavailable", Text::task_unread()),
             }
         }
+        CommandOp::TaskLog {
+            s,
+            task,
+            after,
+            before,
+        } => {
+            let (plan, state) = match lock(engine).task_log_plan(s, task) {
+                Ok(p) => p,
+                Err(r) => return named(r),
+            };
+            let page = Page::new(after.as_deref(), before.as_deref());
+            let read = read_log(engine, plan, task, page, state == "running");
+            match tokio::time::timeout(LOG_WAIT, read).await.ok().flatten() {
+                Some(log) => data(serde_json::to_value(TaskLog {
+                    items: log.items,
+                    earlier: log.earlier,
+                    gap: log.gap,
+                    state,
+                })),
+                None => CommandResult::err(id, "unavailable", Text::task_unread()),
+            }
+        }
         CommandOp::TaskStop { s, task, mac } => {
             let (door, ids) = match lock(engine).task_stop_plan(id, s, task.as_deref(), *mac) {
                 Ok(p) => p,
@@ -167,6 +214,39 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
         }
         _ => CommandResult::err(id, "bad_request", Text::plain("not run here")),
     }
+}
+
+/// Page `page` of the log of subagent `task`. `None`: it can't be read.
+async fn read_log(
+    engine: &SharedEngine,
+    plan: LogPlan,
+    task: &str,
+    page: Page,
+    runs: bool,
+) -> Option<Log> {
+    let redactor = lock(engine).redactor().clone();
+    let (door, connector, cwd) = match plan {
+        LogPlan::Transcript(path) => {
+            let read = move || task_log::claude(&path, &page, runs, &redactor);
+            return tokio::task::spawn_blocking(read).await.ok().flatten();
+        }
+        LogPlan::Codex(door, connector, cwd) => (door, connector, cwd),
+    };
+    if let Some(door) = door {
+        let (answer, rx) = oneshot::channel();
+        let ask = TaskAsk::Log {
+            id: task.to_owned(),
+            page: page.clone(),
+            runs,
+            answer,
+        };
+        if door.send(ask).is_ok()
+            && let Ok(log) = rx.await
+        {
+            return Some(log);
+        }
+    }
+    crate::owned::codex::subagent_log(&*connector, &cwd, task, &page, runs, &redactor).await
 }
 
 /// `tasks` in one record of the channel: past `LISTED` bytes, the older ones go without their

@@ -1,6 +1,6 @@
 //! What a thread runs beside its turns: a Stop leaves it, and a device looks at it and ends it.
 
-use denrei_proto::{TaskInfo, TaskOutput, TasksList};
+use denrei_proto::{TaskInfo, TaskLog, TaskOutput, TasksList};
 
 use super::*;
 
@@ -438,4 +438,138 @@ fn a_subagents_calls_are_masked_whole() {
     let raw = super::super::work::said_in(&items, &redactor);
     assert!(raw.text.starts_with("Bash: echo x"), "{}", raw.text);
     assert!(!raw.text.contains("ghp_"), "{}", raw.text);
+}
+
+async fn log(rig: &Rig, id: &str, after: Option<&str>, before: Option<&str>) -> TaskLog {
+    let r = ask(
+        rig,
+        CommandOp::TaskLog {
+            s: SID.into(),
+            task: id.into(),
+            after: after.map(str::to_owned),
+            before: before.map(str::to_owned),
+        },
+    )
+    .await;
+    assert!(r.ok, "{r:?}");
+    serde_json::from_value(r.data.unwrap()).unwrap()
+}
+
+fn shown(log: &TaskLog) -> Vec<String> {
+    let text = |i: &denrei_proto::LogItem| i.text.clone().or(i.summary.clone()).unwrap();
+    log.items.iter().map(text).collect()
+}
+
+/// What a subagent did and said, with the command it waits for, which Codex lists only once it
+/// is over; also once the session has let go of the thread.
+#[tokio::test]
+async fn a_subagents_log_is_followed_as_it_works_and_read_once_it_ended() {
+    let mut rig = Rig::new(Duration::from_millis(300));
+    let (mut c, _) = rig.running("first", "t1").await;
+    let launch = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
+    rig.subagent_runs("t1", "kid");
+    let item = |n: i64, item: Value| json!({"threadId": "kid", "turnId": "kid-turn", "startedAtMs": n, "item": item});
+    let said = |n: i64| {
+        item(
+            n,
+            json!({"type": "agentMessage", "id": format!("m{n}"), "text": format!("said {n}")}),
+        )
+    };
+    let command = |status: &str| {
+        item(
+            50,
+            json!({"type": "commandExecution", "id": "c", "command": "make", "status": status,
+                "aggregatedOutput": "built", "exitCode": 0}),
+        )
+    };
+    let items: Vec<Value> = (0..45).map(said).collect();
+    rig.work().items.insert("kid".into(), items);
+    rig.work().tell("item/started", command("inProgress"));
+    let active = json!({"threadId": "kid", "status": {"type": "active"}});
+    c.note("thread/status/changed", active);
+    rig.until("the call is counted", |e| {
+        let all = e.tasks_list(SID).unwrap();
+        all.iter()
+            .any(|t| t.calls == Some(1) && t.tool.as_deref() == Some("Bash"))
+    })
+    .await;
+    let first = log(&rig, "kid", None, None).await;
+    assert_eq!((first.items.len(), first.earlier), (40, true));
+    assert_eq!(first.state, "running");
+    let [.., last, call] = &first.items[..] else {
+        panic!()
+    };
+    assert_eq!(call.summary.as_deref(), Some("Bash: make"));
+    assert!(call.open && call.ok.is_none(), "{call:?}");
+    let before = log(&rig, "kid", None, Some(&first.items[0].id)).await;
+    assert_eq!(shown(&before)[5], "said 5");
+    assert_eq!((before.items.len(), before.earlier), (6, false));
+
+    {
+        let mut w = rig.work();
+        let all = w.items.get_mut("kid").unwrap();
+        all.extend([command("completed"), said(60)]);
+        w.tell("item/completed", command("completed"));
+    }
+    // Taken in by the driver.
+    rig.until("the call is over", |e| {
+        e.tasks_list(SID).unwrap().iter().all(|t| t.tool.is_none())
+    })
+    .await;
+    let next = log(&rig, "kid", Some(&last.id), None).await;
+    assert_eq!(shown(&next), ["Bash: make", "said 60"]);
+    assert_eq!(next.items[0].id, call.id);
+    assert_eq!(next.items[0].excerpt.as_deref(), Some("built"));
+    assert!(next.items[0].ok == Some(true) && !next.gap);
+
+    // Over, and the thread let go of: asked on a connection of its own.
+    rig.work().kids[0].turn = None;
+    rig.work().kids[0].commands = 0;
+    rig.work().tell(
+        "turn/completed",
+        json!({"threadId": "kid", "turn": {"id": "kid-turn", "status": "completed"}}),
+    );
+    c.completed("t1");
+    let (id, _) = c.call("thread/unsubscribe").await;
+    c.reply(&id, json!({"status": "unsubscribed"}));
+    rig.until("released", |e| e.launch_held(&launch) == Some("released"))
+        .await;
+    let engine = rig.engine.clone();
+    let op = CommandOp::TaskLog {
+        s: SID.into(),
+        task: "kid".into(),
+        after: Some(next.items[0].id.clone()),
+        before: None,
+    };
+    let read = tokio::spawn(async move { crate::tasks::command(&engine, "log", &op).await });
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let r = read.await.unwrap();
+    let last: TaskLog = serde_json::from_value(r.data.unwrap()).unwrap();
+    assert_eq!(
+        (shown(&last), last.state.as_str()),
+        (vec!["said 60".into()], "done")
+    );
+    rig.driver.abort();
+}
+
+/// Only what is a subagent of the session has a log.
+#[tokio::test]
+async fn a_command_has_no_log() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("first", "t1").await;
+    rig.command_runs("t1", "serve");
+    c.completed("t1");
+    rig.until_background(1).await;
+    for task in ["serve", "other"] {
+        let op = CommandOp::TaskLog {
+            s: SID.into(),
+            task: task.into(),
+            after: None,
+            before: None,
+        };
+        let r = ask(&rig, op).await;
+        assert_eq!(r.code.as_deref(), Some("not_found"), "{task}");
+    }
+    rig.driver.abort();
 }

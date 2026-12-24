@@ -87,6 +87,7 @@ commands:
   /side-clear         forget the side chat; the next /side starts another
   /tasks              list what runs in the background of the selected session, and what did
   /output <id>        the end of what a background task wrote
+  /log <id>           the end of what a subagent was told, did and said
   /stop-task <id|all> [mac]
                       end one, or all that are the session's (mac: also one that may be the Mac's)
   /cancel <id>        cancel a schedule
@@ -1050,6 +1051,21 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (no commands)");
         }
     }
+    if let Some(items) = data.get("items").and_then(|i| i.as_array()) {
+        for i in items {
+            let of = |k: &str| i.get(k).and_then(|v| v.as_str());
+            let went = match i.get("ok").and_then(|o| o.as_bool()) {
+                _ if i.get("open").is_some() => " (running)",
+                Some(false) => " (failed)",
+                _ => "",
+            };
+            let text = of("text").or(of("summary")).unwrap_or_default();
+            for line in text.lines() {
+                println!("{}| {line}{went}", of("kind").unwrap_or_default());
+            }
+        }
+        println!("({})", data["state"].as_str().unwrap_or_default());
+    }
     if let Some(list) = data.get("tasks").and_then(|t| t.as_array()) {
         for t in list {
             let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
@@ -1409,6 +1425,14 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             Op::Cmd(CommandOp::TaskOutput {
                 s,
                 task: rest.to_owned(),
+            })
+        }),
+        "/log" if !rest.is_empty() => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::TaskLog {
+                s,
+                task: rest.to_owned(),
+                after: None,
+                before: None,
             })
         }),
         "/stop-task" if !rest.is_empty() => need_session(st).map(|s| {

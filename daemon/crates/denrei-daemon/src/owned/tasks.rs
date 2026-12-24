@@ -43,6 +43,8 @@ impl Driver {
                 self.tasks.stops.push((ids, answer));
                 self.stops_settled();
             }
+            // Read from its transcript.
+            TaskAsk::Log { .. } => {}
             // Sent once no turn runs (`cancel_wakeups`).
             TaskAsk::CancelWakeups => self.tasks.cancel_due = true,
         }
@@ -176,11 +178,7 @@ impl Driver {
         };
         let s = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("");
         let end = Ended {
-            state: match s("status") {
-                "completed" => "done",
-                "failed" => "failed",
-                _ => "stopped",
-            },
+            state: end_state(msg),
             exit: (kind == "shell").then(|| exit_code(s("summary"))).flatten(),
             output: None,
         };
@@ -197,6 +195,15 @@ impl Driver {
                 lock(&engine).task_wrote(&sid, &task, output);
             }
         });
+    }
+}
+
+/// How a task ended, by its `task_notification`.
+pub(super) fn end_state(msg: &Value) -> &'static str {
+    match msg.get("status").and_then(Value::as_str) {
+        Some("completed") => "done",
+        Some("failed") => "failed",
+        _ => "stopped",
     }
 }
 

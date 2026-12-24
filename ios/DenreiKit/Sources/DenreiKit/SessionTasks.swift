@@ -49,11 +49,16 @@ public struct SessionTask: Decodable, Sendable, Equatable, Identifiable {
     public var nextAt: Date?
     public var recurring: Bool
     public var cancel: Cancel?
+    /// A subagent that runs: how many tools it has called, if the Mac knows, and the one it
+    /// waits for.
+    public var calls: Int?
+    public var tool: String?
 
     public init(
         id: String, kind: Kind, state: State, title: String = "", command: String? = nil, agentType: String? = nil,
         startedAt: Date? = nil, endedAt: Date? = nil, exit: Int64? = nil, by: Starter? = nil, canStop: Bool = false,
-        nextAt: Date? = nil, recurring: Bool = false, cancel: Cancel? = nil
+        nextAt: Date? = nil, recurring: Bool = false, cancel: Cancel? = nil,
+        calls: Int? = nil, tool: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -69,6 +74,8 @@ public struct SessionTask: Decodable, Sendable, Equatable, Identifiable {
         self.nextAt = nextAt
         self.recurring = recurring
         self.cancel = cancel
+        self.calls = calls
+        self.tool = tool
     }
 
     public init(from decoder: any Decoder) throws {
@@ -103,6 +110,8 @@ public struct SessionTask: Decodable, Sendable, Equatable, Identifiable {
         case "ask": .ask
         default: nil
         }
+        calls = c.opt("calls")
+        tool = c.opt("tool")
     }
 
     /// The tasks of a `tasks.list` result, in the Mac's order; an entry that can't be read is

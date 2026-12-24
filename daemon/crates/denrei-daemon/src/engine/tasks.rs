@@ -6,8 +6,10 @@ use denrei_proto::{SCHEDULE, TaskInfo, TaskOutput};
 
 use super::*;
 use crate::store::TaskRec;
-use crate::tasks::{Door, Ended, Plan, TaskAsk};
+use crate::tasks::{Door, Ended, LogPlan, Plan, TaskAsk};
 
+/// How many subagents of a session are counted for.
+const MAX_AGENTS: usize = 256;
 /// The longest command line kept with a task, in characters.
 const MAX_COMMAND: usize = 4000;
 
@@ -18,6 +20,18 @@ pub(super) struct Live {
     door: Door,
     running: BTreeMap<String, TaskRec>,
     schedules: Vec<TaskInfo>,
+}
+
+/// What the daemon has seen a running subagent do.
+#[derive(Debug, Clone, Default)]
+pub(super) struct AgentWork {
+    /// What the agent said it does.
+    title: String,
+    started_at: Option<i64>,
+    /// How many tools it has called.
+    calls: u32,
+    /// Those that run: id and name.
+    tools: Vec<(String, String)>,
 }
 
 impl Live {
@@ -256,6 +270,17 @@ impl Engine {
             })
             .collect::<Vec<_>>();
         running.extend(waited_for);
+        for t in &mut running {
+            let Some(w) = s.agent_work.get(&t.id) else {
+                continue;
+            };
+            if t.title.is_empty() {
+                t.title.clone_from(&w.title);
+            }
+            t.started_at = t.started_at.or(w.started_at);
+            t.calls = Some(w.calls);
+            t.tool = w.tools.last().map(|(_, name)| name.clone());
+        }
         running.extend(live.map(|l| l.schedules.clone()).unwrap_or_default());
         let ended = self.store.tasks(sid).unwrap_or_default();
         running.extend(
@@ -265,6 +290,112 @@ impl Engine {
                 .map(|t| t.info),
         );
         Ok(running)
+    }
+
+    /// Subagent `agent` of session `sid` has started: from here on, what it calls is counted.
+    pub fn agent_began(&mut self, sid: &str, agent: &str, title: &str) {
+        let title = self.clip(title, MAX_RUNNING_TEXT);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.agent_work.len() >= MAX_AGENTS && !s.agent_work.contains_key(agent) {
+            return;
+        }
+        s.agent_work.entry(agent.to_owned()).or_insert(AgentWork {
+            title,
+            started_at: Some(now_ms()),
+            ..AgentWork::default()
+        });
+    }
+
+    /// Subagent `agent` calls tool `name`.
+    pub fn agent_calls(&mut self, sid: &str, agent: &str, call: &str, name: &str) {
+        let name = self.clip(name, MAX_RUNNING_TEXT);
+        if let Some(w) = self.agent_work(sid, agent)
+            && !w.tools.iter().any(|(id, _)| id == call)
+        {
+            w.calls = w.calls.saturating_add(1);
+            if w.tools.len() == 16 {
+                w.tools.remove(0);
+            }
+            w.tools.push((call.to_owned(), name));
+        }
+    }
+
+    /// ...which is over.
+    pub fn agent_called(&mut self, sid: &str, agent: &str, call: &str) {
+        if let Some(w) = self.agent_work(sid, agent) {
+            w.tools.retain(|(id, _)| id != call);
+        }
+    }
+
+    fn agent_work(&mut self, sid: &str, agent: &str) -> Option<&mut AgentWork> {
+        self.sessions.get_mut(sid)?.agent_work.get_mut(agent)
+    }
+
+    /// Subagent `agent` of session `sid`, for which its turn waited, has ended as `state`: it is
+    /// kept as those of the background are.
+    pub(super) fn foreground_agent_over(&mut self, sid: &str, agent: &str, state: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let (Some(was), Some(w)) = (
+            s.subagents.iter().find(|a| a.id == agent),
+            s.agent_work.get(agent),
+        ) else {
+            return;
+        };
+        // One of the background is kept by its own end (`task_ended`).
+        if matches!(self.store.task(sid, agent), Ok(None)) {
+            let info = TaskInfo {
+                id: agent.to_owned(),
+                kind: "subagent".into(),
+                state: state.to_owned(),
+                title: w.title.clone(),
+                agent_type: was.agent_type.clone(),
+                started_at: w.started_at,
+                ended_at: Some(now_ms()),
+                ..TaskInfo::default()
+            };
+            self.ops.push(StoreOp::Task(Box::new(TaskRec {
+                session_id: sid.to_owned(),
+                info,
+                output: None,
+            })));
+        }
+    }
+
+    /// Where the log of subagent `task` of session `sid` is, and the subagent's state.
+    #[allow(clippy::result_large_err)]
+    pub fn task_log_plan(&self, sid: &str, task: &str) -> Result<(LogPlan, String), CommandResult> {
+        let unknown = || CommandResult::err("", "not_found", Text::task_unknown());
+        let s = self.sessions.get(sid).ok_or_else(unknown)?;
+        let live = self.live(sid);
+        let state = if s.subagents.iter().any(|a| a.id == task)
+            || live.is_some_and(|l| l.runs_agent(task))
+        {
+            "running".to_owned()
+        } else {
+            let kept = self.store.task(sid, task).unwrap_or_default();
+            let kept = kept.filter(|t| t.info.kind == "subagent");
+            kept.ok_or_else(unknown)?.info.state
+        };
+        let plan = match s.rec.agent {
+            Agent::Claude => {
+                LogPlan::Transcript(self.agent_transcript(sid, task).ok_or_else(unknown)?)
+            }
+            Agent::Codex => LogPlan::Codex(
+                live.map(|l| l.door.clone()),
+                self.codex.clone().ok_or_else(unknown)?,
+                s.rec.cwd.clone(),
+            ),
+        };
+        Ok((plan, state))
+    }
+
+    /// How Codex is reached for the log of a subagent whose thread's session has no driver.
+    pub fn set_codex(&mut self, connector: std::sync::Arc<dyn crate::owned::codex::Connector>) {
+        self.codex = Some(connector);
     }
 
     /// Where the output of task `task` of session `sid` is, and the task's state.

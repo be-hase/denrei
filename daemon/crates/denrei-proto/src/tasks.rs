@@ -2,6 +2,7 @@
 //! docs/spec/05-protocol.md#background-tasks).
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The `data` of a `tasks.list` result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -55,6 +56,12 @@ pub struct TaskInfo {
     /// at once; `ask` has the agent cancel it, in a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<String>,
+    /// A subagent that runs: how many tools it has called, if the daemon saw it start, and the
+    /// one it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 /// The `data` of a `task.output` result: the end of what it wrote.
@@ -70,4 +77,52 @@ pub struct TaskOutput {
     pub binary: bool,
     /// The task's state, as in `tasks.list`.
     pub state: String,
+}
+
+/// The `data` of a `task.log` result: what a subagent was told, did and said, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskLog {
+    pub items: Vec<LogItem>,
+    /// There is more before the first item.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
+    /// Asked with `after`: these don't follow it. What the device has is replaced by them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gap: bool,
+    /// The task's state, as in `tasks.list`.
+    pub state: String,
+}
+
+/// One thing a subagent was told, did or said. `kind` is an open set: a device leaves out one
+/// it doesn't know.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LogItem {
+    /// Names it in the next `task.log`, and says nothing else.
+    pub id: String,
+    /// `prompt` (what it was told), `text` (what it said, Markdown) or `tool`.
+    pub kind: String,
+    /// ms since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A tool's, as in `tool.started` and `tool.finished`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_detail: Option<Value>,
+    /// Absent while it runs, and when how it went isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+    /// It still runs: the item is sent again as it changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }

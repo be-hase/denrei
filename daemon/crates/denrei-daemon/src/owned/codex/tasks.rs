@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Event, Thread, WorkOwner, work};
+use crate::task_log::{Entry, What};
 use crate::tasks::{Ended, Raw, Tail, TaskAsk};
 
 /// How many ended commands are remembered.
@@ -35,6 +36,8 @@ pub(super) struct Tasks {
     over: VecDeque<String>,
     /// The subagents that run, as devices were last shown them.
     agents: HashMap<String, work::Shown>,
+    /// What each subagent does right now, with its turn: Codex lists an item once it is over.
+    doing: HashMap<String, Vec<Entry>>,
     /// How each subagent's last turn ended.
     turns: HashMap<String, &'static str>,
     /// The tasks a device stopped, until none of them runs.
@@ -121,6 +124,32 @@ impl Thread {
         !stopped
     }
 
+    /// Subagent `agent` began what `p` (`item/started`) says.
+    pub(super) fn subagent_calls(&mut self, agent: &str, p: &Value) {
+        let Some(entry) = work::entry_of(p) else {
+            return;
+        };
+        let What::Tool { name, .. } = &entry.what else {
+            return;
+        };
+        let call = p.pointer("/item/id").and_then(Value::as_str);
+        self.e()
+            .agent_calls(&self.sid, agent, call.unwrap_or_default(), name);
+        let doing = self.tasks.doing.entry(agent.to_owned()).or_default();
+        doing.retain(|e| e.id != entry.id);
+        if doing.len() < OVER {
+            doing.push(entry);
+        }
+    }
+
+    /// Its item `call` is over.
+    pub(super) fn subagent_called(&mut self, agent: &str, call: &str) {
+        self.e().agent_called(&self.sid, agent, call);
+        if let Some(doing) = self.tasks.doing.get_mut(agent) {
+            doing.retain(|e| e.id.rsplit('/').next() != Some(call));
+        }
+    }
+
     /// Turn `turn` of subagent `agent` ended.
     pub(super) fn subagent_turn_over(&mut self, agent: &str, turn: &Value) {
         let state = match turn.get("status").and_then(Value::as_str) {
@@ -133,6 +162,10 @@ impl Thread {
             self.tasks.turns.retain(|id, _| running.contains_key(id));
         }
         self.tasks.turns.insert(agent.to_owned(), state);
+        for e in self.tasks.doing.remove(agent).into_iter().flatten() {
+            let call = e.id.rsplit('/').next().unwrap_or_default();
+            self.e().agent_called(&self.sid, agent, call);
+        }
     }
 
     /// What `list`, just read, shows as running beside the turn: not what the turn waits for,
@@ -263,6 +296,20 @@ impl Thread {
                     }
                     None => {}
                 }
+            }
+            TaskAsk::Log {
+                id,
+                page,
+                runs,
+                answer,
+            } => {
+                let redactor = self.e().redactor().clone();
+                let doing = self.tasks.doing.get(&id).cloned().unwrap_or_default();
+                tokio::spawn(async move {
+                    if let Some(log) = work::log(&rpc, &id, doing, &page, runs, &redactor).await {
+                        let _ = answer.send(log);
+                    }
+                });
             }
             TaskAsk::Stop { ids, mac, answer } => {
                 self.tasks.ending.extend(ids.iter().cloned());

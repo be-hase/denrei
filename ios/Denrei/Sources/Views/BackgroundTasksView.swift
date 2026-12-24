@@ -18,7 +18,10 @@ struct BackgroundTasksSheet: View {
         _tasks = State(initialValue: BackgroundTasks(host: host, session: session))
     }
 
-    /// The Mac is asked again as any of this changes, and otherwise not.
+    /// How often the Mac is asked for the list while a subagent runs.
+    private static let every = Duration.seconds(3)
+
+    /// The Mac is asked again as any of this changes, and otherwise only while a subagent runs.
     private struct Asked: Equatable {
         var online: Bool
         var active: Bool
@@ -58,7 +61,14 @@ struct BackgroundTasksSheet: View {
         .presentationDetents([.medium, .large])
         .task(id: Asked(online: tasks.host.state == .online, active: scenePhase == .active,
                         background: session.summary.background, subagents: session.summary.subagents)) {
-            if scenePhase == .active { await tasks.load() }
+            guard scenePhase == .active else { return }
+            await tasks.load()
+            // How far the subagents are, which no summary says.
+            while tasks.running.contains(where: { $0.calls != nil }) {
+                try? await Task.sleep(for: Self.every)
+                if Task.isCancelled { return }
+                await tasks.load()
+            }
         }
         .alert("Couldn't do that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
@@ -67,23 +77,33 @@ struct BackgroundTasksSheet: View {
         }
     }
 
-    private var running: some View {
-        Section("Running") {
-            rows(tasks.running)
-            if tasks.stoppable.count > 1 {
-                Button("Stop All", role: .destructive) {
-                    asked = tasks.stoppable
-                    stoppingAll = true
-                }
-                    .disabled(tasks.host.state != .online || !tasks.ending.isEmpty)
-                    .confirmationDialog("Stop \(asked.count) tasks?", isPresented: $stoppingAll, titleVisibility: .visible) {
-                        Button("Stop All", role: .destructive) {
-                            Task { problem = await tasks.stop(asked) }
-                        }
-                    } message: {
-                        Text("The work under way in them is lost. The session goes on.")
-                    }
+    /// What runs, by what it is, and Stop All, which is for both.
+    @ViewBuilder private var running: some View {
+        let subagents = tasks.running.filter { $0.kind == .subagent }
+        let commands = tasks.running.filter { $0.kind != .subagent }
+        if !subagents.isEmpty {
+            Section("Subagents") { rows(subagents) }
+        }
+        if !commands.isEmpty {
+            Section("Commands") { rows(commands) }
+        }
+        if tasks.stoppable.count > 1 {
+            Section { stopAll }
+        }
+    }
+
+    private var stopAll: some View {
+        Button("Stop All", role: .destructive) {
+            asked = tasks.stoppable
+            stoppingAll = true
+        }
+        .disabled(tasks.host.state != .online || !tasks.ending.isEmpty)
+        .confirmationDialog("Stop \(asked.count) tasks?", isPresented: $stoppingAll, titleVisibility: .visible) {
+            Button("Stop All", role: .destructive) {
+                Task { problem = await tasks.stop(asked) }
             }
+        } message: {
+            Text("The work under way in them is lost. The session goes on.")
         }
     }
 
@@ -106,7 +126,7 @@ struct BackgroundTasksSheet: View {
     }
 }
 
-/// One task: what it does, and under it what it is and for how long it runs, or how it ended.
+/// One task: what it does, and under it how far it is, or how it ended.
 private struct TaskRow: View {
     let task: SessionTask
     let ending: Bool
@@ -145,14 +165,17 @@ private struct TaskRow: View {
     private func detail(at now: Date) -> String {
         let parts: [String?] = switch task.state {
         case .running:
-            [ending ? String(localized: "Stopping…") : task.kindText, task.elapsed(at: now), task.byText]
+            // What it is, its section says.
+            [ending ? String(localized: "Stopping…") : task.agentType, task.elapsed(at: now),
+             ending ? nil : task.workText, task.byText]
         case .scheduled:
             [task.scheduleText]
         default:
             [task.stateText, task.elapsed(at: now),
              task.endedAt.map { SessionTask.when($0, dated: !Calendar.current.isDateInToday($0)) }]
         }
-        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let known = parts.compactMap { $0 }.filter { !$0.isEmpty }
+        return known.isEmpty ? task.stateText : known.joined(separator: " · ")
     }
 }
 
@@ -166,6 +189,9 @@ private struct TaskPage: View {
     /// As it was last listed: it may leave the list while its page is open.
     @State private var last: SessionTask?
     @State private var read: BackgroundTasks.Read?
+    /// A subagent whose log the Mac doesn't have: its page shows its output, as a command's.
+    @State private var noLog = false
+    @State private var readingEarlier = false
     @State private var problem: String?
     @State private var asking = false
     /// What the Mac said of a cancel still to come.
@@ -185,8 +211,14 @@ private struct TaskPage: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in page(proxy) }
+    }
+
+    private func page(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
-            if let task {
+            if let task, showsLog(task) {
+                log(task, proxy)
+            } else if let task {
                 VStack(alignment: .leading, spacing: 16) {
                     if task.kind != .schedule {
                         if let command = task.command {
@@ -232,10 +264,38 @@ private struct TaskPage: View {
         }
     }
 
+    private func showsLog(_ task: SessionTask) -> Bool {
+        task.kind == .subagent && !tasks.logsUnsupported && (!noLog || tasks.logs[task.id] != nil)
+    }
+
+    /// Reads what the subagent did since while it runs and the page is in front, and the last of
+    /// it once it has ended.
+    private func followLog(_ task: SessionTask) async {
+        let running = task.state == .running
+        while !Task.isCancelled {
+            switch await tasks.readLog(task) {
+            case .read(let state):
+                if !running { return }
+                // Over by now, which the summary may not have said.
+                if state != .running { await tasks.load() }
+            case .none:
+                noLog = true
+                if !showsLog(task) || !running { return }
+            case .failed:
+                break
+            }
+            try? await Task.sleep(for: Self.every)
+        }
+    }
+
     /// Reads the output while the task runs and the page is in front. Once it has ended, the
     /// Mac may still be reading the last of it: it is asked a few times.
     private func follow() async {
         guard let task, task.kind != .schedule, scenePhase == .active, tasks.host.state == .online else { return }
+        if showsLog(task) {
+            await followLog(task)
+            if showsLog(task) || Task.isCancelled { return }
+        }
         let running = task.state == .running
         var tries = 4
         while running || tries > 0 {
@@ -265,7 +325,7 @@ private struct TaskPage: View {
                 .textSelection(.enabled)
             TimelineView(.periodic(from: task.startedAt ?? .now, by: 1)) { context in
                 let parts = task.kind == .schedule
-                    ? [task.scheduleText] : [task.stateText, task.elapsed(at: context.date), task.byText]
+                    ? [task.scheduleText] : [task.stateText, task.elapsed(at: context.date), task.workText, task.byText]
                 Text(parts.compactMap { $0 }.joined(separator: " · "))
                     .monospacedDigit()
             }
@@ -274,6 +334,51 @@ private struct TaskPage: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    /// What a subagent was told, did and said, as a conversation shows it.
+    @ViewBuilder
+    private func log(_ task: SessionTask, _ proxy: ScrollViewProxy) -> some View {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            if let log = tasks.logs[task.id] {
+                if log.earlier {
+                    Button {
+                        readEarlier(task, proxy)
+                    } label: {
+                        if readingEarlier { ProgressView() } else { Text("Show Earlier") }
+                    }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity)
+                    .disabled(readingEarlier || tasks.host.state != .online)
+                }
+                if log.items.isEmpty {
+                    note(task.state == .running ? "It hasn't written anything yet." : "It wrote nothing.")
+                }
+                ForEach(log.parts) { part in
+                    switch part {
+                    case .prompt(_, let text): ToldCard(text: text)
+                    case .entry(.tools(let items)): ToolGroup(items: items, cwd: tasks.session.summary.cwd)
+                    case .entry(.item(let item)): TimelineRow(item: item)
+                    case .entry: EmptyView()
+                    }
+                }
+            } else if tasks.host.state == .online {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .padding([.horizontal, .bottom])
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What was at the top stays there, under what comes before it.
+    private func readEarlier(_ task: SessionTask, _ proxy: ScrollViewProxy) {
+        let top = tasks.logs[task.id]?.parts.first?.id
+        readingEarlier = true
+        Task {
+            _ = await tasks.readLog(task, earlier: true)
+            readingEarlier = false
+            if let top { proxy.scrollTo(top, anchor: .top) }
+        }
     }
 
     @ViewBuilder
@@ -388,5 +493,31 @@ private struct TaskPage: View {
                 if r.said?.code != "schedule_after_turn" { said = nil }
             }
         }
+    }
+}
+
+/// What a subagent was told: its first lines, and all of it once tapped.
+private struct ToldCard: View {
+    let text: String
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            withAnimation { open.toggle() }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Instruction").font(.caption2).foregroundStyle(.secondary)
+                Text(verbatim: text)
+                    .font(.footnote)
+                    .lineLimit(open ? nil : 5)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(open ? "Hides the details" : "Shows the details")
     }
 }

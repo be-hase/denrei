@@ -427,11 +427,28 @@ import Testing
             agent: .codex) == ["auto"])
     }
 
+    @Test func subagentLog() throws {
+        guard case .result(let result) = try ServerMessage(json: message("task_log_result")),
+              let page = SubagentLog.Page(data: result.data)
+        else { Issue.record("not a log"); return }
+        #expect(page.earlier && page.gap && page.state == .running)
+        #expect(page.items.map(\.id) == ["0.0", "812.0", "1024.0", "1390.0"])
+        #expect(page.items[0].at == Date(timeIntervalSince1970: 1_765_700_000))
+        #expect(page.items[0].content == .prompt("Find who parses dates"))
+        #expect(page.items[2].content == .text("`date.rs` does."))
+        guard case .tool(let edit) = page.items[1].content, case .tool(let bash) = page.items[3].content
+        else { Issue.record("not tools"); return }
+        #expect(edit.name == "Edit" && edit.ok == true && edit.excerpt == "updated" && edit.diff?.contains("+b") == true)
+        #expect(bash.open && bash.ok == nil && bash.input == .object(["command": .string("cargo test date")]))
+    }
+
     @Test func backgroundTasks() throws {
         let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
         let codex = "codex:019b2c4d-0000-7000-8000-000000000002"
         try expectCommand(.tasksList(session: s), "tasks_list")
         try expectCommand(.taskOutput(session: s, task: "b6u4pbyg1"), "task_output")
+        try expectCommand(.taskLog(session: s, task: "a5e462e0472933f12", page: .latest(after: "1024.0")), "task_log")
+        try expectCommand(.taskLog(session: s, task: "a5e462e0472933f12", page: .before("1024.0")), "task_log_before")
         try expectCommand(.taskStop(session: codex, task: "exec-1", mac: true), "task_stop")
         try expectCommand(.taskStop(session: codex), "task_stop_all")
         try expectCommand(.scheduleCancel(session: s, task: "402d7b4d"), "schedule_cancel")
@@ -442,6 +459,8 @@ import Testing
         #expect(SessionTask.list(data: list.data) == [
             SessionTask(id: "b6u4pbyg1", kind: .command, state: .running, title: "Start the dev server",
                         command: "npm run dev", startedAt: at(0), canStop: true),
+            SessionTask(id: "a5e462e0472933f12", kind: .subagent, state: .running, title: "Find the parser",
+                        startedAt: at(0), canStop: true, calls: 12, tool: "Grep"),
             SessionTask(id: "exec-1", kind: .command, state: .running, title: "make watch", by: .mac, canStop: true),
             SessionTask(id: "402d7b4d", kind: .schedule, state: .scheduled, title: "Check the build", nextAt: at(3600),
                         recurring: true, cancel: .ask),

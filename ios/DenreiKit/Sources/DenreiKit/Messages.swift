@@ -517,6 +517,8 @@ public struct Command: Encodable, Sendable {
         /// The end of what `task` wrote, running or ended: `data` reads as
         /// `SessionTaskOutput`.
         case taskOutput(session: String, task: String)
+        /// What subagent `task` was told, did and said: `data` reads as `SubagentLog.Page`.
+        case taskLog(session: String, task: String, page: SubagentLog.Asked = .latest(after: nil))
         /// Ends `task`, or without one all that run and are the session's. One started at the
         /// Mac, or that may have been, ends only by itself, with `mac`.
         case taskStop(session: String, task: String? = nil, mac: Bool = false)
@@ -562,7 +564,7 @@ public struct Command: Encodable, Sendable {
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
                  .sideAsk, .sideCancel, .sideClear,
-                 .tasksList, .taskOutput, .taskStop, .scheduleCancel:
+                 .tasksList, .taskOutput, .taskLog, .taskStop, .scheduleCancel:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
             default: false
@@ -733,6 +735,14 @@ public struct Command: Encodable, Sendable {
             try c.put("task.output", "op")
             try c.put(s, "s")
             try c.put(task, "task")
+        case .taskLog(let s, let task, let page):
+            try c.put("task.log", "op")
+            try c.put(s, "s")
+            try c.put(task, "task")
+            switch page {
+            case .latest(let after): try c.put(after, "after")
+            case .before(let id): try c.put(id, "before")
+            }
         case .taskStop(let s, let task, let mac):
             try c.put("task.stop", "op")
             try c.put(s, "s")

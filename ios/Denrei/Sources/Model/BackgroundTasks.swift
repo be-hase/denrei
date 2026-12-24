@@ -77,6 +77,38 @@ final class BackgroundTasks {
         case failed
     }
 
+    /// What each subagent was told, did and said, as far as it was read.
+    private(set) var logs: [String: SubagentLog] = [:]
+    /// The Mac is too old to send it: a subagent's page shows its output, as a command's does.
+    private(set) var logsUnsupported = false
+
+    enum LogRead: Equatable {
+        /// Taken into `logs`; the subagent's state as it was read.
+        case read(SessionTask.State)
+        /// The Mac has none, or can't read it.
+        case none
+        /// Not now: asked again.
+        case failed
+    }
+
+    /// Reads what is new in the log of subagent `task`, or with `earlier` what comes before what
+    /// there is.
+    func readLog(_ task: SessionTask, earlier: Bool = false) async -> LogRead {
+        var asked = (logs[task.id] ?? SubagentLog()).next
+        if earlier, let first = logs[task.id]?.items.first { asked = .before(first.id) }
+        do {
+            let result = try await host.send(.taskLog(session: session.id, task: task.id, page: asked))
+            guard let page = SubagentLog.Page(data: result.data) else { return .failed }
+            logs[task.id, default: SubagentLog()].take(page, asked: asked)
+            return .read(page.state)
+        } catch let failed as HostConnection.CommandFailed {
+            if failed.code == "unsupported" { logsUnsupported = true }
+            return ["unsupported", "unavailable", "not_found"].contains(failed.code) ? .none : .failed
+        } catch {
+            return .failed
+        }
+    }
+
     func read(_ task: SessionTask) async -> Read {
         do {
             let result = try await host.send(.taskOutput(session: session.id, task: task.id))
@@ -132,6 +164,55 @@ final class BackgroundTasks {
     }
 }
 
+extension SubagentLog {
+    /// As rows of a timeline, but for what it was told. The last thing it said stands out, as a
+    /// turn's reply does.
+    static func rows(_ items: ArraySlice<Item>, last: String?) -> [TimelineItem] {
+        items.compactMap { item in
+            let kind: TimelineItem.Kind
+            switch item.content {
+            case .prompt: return nil
+            case .text(let text): kind = .assistant(markdown: text, final: item.id == last)
+            case .tool(let tool):
+                kind = .tool(TimelineItem.Tool(
+                    id: item.id, name: tool.name, summary: tool.summary, input: tool.input, diff: tool.diff,
+                    diffDetail: tool.diffDetail, ok: tool.ok, excerpt: tool.excerpt, untold: tool.ok == nil && !tool.open))
+            }
+            return TimelineItem(id: item.id, at: item.at ?? .distantPast, kind: kind)
+        }
+    }
+
+    /// What is shown, in order: what it was told each by itself, and between them what it did
+    /// and said.
+    enum Part: Identifiable {
+        case prompt(id: String, text: String)
+        case entry(TimelineEntry)
+
+        var id: String {
+            switch self {
+            case .prompt(let id, _): id
+            case .entry(let entry): entry.id
+            }
+        }
+    }
+
+    var parts: [Part] {
+        var parts: [Part] = []
+        var start = items.startIndex
+        func add(upTo end: Int) {
+            parts += TimelineEntry.group(Self.rows(items[start..<end], last: items.last?.id)[...]).map(Part.entry)
+        }
+        for (index, item) in items.enumerated() {
+            guard case .prompt(let text) = item.content else { continue }
+            add(upTo: index)
+            parts.append(.prompt(id: item.id, text: text))
+            start = index + 1
+        }
+        add(upTo: items.endIndex)
+        return parts
+    }
+}
+
 extension SessionTask {
     var symbol: String {
         switch kind {
@@ -179,6 +260,14 @@ extension SessionTask {
     func elapsed(at now: Date) -> String? {
         guard let startedAt, let end = state == .running ? now : endedAt else { return nil }
         return TurnActivity.elapsed(Int(end.timeIntervalSince(startedAt).rounded()))
+    }
+
+    /// A subagent that runs: "12 tools", and "Running Grep".
+    var workText: String? {
+        guard state == .running, let calls, calls > 0 else { return nil }
+        return [String(localized: "\(calls) tools"),
+                tool.map { String(localized: "Running \($0)", comment: "A tool that a subagent runs right now") }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// "Today at 4:17", or only the time.

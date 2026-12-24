@@ -491,6 +491,16 @@
         }
       }
     },
+    "%lld still running in the background" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドで%lld件がまだ実行中"
+          }
+        }
+      }
+    },
     "%lld tools" : {
       "localizations" : {
         "ja" : {
@@ -1222,6 +1232,36 @@
         }
       }
     },
+    "Background Tasks" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク"
+          }
+        }
+      }
+    },
+    "Background Tasks (%lld)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク（%lld）"
+          }
+        }
+      }
+    },
+    "Background task" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスク"
+          }
+        }
+      }
+    },
     "Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too." : {
       "localizations" : {
         "ja" : {
@@ -1312,6 +1352,36 @@
         }
       }
     },
+    "Cancel %lld schedules?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件の予定をキャンセルしますか？"
+          }
+        }
+      }
+    },
+    "Cancel All" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてキャンセル"
+          }
+        }
+      }
+    },
+    "Cancel Schedule" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定をキャンセル"
+          }
+        }
+      }
+    },
     "Change a protection" : {
       "localizations" : {
         "ja" : {
@@ -1378,6 +1448,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、表示されたQRコードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "Claude Code cancels the ones it set itself all together: this one and %lld more." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが自分で入れた予定は、まとめてキャンセルされます（これと、ほかに%lld件）。"
           }
         }
       }
@@ -1498,6 +1578,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claudeがこれまでの会話をもとに答えます。作業中でも質問できます。ツールは使いません。"
+          }
+        }
+      }
+    },
+    "Claude is asked to cancel it, as an instruction in the session." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの指示として、Claudeにキャンセルを頼みます。"
+          }
+        }
+      }
+    },
+    "Claude is told, and may answer." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止するとClaudeに伝わり、返答が来ることがあります。"
           }
         }
       }
@@ -1650,12 +1750,33 @@
         }
       }
     },
+    "Command" : {
+      "comment" : "A command line that runs in the background",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンド"
+          }
+        }
+      }
+    },
     "Commands" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "コマンド"
+          }
+        }
+      }
+    },
+    "Commands and subagents that go on beside a turn show here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンとは別に実行が続くコマンドやサブエージェントが、ここに表示されます。"
           }
         }
       }
@@ -1860,22 +1981,22 @@
         }
       }
     },
-    "Continues a past conversation in a copy" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "過去の会話から分岐して続けます"
-          }
-        }
-      }
-    },
     "Continues Here Once the Mac Is Done" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macの作業が終わるとここで続きます"
+          }
+        }
+      }
+    },
+    "Continues a past conversation in a copy" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "過去の会話から分岐して続けます"
           }
         }
       }
@@ -2544,12 +2665,32 @@
         }
       }
     },
+    "Failed (exit code %lld)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "失敗（終了コード%lld）"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "失敗：%@"
+          }
+        }
+      }
+    },
+    "Finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了したタスク"
           }
         }
       }
@@ -2861,6 +3002,16 @@
         }
       }
     },
+    "Instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示"
+          }
+        }
+      }
+    },
     "Instruction for the copy" : {
       "localizations" : {
         "ja" : {
@@ -2931,12 +3082,32 @@
         }
       }
     },
+    "It hasn't written anything yet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ出力はありません。"
+          }
+        }
+      }
+    },
     "It isn't running on the Mac any more." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macではもう実行されていません。"
+          }
+        }
+      }
+    },
+    "It stays open there, and what goes on at the Mac shows here too. Open it, and you can choose to continue here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでは開いたままで、進んだ内容もここに出ます。ここで続けるかどうかは、開いてから選べます。"
           }
         }
       }
@@ -2977,6 +3148,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "共有してから10分以上経過しています。"
+          }
+        }
+      }
+    },
+    "It wrote nothing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力はありませんでした。"
           }
         }
       }
@@ -3078,6 +3259,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macのエージェントが停止します。"
+          }
+        }
+      }
+    },
+    "Its output can't be read now." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "いまは出力を読み込めません。"
           }
         }
       }
@@ -3406,6 +3597,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最大サイズ"
+          }
+        }
+      }
+    },
+    "May have been started at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始された可能性あり"
           }
         }
       }
@@ -3769,6 +3970,16 @@
         }
       }
     },
+    "Nothing in the Background" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクはありません"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "ja" : {
@@ -3849,6 +4060,16 @@
         }
       }
     },
+    "Only the end is shown." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "末尾だけを表示しています。"
+          }
+        }
+      }
+    },
     "Open" : {
       "localizations" : {
         "ja" : {
@@ -3905,6 +4126,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで開く"
+          }
+        }
+      }
+    },
+    "Opens Background Tasks" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドタスクを開きます"
           }
         }
       }
@@ -4193,6 +4424,16 @@
         }
       }
     },
+    "Repeats" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繰り返し"
+          }
+        }
+      }
+    },
     "Repository" : {
       "comment" : "Where a Codex skill comes from",
       "localizations" : {
@@ -4285,6 +4526,7 @@
       }
     },
     "Running %@" : {
+      "comment" : "A tool that a subagent runs right now",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4336,6 +4578,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "MacのQRコードを読み取る"
+          }
+        }
+      }
+    },
+    "Scheduled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定"
           }
         }
       }
@@ -4611,6 +4863,16 @@
         }
       }
     },
+    "Show Earlier" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前の内容を表示"
+          }
+        }
+      }
+    },
     "Show all" : {
       "localizations" : {
         "ja" : {
@@ -4769,6 +5031,16 @@
         }
       }
     },
+    "Started at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始"
+          }
+        }
+      }
+    },
     "Starting" : {
       "localizations" : {
         "ja" : {
@@ -4795,6 +5067,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止"
+          }
+        }
+      }
+    },
+    "Stop %lld tasks?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件を停止しますか？"
+          }
+        }
+      }
+    },
+    "Stop All" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて停止"
           }
         }
       }
@@ -4849,6 +5141,16 @@
         }
       }
     },
+    "Stop what may have been started at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始された可能性のあるものを停止しますか？"
+          }
+        }
+      }
+    },
     "Stop what runs at the Mac?" : {
       "localizations" : {
         "ja" : {
@@ -4859,12 +5161,32 @@
         }
       }
     },
+    "Stop what was started at the Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで開始されたものを停止しますか？"
+          }
+        }
+      }
+    },
     "Stopped" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止済み"
+          }
+        }
+      }
+    },
+    "Stopping it here stops it at the Mac too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで停止すると、Macでも停止します。"
           }
         }
       }
@@ -4895,6 +5217,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サブエージェント（%@）"
+          }
+        }
+      }
+    },
+    "Subagents" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サブエージェント"
           }
         }
       }
@@ -5643,6 +5975,16 @@
         }
       }
     },
+    "The work under way in them is lost. The session goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中の作業は失われます。セッションは続きます。"
+          }
+        }
+      }
+    },
     "Their agents stop on the Mac, and work under way is interrupted." : {
       "localizations" : {
         "ja" : {
@@ -6368,6 +6710,26 @@
         }
       }
     },
+    "What it wrote isn't text." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力はテキストではありません。"
+          }
+        }
+      }
+    },
+    "What it wrote wasn't kept." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力は残っていません。"
+          }
+        }
+      }
+    },
     "What should it do?" : {
       "localizations" : {
         "ja" : {
@@ -6703,337 +7065,6 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
-    },
-    "%lld still running in the background" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドで%lld件がまだ実行中"
-          }
-        }
-      }
-    },
-    "Background Tasks" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスク"
-          }
-        }
-      }
-    },
-    "Background Tasks (%lld)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスク（%lld）"
-          }
-        }
-      }
-    },
-    "Background task" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスク"
-          }
-        }
-      }
-    },
-    "Cancel %lld schedules?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld件の予定をキャンセルしますか？"
-          }
-        }
-      }
-    },
-    "Cancel All" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すべてキャンセル"
-          }
-        }
-      }
-    },
-    "Cancel Schedule" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "予定をキャンセル"
-          }
-        }
-      }
-    },
-    "Claude Code cancels the ones it set itself all together: this one and %lld more." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Claude Codeが自分で入れた予定は、まとめてキャンセルされます（これと、ほかに%lld件）。"
-          }
-        }
-      }
-    },
-    "Claude is asked to cancel it, as an instruction in the session." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションの指示として、Claudeにキャンセルを頼みます。"
-          }
-        }
-      }
-    },
-    "Claude is told, and may answer." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止するとClaudeに伝わり、返答が来ることがあります。"
-          }
-        }
-      }
-    },
-    "Command" : {
-      "comment" : "A command line that runs in the background",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コマンド"
-          }
-        }
-      }
-    },
-    "Commands and subagents that go on beside a turn show here." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターンとは別に実行が続くコマンドやサブエージェントが、ここに表示されます。"
-          }
-        }
-      }
-    },
-    "Failed (exit code %lld)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "失敗（終了コード%lld）"
-          }
-        }
-      }
-    },
-    "Finished" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "終了したタスク"
-          }
-        }
-      }
-    },
-    "It hasn't written anything yet." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "まだ出力はありません。"
-          }
-        }
-      }
-    },
-    "It wrote nothing." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "出力はありませんでした。"
-          }
-        }
-      }
-    },
-    "Its output can't be read now." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "いまは出力を読み込めません。"
-          }
-        }
-      }
-    },
-    "May have been started at the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで開始された可能性あり"
-          }
-        }
-      }
-    },
-    "Nothing in the Background" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスクはありません"
-          }
-        }
-      }
-    },
-    "Only the end is shown." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "末尾だけを表示しています。"
-          }
-        }
-      }
-    },
-    "Opens Background Tasks" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンドタスクを開きます"
-          }
-        }
-      }
-    },
-    "Repeats" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "繰り返し"
-          }
-        }
-      }
-    },
-    "Scheduled" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "予定"
-          }
-        }
-      }
-    },
-    "Started at the Mac" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで開始"
-          }
-        }
-      }
-    },
-    "Stop %lld tasks?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld件を停止しますか？"
-          }
-        }
-      }
-    },
-    "Stop All" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すべて停止"
-          }
-        }
-      }
-    },
-    "Stop what may have been started at the Mac?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで開始された可能性のあるものを停止しますか？"
-          }
-        }
-      }
-    },
-    "Stop what was started at the Mac?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macで開始されたものを停止しますか？"
-          }
-        }
-      }
-    },
-    "Stopping it here stops it at the Mac too." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここで停止すると、Macでも停止します。"
-          }
-        }
-      }
-    },
-    "The work under way in them is lost. The session goes on." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中の作業は失われます。セッションは続きます。"
-          }
-        }
-      }
-    },
-    "What it wrote isn't text." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "出力はテキストではありません。"
-          }
-        }
-      }
-    },
-    "What it wrote wasn't kept." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "出力は残っていません。"
-          }
-        }
-      }
-    },
-    "It stays open there, and what goes on at the Mac shows here too. Open it, and you can choose to continue here." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでは開いたままで、進んだ内容もここに出ます。ここで続けるかどうかは、開いてから選べます。"
-          }
-        }
-      }
     }
   },
   "version" : "1.0"
