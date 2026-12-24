@@ -822,12 +822,20 @@ public struct MacText: Hashable, Sendable {
         case "not_confirmed": LocalizedStringResource("not confirmed in time", bundle: kit)
         case "launch_bypasses":
             LocalizedStringResource("the session bypasses permission prompts (bypassPermissions)", bundle: kit)
-        case "launch_never_asks": LocalizedStringResource("the session never asks for approval", bundle: kit)
+        case "launch_never_asks":
+            LocalizedStringResource(
+                "the session never asks for approval; choose a permission mode to go on", bundle: kit)
         case "launch_sandbox_unverified": LocalizedStringResource("the session's sandbox can't be verified", bundle: kit)
         case "launch_approval_unknown":
-            LocalizedStringResource("the session's approval policy isn't one denrei knows", bundle: kit)
+            LocalizedStringResource(
+                "the session's approval policy isn't one denrei knows; choose a permission mode to go on", bundle: kit)
         case "launch_writes_outside":
-            LocalizedStringResource("the session's sandbox lets it write outside its directory", bundle: kit)
+            LocalizedStringResource(
+                "the session's sandbox lets it write outside its directory; choose a permission mode to go on", bundle: kit)
+        case "launch_profile_outside":
+            LocalizedStringResource(
+                "your Codex permission profile lets a session write outside its directory, which denrei doesn't run",
+                bundle: kit)
         case "launch_permissions_unkept":
             LocalizedStringResource(
                 "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there",

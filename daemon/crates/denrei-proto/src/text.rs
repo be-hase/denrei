@@ -295,10 +295,11 @@ fixed! {
     bound_elsewhere = "bound to a session it didn't start";
     not_confirmed = "not confirmed in time";
     launch_bypasses = "the session bypasses permission prompts (bypassPermissions)";
-    launch_never_asks = "the session never asks for approval";
+    launch_never_asks = "the session never asks for approval; choose a permission mode to go on";
     launch_sandbox_unverified = "the session's sandbox can't be verified";
-    launch_approval_unknown = "the session's approval policy isn't one denrei knows";
-    launch_writes_outside = "the session's sandbox lets it write outside its directory";
+    launch_approval_unknown = "the session's approval policy isn't one denrei knows; choose a permission mode to go on";
+    launch_writes_outside = "the session's sandbox lets it write outside its directory; choose a permission mode to go on";
+    launch_profile_outside = "your Codex permission profile lets a session write outside its directory, which denrei doesn't run";
     launch_permissions_unkept = "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there";
     compact_settings_changed = "the thread's settings changed before /compact";
     compact_settings_unverified = "Codex didn't report the thread's settings before /compact";

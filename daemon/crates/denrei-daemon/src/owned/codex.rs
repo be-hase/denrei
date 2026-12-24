@@ -130,6 +130,12 @@ const CONNECT_WAIT: Duration = Duration::from_secs(30);
 const CALL_WAIT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const CALL_WAIT: Duration = Duration::from_millis(1500);
+/// How long the client that gave a thread a tool of its own (the ChatGPT app) has to answer a call
+/// of it in a turn of the daemon's: it may not be there.
+#[cfg(not(test))]
+const TOOL_WAIT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const TOOL_WAIT: Duration = Duration::from_millis(700);
 /// How long a thread has been idle when it is let go of for the ChatGPT app.
 const WANTED_AFTER: Duration = Duration::from_millis(300);
 /// How long Codex has to unload a thread it was told to free at once (after a second).
@@ -363,6 +369,19 @@ struct Asking {
     agent: Option<(String, String)>,
 }
 
+/// A call of a tool that another client gave the thread (`item/tool/call`), which Codex asks every
+/// client for: the first answer counts.
+struct ToolCall {
+    /// The JSON-RPC id to answer.
+    id: Value,
+    /// Its item, which ends once it is answered.
+    item: String,
+    /// The thread it is of, a subagent's maybe, and the turn.
+    thread: String,
+    turn: String,
+    due: Instant,
+}
+
 /// A device's decision sent to Codex, until Codex's item says which answer counted.
 struct Answered {
     key: u64,
@@ -482,6 +501,8 @@ struct Thread {
     asking: HashMap<String, Asking>,
     /// Decisions sent to Codex, by request id, until the item they are for has ended.
     answered: HashMap<String, Answered>,
+    /// Calls of another client's tools, until that one answers.
+    tool_calls: Vec<ToolCall>,
     /// Requests of a turn whose owner isn't told yet: handled once it is.
     parked: Vec<(Value, String, Value)>,
     /// Requests left to the Mac in an unsure turn (its id, method and turn), until Codex
@@ -640,6 +661,7 @@ pub(super) async fn drive(
         waiter: None,
         asking: HashMap::new(),
         answered: HashMap::new(),
+        tool_calls: Vec::new(),
         parked: Vec::new(),
         left: Vec::new(),
         ended: std::collections::VecDeque::new(),
@@ -756,6 +778,7 @@ pub(super) async fn drive(
                 }
             });
         let end_by = t.end_by;
+        let tool_at = t.tool_calls.iter().map(|c| c.due).min();
         let call_at = t.calls.values().map(|(_, at)| *at).min();
         let connected = conn_rx.is_some();
         let mut lost = false;
@@ -807,6 +830,7 @@ pub(super) async fn drive(
                 t.ask_work(true);
             }
             () = sleep_until(end_by), if end_by.is_some() => t.end_by = None,
+            () = sleep_until(tool_at), if tool_at.is_some() => t.tools_due(),
             () = sleep_until(call_at), if call_at.is_some() => t.calls_timed_out().await,
             () = sleep_until(t.close_by), if t.close_by.is_some() => break,
         }
@@ -2608,6 +2632,10 @@ impl Thread {
     /// own, the turn names that one in place of a sandbox, which would drop what the profile
     /// denies (`profile`).
     fn policy(&self) -> Result<Policy, Text> {
+        if self.active.is_some() {
+            // It says more than its sandbox does of why it is refused.
+            self.profile()?;
+        }
         let mut p = self.policy_of_mode()?;
         p.permissions = self.profile()?;
         if p.permissions.is_some() {
@@ -2634,7 +2662,9 @@ impl Thread {
             None => return Err(unkept()),
         }
         if chosen || !self.allow_unsafe {
-            self.sandbox_checked(&own.sandbox)?;
+            // A mode chosen changes nothing of it.
+            self.sandbox_checked(&own.sandbox)
+                .map_err(|_| Text::launch_profile_outside())?;
         }
         Ok(Some(own.id.clone()))
     }
@@ -3028,6 +3058,17 @@ impl Thread {
 
     /// A request of Codex's to the client.
     async fn request(&mut self, id: Value, method: &str, p: &Value) {
+        if method == "item/tool/call" {
+            let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            self.tool_calls.push(ToolCall {
+                id,
+                item: s("callId"),
+                thread: s("threadId"),
+                turn: s("turnId"),
+                due: Instant::now() + TOOL_WAIT,
+            });
+            return;
+        }
         let thread = p.get("threadId").and_then(Value::as_str);
         if let Some(agent) = thread.filter(|t| *t != self.thread) {
             let agent = agent.to_owned();
@@ -3113,6 +3154,29 @@ impl Thread {
             }
             _ if thread.is_some() => self.unshown(id, method, owner, turn),
             _ => {}
+        }
+    }
+
+    /// Calls of tools nobody answered in time: in a turn of the daemon's they are declined, so it
+    /// doesn't wait on nobody. In any other they stay the Mac's to answer.
+    fn tools_due(&mut self) {
+        let now = Instant::now();
+        let (due, wait) = std::mem::take(&mut self.tool_calls)
+            .into_iter()
+            .partition(|c| c.due <= now);
+        self.tool_calls = wait;
+        let due: Vec<ToolCall> = due;
+        for c in due {
+            let ours = if c.thread == self.thread {
+                self.turn.as_ref().is_some_and(|t| {
+                    t.id.as_ref() == Some(&c.turn) && t.verified && t.owner == Owner::Ours
+                })
+            } else {
+                self.whose().owner(&c.thread) == WorkOwner::Ours
+            };
+            if ours {
+                self.unshown(c.id, "item/tool/call", Owner::Ours, None);
+            }
         }
     }
 
@@ -3370,6 +3434,13 @@ impl Thread {
     }
 
     async fn notification(&mut self, method: &str, p: &Value) {
+        // A call of a tool is over with its item, or its turn.
+        let over = |c: &ToolCall| match method {
+            "item/completed" => p.pointer("/item/id") == Some(&json!(c.item)),
+            "turn/completed" => p.pointer("/turn/id") == Some(&json!(c.turn)),
+            _ => false,
+        };
+        self.tool_calls.retain(|c| !over(c));
         let thread = p.get("threadId").and_then(Value::as_str);
         if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
             if let Some(t) = thread
@@ -4447,6 +4518,7 @@ impl Thread {
             self.e().codex_offer_withdrawn(&self.sid, d.waiter);
         }
         self.compacting = None;
+        self.tool_calls.clear();
         self.parked.clear();
         self.left.clear();
         for (_, a) in std::mem::take(&mut self.asking) {

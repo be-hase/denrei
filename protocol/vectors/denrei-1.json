@@ -3041,7 +3041,7 @@
       "detail": {
         "code": "launch_never_asks"
       },
-      "english": "the session never asks for approval"
+      "english": "the session never asks for approval; choose a permission mode to go on"
     },
     {
       "detail": {
@@ -3053,13 +3053,19 @@
       "detail": {
         "code": "launch_approval_unknown"
       },
-      "english": "the session's approval policy isn't one denrei knows"
+      "english": "the session's approval policy isn't one denrei knows; choose a permission mode to go on"
     },
     {
       "detail": {
         "code": "launch_writes_outside"
       },
-      "english": "the session's sandbox lets it write outside its directory"
+      "english": "the session's sandbox lets it write outside its directory; choose a permission mode to go on"
+    },
+    {
+      "detail": {
+        "code": "launch_profile_outside"
+      },
+      "english": "your Codex permission profile lets a session write outside its directory, which denrei doesn't run"
     },
     {
       "detail": {

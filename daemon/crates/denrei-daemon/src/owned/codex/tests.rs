@@ -1207,6 +1207,54 @@ async fn an_approval_answered_at_the_mac_is_closed_on_devices() {
 }
 
 #[tokio::test]
+async fn a_call_of_the_apps_own_tool_is_the_apps_to_answer() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("go", "t1").await;
+    let mut events = lock(&rig.engine).subscribe();
+    let call = |c: &Server, id: i64, turn: &str, item: &str| {
+        c.ask(
+            id,
+            "item/tool/call",
+            json!({"threadId": THREAD, "turnId": turn, "callId": item, "tool": "app_tool",
+                "arguments": {}}),
+        );
+    };
+    let answered = |c: &Server, turn: &str, item: &str| {
+        c.note(
+            "item/completed",
+            json!({"threadId": THREAD, "turnId": turn,
+                "item": {"type": "dynamicToolCall", "id": item, "status": "completed"}}),
+        );
+    };
+    // The app, which gave the thread the tool, answers: nothing of it is the daemon's, nor shown.
+    call(&c, 81, "t1", "c1");
+    assert!(!c.answered(81).await);
+    answered(&c, "t1", "c1");
+    tokio::time::sleep(TOOL_WAIT + Duration::from_millis(100)).await;
+    assert!(!c.answered(81).await);
+    // It isn't there: a turn of the daemon's doesn't wait on nobody.
+    call(&c, 82, "t1", "c2");
+    let e = c.error(82).await;
+    assert!(e["message"].as_str().unwrap().contains("declined"), "{e}");
+    c.completed("t1");
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    assert_eq!(notices(&drain(&mut events), "approval.unshown").len(), 1);
+    // In a turn of the Mac's it is never answered for it.
+    c.note(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": "m1", "status": "inProgress"}}),
+    );
+    call(&c, 83, "m1", "c3");
+    tokio::time::sleep(TOOL_WAIT + Duration::from_millis(100)).await;
+    assert!(!c.answered(83).await);
+    assert!(notices(&drain(&mut events), "approval.unshown").is_empty());
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn a_request_denrei_doesnt_show_is_declined_in_its_turn_and_left_to_the_mac_in_one_of_the_macs()
  {
     let mut rig = Rig::new(Duration::from_secs(600));
@@ -2739,7 +2787,7 @@ async fn a_turn_keeps_the_permission_profile_the_user_starts_threads_with() {
         })
         .await;
         let reason = lock(&rig.engine).launch_info(&id).unwrap().reason.unwrap();
-        assert!(reason.contains("outside its directory"), "{reason}");
+        assert!(reason.contains("your Codex permission profile"), "{reason}");
         rig.driver.abort();
     }
 }

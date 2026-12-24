@@ -478,3 +478,11 @@ With a `CODEX_HOME` of its own, a model provider that answers with scripted tool
 - A turn with a `sandboxPolicy` in a thread that ran with a profile still couldn't read what that denied, but wrote to a place the profile only reads. A fork with a `sandbox`, and one with a profile of its own, read what was denied.
 - A thread resumed in a new process had the profile of its last turn that named one, and the configuration's after a `sandboxPolicy`.
 - `thread/settings/updated` comes only when a setting changes, also as a turn starts, and may follow the answer of the `thread/settings/update` that changed it.
+
+### 2026-12-24, Codex CLI 0.180.0: a thread shared with the ChatGPT app
+
+The ChatGPT app can use the resident app-server, as one more client of the thread. Checked with the daemon and a scripted client that stood in for the app on one app-server (its own `CODEX_HOME`), and by what the app's code sends:
+
+- The app gives a thread tools of its own (`dynamicTools`), a permission profile (`:workspace`, `:read-only`, `:danger-full-access`) or a sandbox with its folder under `$CODEX_HOME/visualizations` as an extra writable place, a reviewer (`guardian_subagent`, which Codex names `auto_review`), and one of the approval policies `on-request`, `never` and `{"granular": …}`.
+- A call of such a tool (`item/tool/call`, its `callId` the item's id) is sent to every client of the thread. The first answer counts, an error too: the call then failed, though the app answered later. No `serverRequest/resolved` follows, only the item's `item/completed`. With the app gone, the turn waits for good.
+- After a device's turn, the app's tools and its service tier were still the thread's, and the app's next turn ran, naming its settings or none. With none, it has what the device's turn named: the reviewer `user`, the sandbox, the model and the collaboration mode.

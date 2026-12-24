@@ -3310,12 +3310,12 @@
         }
       }
     },
-    "the session never asks for approval" : {
+    "the session never asks for approval; choose a permission mode to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションが承認を求めません"
+            "value" : "セッションが承認を求めません。続けるには権限モードを選んでください"
           }
         }
       }
@@ -3360,12 +3360,12 @@
         }
       }
     },
-    "the session's approval policy isn't one denrei knows" : {
+    "the session's approval policy isn't one denrei knows; choose a permission mode to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションの承認ポリシーがdenreiの知らないものです"
+            "value" : "セッションの承認ポリシーがdenreiの知らないものです。続けるには権限モードを選んでください"
           }
         }
       }
@@ -3390,12 +3390,12 @@
         }
       }
     },
-    "the session's sandbox lets it write outside its directory" : {
+    "the session's sandbox lets it write outside its directory; choose a permission mode to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションのサンドボックスがディレクトリの外への書き込みを許しています"
+            "value" : "セッションのサンドボックスがディレクトリの外への書き込みを許しています。続けるには権限モードを選んでください"
           }
         }
       }
@@ -3987,6 +3987,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この会話でMacから開始したものは、Macで続きます。"
+          }
+        }
+      }
+    },
+    "your Codex permission profile lets a session write outside its directory, which denrei doesn't run" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの権限プロファイルがセッションのディレクトリの外への書き込みを許しているため、denreiでは実行できません"
           }
         }
       }
