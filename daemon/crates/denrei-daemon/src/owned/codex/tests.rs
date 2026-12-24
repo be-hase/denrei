@@ -2083,6 +2083,85 @@ async fn a_stop_lost_with_the_connection_can_be_asked_again() {
 }
 
 #[tokio::test]
+async fn a_stop_while_the_connection_is_lost_is_sent_on_the_next_one_to_the_same_turn() {
+    for same in [true, false] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let (c, _) = rig.running("long job", "t1").await;
+        let old = lock(&rig.engine).session_turn_gen(SID);
+        *rig.fake.refuse.lock().unwrap() = Some("not there".into());
+        drop(c);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let r = stop(&rig, None);
+        assert!(r.ok, "{r:?}");
+        // One connection more is lost before the thread is open: the stop waits on.
+        *rig.fake.refuse.lock().unwrap() = None;
+        let mut c = rig.conn().await;
+        c.call("initialize").await;
+        assert_eq!(rig.turn(), TurnState::Stopping);
+        drop(c);
+        let (mut c, lid) = reconnected_active(&mut rig).await;
+        assert_eq!(rig.turn(), TurnState::Stopping);
+        assert!(!c.asked("turn/interrupt"));
+        let (id, client) = if same {
+            ("t1", Value::Null)
+        } else {
+            ("m9", json!("tui"))
+        };
+        let mut items = json!([]);
+        if !same {
+            items = json!([{"type": "userMessage", "id": "u9", "clientId": client,
+                "content": [{"type": "text", "text": "at the Mac"}]}]);
+        }
+        c.reply(
+            &lid,
+            json!({"data": [{"id": id, "status": "inProgress", "items": items}], "nextCursor": null}),
+        );
+        if same {
+            let (iid, ip) = c.call("turn/interrupt").await;
+            assert_eq!(ip["turnId"], "t1");
+            c.reply(&iid, json!({}));
+            c.note(
+                "turn/completed",
+                json!({"threadId": THREAD, "turn": {"id": "t1", "status": "interrupted"}}),
+            );
+            rig.until("the turn ends", |e| {
+                e.session(SID).unwrap().turn == TurnState::Idle
+            })
+            .await;
+        } else {
+            // The turn it was for is over, and the Mac's isn't stopped for it.
+            rig.until("the Mac's turn shows", |e| e.session_turn_gen(SID) > old)
+                .await;
+            assert_eq!(rig.turn(), TurnState::Running);
+            assert!(!c.answered(-1).await);
+            assert!(!c.asked("turn/interrupt"));
+        }
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_stop_while_the_connection_is_lost_for_good_is_told_to_have_failed() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (c, _) = rig.running("long job", "t1").await;
+    let mut events = lock(&rig.engine).subscribe();
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(stop(&rig, None).ok);
+    assert_eq!(rig.turn(), TurnState::Stopping);
+    // The next connection can't be used: the run ends with it.
+    let mut c = rig.conn().await;
+    c.hello("0.170.0").await;
+    rig.until("the turn isn't stopping any more", |e| {
+        e.session(SID).unwrap().turn != TurnState::Stopping
+    })
+    .await;
+    let told = notices(&drain(&mut events), "turn.stop_failed");
+    assert_eq!(told.len(), 1, "{told:?}");
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn a_turn_that_ends_before_its_start_is_answered_holds_up_nothing() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (mut c, _) = rig.running("first", "t1").await;

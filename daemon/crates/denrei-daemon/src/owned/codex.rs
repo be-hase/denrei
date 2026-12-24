@@ -473,8 +473,9 @@ struct Thread {
     held: Vec<Value>,
     /// Reads of which turn runs that failed in a row: past `RECONCILE_TRIES` the run goes.
     reads_failed: u32,
-    /// A stop that came while the turn wasn't known yet (`reconciling`): sent once it is,
-    /// if the turn is known then by its id and whose it is; else told to have failed.
+    /// A stop that came while the turn wasn't known yet (`reconciling`), or the thread wasn't
+    /// open (the connection lost): sent once it is, if the turn is known then by its id and
+    /// whose it is; else, or if the run ends first, told to have failed.
     pending_stop: Option<i64>,
     /// The id and owner of the turn the engine was last told the session shows (`None`:
     /// not told yet in this run).
@@ -936,7 +937,7 @@ impl Thread {
                 m = rx.recv() => match m {
                     Some(ToDriver::Close { interrupt }) => {
                         self.closing = true;
-                        self.close_ends = interrupt;
+                        self.close_ends = interrupt || self.pending_stop.is_some();
                         return Ok(None);
                     }
                     Some(ToDriver::Shutdown) | None => {
@@ -2185,6 +2186,7 @@ impl Thread {
             // A turn followed before the connection was lost is over: a late word of it is
             // past.
             self.settle_work();
+            self.pending_stop = None;
             if let Some(id) = self.turn.take().and_then(|t| t.id) {
                 self.note_ended(&id);
             }
@@ -3816,9 +3818,9 @@ impl Thread {
             .turn
             .as_ref()
             .and_then(|t| t.id.clone().filter(|_| t.verified && t.shown));
-        if self.reconciling && known.is_none() {
-            // Sent once the turn that runs is known, if it is still this one. A turn known
-            // by its id, and settled, is stopped by it, which stops no other.
+        if self.tx.is_none() || !self.open || (self.reconciling && known.is_none()) {
+            // Sent once the thread is open and the turn that runs is known, if it is still this
+            // one. A turn known by its id, and settled, is stopped by it, which stops no other.
             self.pending_stop = Some(turn_gen);
             return;
         }
@@ -3853,7 +3855,8 @@ impl Thread {
             return;
         }
         self.closing = true;
-        let stopping = self.stopped.is_some() || self.stopping_work > 0;
+        let stopping =
+            self.stopped.is_some() || self.stopping_work > 0 || self.pending_stop.is_some();
         if (interrupt || stopping) && self.open_once() {
             self.close_ends = true;
             return;
@@ -4293,7 +4296,7 @@ impl Thread {
         self.tx = None;
         self.open = false;
         // What came on the connection is gone with it; a stop waiting for the turn to be
-        // known is told to have failed below with the others.
+        // known wasn't sent, and waits for the next connection.
         self.reconciling = false;
         self.held.clear();
         self.not_ended();
@@ -4306,7 +4309,6 @@ impl Thread {
                 Call::Interrupt { turn_gen } if *turn_gen >= 0 => Some(*turn_gen),
                 _ => None,
             })
-            .chain(self.pending_stop.take())
             .collect();
         self.calls.clear();
         self.asks.clear();
@@ -4340,6 +4342,10 @@ impl Thread {
     fn end(mut self) {
         let closing = self.closing;
         self.lost();
+        if let Some(turn_gen) = self.pending_stop.take() {
+            let why = Text::plain("the connection to Codex was lost");
+            self.e().owned_interrupt_failed(&self.sid, turn_gen, why);
+        }
         let why = match self.failure.take().or(self.failed_copy.take()) {
             Some(f) => Some(f),
             None if closing => None,
