@@ -2792,10 +2792,10 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
         let watched = lock(&engine).owned_watch_list();
         for w in watched {
             let ours: Vec<u32> = w.pid.into_iter().collect();
-            let (look, conversation) = (records.clone(), w.conversation.clone());
+            let (look, conversation, own) = (records.clone(), w.conversation.clone(), ours.clone());
             // May read a transcript (`mac::Live::hold`).
             let seen =
-                tokio::task::spawn_blocking(move || held_in(Some(&look), &conversation, &ours))
+                tokio::task::spawn_blocking(move || held_in(Some(&look), &conversation, &own))
                     .await
                     .unwrap_or(Seen::Unreadable);
             let unread = seen == Seen::Unreadable;
@@ -2829,6 +2829,24 @@ pub async fn watch_mac(engine: SharedEngine, sessions_dir: PathBuf) {
                 }
                 lock(&engine).owned_mac(&w.sid, hold);
             }
+            // What its subagents do there, which no one tells the daemon.
+            let since = records
+                .iter()
+                .filter(|r| r.conversation.as_deref() == Some(w.conversation.as_str()))
+                .filter(|r| !ours.contains(&r.pid))
+                .map(|r| r.started_at)
+                .min()
+                .filter(|_| open);
+            let place = lock(&engine).mac_agents_place(&w.sid, since);
+            let running = match place {
+                Some((place, redactor)) => {
+                    tokio::task::spawn_blocking(move || place.running(&redactor))
+                        .await
+                        .unwrap_or_default()
+                }
+                None => Vec::new(),
+            };
+            lock(&engine).mac_agents(&w.sid, &running);
             if let Some(pid) = taken {
                 lock(&engine).mac_handoff_taken(&w.sid, pid);
             }
@@ -2863,6 +2881,7 @@ fn descends_from(pid: u32, ancestor: u32, start: &str) -> bool {
 const RECORD_TRIES: usize = 3;
 const RECORD_RETRY: Duration = Duration::from_millis(100);
 
+pub mod agents;
 pub mod codex;
 pub mod mac;
 mod tasks;

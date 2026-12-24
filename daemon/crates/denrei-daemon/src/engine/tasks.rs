@@ -5,6 +5,7 @@
 use denrei_proto::{SCHEDULE, TaskInfo, TaskOutput};
 
 use super::*;
+use crate::owned::agents::Place;
 use crate::store::TaskRec;
 use crate::tasks::{Door, Ended, LogPlan, Plan, TaskAsk};
 
@@ -365,32 +366,84 @@ impl Engine {
         }
     }
 
-    /// Where the log of subagent `task` of session `sid` is, and the subagent's state.
+    /// Where the log of subagent `task` of session `sid` is, and the subagent's state, as far as
+    /// the daemon knows it: of a Claude Code subagent the files may say more.
     #[allow(clippy::result_large_err)]
-    pub fn task_log_plan(&self, sid: &str, task: &str) -> Result<(LogPlan, String), CommandResult> {
+    pub fn task_log_plan(
+        &self,
+        sid: &str,
+        task: &str,
+    ) -> Result<(LogPlan, Option<String>), CommandResult> {
         let unknown = || CommandResult::err("", "not_found", Text::task_unknown());
         let s = self.sessions.get(sid).ok_or_else(unknown)?;
         let live = self.live(sid);
         let state = if s.subagents.iter().any(|a| a.id == task)
             || live.is_some_and(|l| l.runs_agent(task))
         {
-            "running".to_owned()
+            Some("running".to_owned())
         } else {
             let kept = self.store.task(sid, task).unwrap_or_default();
             let kept = kept.filter(|t| t.info.kind == "subagent");
-            kept.ok_or_else(unknown)?.info.state
+            kept.map(|t| t.info.state)
         };
         let plan = match s.rec.agent {
-            Agent::Claude => {
-                LogPlan::Transcript(self.agent_transcript(sid, task).ok_or_else(unknown)?)
-            }
-            Agent::Codex => LogPlan::Codex(
-                live.map(|l| l.door.clone()),
-                self.codex.clone().ok_or_else(unknown)?,
-                s.rec.cwd.clone(),
+            Agent::Claude => LogPlan::Transcript(
+                self.agent_transcript(sid, task).ok_or_else(unknown)?,
+                self.agents_place(sid).ok_or_else(unknown)?,
             ),
+            Agent::Codex => {
+                state.as_ref().ok_or_else(unknown)?;
+                LogPlan::Codex(
+                    live.map(|l| l.door.clone()),
+                    self.codex.clone().ok_or_else(unknown)?,
+                    s.rec.cwd.clone(),
+                )
+            }
         };
         Ok((plan, state))
+    }
+
+    /// Where the files of the subagents of Claude Code session `sid` are.
+    pub fn agents_place(&self, sid: &str) -> Option<Place> {
+        let s = self.sessions.get(sid)?;
+        if s.rec.agent != Agent::Claude {
+            return None;
+        }
+        let path = s.rec.transcript_path.as_deref()?;
+        Some(Place {
+            dir: std::path::Path::new(path.strip_suffix(".jsonl")?).join("subagents"),
+            since: s.mac_since,
+        })
+    }
+
+    /// The watcher sees that the process at the Mac that has session `sid`'s conversation
+    /// started at `since`, or that none has it: where to look for the subagents it runs.
+    pub fn mac_agents_place(&mut self, sid: &str, since: Option<i64>) -> Option<(Place, Redactor)> {
+        self.sessions.get_mut(sid)?.mac_since = since;
+        since?;
+        Some((self.agents_place(sid)?, self.redactor.clone()))
+    }
+
+    /// The subagents that run at the Mac in session `sid`'s conversation: its summary names them.
+    pub fn mac_agents(&mut self, sid: &str, running: &[TaskInfo]) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let agents: Vec<_> = running
+            .iter()
+            .take(MAX_RUNNING)
+            .map(|t| denrei_proto::BackgroundTask {
+                id: t.id.clone(),
+                kind: t.kind.clone(),
+                description: t.title.clone(),
+                agent_type: t.agent_type.clone(),
+            })
+            .collect();
+        if s.mac_agents != agents {
+            s.mac_agents = agents;
+            self.dirty.insert(sid.to_owned());
+            self.commit();
+        }
     }
 
     /// How Codex is reached for the log of a subagent whose thread's session has no driver.

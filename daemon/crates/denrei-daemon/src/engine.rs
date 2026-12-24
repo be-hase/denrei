@@ -294,6 +294,10 @@ pub struct Session {
     subagents: Vec<denrei_proto::Subagent>,
     /// What those that run have done, as far as the daemon saw (in memory).
     agent_work: HashMap<String, tasks::AgentWork>,
+    /// When the process at the Mac that has the conversation started, and the subagents it runs,
+    /// from their files (`mac_agents`; in memory).
+    mac_since: Option<i64>,
+    mac_agents: Vec<denrei_proto::BackgroundTask>,
     /// No turn runs: the one shown as awaiting approval only stands for what background
     /// subagents ask for (`Engine::aside_turn`).
     aside: bool,
@@ -345,6 +349,8 @@ impl Session {
             background: Vec::new(),
             subagents: Vec::new(),
             agent_work: HashMap::new(),
+            mac_since: None,
+            mac_agents: Vec::new(),
             aside: false,
             stop_denies: None,
             mac_echo: false,
@@ -375,11 +381,24 @@ impl Session {
             queue: self.queue.len(),
             last_seq: self.rec.last_seq,
             launch: self.launch.clone(),
-            background: self.background.clone(),
+            background: self.all_background(),
             turn_gen: self.rec.turn_gen,
             aside: self.aside,
             subagents: self.subagents.clone(),
         }
+    }
+
+    /// What runs in the background, here or at the Mac.
+    fn all_background(&self) -> Vec<denrei_proto::BackgroundTask> {
+        let mut all = self.background.clone();
+        for a in &self.mac_agents {
+            let known =
+                all.iter().any(|t| t.id == a.id) || self.subagents.iter().any(|s| s.id == a.id);
+            if !known && all.len() < MAX_RUNNING {
+                all.push(a.clone());
+            }
+        }
+        all
     }
 
     fn turn_active(&self) -> bool {

@@ -338,12 +338,7 @@ fn records(buf: &[u8], start: u64, to: u64) -> Vec<Entry> {
         };
         let content = v.pointer("/message/content").unwrap_or(&Value::Null);
         let kind = v.get("type").and_then(Value::as_str);
-        let when = v
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(|t| humantime::parse_rfc3339_weak(t).ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let when = time_of(&v);
         let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
         let entry = |n: usize, what: What| Entry {
             id: format!("{place}.{n}"),
@@ -420,6 +415,14 @@ fn records(buf: &[u8], start: u64, to: u64) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// When transcript record `v` was written (ms since the Unix epoch).
+pub fn time_of(v: &Value) -> Option<i64> {
+    let at = v.get("timestamp").and_then(Value::as_str)?;
+    let at = humantime::parse_rfc3339_weak(at).ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 /// Whether `text` was told to the subagent, and isn't something Claude Code put in.

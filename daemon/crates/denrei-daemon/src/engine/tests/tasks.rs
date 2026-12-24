@@ -38,11 +38,11 @@ fn the_latest_that_ended_are_kept_and_go_with_the_session() {
         .unwrap();
     for i in 1..=TASKS_KEPT + 5 {
         store
-            .apply(&[rec("s", &format!("t{i}"), "done", Some(i))])
+            .apply(&[rec("s", &format!("t{i}"), "done", Some(i as i64))])
             .unwrap();
     }
     let kept = store.tasks("s").unwrap();
-    assert_eq!(kept.len() as i64, TASKS_KEPT + 1);
+    assert_eq!(kept.len(), TASKS_KEPT + 1);
     assert!(kept.iter().any(|t| t.info.id == "server"));
     // The latest first, and whole.
     let last = kept.iter().find(|t| t.info.state == "done").unwrap();

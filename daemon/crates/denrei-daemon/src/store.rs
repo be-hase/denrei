@@ -312,7 +312,7 @@ pub struct CodexWork {
 }
 
 /// How many ended tasks are kept per session.
-pub const TASKS_KEPT: i64 = 50;
+pub const TASKS_KEPT: usize = 50;
 
 /// A command or subagent that runs, or ran, beside a session's turns: what a device is shown of
 /// it (masked), and the end of what it wrote, once that was read.
@@ -1429,7 +1429,7 @@ fn put_task(tx: &rusqlite::Transaction<'_>, t: &TaskRec) -> rusqlite::Result<()>
             "DELETE FROM tasks WHERE session_id = ?1 AND state != 'running' AND id NOT IN (
                SELECT id FROM tasks WHERE session_id = ?1 AND state != 'running'
                ORDER BY COALESCE(ended_at, updated_at) DESC, rowid DESC LIMIT ?2)",
-            params![t.session_id, TASKS_KEPT],
+            params![t.session_id, TASKS_KEPT as i64],
         )?;
     }
     Ok(())

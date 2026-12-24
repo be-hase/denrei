@@ -638,3 +638,85 @@ async fn a_subagent_the_turn_waits_for_is_followed_and_kept() {
     );
     rig.driver.abort();
 }
+
+/// The subagents of a terminal at the Mac, which tells the daemon nothing of them: read from
+/// their files, listed and followed, and over with the terminal.
+#[tokio::test]
+async fn subagents_at_the_mac_are_listed_and_followed() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let p = after_a_turn(&mut rig).await;
+    let file = at_mac(&rig, "cli", "busy");
+    let watcher = tokio::spawn(watch_mac(
+        rig.engine.clone(),
+        file.parent().unwrap().to_owned(),
+    ));
+    rig.until("it is open at the Mac", |e| {
+        e.owned_watch_list().iter().any(|w| w.at_mac)
+    })
+    .await;
+    let log = lock(&rig.engine).agent_transcript(SID, "m1").unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let call = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Grep", "input": {"pattern": "x"}}]}});
+    let told = json!({"type": "user", "timestamp": "2026-12-24T01:02:03Z",
+        "message": {"content": "Find x"}});
+    std::fs::write(&log, format!("{told}\n{call}\n")).unwrap();
+    let meta = log.with_extension("meta.json");
+    let mut said = json!({"agentType": "Explore", "description": "Look around"});
+    std::fs::write(&meta, said.to_string()).unwrap();
+    rig.until("the summary names it", |e| {
+        let s = e.session(SID).unwrap();
+        s.background.len() == 1 && s.background[0].description == "Look around"
+    })
+    .await;
+    let all = list(&rig).await;
+    assert_eq!(
+        (all.len(), all[0].state.as_str()),
+        (1, "running"),
+        "{all:?}"
+    );
+    assert_eq!(
+        (all[0].calls, all[0].tool.as_deref()),
+        (Some(1), Some("Grep"))
+    );
+    assert!(!all[0].can_stop);
+    let read = || {
+        ask(
+            &rig,
+            CommandOp::TaskLog {
+                s: SID.into(),
+                task: "m1".into(),
+                after: None,
+                before: None,
+            },
+        )
+    };
+    let of = |r: CommandResult| -> TaskLog { serde_json::from_value(r.data.unwrap()).unwrap() };
+    let l = of(read().await.unwrap());
+    assert_eq!((l.items.len(), l.state.as_str()), (2, "running"));
+    assert!(l.items[1].open);
+
+    said["finished"] = json!(true);
+    std::fs::write(&meta, said.to_string()).unwrap();
+    rig.until("it is over", |e| {
+        e.session(SID).unwrap().background.is_empty()
+    })
+    .await;
+    assert_eq!(list(&rig).await[0].state, "done");
+    // It goes on with more, and the terminal is closed meanwhile.
+    std::fs::write(&meta, json!({"description": "Look around"}).to_string()).unwrap();
+    rig.until("it runs again", |e| {
+        e.session(SID).unwrap().background.len() == 1
+    })
+    .await;
+    std::fs::remove_file(file).unwrap();
+    rig.until("nothing runs there", |e| {
+        e.session(SID).unwrap().background.is_empty()
+    })
+    .await;
+    assert_eq!(list(&rig).await[0].state, "ended");
+    assert_eq!(of(read().await.unwrap()).state, "ended");
+    drop(p);
+    watcher.abort();
+    rig.driver.abort();
+}

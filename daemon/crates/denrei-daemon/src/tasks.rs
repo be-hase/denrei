@@ -92,8 +92,8 @@ pub enum Plan {
 
 /// Where a subagent's log is.
 pub enum LogPlan {
-    /// A Claude Code subagent's transcript.
-    Transcript(PathBuf),
+    /// A Claude Code subagent's transcript, and where it is with those of the others.
+    Transcript(PathBuf, crate::owned::agents::Place),
     /// Codex has it: asked through the driver, or on a connection of its own from this
     /// directory.
     Codex(Option<Door>, std::sync::Arc<dyn Connector>, String),
@@ -134,12 +134,29 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
         r
     };
     match op {
-        CommandOp::TasksList { s } => match lock(engine).tasks_list(s) {
-            Ok(tasks) => data(serde_json::to_value(TasksList {
-                tasks: fitted(tasks),
-            })),
-            Err(r) => named(r),
-        },
+        CommandOp::TasksList { s } => {
+            let (tasks, files) = {
+                let e = lock(engine);
+                let files = e.agents_place(s).map(|p| (p, e.redactor().clone()));
+                match e.tasks_list(s) {
+                    Ok(tasks) => (tasks, files),
+                    Err(r) => return named(r),
+                }
+            };
+            let read = move || match files {
+                Some((place, redactor)) => {
+                    let files = place.all(crate::store::TASKS_KEPT, &redactor);
+                    crate::owned::agents::joined(tasks, files, crate::store::TASKS_KEPT)
+                }
+                None => tasks,
+            };
+            match tokio::task::spawn_blocking(read).await {
+                Ok(tasks) => data(serde_json::to_value(TasksList {
+                    tasks: fitted(tasks),
+                })),
+                Err(_) => CommandResult::err(id, "unavailable", Text::task_unread()),
+            }
+        }
         CommandOp::TaskOutput { s, task } => {
             let (plan, state) = match lock(engine).task_output_plan(s, task) {
                 Ok(p) => p,
@@ -178,6 +195,24 @@ pub async fn command(engine: &SharedEngine, id: &str, op: &CommandOp) -> Command
             let (plan, state) = match lock(engine).task_log_plan(s, task) {
                 Ok(p) => p,
                 Err(r) => return named(r),
+            };
+            let state = match &plan {
+                LogPlan::Transcript(_, place) if state.as_deref() != Some("running") => {
+                    let (place, task) = (place.clone(), task.clone());
+                    let redactor = lock(engine).redactor().clone();
+                    let read = move || place.one(&task, &redactor);
+                    let file = tokio::task::spawn_blocking(read).await.ok().flatten();
+                    let file = file.map(|t| t.state);
+                    // It goes on at the Mac, after what the daemon kept of it.
+                    match file.as_deref() {
+                        Some("running") => file,
+                        _ => state.or(file),
+                    }
+                }
+                _ => state,
+            };
+            let Some(state) = state else {
+                return CommandResult::err(id, "not_found", Text::task_unknown());
             };
             let page = Page::new(after.as_deref(), before.as_deref());
             let read = read_log(engine, plan, task, page, state == "running");
@@ -226,7 +261,7 @@ async fn read_log(
 ) -> Option<Log> {
     let redactor = lock(engine).redactor().clone();
     let (door, connector, cwd) = match plan {
-        LogPlan::Transcript(path) => {
+        LogPlan::Transcript(path, _) => {
             let read = move || task_log::claude(&path, &page, runs, &redactor);
             return tokio::task::spawn_blocking(read).await.ok().flatten();
         }
