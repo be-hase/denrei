@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>サポート · denrei</title>
-<meta name="description" content="denreiのサポート。問題の報告のしかた、よくある質問とトラブルシューティング、セキュリティ上の問題の非公開での報告。">
+<meta name="description" content="denreiのサポート。問題の報告のしかた、よくある質問とトラブルシューティング、MacとiPhoneの行き来、セキュリティ上の問題の非公開での報告。">
 <link rel="canonical" href="https://denrei.hsbrysk.dev/ja/support/">
 <link rel="alternate" hreflang="en" href="https://denrei.hsbrysk.dev/support/">
 <link rel="alternate" hreflang="ja" href="https://denrei.hsbrysk.dev/ja/support/">
@@ -30,11 +30,13 @@
 
 <main id="main" class="wrap">
   <h1>サポート</h1>
-  <p class="lead">denreiアプリ、denrei for Mac、プラグインについてのサポートです。</p>
+  <p class="lead">denreiアプリとdenrei for Macについてのサポートです。</p>
 
   <ol class="toc">
     <li><a href="#help">問い合わせ方法</a></li>
     <li><a href="#faq">よくある質問とトラブルシューティング</a></li>
+    <li><a href="#mac-and-iphone">MacとiPhoneの行き来</a></li>
+    <li><a href="#from-0-1-4">denrei for Mac 0.1.4からの移行</a></li>
     <li><a href="#security">セキュリティ上の問題の報告</a></li>
   </ol>
 
@@ -60,10 +62,16 @@
       <p>インターネット越しの接続は、両方のネットワークが直接の接続を通さない場合（一部の会社や公共のネットワーク、一部の携帯回線）や、Macに届かない場合（スリープ中、オフライン、アプリが起動していない）に失敗します。ローカルネットワークだけで使う設定のMacに外からつながるのは、同じネットワークにあるもう1台の自分のMacをハブにしている場合だけです。どちらなのかはアプリに表示されます。ゲートウェイが中継するのは暗号化された数通のメッセージだけで、会話は中継しません。直接の接続が通らないときは、MacをiPhoneのインターネット共有につないでください。</p>
     </dd>
 
-    <dt><code>/denrei:on</code>を入力しても何も起きない、またはCodexにdenreiからの応答が出ません。</dt>
+    <dt>一覧にディレクトリや会話が出てきません。</dt>
     <dd>
-      <p>プラグインが<code>denrei</code>コマンドを見つけられていないか、（Codexの場合）フックがまだ信頼されていません。どちらも<code>denrei doctor</code>で確かめられます。denrei for Macを「アプリケーション」フォルダに置くか、メニューの<strong>「設定」&gt;「コマンドラインツールをインストール…」</strong>を選んでください。Codexでは<code>/hooks</code>でフックを信頼してください。</p>
+      <p>アプリに出るのは、Macでそのエージェントを使ったことのあるディレクトリと、そこでの会話です。新しいプロジェクトは、Macで一度Claude CodeやCodexを使うと一覧に出ます。移動または削除したディレクトリと、ホームディレクトリは出ません。</p>
     </dd>
+
+    <dt>Claude CodeやCodexのバージョンが古いと表示されます。</dt>
+    <dd><p>denreiには、Claude Code 2.1.354以降、Codex 0.179.0以降が必要です。Macでエージェントをアップデートしてから、もう一度試してください。</p></dd>
+
+    <dt>実行中のセッションの数が上限に達していると表示されます。</dt>
+    <dd><p>デバイスから開始・再開したセッションは、同時に5つまで開いておけます。上限はdenreiの設定ファイルで変えられます。アプリでどれかを終了してください。会話は残り、いつでも再開できます。</p></dd>
 
     <dt>コマンドが「no answer from the denrei daemon」と表示します。</dt>
     <dd><p>デーモンが動いていないか、応答しませんでした。デーモンを動かしているdenrei for Macを開いてください。何度も起きる場合は<code>denrei doctor</code>を実行してください。</p></dd>
@@ -75,13 +83,10 @@
     <dd><p>ログインキーチェーンがロックされているか、denreiによる項目へのアクセスが拒否されています。キーチェーンのロックを解除するかアクセスを許可してから、denrei for Macを終了して開き直してください。この場合にdenreiが新しい鍵を作ることはありません。</p></dd>
 
     <dt>denreiは通知を送りますか？</dt>
-    <dd><p>送りません。あなたを待っているものは、アプリを開いて確かめてください。ウィジェットには最後に確認した時点の対応待ちのセッションの数が表示され、アプリを開くと、たいてい数秒でMacにつながり直します。離れている間に求められた承認は、アプリで答えるか、Macの前に戻るまで待ちます。</p></dd>
+    <dd><p>iPhoneには送りません。あなたを待っているものは、アプリを開いて確かめてください。ウィジェットには最後に確認した時点の対応待ちのセッションの数が表示され、アプリを開くと、たいてい数秒でMacにつながり直します。離れている間に求められた承認は、あなたが答えるまで待ちます。待つのは、設定を変えなければ最長7日です。Macでは、ターミナルで開いていた会話がiPhoneに移ったときに、denrei for Macが通知を表示します。</p></dd>
 
     <dt>しばらく使っていなかったMacに、インターネット経由でつながりません。</dt>
     <dd><p>iPhoneがゲートウェイを通してMacに届くためのMacの許可は90日間有効で、つながるたびに更新されます。90日間一度もつながらなかった場合は、一度同じネットワークでつなぐか、ペアリングし直してください。</p></dd>
-
-    <dt>席に戻ったら、どうすればいいですか？</dt>
-    <dd><p>ターミナルでEscを押して待機を抜け、いつもどおり入力してください。セッションの接続を解除するには、待機を抜けてから<code>/denrei:off</code>（Claude Code）または<code>$denrei:off</code>（Codex）と入力します。</p></dd>
 
     <dt>アプリでMacを登録解除したのに、そのMacの一覧にiPhoneが残っています。</dt>
     <dd><p>アプリは、Macとつながっていればすぐに、そうでなければゲートウェイを通して、またローカルネットワークでMacを見つけたときにも、そのことをMacに伝えます。それでもMacに伝わらない場合は、denrei for Macの<strong>ペアリング済みのデバイス…</strong>から端末を登録解除してください。</p></dd>
@@ -96,10 +101,56 @@
     <dd><p>今のところ使えません。エージェントを動かすのはmacOS 26以降のMac、アプリはiOSまたはiPadOS 26以降のiPhoneとiPadが対象です。</p></dd>
   </dl>
 
+  <h2 id="mac-and-iphone">MacとiPhoneの行き来</h2>
+  <p>どちらで続けても、同じ1つの会話です。一方で話した内容は、もう一方にも出ます。Macでのやり取りは、最近のターンがiPhoneに表示されます。そこで動いたツールの内容は表示されません。</p>
+  <dl class="faq">
+    <dt>Macで続けるには、どうすればいいですか？</dt>
+    <dd>
+      <p>ターミナルで<code>denrei resume</code>を実行して会話を選ぶか、denrei for Macのメニューの<strong>「iPhoneからの会話」</strong>から選んでください。ターミナルアプリが2つ以上入っている場合は、メニューの<strong>「設定」&gt;「会話を開くアプリ」</strong>で、どれで開くかを選べます。Claude Codeがターンの途中なら、停止してよいかを確認します。</p>
+    </dd>
+
+    <dt>iPhoneで続けるには、どうすればいいですか？</dt>
+    <dd>
+      <p>アプリでセッションを開きます。Macで始めた会話は、<strong>「+」</strong>をタップして<strong>「会話」</strong>から選びます。Claude Codeの会話を開けるのは、一度に1か所だけです。ターミナルで開いている場合は、そちらで閉じるか、<strong>「ここで続ける」</strong>をタップしてください。Macのターミナルでは閉じ、入力途中の文章は失われます。Macで作業中なら、停止するか、終わるまで待つかを選べます。それまでは、送った指示は待機します。</p>
+      <p>Codexの会話は、ターミナルとiPhoneで同時に開いておけます。</p>
+    </dd>
+
+    <dt>Claudeのデスクトップアプリで開いている会話はどうなりますか？</dt>
+    <dd>
+      <p>デスクトップアプリが会話を表示しているだけなら、iPhoneでそのまま続けられます。何も閉じる必要はありません。iPhoneでのやり取りは、デスクトップアプリでその会話を開き直すか、ウインドウに戻ったときに表示されます。デスクトップアプリでClaudeが応答している間や、そこで始めた作業が残っている間は、iPhoneから送った指示は待機します。両方から同時に送ると、どちらにも返答がありますが、Claudeが続きに使うのは片方だけです。iPhoneで始めた会話は、デスクトップアプリの一覧には出ません。ターミナルで開いてください。</p>
+    </dd>
+
+    <dt>Codexの会話が「ChatGPTアプリで開いています」と表示されます。</dt>
+    <dd>
+      <p>Codexの会話を開けるアプリは、一度に1つだけです。ChatGPTアプリで開いている間は、iPhoneでは読むだけになります。Macで進んだ内容も表示されますが、指示は送れません。続けるには、ChatGPTアプリを終了するか、<strong>「チャットを分岐」</strong>をタップしてください。それまでの内容を引き継いだ新しい会話ができ、元の会話はChatGPTアプリに残ります。</p>
+    </dd>
+
+    <dt>ChatGPTアプリに、会話が別のアプリで開いていると表示されます。</dt>
+    <dd>
+      <p>denreiが、iPhoneのためにその会話を開いています。数秒待ってから、ChatGPTアプリで再試行してください。denreiは、ChatGPTアプリで開こうとしたことに気づいて会話を手放します。iPhoneからの指示でCodexが作業している間や、始めた作業が残っている間は、終わるまで待つか、アプリで停止してください。</p>
+    </dd>
+
+    <dt>Codexの会話に「アーカイブされています」と表示されます。</dt>
+    <dd><p>ChatGPTアプリか<code>codex archive</code>でアーカイブされた会話です。続けるには<strong>「アーカイブを解除」</strong>をタップしてください。Macの一覧にも戻ります。</p></dd>
+  </dl>
+
+  <h2 id="from-0-1-4">denrei for Mac 0.1.4からの移行</h2>
+  <p>0.2.0からは、denreiがセッションを自分で動かします。セッションは、アプリから開始・再開します。<code>/denrei:on</code>や<code>$denrei:on</code>はなくなり、Claude CodeやCodexのプラグインもいりません。</p>
+  <ul>
+    <li><strong>プラグインを削除してください。</strong>残っていても何もしません。インストールしたエージェントごとに、次のコマンドで削除できます。
+<pre><code>claude plugin uninstall denrei@denrei
+codex plugin remove denrei@denrei</code></pre>
+      そのあと、開いているClaude CodeとCodexのセッションを起動し直してください。プラグインが残っている間は、denrei for Macのメニューにもコマンドが表示されます。</li>
+    <li><strong>接続していたセッションは、アップデートで終了します。</strong><code>/denrei:on</code>や<code>$denrei:on</code>で接続したセッションは、アプリでは終了済みになります。Macで動いているエージェントはそのままです。外で続けるには、アプリで再開してください。アプリから起動していたセッションも終了済みになりますが、エージェントはMacのバックグラウンドで動き続けていることがあります。Claude Codeのものは<code>claude agents</code>で確かめられ、<code>claude stop &lt;id&gt;</code>で停止できます。</li>
+    <li><strong>iPhoneのアプリもアップデートしてください。</strong>古いアプリでは、ここで説明した機能は使えません。</li>
+    <li><strong><code>denrei off</code>にはセッションの指定が必要です。</strong><code>denrei end</code>の別名で、<code>denrei end &lt;セッション&gt;</code>で1つ、<code>denrei end --all</code>ですべてを終了します。</li>
+    <li><strong>0.1.4には戻せません。</strong>アップデートでdenreiのデータベースの形式が変わり、0.1.4はそのデータベースでは起動しません。</li>
+  </ul>
+
   <h2 id="security">セキュリティ上の問題の報告</h2>
   <p>セキュリティの脆弱性は、公開のIssueには書かないでください。GitHubの非公開の脆弱性報告から報告してください。</p>
   <p><a href="https://github.com/be-hase/denrei/security/advisories/new">脆弱性を報告する</a></p>
-  <p>影響する部分（iOSアプリ、denrei for Mac、デーモン、プラグイン、ゲートウェイ、プロトコル）、バージョンまたはコミット、再現の手順、攻撃者に何ができるかを書いてください。返信はそこで行い、詳細を公開する前に、修正の進め方をあなたと調整します。</p>
+  <p>影響する部分（iOSアプリ、denrei for Mac、デーモン、ゲートウェイ、プロトコル）、バージョンまたはコミット、再現の手順、攻撃者に何ができるかを書いてください。返信はそこで行い、詳細を公開する前に、修正の進め方をあなたと調整します。</p>
 </main>
 
 <footer class="site-footer">

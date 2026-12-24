@@ -1036,7 +1036,7 @@ figcaption strong {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.2rem 0;
+    gap: 0.2rem 0.5rem;
   }
 
   .setup h3 .badge {

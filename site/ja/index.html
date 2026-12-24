@@ -74,17 +74,27 @@
 
   <section aria-labelledby="what">
     <h2 id="what">できること</h2>
-    <p class="section-lead">いつもどおりMacのターミナルやデスクトップアプリでClaude CodeやCodexのセッションを始め、席を離れるときにそのセッションのリモートコントロールをオンにします。あとはdenreiアプリから次のことができます。</p>
+    <p class="section-lead">denreiアプリから、Macで最近使ったプロジェクトのディレクトリでClaude CodeやCodexのセッションを始めたり、過去の会話を再開したりできます。Macで始めた会話も再開できます。あとはアプリから次のことができます。</p>
     <ul class="cards" role="list">
       <li><strong>進み具合を見る</strong><span>エージェントの返答、実行しているツール、加えた差分をその場で確認できます。</span></li>
-      <li><strong>承認・拒否する</strong><span>承認リクエストが開いているあいだ、アプリから答えられます。答える前にFace IDで確認することもできます。離れている間に求められた承認リクエストは、あなたの答えを待ちます。Macで始めたターンでは、Macのキーボードやマウスを操作すると、承認はMac側に戻ります。</span></li>
-      <li><strong>指示を送る</strong><span>次の指示を入力したり、音声入力（iPhone上で認識）で話したり、画像やスクリーンショットを添えたり、ほかのアプリから共有したりできます。</span></li>
+      <li><strong>承認・拒否する</strong><span>ツールの実行許可に、アプリから答えられます。答える前にFace IDで確認することもできます。承認リクエストは、あなたの答えを待ちます。</span></li>
+      <li><strong>指示を送る</strong><span>次の指示を入力したり、音声入力（iPhone上で認識し、話すそばから文字になります）で話したり、画像やスクリーンショットを添えたり、ほかのアプリから共有したりできます。</span></li>
       <li><strong>すぐにつながる</strong><span>アプリに戻ると、たいてい数秒でMacにつながり直します。ウィジェットには、最後に確認した時点の対応待ちのセッションの数が表示されます。</span></li>
-      <li><strong>ターンを停止する</strong><span>エージェントの今のターンを、アプリから停止できます。</span></li>
-      <li><strong>コマンドを実行する</strong><span>/を入力すると、セッションのコマンドやスキルと、/compact、/context、/diff、/btwなどの組み込みコマンドが出ます。</span></li>
-      <li><strong>新しいセッションを起動する</strong><span>最近使ったプロジェクトのディレクトリで、Claude CodeやCodexを起動できます。モデル、エフォート、権限モードを選べ、あとから入力欄で変えることもできます。</span></li>
+      <li><strong>ターンを停止する</strong><span>エージェントの今のターンを、アプリから停止できます。会話は残ります。</span></li>
+      <li><strong>バックグラウンドタスクを見る</strong><span>ターンとは別に動いているコマンドやサブエージェントと、その出力を確認できます。1つずつでも、まとめてでも停止できます。</span></li>
+      <li><strong>サイドチャットで質問する</strong><span>会話には何も加えずに、会話の内容について質問できます。エージェントの作業中でも使えます。</span></li>
+      <li><strong>コマンドを実行する</strong><span>/を入力すると、セッションのコマンドやスキルと、組み込みコマンド（/compact、/context、/diffなど）が出ます。</span></li>
+      <li><strong>動かし方を選ぶ</strong><span>始めるときにモデル、エフォート、権限モードを選べ、あとから入力欄で変えることもできます。</span></li>
     </ul>
-    <p>席に戻ったら、ターミナルでEscを押していつもどおり入力するだけです。セッションはそのままMacで続きます。</p>
+
+    <h3 class="sub" id="back-and-forth">iPhoneとMacを行き来する</h3>
+    <p class="prose">どちらで続けても、1つの同じ会話です。</p>
+    <ul class="cards" role="list">
+      <li><strong>Macに戻ったら</strong><span>ターミナルで<code>denrei resume</code>を実行するか、denrei for Macのメニューで会話を選びます。メニューからは、選んでおいたターミナルアプリで開きます。</span></li>
+      <li><strong>またiPhoneで</strong><span>Claude Codeの会話は、ターミナルで閉じるか、iPhoneで<b>「ここで続ける」</b>をタップするとMacのターミナルでは閉じます。Claudeのデスクトップアプリで表示しているだけなら、そのまま続けられます。</span></li>
+      <li><strong>CodexとChatGPTアプリ</strong><span>Codexの会話を開けるアプリは、一度に1つだけです。ChatGPTアプリで開いている間は、iPhoneでは読むか、チャットを分岐して続けます。</span></li>
+    </ul>
+    <p><a href="support/#mac-and-iphone">行き来のしかたと制限</a></p>
   </section>
 
   <section aria-labelledby="look">
@@ -97,7 +107,7 @@
       </figure></li>
       <li><figure>
         <img class="phone" src="../assets/screens/iphone-sessions-ja.webp" width="600" height="1305" loading="lazy" alt="Studio Macのセッション一覧。対応待ち、実行中、待機中、接続解除済みに分かれ、各行にエージェント、動いている場所、最新の返答が表示されています。">
-        <figcaption><strong>セッション</strong>対応待ちのものが先頭に、続いて実行中のもの、指示を待っているものが並びます。</figcaption>
+        <figcaption><strong>セッション</strong>対応待ちのものが先頭に、続いて実行中のもの、待機中のものが並びます。</figcaption>
       </figure></li>
       <li><figure>
         <img class="phone" src="../assets/screens/iphone-session-tools-diff-ja.webp" width="600" height="1305" loading="lazy" alt="denreiアプリのセッション画面。送った指示、エージェントが実行したツールと編集の差分、リストやコード、表を含む返答が表示されています。">
@@ -114,7 +124,7 @@
           <source srcset="../assets/screens/mac-menu-ja-dark.webp" media="(prefers-color-scheme: dark)">
           <img class="window" src="../assets/screens/mac-menu-ja-light.webp" width="660" height="444" loading="lazy" alt="denrei for Macのメニュー。「オン・ローカルネットワークとインターネット経由」「リモートコントロールがオンのセッション：3」に続いて、「新しいデバイスをペアリング…」「ペアリング済みのデバイス…」「設定」「denrei for Macについて」「アップデートを確認…」「denrei for Macを終了」の項目が並んでいます。">
         </picture>
-        <figcaption><strong>denrei for Mac</strong>メニューバーに常駐します。denreiデーモンを動かし、状態を表示し、デバイスをペアリングします。</figcaption>
+        <figcaption><strong>denrei for Mac</strong>メニューバーに常駐します。denreiデーモンを動かし、状態を表示し、デバイスをペアリングします。会話をターミナルで開くこともできます。</figcaption>
       </figure>
       <figure>
         <picture>
@@ -128,20 +138,20 @@
 
   <section aria-labelledby="how">
     <h2 id="how">しくみ</h2>
-    <p class="section-lead">denreiは、今動かしているセッションにフックでつながります。iPhoneからセッションを起動したときは、エージェント自身のコマンドを起動します。エージェントはMacで動き、denreiがターミナルや画面を映すことはありません。</p>
+    <p class="section-lead">denreiは、iPhoneから開始・再開したセッションを、Macに入っているClaude CodeとCodexで動かします。設定もサインインも、あなたのものをそのまま使います。Claude CodeやCodexには何もインストールせず、denreiがターミナルや画面を映すこともありません。</p>
 
     <ol class="flow" role="list" aria-label="エージェントからiPhoneまでの構成">
-      <li class="box"><span class="where">Mac</span><strong>Claude CodeまたはCodex</strong><span>denreiプラグインを入れたセッションです。フックが、指示、ツールの実行、返答を伝えます。</span></li>
-      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M1 7h38M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>フック</li>
-      <li class="box mid"><span class="where">Mac</span><strong>denrei for Mac</strong><span>denreiデーモンを動かします。セッションごとの履歴を保ち、ペアリングしたデバイスとやり取りします。</span></li>
+      <li class="box"><span class="where">Mac</span><strong>Claude CodeまたはCodex</strong><span>プロジェクトのディレクトリで動き、ツールの実行と返答を伝えます。</span></li>
+      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M3 7h36M8 2L2 7l6 5M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Macの中</li>
+      <li class="box mid"><span class="where">Mac</span><strong>denrei for Mac</strong><span>denreiデーモンを動かします。デーモンはエージェントを動かし、セッションごとの履歴を保ち、ペアリングしたデバイスとやり取りします。</span></li>
       <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M3 7h36M8 2L2 7l6 5M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>暗号化</li>
       <li class="box"><span class="where">手元</span><strong>denreiアプリ</strong><span>セッションを表示し、指示、承認、停止を送ります。</span></li>
     </ol>
 
     <ol class="numbered" role="list">
-      <li>セッションで<code>/denrei:on</code>（Claude Code）または<code>$denrei:on</code>（Codex）と入力すると、そのセッションがiPhoneに表示されます。denreiがiPhoneに映すのは、リモートコントロールがオンのセッションと、iPhoneから起動したセッションだけです。</li>
-      <li>エージェントはターンを終えると、iPhoneからの次の指示を待ちます。待つのは、設定を変えなければ最長7日です。指示が届くと、そのまま続きを進めます。</li>
-      <li>エージェントが実行の許可を求めたときは、その承認リクエストがあなたの答えを待ちます。待つ長さは同じです。エージェント自身の権限のルールは、そのまま適用されます。</li>
+      <li>アプリでセッションを開始するか、会話を再開します。denreiデーモンがMacでそのエージェントを動かします。デバイスに映すのは、こうしたセッションだけです。</li>
+      <li>エージェントがターンを終えると、セッションは次の指示を待ちます。しばらく指示がなければ、denreiはエージェントのプロセスを終わらせ、次の指示が届いたときに会話の続きから動かします。</li>
+      <li>エージェントが実行の許可を求めたときは、その承認リクエストがあなたの答えを待ちます。待つのは、設定を変えなければ最長7日です。エージェント自身の権限のルールは、そのまま適用されます。</li>
     </ol>
 
     <h3 class="sub" id="paths">Macにつながる3つの経路</h3>
@@ -269,7 +279,7 @@
           <li>中継するメッセージの中身。ゲートウェイには復号できません。</li>
           <li>アカウント、名前、メールアドレス。そもそもありません。</li>
         </ul>
-        <p class="foot">denreiは通知を送りません。</p>
+        <p class="foot">denreiはプッシュ通知を送りません。</p>
       </div>
     </div>
     <p class="prose">詳しくは<a href="privacy/">プライバシーポリシー</a>をご覧ください。</p>
@@ -277,23 +287,13 @@
 
   <section aria-labelledby="start">
     <h2 id="start">使い始める</h2>
-    <p class="section-lead">必要なものは、macOS 26以降のMac、iOSまたはiPadOS 26以降のiPhoneまたはiPad、そしてMac上のClaude CodeまたはCodex（インストールとサインインを済ませたもの）です。</p>
+    <p class="section-lead">必要なものは、macOS 26以降のMac、iOSまたはiPadOS 26以降のiPhoneまたはiPad、そしてMac上のClaude Code（2.1.354以降）またはCodex（0.179.0以降）です。どちらもインストールとサインインを済ませておいてください。</p>
     <ol class="setup" role="list">
       <li>
         <h3>denrei for Macをインストールする</h3>
         <p>公証済みで、自動的にアップデートされるメニューバーアプリです。Homebrewでインストールするか、</p>
 <pre><code>brew install --cask be-hase/tap/denrei</code></pre>
         <p><a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>からダウンロードして「アプリケーション」フォルダに移してください。開いたら、macOSが尋ねるローカルネットワークへのアクセスを許可します。アプリはメニューバーに常駐します。</p>
-      </li>
-      <li>
-        <h3>プラグインをインストールする</h3>
-        <p>Claude Codeの場合：</p>
-<pre><code>claude plugin marketplace add be-hase/denrei
-claude plugin install denrei@denrei</code></pre>
-        <p>Codexの場合：</p>
-<pre><code>codex plugin marketplace add be-hase/denrei
-codex plugin add denrei@denrei</code></pre>
-        <p>Codexは、信頼したプラグインのフックしか実行しません。次にTUIを起動したときか<code>/hooks</code>で、デスクトップアプリではフックの確認画面で信頼してください。</p>
       </li>
       <li>
         <h3>iPhoneをペアリングする <span class="badge">アプリは近日公開</span></h3>
@@ -312,13 +312,16 @@ codex plugin add denrei@denrei</code></pre>
         </div>
       </li>
       <li>
-        <h3>セッションでリモートコントロールをオンにする</h3>
-        <p>外から続けたいセッションで、次のように入力します。</p>
-<pre><code>/denrei:on     # Claude Code
-$denrei:on     # Codex（ターミナル）</code></pre>
-        <p>Codexのデスクトップアプリでは、代わりにプラグインの<code>on</code>スキルを選びます。セッションがアプリに表示されます。席に戻ったら、ターミナルではEsc（Codexのデスクトップアプリでは停止ボタン）で待機を抜け、いつもどおり入力してください。<code>/denrei:off</code>または<code>$denrei:off</code>で、リモートコントロールをオフにできます。</p>
+        <h3>アプリでセッションを開始・再開する</h3>
+        <p>アプリでMacを開き、<strong>「+」</strong>をタップします。Claude CodeかCodexを選び、ディレクトリを選びます。一覧に出るのは、Macでそのエージェントを使ったことのあるディレクトリです。<strong>「会話」</strong>は<strong>「新しい会話」</strong>のままにするか、過去の会話を選びます。最初の指示を書いて、<strong>「起動」</strong>をタップします。</p>
+        <p>Macに戻ったら、会話をターミナルで開きます。</p>
+<pre><code>denrei resume</code></pre>
+        <p><code>denrei</code>コマンドを使うには、最初に一度、denrei for Macのメニューで<strong>「設定」&gt;「コマンドラインツールをインストール…」</strong>を選んでください。同じメニューの<strong>「iPhoneからの会話」</strong>から選んで開くこともできます。</p>
       </li>
     </ol>
+    <div class="note">
+      <p>denrei for Mac 0.1.4からアップデートする場合は、Claude CodeとCodexに入れていたプラグインを削除できます。<a href="support/#from-0-1-4">変わること</a>をご覧ください。</p>
+    </div>
   </section>
 
   <section aria-labelledby="trust">
@@ -327,7 +330,7 @@ $denrei:on     # Codex（ターミナル）</code></pre>
       <li><strong>エンドツーエンド暗号化</strong><span>iPhoneとMacのあいだの通信路は、この2台だけが持つ鍵で暗号化されます。iPhoneの署名鍵はSecure Enclaveから出ません。</span></li>
       <li><strong>アカウント不要</strong><span>ペアリングは自分のデバイスどうしで行います。登録するものはなく、ゲートウェイはアカウントもメッセージも保存しません。</span></li>
       <li><strong>権限はエージェントが判断</strong><span>denreiがClaude CodeやCodexの権限の仕組みをゆるめることはありません。iPhoneから答えられるようにするだけです。</span></li>
-      <li><strong>オープンソース</strong><span>アプリ、デーモン、プラグイン、ゲートウェイのすべてが1つのリポジトリにあり、MITまたはApache 2.0ライセンスで提供しています。</span></li>
+      <li><strong>オープンソース</strong><span>アプリ、デーモン、ゲートウェイのすべてが1つのリポジトリにあり、MITまたはApache 2.0ライセンスで提供しています。</span></li>
       <li><strong>仕様を公開</strong><span>設計仕様、設計判断の記録、プロトコルの形式モデルもリポジトリにあります（英語）。</span></li>
       <li><strong>自分でも動かせる</strong><span>アプリを自分でビルドし、プロジェクトのゲートウェイの代わりに自分のゲートウェイをデプロイして使えます。</span></li>
     </ul>
