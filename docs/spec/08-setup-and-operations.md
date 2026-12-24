@@ -71,6 +71,34 @@ CLI:
 
 The daemon's logs are files ([Logs](#logs)); there is no log command.
 
+### One Codex for the ChatGPT app too
+
+A Codex conversation is open in one Codex at a time. The terminal and denrei share the user's resident app-server, so both can have a conversation open at once. The ChatGPT app, in which the Codex app is, runs an app-server of its own:
+
+```
+the ChatGPT app ── its own app-server
+the terminal ────┐
+denrei ──────────┴ the resident app-server
+```
+
+So a conversation open in the app can only be read or copied on a device, and the other way round the app says that it is open in another app ([02-agent-adapters](02-agent-adapters.md#held-by-another-codex)).
+
+The app can be started so that it uses the resident app-server instead. Then there is one Codex, and the app, the terminal and devices have the same conversations open at the same time, with nothing to hand over or copy:
+
+```sh
+codex app-server daemon start     # unless it runs already
+# Quit the ChatGPT app first: a running one doesn't take the setting.
+open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT
+```
+
+- **What it does.** `CODEX_APP_SERVER_WS_URL` tells the app which app-server to connect to, in place of starting one. The address is the resident app-server's control socket, a file, and `/rpc` on it. No port is opened and nothing else is installed. With `CODEX_HOME` set, the socket is in that directory.
+- **The host is `localhost`.** The app sends any other host, an empty one too, through a proxy for remote machines. It then stops with "ChatGPT failed to start".
+- **For one start.** `open --env` sets it for that start alone. Started as usual, the app has its own app-server again, which also undoes this.
+- **It isn't official.** OpenAI doesn't document the setting, and an update of the app may drop it. What only the app has, such as controlling its browser, may not work this way.
+- **One for all.** When the resident app-server restarts, for an update of Codex say, the app, the terminal and denrei all lose their connection to it.
+
+denrei needs none of this, and doesn't set it up.
+
 ## Configuration
 
 `~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. `attach.return_on_input`, which files written by denrei up to 0.1.4 may set, is read and ignored. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
