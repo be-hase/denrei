@@ -40,9 +40,7 @@ struct NewSessionView: View {
     @State private var images = ImageDraft()
     /// Sent and taken: nothing of the form is kept.
     @State private var taken = false
-    /// The launch last sent from this form, and whether it is the one the Mac took: an earlier one,
-    /// unanswered until then, may be taken while the form is open.
-    @State private var submitted: String?
+    /// What was taken is what the form has (`HostConnection.isForm`).
     @State private var ownTaken = false
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
@@ -551,7 +549,7 @@ struct NewSessionView: View {
     private func start(_ attempt: UnansweredLaunch, resent: Bool) {
         let wasEditing = editing
         editing = false
-        if !resent { submitted = attempt.commandID }
+        if !resent { host.sent(form: attempt.commandID) }
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
@@ -578,7 +576,7 @@ struct NewSessionView: View {
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
             taken = true
-            ownTaken = attempt.commandID == submitted
+            ownTaken = host.isForm(attempt.commandID)
             // Used by the launch: the Mac keeps them, and this device its copies.
             images.removeAll()
             dismiss()
@@ -660,10 +658,10 @@ struct NewSessionView: View {
                 return
             }
             taken = true
-            ownTaken = settled.commandID == submitted
+            ownTaken = host.isForm(settled.commandID)
             // Opened to be read: the images written with it, which the Mac wasn't sent, go along
             // (not those of a failed launch being changed here meanwhile).
-            if host.conversationRead(id), ownTaken || host.changing == nil { host.giveDraft("", of: id, images: images) }
+            if host.conversationRead(id), ownTaken { host.giveDraft("", of: id, images: images) }
             dismiss()
             launched(id)
         } else {

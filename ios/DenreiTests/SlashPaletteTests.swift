@@ -123,14 +123,17 @@ struct SessionCommandsTests {
 
     @Test func theRunningLineGoesWhenTheCommandAnswers() throws {
         let session = try model()
-        session.runningNotice("context")
-        session.runningNotice("usage")
+        session.runningNotice("context", "c1")
+        session.runningNotice("usage", "c2")
         #expect(session.items.count == 2)
         try session.apply(event(2, #""kind":"command.output","command_id":"c1","name":"context","text":"46k""#), live: true)
         #expect(session.items.count == 2, "the /context line went, its output came")
+        // Another device's /usage: this one still runs.
+        try session.apply(event(3, #""kind":"command.output","command_id":"c9","name":"usage","text":"theirs""#), live: true)
+        #expect(session.items.contains { $0.id == "running-usage-c2" })
         #expect(session.items.first?.id.hasPrefix("running-usage-") == true)
-        try session.apply(event(3, #""kind":"notice","level":"warn","code":"command.failed","text":"/usage failed.""#), live: true)
-        #expect(session.items.count == 2, "the /usage line went, the failure came")
+        try session.apply(event(4, #""kind":"notice","level":"warn","code":"command.failed","text":"/usage failed.""#), live: true)
+        #expect(session.items.count == 3, "the /usage line went, the failure came")
         #expect(!session.items.contains { $0.id.hasPrefix("running-") })
     }
 
@@ -167,14 +170,23 @@ struct SessionCommandsTests {
         let id = session.sending(command: "compact", args: "")
         session.commandFailed(id, refused: false)
         #expect(session.draft == "/compact")
+        // It may be another device's compaction: sent again, it is the same command.
         try session.apply(event(2, #""kind":"notice","level":"info","code":"command.compacted","text":"Compacted the conversation.""#), live: false)
-        #expect(session.draft.isEmpty && session.sentCommands.isEmpty)
+        #expect(session.draft == "/compact" && session.sending(command: "compact", args: "") == id)
         session.draft = "/diff"
         let diff = session.sending(command: "diff", args: "")
         // Its output came before the wait for the answer was given up.
         try session.apply(event(3, #""kind":"command.output","command_id":"\#(diff)","name":"diff","text":"No changes.""#), live: true)
         session.commandFailed(diff, refused: false)
         #expect(session.draft.isEmpty)
+        // Beside another draft, only its own words go.
+        session.draft = "/review only the parser"
+        let review = session.sending(command: "review", args: "only the parser")
+        session.draft = "and then"
+        session.commandFailed(review, refused: false)
+        #expect(session.draft == "and then /review only the parser")
+        try session.apply(event(4, #""kind":"command.output","command_id":"\#(review)","name":"review","args":"only the parser","text":"Fine.""#), live: true)
+        #expect(session.draft == "and then")
     }
 
     /// `/compact` waits for its turn as an instruction does, and may be dropped without having run:

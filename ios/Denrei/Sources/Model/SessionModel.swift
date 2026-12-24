@@ -686,7 +686,7 @@ final class SessionModel: Identifiable {
         // What came of it was seen already: only its answer was lost.
         guard let i = sentCommands.firstIndex(where: { $0.id == id }) else { return }
         let command = sentCommands[i]
-        items.removeAll { $0.id.hasPrefix("running-\(command.name)-") }
+        stopRunning(command.name, id)
         if refused { sentCommands.remove(at: i) } else { sentCommands[i].state = .lost }
         giveBack(command)
     }
@@ -708,14 +708,26 @@ final class SessionModel: Identifiable {
     private func commandOver(id: String? = nil, name: String) -> SentCommand? {
         guard let i = sentCommands.firstIndex(where: { id == nil ? $0.name == name : $0.id == id }) else { return nil }
         let command = sentCommands.remove(at: i)
-        if command.state == .lost, draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written { draft = "" }
+        if command.state == .lost {
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written {
+                draft = ""
+            } else if !command.args.isEmpty, let put = draft.range(of: command.written, options: .backwards) {
+                draft = draft.replacingCharacters(in: put, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         return command
     }
 
-    /// The line that says command `name` (`/context`, `/usage`) runs, until what it says
+    /// The line of command `name` goes: `command`'s, or without its id (an older Mac), any of that
+    /// name.
+    private func stopRunning(_ name: String, _ command: String?) {
+        items.removeAll { command.map { "running-\(name)-\($0)" } == $0.id || command == nil && $0.id.hasPrefix("running-\(name)-") }
+    }
+
+    /// The line that says command `name` (`/context`, `/usage`), sent as `command`, runs, until what it says
     /// comes, or it fails.
-    func runningNotice(_ name: String) {
-        append(TimelineItem(id: "running-\(name)-\(UUID())", at: .now, kind: .notice(text: String(localized: "Running \("/" + name)"), level: .info)))
+    func runningNotice(_ name: String, _ command: String) {
+        append(TimelineItem(id: "running-\(name)-\(command)", at: .now, kind: .notice(text: String(localized: "Running \("/" + name)"), level: .info)))
     }
 
     /// Applies one event; events at or below the cursor were applied already. History (the
@@ -887,12 +899,16 @@ final class SessionModel: Identifiable {
             if code == "turn.stopped" { turnStopped = true }
             // A command that failed says so itself.
             if code == "command.failed" {
-                items.removeAll { $0.id.hasPrefix("running-") }
-                // What it was to do is there to send again.
-                if case .object(let d)? = text.detail, case .string(let name)? = d["name"],
-                   let command = commandOver(id: command, name: name) { giveBack(command) }
+                if case .object(let d)? = text.detail, case .string(let name)? = d["name"] {
+                    stopRunning(name, command)
+                    // What it was to do is there to send again.
+                    if let command = commandOver(id: command, name: name) { giveBack(command) }
+                } else {
+                    items.removeAll { $0.id.hasPrefix("running-") }
+                }
             }
-            if code == "command.compacted" { commandOver(name: "compact") }
+            // It may be another device's: one whose answer was lost stays, to be sent again as the same.
+            if code == "command.compacted" { sentCommands.removeAll { $0.name == "compact" && $0.state == .taken } }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
             append(TimelineItem(id: id, at: at, kind: .notice(text: text.userText, level: level)))
             if let code = text.code, NoticeCard.codes.contains(code), let detail = text.detail {
@@ -902,7 +918,7 @@ final class SessionModel: Identifiable {
                 }
             }
         case .commandOutput(let output):
-            items.removeAll { $0.id.hasPrefix("running-\(output.name)-") }
+            stopRunning(output.name, output.commandID)
             commandOver(id: output.commandID, name: output.name)
             let title = output.name == "btw" ? output.args : nil
             append(TimelineItem(id: id, at: at, kind: .output(

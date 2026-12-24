@@ -259,6 +259,10 @@ struct CopyTests {
         #expect(third.failedRequest("k2") != nil)
         third.change(failed: "k2")
         #expect(third.launchDraft?.images.chips.count == 1)
+        // An earlier launch the Mac takes meanwhile isn't what the form has; the one sent from it is.
+        #expect(!third.isForm("earlier"))
+        third.sent(form: "changed")
+        #expect(third.isForm("changed"))
         // The Mac took the changed one: they went with it.
         third.launchDraft = nil
         third.changed(taken: true)

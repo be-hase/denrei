@@ -428,8 +428,6 @@ struct SessionView: View {
             // A Mac without side chats: it needs the question.
             session.draft = "/btw "
         case .daemon:
-            // What it says comes as its own row; until then, a line says it runs.
-            session.runningNotice(command.name)
             run(command: command.name, args)
         case .newSession:
             renewingEnd = host.endCommand(session: session.id)
@@ -593,6 +591,9 @@ struct SessionView: View {
     /// goes, and comes back if the command fails.
     private func run(command name: String, _ args: String) {
         let id = session.sending(command: name, args: args)
+        // What it says comes as its own row; until then, a line says it runs. A compaction shows as
+        // the session's own state.
+        if name != "compact" { session.runningNotice(name, id) }
         Task {
             do {
                 // What comes of it is a row of its own.

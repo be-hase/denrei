@@ -499,15 +499,22 @@ async fn catalog_reads(engine: &SharedEngine, cmd: &denrei_proto::Command) {
             agent: Agent::Codex,
             effort,
             ..
-        } => effort,
+        } => effort.clone(),
+        // The one kept is the session's own.
+        CommandOp::LaunchSettings { s, keep, .. } if keep.iter().any(|k| k == "effort") => {
+            let session = lock(engine).session(s);
+            session
+                .and_then(|s| s.launch)
+                .and_then(|l| l.settings.effort)
+        }
         // The session's agent is known only under the lock; a Claude Code effort that
         // isn't among the fixed levels is refused either way.
-        CommandOp::LaunchSettings { effort, .. } => effort,
+        CommandOp::LaunchSettings { effort, .. } => effort.clone(),
         _ => return,
     };
     let Some(e) = effort else { return };
     if crate::launch::settings::CODEX_EFFORTS.contains(&e.as_str())
-        || !crate::launch::models::valid_effort(e)
+        || !crate::launch::models::valid_effort(&e)
     {
         return;
     }
