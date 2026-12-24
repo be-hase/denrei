@@ -1026,6 +1026,7 @@ fn message_vectors() -> Value {
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         }),
         "launch_start_defaults": cmd(CommandOp::LaunchStart {
             agent: Agent::Codex,
@@ -1039,6 +1040,7 @@ fn message_vectors() -> Value {
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         }),
         // Continues a past conversation (`id` of a `launch.history` entry).
         "launch_start_resume": cmd(CommandOp::LaunchStart {
@@ -1057,6 +1059,22 @@ fn message_vectors() -> Value {
                 when_idle: true,
             }),
             copy: false,
+            read: false,
+        }),
+        // Opens one that is open at the Mac as it is there, to be read.
+        "launch_start_read": cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: "/Users/u/src/my-repo".into(),
+            worktree: false,
+            prompt: None,
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+            resume: Some("b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
+            take_over: None,
+            copy: false,
+            read: true,
         }),
         // Goes on in a copy of one another Codex at the Mac has open.
         "launch_start_copy": cmd(CommandOp::LaunchStart {
@@ -1071,6 +1089,7 @@ fn message_vectors() -> Value {
             resume: Some("019b2c4d-0000-7000-8000-000000000002".into()),
             take_over: None,
             copy: true,
+            read: false,
         }),
         "launch_history": cmd(CommandOp::LaunchHistory {
             agent: Agent::Codex,
@@ -1099,6 +1118,7 @@ fn message_vectors() -> Value {
                         mac: Some(AtMac {
                             place: "claude_app".into(),
                             state: "busy".into(),
+                            read: true,
                             ..Default::default()
                         }),
                         session: None,

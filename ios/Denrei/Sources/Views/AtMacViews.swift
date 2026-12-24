@@ -167,8 +167,9 @@ struct ArchivedBanner: View {
     }
 }
 
-/// Where a conversation that another Codex at the Mac has is about to be opened: it is only read here
-/// until it is free, or goes on in a copy (`ElsewhereBanner`).
+/// Where a conversation that the Mac has open is about to be opened: it is read here until it goes on
+/// here (`AtMacBanner`), or, for one another Codex has, until it is free or goes on in a copy
+/// (`ElsewhereBanner`).
 struct ReadNote: View {
     let mac: AtMac
     /// There is something written, which opening it doesn't send.
@@ -182,7 +183,11 @@ struct ReadNote: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
                 Group {
-                    Text("Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too.")
+                    if mac.copy {
+                        Text("Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too.")
+                    } else {
+                        Text("It stays open there, and what goes on at the Mac shows here too. Open it, and you can choose to continue here.")
+                    }
                     if written { Text("What you've written isn't sent. It waits in the composer.") }
                 }
                 .font(.footnote)

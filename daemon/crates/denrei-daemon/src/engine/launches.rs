@@ -766,6 +766,7 @@ impl Engine {
                 resume,
                 take_over,
                 copy,
+                read,
             } => self.launch_start(
                 device,
                 device_id,
@@ -773,7 +774,7 @@ impl Engine {
                 reads,
                 (*agent, path, *worktree, prompt.as_deref(), attachments),
                 settings::of(model, effort, mode),
-                (resume.as_deref(), take_over.as_ref(), *copy),
+                (resume.as_deref(), take_over.as_ref(), *copy, *read),
             ),
             CommandOp::LaunchHistory { agent, .. } => self.launch_history(id, *agent, reads),
             CommandOp::SessionEnd { s, launch } => {
@@ -805,7 +806,12 @@ impl Engine {
             &Vec<String>,
         ),
         chosen: LaunchSettings,
-        (resume, take_over, copy): (Option<&str>, Option<&denrei_proto::TakeOver>, bool),
+        (resume, take_over, copy, read): (
+            Option<&str>,
+            Option<&denrei_proto::TakeOver>,
+            bool,
+            bool,
+        ),
     ) -> CommandResult {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
@@ -834,7 +840,7 @@ impl Engine {
         let mut hold = None;
         if let Some(conv) = resume {
             self.forget_ended_exec(agent, conv);
-            match self.resume_check(agent, conv, worktree, &reads, take_over, copy) {
+            match self.resume_check(agent, conv, worktree, &reads, take_over, (copy, read)) {
                 Ok((dir, at_mac)) => (cwd, hold) = (dir, at_mac),
                 Err((code, why, at_mac)) => {
                     return not_taken_over(id, code, why, at_mac.as_deref());
@@ -942,8 +948,8 @@ impl Engine {
         match agent {
             Agent::Claude => {
                 let transcript = reads.resume_transcript.as_deref();
-                let take = hold.zip(take_over);
-                self.owned_launch_start(&launch_id, title, transcript, take);
+                let take = take_over.filter(|_| !read);
+                self.owned_launch_start(&launch_id, title, transcript, hold, take);
             }
             Agent::Codex => {
                 // One another Codex has opens to be read. Codex refuses one opened there since,
@@ -971,7 +977,7 @@ impl Engine {
         worktree: bool,
         reads: &launch::Reads,
         take_over: Option<&denrei_proto::TakeOver>,
-        copy: bool,
+        (copy, read): (bool, bool),
     ) -> Result<(String, Option<MacHold>), NotResumed> {
         let no = |code, why| Err((code, why, None));
         if !launch::is_uuid(conv) {
@@ -997,6 +1003,10 @@ impl Engine {
                 // A terminal at the Mac has it, and nothing else does: closed there for the
                 // device, if it asked for that.
                 let hold = roster.hold(conv);
+                // To be read: whatever has it keeps it.
+                if read && let Some(h) = hold {
+                    return Ok((dir, Some(h)));
+                }
                 return match (take_over, hold) {
                     (Some(t), Some(h)) => match take_over_check(&h, t) {
                         Ok(()) if h.process.as_ref().is_some_and(|p| roster.only(conv, p.pid)) => {
@@ -1161,9 +1171,11 @@ impl Engine {
                     updated_at: p.updated_at,
                     running,
                     at_mac,
-                    mac: codex
-                        .map(codex_elsewhere)
-                        .or_else(|| self::at_mac(hold.as_ref())),
+                    mac: codex.map(codex_elsewhere).or_else(|| {
+                        // One denrei has open already goes on in its session.
+                        self::at_mac(hold.as_ref())
+                            .map(|m| denrei_proto::AtMac { read: !held, ..m })
+                    }),
                 }
             })
             .collect();

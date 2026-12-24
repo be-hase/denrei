@@ -201,6 +201,7 @@ impl Rig {
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         });
         assert!(r.ok, "{r:?}");
     }
@@ -655,6 +656,7 @@ async fn a_worktree_claude_code_made_is_the_one_it_goes_on_in() {
         resume: None,
         take_over: None,
         copy: false,
+        read: false,
     });
     assert!(r.ok, "{r:?}");
     let mut p = rig.proc().await;

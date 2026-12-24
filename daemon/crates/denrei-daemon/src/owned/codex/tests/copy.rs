@@ -52,6 +52,7 @@ impl Rig {
             resume: Some(ORIGINAL.into()),
             take_over: None,
             copy: true,
+            read: false,
         })
     }
 
@@ -69,6 +70,7 @@ impl Rig {
             resume: Some(ORIGINAL.into()),
             take_over: None,
             copy: false,
+            read: false,
         });
         assert!(r.ok, "{r:?}");
         let mut c = self.conn().await;

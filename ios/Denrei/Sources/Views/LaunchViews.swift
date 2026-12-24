@@ -114,11 +114,11 @@ struct NewSessionView: View {
                             }
                         }
                         // In the form itself, not under it: nothing is sent to the agent.
-                        if let mac = conversation.picked?.mac, mac.copy {
+                        if let mac = conversation.picked?.mac, mac.opens {
                             ReadNote(mac: mac, written: !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     } footer: {
-                        if let mac = conversation.picked?.mac, mac.hold != nil {
+                        if let mac = conversation.picked?.mac, mac.hold != nil, !mac.opens {
                             Text(mac.state == .idle
                                  ? "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost."
                                  : "It's working at the Mac. Launch asks whether to wait for that.")
@@ -464,14 +464,14 @@ struct NewSessionView: View {
     /// Open, for a conversation another Codex has: it is only read here.
     private var launchTitle: LocalizedStringKey {
         let resending = host.unansweredLaunch != nil && !editing
-        return !resending && conversation.picked?.mac?.copy == true ? "Open" : "Launch"
+        return !resending && conversation.picked?.mac?.opens == true ? "Open" : "Launch"
     }
 
     /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
     /// it), then sends it.
     private func launch() {
         let resending = host.unansweredLaunch != nil && !editing
-        guard !resending, let mac = conversation.picked?.mac, let hold = mac.hold else { return launch(taking: nil) }
+        guard !resending, let mac = conversation.picked?.mac, !mac.opens, let hold = mac.hold else { return launch(taking: nil) }
         // A terminal at the Mac has the conversation: closed there for this, or once it is done.
         if mac.state == .idle { launch(taking: TakeOver(hold: hold)) } else { asking = mac }
     }
@@ -493,12 +493,13 @@ struct NewSessionView: View {
                   let settings = settingsDraft.wrappedValue.settings
             else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Another Codex has it: it is opened to be read, and nothing is sent to the agent, also
-            // if it is free by the time the Mac opens it.
-            let reads = conversation.picked?.mac?.copy == true
+            // Open at the Mac: it is opened to be read, and nothing is sent to the agent, also if
+            // it is free by the time the Mac opens it.
+            let mac = conversation.picked?.mac
+            let reads = mac?.opens == true
             let request = LaunchRequest(
                 agent: agent, candidate: selected, worktree: worktree, prompt: reads ? "" : text, settings: settings,
-                resume: conversation.picked?.id, takeOver: takeOver,
+                resume: conversation.picked?.id, takeOver: takeOver, read: mac?.read == true,
                 resumeTitle: conversation.picked?.title, draft: reads ? text : nil)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)

@@ -21,7 +21,7 @@ struct PastConversation: Identifiable, Equatable {
 
     /// Whether it may be picked: nothing has it, the Mac can close the terminal that does, or it
     /// can be read here.
-    var available: Bool { !running && !atMac || mac?.hold != nil || mac?.copy == true }
+    var available: Bool { !running && !atMac || mac?.hold != nil || mac?.opens == true }
 
     /// Whether its title has `query`, or there is none.
     func matches(_ query: String) -> Bool {
@@ -277,13 +277,13 @@ extension SessionModel {
     }
 
     /// What a resumption of it sends: its agent and directory, with `settings`.
-    func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil, copy: Bool = false) -> LaunchRequest? {
+    func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil, copy: Bool = false, read: Bool = false) -> LaunchRequest? {
         guard let conversation = conversationID else { return nil }
         let cwd = summary.cwd
         return LaunchRequest(
             agent: summary.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: cwd).lastPathComponent, path: cwd, lastUsed: 0, git: false),
-            worktree: false, prompt: "", settings: settings, resume: conversation, takeOver: takeOver, copy: copy)
+            worktree: false, prompt: "", settings: settings, resume: conversation, takeOver: takeOver, copy: copy, read: read)
     }
 }
 

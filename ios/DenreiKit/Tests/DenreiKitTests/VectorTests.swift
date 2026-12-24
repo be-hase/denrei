@@ -365,6 +365,10 @@ import Testing
                 settings: LaunchSettings(mode: "manual"), resume: "019b2c4d-0000-7000-8000-000000000002", copy: true),
             "launch_start_copy")
         try expectCommand(
+            .launchStart(
+                agent: .claude, path: "/Users/u/src/my-repo", resume: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c", read: true),
+            "launch_start_read")
+        try expectCommand(
             .launchHistory(
                 agent: .codex, path: "/Users/u/src/my-repo",
                 cursor: "1797898867|019b2c4d-0000-7000-8000-000000000002"),

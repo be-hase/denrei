@@ -21,16 +21,18 @@ struct LaunchRequest: Equatable {
     var takeOver: TakeOver?
     /// With `resume`: goes on in a copy of it.
     var copy = false
+    /// With `resume`: opens it as it is at the Mac, to be read.
+    var read = false
     /// Its title, to show when the request is put back in the form; the Mac isn't sent it.
     var resumeTitle: String?
-    /// With `resume`, for a conversation another Codex has: it is opened to be read. This was
+    /// With `resume`, for a conversation the Mac has open: it is opened to be read. This was
     /// written in the form, and goes to its session's composer; the Mac isn't sent it.
     var draft: String?
 
     init(
         agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
         settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil,
-        copy: Bool = false, resumeTitle: String? = nil, draft: String? = nil
+        copy: Bool = false, read: Bool = false, resumeTitle: String? = nil, draft: String? = nil
     ) {
         self.agent = agent
         self.candidate = candidate
@@ -42,6 +44,7 @@ struct LaunchRequest: Equatable {
         self.resume = resume
         self.takeOver = resume == nil ? nil : takeOver
         self.copy = resume != nil && copy
+        self.read = resume != nil && read
         self.resumeTitle = resumeTitle
         self.draft = draft
     }
@@ -51,9 +54,10 @@ struct LaunchRequest: Equatable {
         resume.map {
             var past = PastConversation(id: $0, title: resumeTitle, running: false)
             if copy || draft != nil {
-                // Still another Codex's, until the Mac lists the conversation as it is now.
-                var mac = AtMac(place: .codex, state: .unknown)
-                mac.copy = true
+                // Still open at the Mac, until it lists the conversation as it is now.
+                var mac = AtMac(place: read ? .unknown : .codex, state: .unknown)
+                mac.copy = !read
+                mac.read = read
                 past.mac = mac
                 past.atMac = true
             }
@@ -158,12 +162,12 @@ extension LaunchRequest {
     func same(as other: LaunchRequest) -> Bool {
         agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
             && prompt == other.prompt && attachments == other.attachments && settings == other.settings
-            && resume == other.resume && takeOver == other.takeOver && copy == other.copy
+            && resume == other.resume && takeOver == other.takeOver && copy == other.copy && read == other.read
     }
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, copy, resumeTitle, draft }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode, resume, takeOver, copy, read, resumeTitle, draft }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -181,6 +185,7 @@ extension LaunchRequest: Codable {
             resume: try c.decodeIfPresent(String.self, forKey: .resume),
             takeOver: try c.decodeIfPresent(TakeOver.self, forKey: .takeOver),
             copy: try c.decodeIfPresent(Bool.self, forKey: .copy) ?? false,
+            read: try c.decodeIfPresent(Bool.self, forKey: .read) ?? false,
             resumeTitle: try c.decodeIfPresent(String.self, forKey: .resumeTitle),
             draft: try c.decodeIfPresent(String.self, forKey: .draft))
     }
@@ -200,6 +205,7 @@ extension LaunchRequest: Codable {
         try c.encodeIfPresent(resume, forKey: .resume)
         try c.encodeIfPresent(takeOver, forKey: .takeOver)
         if copy { try c.encode(true, forKey: .copy) }
+        if read { try c.encode(true, forKey: .read) }
         try c.encodeIfPresent(resumeTitle, forKey: .resumeTitle)
         try c.encodeIfPresent(draft, forKey: .draft)
     }
@@ -261,7 +267,8 @@ extension HostConnection {
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
                      prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments,
-                     settings: request.settings, resume: request.resume, takeOver: request.takeOver, copy: request.copy)
+                     settings: request.settings, resume: request.resume, takeOver: request.takeOver, copy: request.copy,
+                     read: request.read)
     }
 
     /// Whether a `launch.models` result says the Mac lists and resumes the agent's

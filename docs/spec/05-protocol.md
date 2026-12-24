@@ -350,6 +350,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 - `take_over?`: `true` when the daemon can close it for a device ([session.take_over](#sessiontake_over)). In `launch.history`, not for a conversation denrei has open: that one goes on in its session. `hold?` then names the process: opaque, and good until the daemon restarts.
 - `app?`, with `codex_app`: the app's name (`ChatGPT`).
 - `copy?`: `true` when a device can go on in a copy of the conversation ([Copying](#copying)).
+- `read?`, in `launch.history`, Claude Code: `true` when a device can open the conversation as the Mac has it (`launch.start` with `read`). Not for one denrei has open.
 - `remote?`: `true` when it is also connected to the Claude app's Remote Control.
 - `when_idle?`, `closing?`, in a session's `launch`: `true` while it is to be closed once it is idle, and while it is being closed.
 
@@ -459,7 +460,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
-| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?`, `take_over?`, `copy?` | `path` must be one of the candidates; `resume` names a conversation to go on with, `take_over` closes the terminal at the Mac that has it first, and `copy` goes on in a copy of it. Returns `data.launch` ([Launching](#launching)) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?`, `take_over?`, `copy?`, `read?` | `path` must be one of the candidates; `resume` names a conversation to go on with, `take_over` closes the terminal at the Mac that has it first, `copy` goes on in a copy of it, and `read` opens it as the Mac has it. Returns `data.launch` ([Launching](#launching)) |
 | `launch.settings` | `s`, `model?`, `effort?`, `mode?`, `keep?` | Changes a launched session's settings, at any time; what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
@@ -1050,6 +1051,8 @@ A launch's `state`:
 - Once bound, the launch's `session` is the conversation's own session id (`<agent>:<resume>`). A session the device already has is opened again, with its history: a new `session.connected`, the same `s`.
 - A Claude Code conversation goes on in the daemon's process with the settings given ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)).
 - A daemon that doesn't know the field ignores it and starts a new conversation; `launch.models` says whether it takes it (`resume`, below).
+
+`read: true` with `resume`, for Claude Code, opens a conversation that something at the Mac has as it is there, with nothing closed ([02-agent-adapters](02-agent-adapters.md#opened-to-be-read)): the session is `held` `mac` from the start. It is sent without a prompt, and only where `launch.history` says so (`mac.read`). A daemon that doesn't know the field refuses with `busy`.
 
 #### Copying
 

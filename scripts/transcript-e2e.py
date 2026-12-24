@@ -123,8 +123,27 @@ def main(work):
         wait_for(log, lambda r: r.get("delivered") == "and update the docs", "the instruction that waited")
         print("the final reply came once, and the instruction that waited was delivered after it")
 
-        # Closed at the Mac: what the transcript gets now isn't read.
         until(lambda m: m["kind"] == "turn.updated" and m["state"] == "idle", "the end of the turn")
+        # Another conversation, which only the Mac has, opened to be read: it stays open there, what
+        # was said in it shows, and what is said next.
+        other = "5e1f7a2c-9d0b-4c3e-8f6a-1b2c3d4e5f60"
+        projects = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects")
+        [home] = [d for d in os.listdir(projects) if os.path.exists(os.path.join(projects, d, f"{uuid}.jsonl"))]
+        open(os.path.join(projects, home, f"{other}.jsonl"), "w").close()
+        write_transcript(other, {**said_by_user("tidy the docs"), "cwd": project}, said("Reading them."))
+        close_other = open_at_mac(other, project, status="busy")
+        send(f"/resume claude {project} {other} read=yes")
+        until(lambda m: m["kind"] == "message.user" and m["text"] == "tidy the docs", "what was said before", 20)
+        m = until(text, "the words so far", 10)
+        assert (m["final"], m["markdown"]) == (False, "Reading them."), m
+        write_transcript(other, said("The docs are tidy.", end=True))
+        m = until(text, "the reply that came after", 10)
+        assert (m["final"], m["markdown"]) == (True, "The docs are tidy."), m
+        assert close_other.holder.poll() is None, "it was closed at the Mac"
+        close_other()
+        print("a conversation open at the Mac was opened to be read, and stayed open there")
+
+        # Closed at the Mac: what the transcript gets now isn't read.
         write_transcript(uuid, said("written while it isn't open there"), tool_use())
         time.sleep(4)
         send("/quit")

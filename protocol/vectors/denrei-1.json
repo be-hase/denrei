@@ -461,6 +461,7 @@
             "id": "019b2c4d-0000-7000-8000-000000000003",
             "mac": {
               "place": "claude_app",
+              "read": true,
               "state": "busy"
             },
             "running": true,
@@ -661,6 +662,17 @@
       "sent_at": 1765700000123,
       "t": "cmd",
       "worktree": true
+    },
+    "launch_start_read": {
+      "agent": "claude",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.start",
+      "path": "/Users/u/src/my-repo",
+      "read": true,
+      "resume": "b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "t": "cmd"
     },
     "launch_start_resume": {
       "agent": "claude",

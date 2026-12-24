@@ -56,9 +56,9 @@ struct ResumeSheet: View {
                     }
                     .disabled(sending)
                 }
-                if let copied {
+                if let opened {
                     Section {
-                        ReadNote(mac: copied)
+                        ReadNote(mac: opened)
                     }
                 } else if openAtMac {
                     Section {
@@ -93,10 +93,10 @@ struct ResumeSheet: View {
                     if sending {
                         ProgressView()
                     } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online
-                                || (openAtMac && mac?.hold == nil && copied == nil) {
+                                || (openAtMac && mac?.hold == nil && opened == nil) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
-                    } else if copied != nil {
+                    } else if opened != nil {
                         Button("Open") { start(taking: nil) }
                             .buttonStyle(.glassProminent)
                     } else {
@@ -142,8 +142,8 @@ struct ResumeSheet: View {
 
     private var mac: AtMac? { hold.atMac ? hold.mac : session.atMac }
 
-    /// Another Codex has it, and it goes on here in a copy.
-    private var copied: AtMac? { mac.flatMap { $0.copy ? $0 : nil } }
+    /// The Mac has it open, and it can be opened here to be read.
+    private var opened: AtMac? { mac.flatMap { $0.opens ? $0 : nil } }
 
     /// What `hold` looks for, and how.
     private var asked: (id: String, page: (String?) async throws -> PastConversations)? {
@@ -171,7 +171,7 @@ struct ResumeSheet: View {
     }
 
     private func start(taking takeOver: TakeOver?) {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver) else { return }
+        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver, read: opened?.read == true) else { return }
         let commandID = attempts.commandID(for: request)
         if !keepsItsSettings { LaunchSettings.remember(settings, for: request.agent) }
         sending = true

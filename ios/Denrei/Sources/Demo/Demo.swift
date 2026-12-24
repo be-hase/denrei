@@ -214,7 +214,7 @@ enum Demo: String {
             let busy = demo == .inAppBusy
             studio.demo(feedMessages(state: demo == .archived ? nil : busy ? "busy" : "idle", other: busy))
             studio.demoAnswer = { [weak studio] op in
-                guard case .launchStart(_, _, _, let prompt, _, _, _, _, true) = op else { return answer(op) }
+                guard case .launchStart(_, _, _, let prompt, _, _, _, _, true, _) = op else { return answer(op) }
                 Task {
                     try? await Task.sleep(for: .seconds(1.5))
                     studio?.demo(demo == .inAppFails ? [copyLaunch("failed")] : copyMessages(prompt ?? ""), path: .local)

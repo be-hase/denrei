@@ -468,11 +468,13 @@ public struct Command: Encodable, Sendable {
         /// `resume` (a `launch.history` entry's `id`), the session continues that
         /// conversation instead of starting a new one, and with `takeOver` the Mac closes the
         /// terminal that has it open first. With `copy` (Codex, where `AtMac.copy` says the Mac
-        /// does that) the session goes on in a copy of it, and the conversation stays as it is.
+        /// does that) the session goes on in a copy of it, and the conversation stays as it is. With
+        /// `read` (Claude Code, where `AtMac.read` says the Mac does that) one open at the Mac is
+        /// opened as it is there, and closed nowhere.
         case launchStart(
             agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
             settings: LaunchSettings = LaunchSettings(), resume: String? = nil, takeOver: TakeOver? = nil,
-            copy: Bool = false)
+            copy: Bool = false, read: Bool = false)
         /// The agent's past conversations in `path` (a candidate), newest first: `data` has
         /// `conversations` (each `id`, `title?`, `updated_at`, `running?`, `at_mac?`,
         /// `session?`) and
@@ -649,7 +651,8 @@ public struct Command: Encodable, Sendable {
         case .launchModels(let agent):
             try c.put("launch.models", "op")
             try c.put(agent, "agent")
-        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver, let copy):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver, let copy,
+                          let read):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
@@ -662,6 +665,7 @@ public struct Command: Encodable, Sendable {
             try c.put(resume, "resume")
             try c.put(takeOver?.json, "take_over")
             if copy { try c.put(true, "copy") }
+            if read { try c.put(true, "read") }
         case .launchHistory(let agent, let path, let cursor):
             try c.put("launch.history", "op")
             try c.put(agent, "agent")
@@ -982,6 +986,12 @@ public struct AtMac: Sendable, Equatable {
     public var app: String?
     /// This device can go on in a copy of the conversation (`launch.start` with `copy`).
     public var copy = false
+    /// Claude Code: this device can open the conversation as it is there, with nothing closed at the
+    /// Mac (`launch.start` with `read`).
+    public var read = false
+
+    /// Opening it changes nothing at the Mac: it is read here until it goes on here.
+    public var opens: Bool { copy || read }
 
     public init(place: Place, state: State, hold: String? = nil) {
         self.place = place
@@ -1003,6 +1013,7 @@ public struct AtMac: Sendable, Equatable {
         closing = o["closing"] == .bool(true)
         if !text("app").isEmpty { app = text("app") }
         copy = o["copy"] == .bool(true)
+        read = o["read"] == .bool(true)
     }
 
     /// A turn is under way there.

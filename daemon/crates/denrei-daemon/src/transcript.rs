@@ -747,6 +747,9 @@ pub struct CatchUpWant {
     /// as far as it was written. Else it may be one the resident app-server runs, which is caught
     /// up as the daemon opens the thread.
     pub left: bool,
+    /// Claude Code: something at the Mac has the conversation, which was just opened to be read
+    /// (`Engine::at_mac_unread`).
+    pub at_mac: bool,
 }
 
 /// A prompt and the assistant text that answered it, in order.
@@ -1391,6 +1394,7 @@ mod tests {
             moved_to: None,
             over: false,
             left: false,
+            at_mac: false,
         }
     }
 

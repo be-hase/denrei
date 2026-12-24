@@ -184,14 +184,16 @@ impl Engine {
     /// `launch.start` of Claude Code: launch `lid` (stored, starting) is bound at once to
     /// the session of its conversation, a new one or the one it resumes, its instruction is
     /// queued there, and its process starts. `title`: the session's name. `resumed`: the
-    /// transcript of the conversation it resumes, as the command's reads found it. `take`: a
-    /// terminal at the Mac has that conversation, and is closed for it first (`session_take_over`).
+    /// transcript of the conversation it resumes, as the command's reads found it. `hold`:
+    /// what at the Mac has that conversation. With `take` it is a terminal, which is closed for it
+    /// first (`session_take_over`); else it keeps it, and the session shows what goes on there.
     pub(super) fn owned_launch_start(
         &mut self,
         lid: &str,
         title: Option<String>,
         resumed: Option<&std::path::Path>,
-        take: Option<(MacHold, &denrei_proto::TakeOver)>,
+        hold: Option<MacHold>,
+        take: Option<&denrei_proto::TakeOver>,
     ) {
         let rec = self.launches[lid].rec.clone();
         let conversation = rec.resume.clone().unwrap_or_else(new_conversation);
@@ -223,10 +225,11 @@ impl Engine {
         l.catch_up_start = from_start;
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.clone());
-        if let Some((hold, _)) = &take {
+        let at_mac = hold.is_some();
+        if at_mac {
             l.held = Held::Mac;
-            l.mac = Some(hold.clone());
-            l.opens_once_free = true;
+            l.mac = hold;
+            l.opens_once_free = take.is_some();
         }
         let r = launches::launch_ref(&l.rec, l.held);
         let s = self.sessions.get_mut(&sid).expect("connected");
@@ -242,11 +245,12 @@ impl Engine {
         self.launches.get_mut(lid).expect("stored").bind_epoch = epoch;
         tracing::info!(sid, launch = %lid, "launch bound");
         self.queue_launch_prompt(lid);
-        match take {
-            Some((_, t)) => {
+        match take.filter(|_| at_mac) {
+            Some(t) => {
                 let by = (rec.device_name.clone(), rec.device_id.clone());
                 self.take_over(&sid, t, by);
             }
+            None if at_mac => {}
             None => self.owned_open(&sid),
         }
         // Said bound once its process is starting (held by the daemon, so with no command
@@ -534,6 +538,29 @@ impl Engine {
         Some((l.run, self.unmirrored_wanted(sid, path, true, over)?))
     }
 
+    /// The reads that show what was said so far in conversations opened while something at the Mac
+    /// has them (`launch.start` with `read`, or closed there only once it is done), each with its
+    /// session and run. From then on they are followed as any that is open there (`mac_followed`).
+    pub fn at_mac_unread(&self) -> Vec<(String, u64, transcript::CatchUpWant)> {
+        self.sessions
+            .keys()
+            .filter_map(|sid| {
+                let l = self
+                    .owned_launch(sid)
+                    .filter(|l| l.held == Held::Mac && l.catch_up_start)?;
+                let want = self.unmirrored_wanted(sid, None, false, false)?;
+                Some((
+                    sid.clone(),
+                    l.run,
+                    transcript::CatchUpWant {
+                        at_mac: true,
+                        ..want
+                    },
+                ))
+            })
+            .collect()
+    }
+
     fn unmirrored_wanted(
         &self,
         sid: &str,
@@ -564,6 +591,7 @@ impl Engine {
             moved_to: None,
             over,
             left: false,
+            at_mac: false,
         })
     }
 
@@ -581,7 +609,9 @@ impl Engine {
         want: transcript::CatchUpWant,
         read: Option<transcript::CaughtUp>,
     ) -> Vec<String> {
-        let held = if want.follow {
+        let held = if want.at_mac {
+            Held::Mac
+        } else if want.follow {
             Held::Released
         } else {
             Held::Daemon
@@ -638,9 +668,20 @@ impl Engine {
             }
         };
         let exchanges = self.drop_echoes(sid, exchanges);
-        if let Some(l) = self.owned_launch_mut(sid).filter(|_| !want.follow) {
+        if let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|_| !want.follow && !want.at_mac)
+        {
             l.caught_up_run = run;
         }
+        // What works at the Mac hasn't given its reply yet.
+        let working = want.at_mac
+            && !exchanges.is_empty()
+            && self
+                .owned_launch(sid)
+                .and_then(|l| l.mac.as_ref())
+                .is_some_and(|h| matches!(h.doing, Doing::Busy | Doing::Waiting));
+        let open = open.max(usize::from(working));
         if !exchanges.is_empty() || left_out > 0 || cut {
             tracing::info!(
                 sid,

@@ -72,7 +72,7 @@ commands:
                       launch a session there (n from /candidates; -w: in a worktree)
   /history <claude|codex> <n|path> [cursor]
                       list the agent's past conversations there (n from /candidates)
-  /resume <claude|codex> <n|path> <n|id> [copy=yes] [take=now|interrupt|idle] [model=..]
+  /resume <claude|codex> <n|path> <n|id> [copy=yes] [read=yes] [take=now|interrupt|idle] [model=..]
           [effort=..] [mode=..] [prompt]
                       launch a session that continues a past conversation (n from /history;
                       take: closing the terminal at the Mac that has it, as /take; copy:
@@ -1260,6 +1260,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 resume: None,
                 take_over: None,
                 copy: false,
+                read: false,
             }))
         }
         "/history" => {
@@ -1280,7 +1281,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
         "/resume" => {
             let mut words = rest.splitn(4, ' ');
             let agent = agent_arg(words.next().unwrap_or(""))?;
-            let usage = "/resume <claude|codex> <n|path> <n|id> [copy=yes] [prompt]";
+            let usage = "/resume <claude|codex> <n|path> <n|id> [copy=yes] [read=yes] [prompt]";
             let path = candidate_arg(st, agent, words.next().unwrap_or(""), usage)?;
             let which = words.next().unwrap_or("");
             let conv = match which.parse::<usize>() {
@@ -1302,6 +1303,10 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             let copy = prompt == "copy=yes" || prompt.starts_with("copy=yes ");
             if copy {
                 prompt = prompt["copy=yes".len()..].trim();
+            }
+            let read = prompt == "read=yes" || prompt.starts_with("read=yes ");
+            if read {
+                prompt = prompt["read=yes".len()..].trim();
             }
             if let Some((how, rest)) = prompt
                 .strip_prefix("take=")
@@ -1327,6 +1332,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 resume: Some(conv),
                 take_over,
                 copy,
+                read,
             }))
         }
         "/settings" => {

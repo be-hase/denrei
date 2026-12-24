@@ -1612,7 +1612,7 @@ impl Engine {
             && !s.turn_active()
             && s.rec.turn != TurnState::Stopping
             && s.rec.transcript_path.is_some()
-            // (one never read is caught up whole once the daemon opens it)
+            // (one never read is read whole first, `at_mac_unread`)
             && self
                 .owned_launch(sid)
                 .is_some_and(|l| l.held == owned::Held::Mac && !l.catch_up_start)
@@ -1647,6 +1647,7 @@ impl Engine {
         self.sessions
             .iter()
             .any(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
+            || !self.at_mac_unread().is_empty()
     }
 
     /// Applies a read of a conversation open at the Mac made off the lock, if it still fits
@@ -1780,7 +1781,7 @@ impl Engine {
             .iter()
             .filter(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
             .collect();
-        self.tails_followed = !followed.is_empty();
+        self.tails_followed = !followed.is_empty() || !self.at_mac_unread().is_empty();
         followed.sort_by(|a, b| a.0.cmp(b.0));
         let n = followed.len();
         let start = if n == 0 { 0 } else { self.tails_next % n };

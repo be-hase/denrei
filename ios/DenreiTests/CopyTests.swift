@@ -66,7 +66,7 @@ struct CopyTests {
         let session = try #require(host.sessions[original])
         session.draft = "now the changelog "
         await host.continueInCopy(session)
-        guard case let .launchStart(agent, path, worktree, prompt, _, settings, resume, _, copies)? = asked.ops.first else {
+        guard case let .launchStart(agent, path, worktree, prompt, _, settings, resume, _, copies, _)? = asked.ops.first else {
             Issue.record("not a launch.start"); return
         }
         #expect(agent == .codex && path == "/w/app" && !worktree && prompt == "now the changelog" && copies)
@@ -197,7 +197,7 @@ struct CopyTests {
         images.keep(["img1"], from: host.host.id)
         _ = try await host.launch(request, images: images)
         // The Mac is sent nothing of it.
-        guard case let .launchStart(_, _, _, prompt, attachments, _, resume, _, copies)? = asked.ops.first else {
+        guard case let .launchStart(_, _, _, prompt, attachments, _, resume, _, copies, _)? = asked.ops.first else {
             Issue.record("not a launch.start"); return
         }
         #expect(prompt == nil && attachments.isEmpty && resume == "r" && !copies && images.isEmpty)

@@ -668,6 +668,7 @@ impl Rig {
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         });
         let loc = lock(&self.engine).locations();
         let reads = Engine::launch_reads_wanted(&c)
@@ -693,6 +694,7 @@ impl Rig {
             resume: resume.then(|| THREAD.to_owned()),
             take_over: None,
             copy: false,
+            read: false,
         });
         assert!(r.ok, "{r:?}");
         r.data.unwrap()["launch"].as_str().unwrap().to_owned()

@@ -899,6 +899,14 @@ pub async fn follow_transcripts(engine: SharedEngine) {
     let mut changes = lock(&engine).watch_tails();
     loop {
         changes.borrow_and_update();
+        // First what was said before, then what follows.
+        let unread = lock(&engine).at_mac_unread();
+        for (sid, run, want) in unread {
+            let key = format!("transcript:{}", want.path);
+            let read = want.clone();
+            let read = bounded_read(key, TRANSCRIPT_TIMEOUT, move || read.read()).await;
+            lock(&engine).caught_up(&sid, run, want, read);
+        }
         let wants = lock(&engine).tails_wanted();
         if wants.is_empty() {
             if changes.changed().await.is_err() {

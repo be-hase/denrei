@@ -35,6 +35,7 @@ fn start(lab: &Lab, copy: bool) -> Command {
         resume: Some(THREAD.into()),
         take_over: None,
         copy,
+        read: false,
     })
 }
 

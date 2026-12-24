@@ -7024,6 +7024,16 @@
           }
         }
       }
+    },
+    "It stays open there, and what goes on at the Mac shows here too. Open it, and you can choose to continue here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでは開いたままで、進んだ内容もここに出ます。ここで続けるかどうかは、開いてから選べます。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

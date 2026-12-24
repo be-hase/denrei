@@ -279,6 +279,19 @@ fn resume_seen(
     prompt: Option<&str>,
     take_over: Option<TakeOver>,
 ) -> CommandResult {
+    start(lab, e, pid, hold, prompt, take_over, false)
+}
+
+/// ...to be read (`read`), or gone on with.
+fn start(
+    lab: &Lab,
+    e: &mut Engine,
+    pid: u32,
+    hold: &MacHold,
+    prompt: Option<&str>,
+    take_over: Option<TakeOver>,
+    read: bool,
+) -> CommandResult {
     let c = cmd(CommandOp::LaunchStart {
         agent: Agent::Claude,
         path: lab.repo.clone(),
@@ -291,6 +304,7 @@ fn resume_seen(
         resume: Some(UUID.into()),
         take_over,
         copy: false,
+        read,
     });
     let agents =
         format!(r#"[{{"pid":{pid},"kind":"interactive","sessionId":"{UUID}","status":"idle"}}]"#);
@@ -349,6 +363,87 @@ fn a_past_conversation_open_in_a_terminal_is_resumed_by_closing_it_there() {
         panic!("expected the instruction")
     };
     assert_eq!(d.text, "go");
+}
+
+/// Opened to be read: nothing at the Mac is touched, and what was said there shows, then what is
+/// said next. It is closed there only when that is asked for.
+#[test]
+fn a_past_conversation_open_at_the_mac_is_opened_to_be_read() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
+    let said = |role: &str, text: &str, stop: &str| {
+        use std::io::Write;
+        let v = json!({"type": role, "sessionId": UUID, "cwd": lab.repo, "message":
+            {"role": role, "stop_reason": stop, "content": [{"type": "text", "text": text}]}});
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(f, "{v}").unwrap();
+    };
+    said("assistant", "Looking at it.", "tool_use");
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let busy = MacHold::closable(77, Doing::Busy);
+    let r = start(&lab, &mut e, 77, &busy, None, None, true);
+    assert!(r.ok, "{r:?}");
+    // Not closed, and no process of the daemon's.
+    assert!(e.take_owned_actions().is_empty());
+    assert_eq!(held(&e).as_deref(), Some("mac"));
+    let shown = mac(&e);
+    assert!(shown.take_over && !shown.closing && !shown.when_idle);
+    // What was said so far.
+    let mut unread = e.at_mac_unread();
+    assert_eq!(unread.len(), 1);
+    let (sid, run, want) = unread.remove(0);
+    let read = want.read();
+    e.caught_up(&sid, run, want, Some(read));
+    assert!(e.at_mac_unread().is_empty());
+    let talk = |evs: Vec<EventBody>| -> Vec<(bool, String)> {
+        evs.into_iter()
+            .filter_map(|b| match b {
+                EventBody::MessageUser { text, .. } => Some((false, text)),
+                EventBody::MessageAssistant { is_final, markdown } => Some((is_final, markdown)),
+                _ => None,
+            })
+            .collect()
+    };
+    // (it works on: its last words aren't its reply)
+    assert_eq!(
+        talk(drain(&mut events)),
+        [
+            (false, "Fix the login bug".to_owned()),
+            (false, "Looking at it.".to_owned())
+        ]
+    );
+    // What is said there from now on.
+    said("assistant", "Fixed.", "end_turn");
+    let (sid, want) = e.tails_wanted().remove(0);
+    let tail = want.read();
+    e.apply_tail(&sid, tail, Instant::now());
+    assert_eq!(talk(drain(&mut events)), [(true, "Fixed.".to_owned())]);
+    // Asked for: closed there, and it goes on here.
+    let idle = MacHold::closable(77, Doing::Idle);
+    e.owned_mac(LSID, Some(idle.clone()));
+    assert!(e.take_owned_actions().is_empty());
+    assert!(take(&mut e, &idle, false, None).ok);
+    assert_eq!(closes(&mut e), [(idle.name().unwrap(), false)]);
+}
+
+/// Closed at the Mac by its user: nothing starts until something is sent.
+#[test]
+fn one_opened_to_be_read_starts_nothing_once_it_is_free() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let mut e = lab.engine(Config::default());
+    let busy = MacHold::closable(77, Doing::Busy);
+    assert!(start(&lab, &mut e, 77, &busy, None, None, true).ok);
+    e.owned_mac(LSID, None);
+    assert!(e.take_owned_actions().is_empty());
+    assert_eq!(held(&e).as_deref(), Some("released"));
+    assert!(lab_send(&mut e, LSID, "go on").ok);
+    assert!(opened(&mut e).resume);
 }
 
 #[test]

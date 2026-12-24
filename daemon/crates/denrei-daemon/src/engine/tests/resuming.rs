@@ -33,6 +33,7 @@ fn resume(lab: &Lab, e: &mut Engine, agents: &[u8], command_id: &str) -> Command
         resume: Some(UUID.into()),
         take_over: None,
         copy: false,
+        read: false,
     });
     c.command_id = command_id.into();
     lab.command_seeing(e, &c, agents)
@@ -68,6 +69,7 @@ fn resume_checks() {
             resume: Some(resume.into()),
             take_over: None,
             copy: false,
+            read: false,
         })
     };
     let code = |e: &mut Engine, c: Command| lab.command(e, &c).code;
@@ -410,6 +412,7 @@ fn a_codex_resume_binds_at_once_and_has_the_thread_checked_idle() {
             resume: Some(THREAD.into()),
             take_over: None,
             copy: false,
+            read: false,
         });
         c.command_id = id.into();
         c
@@ -575,6 +578,7 @@ fn an_ended_worktree_session_is_resumed_in_its_worktree() {
             resume: Some(UUID.into()),
             take_over: None,
             copy: false,
+            read: false,
         })
     };
     let id = launch_id(&lab.command(&mut e, &start(&wt)));
@@ -758,6 +762,7 @@ fn a_codex_exec_from_before_holds_its_thread_until_it_is_gone() {
             resume: Some(THREAD.into()),
             take_over: None,
             copy: false,
+            read: false,
         });
         c.command_id = id.into();
         c
@@ -821,6 +826,7 @@ fn a_codex_exec_from_before_is_pruned_only_once_it_is_gone() {
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         });
         c.command_id = "c1".into();
         let id = launch_id(&lab.command(&mut e, &c));

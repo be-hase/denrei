@@ -494,6 +494,10 @@ pub struct AtMac {
     /// A device can go on in a copy of the conversation (`launch.start` with `copy`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy: bool,
+    /// In `launch.history`, Claude Code: a device can open the conversation as it is there, with
+    /// nothing closed at the Mac (`launch.start` with `read`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read: bool,
 }
 
 /// What `launch.start` with `resume` does about a terminal at the Mac that has the
@@ -1188,6 +1192,11 @@ pub enum CommandOp {
         /// so (`AtMac::copy`): one that doesn't know it would resume the original.
         #[serde(default, skip_serializing_if = "is_false")]
         copy: bool,
+        /// With `resume`, Claude Code: when something at the Mac has the conversation, opens it
+        /// as it is there, to be read, and closes nothing. A daemon that doesn't know it
+        /// refuses to resume one that is open.
+        #[serde(default, skip_serializing_if = "is_false")]
+        read: bool,
     },
     /// The agent's past conversations in a candidate directory, newest first
     /// (docs/spec/05-protocol.md#launchhistory).

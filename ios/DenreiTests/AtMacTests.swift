@@ -125,7 +125,7 @@ struct AtMacTests {
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
         let take = TakeOver(hold: "h", whenIdle: true)
         let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", resume: "6f1e", takeOver: take)
-        guard case let .launchStart(_, _, _, _, _, _, resume, takeOver, _) = HostConnection.command(request) else {
+        guard case let .launchStart(_, _, _, _, _, _, resume, takeOver, _, _) = HostConnection.command(request) else {
             Issue.record("not a launch.start"); return
         }
         #expect(resume == "6f1e" && takeOver == take)
@@ -178,5 +178,31 @@ struct AtMacTests {
         let codex = try session(#""id":"codex:019b","agent":"codex","surface":"launched","status":"active","rc":true,"turn":"running""#,
                                 launch: #""attach_hint":"codex resume 019b""#)
         #expect(codex.settingsBlocked(in: host) != nil)
+    }
+
+    /// A conversation the Mac has open is opened to be read where the Mac can do that: nothing is
+    /// closed there, and what was written waits for its composer.
+    @Test func oneOpenAtTheMacIsOpenedToBeRead() throws {
+        var mac = AtMac(place: .terminal, state: .busy, hold: "h")
+        #expect(!mac.opens, "an older Mac: it asks what becomes of the terminal")
+        mac.read = true
+        var past = PastConversation(id: "6f1e", title: "Fix it", running: true)
+        past.atMac = true
+        past.mac = mac
+        #expect(mac.opens && past.available)
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", resume: "6f1e", read: true, draft: "and the docs")
+        guard case let .launchStart(_, _, _, prompt, _, _, resume, takeOver, copy, read) = HostConnection.command(request) else {
+            Issue.record("a launch.start"); return
+        }
+        #expect(read && !copy && takeOver == nil && resume == "6f1e" && (prompt ?? "").isEmpty)
+        // Kept until answered, and put back in the form as it was.
+        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        #expect(kept.read && kept.same(as: request) && kept.draft == "and the docs")
+        #expect(kept.kept?.conversation.mac?.read == true && kept.kept?.conversation.mac?.copy == false)
+        var other = request
+        other.read = false
+        #expect(!other.same(as: request))
+        #expect(!LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", read: true).read)
     }
 }

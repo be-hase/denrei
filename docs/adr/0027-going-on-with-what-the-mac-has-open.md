@@ -29,6 +29,8 @@ What two processes on one conversation do to it was measured with Claude Code 2.
 - **One `SIGTERM`, to that process alone.** Never its group, never `SIGKILL`, and never a second time by itself: one that doesn't go, or that a wrapper starts again, is told.
 - **The Mac says so.** The terminal shows Claude Code's own command to go on there. It doesn't say why it closed, so denrei for Mac posts a notification that the conversation went on on the device.
 
+- **Looking comes first** (added on 2026-12-24). A past conversation that the Mac has open is opened on a device to be read, with nothing closed there, and shows what goes on. **Continue Here** is then chosen in the session, with what is going on in sight. Until then, picking one asked at once whether to stop what runs at the Mac, before a word of it could be seen. It costs one more tap when the terminal is idle.
+
 ## Consequences
 
 - Whoever left a conversation open at the desk doesn't have to go back. A device can end what runs in a terminal of the Mac's user, who paired it and can already run anything there through it.

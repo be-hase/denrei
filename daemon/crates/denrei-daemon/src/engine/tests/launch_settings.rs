@@ -30,6 +30,7 @@ fn start_with(lab: &Lab, e: &mut Engine, agent: Agent, s: &LaunchSettings) -> Co
             resume: None,
             take_over: None,
             copy: false,
+            read: false,
         }),
     )
 }
