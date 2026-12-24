@@ -618,7 +618,7 @@ impl Engine {
             ),
         );
         if current {
-            self.close_approvals(sid, ApprovalResolution::Expired);
+            self.close_approvals(sid);
             self.set_turn(sid, TurnState::Idle, None);
         }
         self.commit();
@@ -641,7 +641,6 @@ impl Engine {
         if let Some(n) = a.n {
             // Not known here whether it was allowed or denied there.
             let mut rec = Self::approval_rec(sid, &a, "expired");
-            rec.device_open = false;
             rec.decided_by = Some("pc".to_owned());
             self.ops.push(StoreOp::Approval(rec));
             self.emit(
@@ -729,12 +728,11 @@ impl Engine {
         let (lid, run, held) = (l.rec.id.clone(), l.run, l.held);
         tracing::info!(sid, "ending what the Codex thread runs");
         self.discard_queue(sid, Text::rc_turned_off(&reason));
-        self.close_approvals(sid, ApprovalResolution::Expired);
+        self.close_approvals(sid);
         // Its side chats have forks of their own, which the driver knows nothing of.
         self.side_session_over(sid, Text::session_ending());
         if let Some(s) = self.sessions.get_mut(sid) {
             s.stop_denies = None;
-            s.rec.stop_requested = false;
             if s.turn_active() {
                 self.set_turn(sid, TurnState::Stopping, None);
             }

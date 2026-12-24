@@ -77,7 +77,7 @@ impl Engine {
             .into_iter()
             .partition(|a| a.aside);
         s.approvals = its;
-        self.close_approvals(sid, ApprovalResolution::Expired);
+        self.close_approvals(sid);
         let left = !kept.is_empty();
         if let Some(s) = self.sessions.get_mut(sid) {
             s.approvals = kept;

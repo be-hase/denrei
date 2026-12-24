@@ -1068,7 +1068,7 @@ fn an_approval_with_no_terminal_to_go_to_is_denied() {
     let mut events = e.subscribe();
     let mut p = owned_permission(&mut e, "rm -rf build");
     assert_eq!(turn_of(&e, LSID), TurnState::AwaitingApproval);
-    e.approval_wait_ended(LSID, p.key, CloseReason::Timeout);
+    e.approval_wait_ended(LSID, p.key);
     assert_eq!(
         resolutions(&drain(&mut events)),
         [ApprovalResolution::Expired]

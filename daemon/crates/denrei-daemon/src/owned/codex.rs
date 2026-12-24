@@ -31,8 +31,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{DENIED_CLOSED, ToDriver, dir_unchanged, lock, sleep_until};
 use crate::control::{SharedEngine, run_hook};
 use crate::engine::{
-    AllowCheck, CloseReason, CodexStart, Delivery, HookReply, PermOutcome, StopPoll, StopWait,
-    WaitSignal, permission_output,
+    AllowCheck, CodexStart, Delivery, HookReply, PermOutcome, StopPoll, StopWait, WaitSignal,
+    permission_output,
 };
 use crate::store::{CodexWork, WorkOwner};
 
@@ -3408,7 +3408,7 @@ impl Thread {
                     let outcome = tokio::select! {
                         r = &mut rx => r.ok(),
                         () = tokio::time::sleep_until(w.deadline.into()) => {
-                            lock(&engine).approval_wait_ended(&sid, approval, CloseReason::Timeout);
+                            lock(&engine).approval_wait_ended(&sid, approval);
                             rx.await.ok()
                         }
                     };

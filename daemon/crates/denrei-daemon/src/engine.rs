@@ -175,7 +175,6 @@ pub struct PermWait {
     pub key: u64,
     pub rx: oneshot::Receiver<PermOutcome>,
     pub deadline: Instant,
-    pub event: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,15 +198,6 @@ pub enum PermOutcome {
     Deny { message: String },
 }
 
-/// Why a device-side approval wait ended without a decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseReason {
-    Timeout,
-    /// The user used the Mac while an approval of a turn started there waited.
-    AtTheMac,
-    HookLost,
-}
-
 struct Waiter {
     id: u64,
     tx: mpsc::UnboundedSender<WaitSignal>,
@@ -215,6 +205,7 @@ struct Waiter {
     delivering: Option<String>,
 }
 
+/// A request that devices can answer, or that is held behind one until its time comes.
 struct Approval {
     key: u64,
     /// Assigned when the request is shown on devices. Held requests have none.
@@ -229,10 +220,8 @@ struct Approval {
     command: Option<String>,
     /// The directory the tool would run in (Codex sends it with each request).
     cwd: Option<String>,
-    displayable: bool,
     wait_until: i64,
-    device_open: bool,
-    tx: Option<oneshot::Sender<PermOutcome>>,
+    tx: oneshot::Sender<PermOutcome>,
     /// The digest of the masked input devices were shown (`approval.requested`).
     digest: Option<String>,
     /// A file edit: its files when the request was shown.
@@ -264,17 +253,7 @@ struct Allowing {
     by: String,
 }
 
-struct InflightTool {
-    tool_use_id: Option<String>,
-    name: String,
-    input: Value,
-    agent_id: Option<String>,
-}
-
-/// Requests left to the PC kept per session (`Session::make_room`).
-const MAX_HANDED_BACK: usize = 32;
-
-/// Requests waiting on devices per session; more are left to the PC.
+/// Requests waiting on devices per session; more are denied.
 const MAX_WAITING: usize = 32;
 
 pub struct Session {
@@ -282,7 +261,6 @@ pub struct Session {
     queue: VecDeque<PromptRec>,
     waiter: Option<Waiter>,
     approvals: Vec<Approval>,
-    inflight: Vec<InflightTool>,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
     /// Codex: allows from devices awaiting their final check (`owned_finish_allow`).
@@ -351,7 +329,6 @@ impl Session {
             queue: VecDeque::new(),
             waiter: None,
             approvals: Vec::new(),
-            inflight: Vec::new(),
             last_final: None,
             sent_summary: None,
             allowing: Vec::new(),
@@ -416,34 +393,6 @@ impl Session {
             && (self.turn_active() || self.rec.turn == TurnState::Stopping)
             && !self.tail_gone
             && self.rec.transcript_path.is_some()
-    }
-
-    /// Approvals still pending: open on devices, handed back to the PC, or shown only at the
-    /// PC. A deferred stop waits for them.
-    /// Requests the PC decides are kept until their tool runs, which one denied there
-    /// never does: past a bound, the oldest is forgotten.
-    /// Returns the record that closes it in the store, if it was stored.
-    fn make_room(&mut self) -> Option<ApprovalRec> {
-        if self.approvals.iter().filter(|a| !a.device_open).count() < MAX_HANDED_BACK {
-            return None;
-        }
-        let i = self.approvals.iter().position(|a| !a.device_open)?;
-        let a = self.approvals.remove(i);
-        a.n?;
-        Some(Engine::approval_rec(&self.rec.id, &a, "expired"))
-    }
-
-    fn open_or_handed_back(&self) -> usize {
-        self.approvals
-            .iter()
-            .filter(|a| a.n.is_some() || !a.device_open)
-            .count()
-    }
-
-    fn open_approval(&self) -> Option<&Approval> {
-        self.approvals
-            .iter()
-            .find(|a| a.n.is_some() && a.device_open)
     }
 }
 
@@ -715,17 +664,6 @@ pub fn permission_output(outcome: &PermOutcome) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
-/// Whether a Codex `PermissionRequest` input is the input of an earlier `PreToolUse`: Codex
-/// adds fields such as `description` (why it asks), so the request may carry more keys.
-fn same_tool_input(agent: Agent, requested: &Value, started: &Value) -> bool {
-    match (agent, requested, started) {
-        (Agent::Codex, Value::Object(r), Value::Object(s)) => {
-            !s.is_empty() && s.iter().all(|(k, v)| r.get(k) == Some(v))
-        }
-        _ => requested == started,
-    }
-}
-
 /// Top-level event fields that are never rewritten by masking: ids that route and correlate
 /// messages, and protocol enums (a custom pattern matching one would only get the event
 /// withheld).
@@ -774,20 +712,6 @@ fn session_rules(agent: Agent, suggestions: Option<&Value>) -> Option<Value> {
         )),
         _ => None,
     }
-}
-
-/// JSON pointers the hook client left out because they were too large.
-fn omitted(input: &Value) -> Vec<String> {
-    input
-        .get("denrei_omitted")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Shortens long strings inside a tool input for display.
@@ -1074,9 +998,8 @@ impl Engine {
             {
                 s.rec.transcript_reply_at = Some(s.rec.transcript_offset);
             }
-            // No hook brings what these wait for.
+            // Nothing reports what it waits for.
             s.rec.synced = true;
-            s.rec.stop_requested = false;
             self.dirty.insert(sid.clone());
             if connected {
                 tracing::info!(sid, "ended a session of a terminal at the Mac");
@@ -1391,7 +1314,8 @@ impl Engine {
             input_json: a.input.to_string(),
             suggestions: a.suggestions.as_ref().map(Value::to_string),
             status,
-            device_open: a.device_open,
+            // Open on devices for as long as it waits.
+            device_open: status == "pending",
             decided_by: None,
             decision: None,
             reason: None,
@@ -1473,71 +1397,25 @@ impl Engine {
         }
     }
 
-    /// Approvals can no longer be answered from devices; the PC decides now. Held requests
-    /// go back to the terminal without ever being shown.
-    /// A conversation the daemon runs has no terminal to hand them to: they close, and its
-    /// driver denies them (`owned.rs`).
-    fn hand_back_approvals(&mut self, sid: &str) {
-        if self.is_owned(sid) {
-            self.close_approvals(sid, ApprovalResolution::Expired);
-            self.refresh_turn(sid);
-            return;
-        }
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        let mut resolved = Vec::new();
-        s.approvals.retain_mut(|a| {
-            if !a.device_open {
-                return true;
-            }
-            a.device_open = false;
-            a.tx = None;
-            match a.n {
-                Some(n) => {
-                    resolved.push((n, Self::approval_rec(sid, a, "pending")));
-                    true
-                }
-                // Never shown, but the PC asks it now: a stop waits for that answer.
-                None => true,
-            }
-        });
-        for (n, rec) in resolved {
-            self.ops.push(StoreOp::Approval(rec));
-            self.emit(
-                sid,
-                EventBody::ApprovalResolved {
-                    n,
-                    decision: ApprovalResolution::HandedBack,
-                    by: None,
-                },
-            );
-        }
-    }
-
-    /// Closes every approval of the session with `decision` (expired, or decided at the PC).
-    fn close_approvals(&mut self, sid: &str, decision: ApprovalResolution) {
+    /// Closes every approval of the session, expired: its driver denies them, since a
+    /// conversation the daemon runs has no terminal to hand them to.
+    fn close_approvals(&mut self, sid: &str) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
         let closed: Vec<Approval> = std::mem::take(&mut s.approvals);
         for a in closed {
             if let Some(n) = a.n {
-                // Only a request already handed back can have been answered at the PC.
-                let decision = if decision == ApprovalResolution::Pc && a.device_open {
-                    ApprovalResolution::Expired
-                } else {
-                    decision
-                };
-                let (status, by) = match decision {
-                    ApprovalResolution::Pc => ("denied", Some("pc".to_owned())),
-                    _ => ("expired", None),
-                };
-                let mut rec = Self::approval_rec(sid, &a, status);
-                rec.device_open = false;
-                rec.decided_by = by.clone();
-                self.ops.push(StoreOp::Approval(rec));
-                self.emit(sid, EventBody::ApprovalResolved { n, decision, by });
+                self.ops
+                    .push(StoreOp::Approval(Self::approval_rec(sid, &a, "expired")));
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n,
+                        decision: ApprovalResolution::Expired,
+                        by: None,
+                    },
+                );
             }
         }
     }
@@ -1547,15 +1425,11 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        if s.open_approval().is_some() {
+        if s.approvals.iter().any(|a| a.n.is_some()) {
             return;
         }
         let gen_ = s.rec.turn_gen;
-        let Some(idx) = s
-            .approvals
-            .iter()
-            .position(|a| a.n.is_none() && a.device_open && a.turn_gen == gen_)
-        else {
+        let Some(idx) = s.approvals.iter().position(|a| a.turn_gen == gen_) else {
             self.refresh_turn(sid);
             return;
         };
@@ -1584,7 +1458,7 @@ impl Engine {
             cwd: a.cwd.clone(),
             options,
             wait_until: a.wait_until,
-            displayable: a.displayable,
+            displayable: true,
             session_rules: session_rules(s.rec.agent, a.suggestions.as_ref()),
             // Told as the event is masked (`emit`).
             session_rules_partial: false,
@@ -1626,22 +1500,15 @@ impl Engine {
         s.background.clear();
         s.subagents.clear();
         self.dirty.insert(sid.to_owned());
-        // A conversation the daemon runs: its process goes, and so does its launch. Its
-        // approvals have no terminal to go to: they close, denied.
-        let owned = self.is_owned(sid);
+        // Its process goes, and so does its launch.
         self.owned_rc_off(sid, &reason);
         self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
-        if owned {
-            self.close_approvals(sid, ApprovalResolution::Expired);
-        } else {
-            self.hand_back_approvals(sid);
-        }
+        self.close_approvals(sid);
         self.emit(sid, EventBody::disconnected(by, reason));
-        // A stop that is still to be confirmed, or deferred behind a PC approval, stays.
+        // A stop that is still to be confirmed stays.
         if let Some(s) = self.sessions.get(sid)
             && s.rec.turn != TurnState::Stopping
-            && !s.rec.stop_requested
         {
             self.set_turn(sid, TurnState::Idle, None);
         }
@@ -2155,7 +2022,7 @@ impl Engine {
         }
         let sid = session_key(agent, input)?;
         let s = self.sessions.get(&sid)?;
-        if !self.rc_is_on(&sid) || s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+        if !self.rc_is_on(&sid) || s.rec.turn == TurnState::Stopping {
             return None;
         }
         self.diff_token(&sid)
@@ -2228,7 +2095,7 @@ impl Engine {
             return AllowCheck::HandBack;
         };
         let a = s.allowing.remove(pos);
-        let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
+        let stopping = s.rec.turn == TurnState::Stopping;
         // A turn that ended starts no new generation.
         let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
@@ -2291,7 +2158,7 @@ impl Engine {
         check
     }
 
-    /// An allow that didn't reach the hook: the PC decides.
+    /// An allow that didn't reach Codex: it isn't the device's to answer any more.
     fn hand_back_allow(&mut self, sid: &str, a: Allowing) {
         // Kept in the store as over for devices: nothing in memory follows it any more,
         // so a pending row would only pile up for a restart to expire.
@@ -2338,17 +2205,12 @@ impl Engine {
             .is_some_and(|g| self.sessions.get(sid).is_some_and(|s| s.rec.turn_gen != g))
     }
 
-    /// A turn nothing showed before its end (`on_stop`): as `on_prompt` does for a new turn, the
-    /// previous one is over.
-    fn unseen_turn(&mut self, sid: &str) {
-        tracing::debug!(sid, "a turn ran unseen");
+    /// A turn of the PC starts, or one nothing showed began (`on_stop`): the one before it is
+    /// over.
+    fn pc_turn(&mut self, sid: &str) {
         self.release_waiter(sid);
         self.report_unknown_delivery(sid);
-        self.close_approvals(sid, ApprovalResolution::Pc);
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        s.inflight.clear();
+        self.close_approvals(sid);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
         // What is being handled belongs to the turn it just started.
         if let Some(s) = self.sessions.get(sid) {
@@ -2379,13 +2241,7 @@ impl Engine {
             self.on_task_notification(sid, &prompt);
             return;
         }
-        // A new turn at the PC ends the previous one.
-        self.release_waiter(sid);
-        self.report_unknown_delivery(sid);
-        self.close_approvals(sid, ApprovalResolution::Pc);
-        let s = self.sessions.get_mut(sid).expect("rc on");
-        s.inflight.clear();
-        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        self.pc_turn(sid);
         self.pull_transcript(sid, None);
         if !prompt.trim().is_empty() {
             let text = self.clip(&prompt, MAX_EVENT_TEXT);
@@ -2460,7 +2316,7 @@ impl Engine {
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
         self.discard_queue(sid, Text::reconnected());
-        self.close_approvals(sid, ApprovalResolution::Expired);
+        self.close_approvals(sid);
         let s = self.sessions.get_mut(sid).expect("inserted");
         s.rec.status = SessionStatus::Active;
         s.rec.closed_at = None;
@@ -2473,7 +2329,6 @@ impl Engine {
         s.rec.synced = true;
         s.rec.stop_requested = false;
         s.rec.last_active_at = now;
-        s.inflight.clear();
         // Where mirroring starts is the caller's to say; the end of the transcript, as it is when
         // next read, until then.
         s.rec.transcript_offset = transcript::FROM_THE_END;
@@ -2497,12 +2352,6 @@ impl Engine {
         // A late call of an earlier turn must not change the current one; while a stop is
         // underway it is denied all the same.
         let stale = self.is_from_before(sid);
-        let s = self.sessions.get_mut(sid)?;
-        if !stale && s.rec.stop_requested && s.open_or_handed_back() == 0 {
-            // A stop deferred behind a PC approval takes effect now, even if rc is off.
-            s.rec.stop_requested = false;
-            self.set_turn(sid, TurnState::Stopping, None);
-        }
         // A stop ends the turn, not what a background subagent does.
         let aside = self.of_background_agent(sid, input);
         let s = self.sessions.get(sid)?;
@@ -2530,16 +2379,6 @@ impl Engine {
                 .then(|| s_str(&tool_input, "command").map(str::to_owned))
                 .flatten()
         });
-        let s = self.sessions.get_mut(sid).expect("checked");
-        s.inflight.push(InflightTool {
-            tool_use_id: tool_use_id.clone(),
-            name: name.clone(),
-            input: tool_input.clone(),
-            agent_id: agent_id.clone(),
-        });
-        if s.inflight.len() > 256 {
-            s.inflight.remove(0);
-        }
         let summary = self.masked_summary(&name, &tool_input);
         let shown = display_input(&self.masked(&tool_input));
         self.emit(
@@ -2558,46 +2397,14 @@ impl Engine {
     }
 
     fn on_post_tool(&mut self, sid: &str, input: &Value) {
-        let rc = self.rc_is_on(sid);
-        if rc {
-            self.hook_seen(sid);
-            self.turn_seen(sid, input);
+        if !self.rc_is_on(sid) {
+            return;
         }
+        self.hook_seen(sid);
+        self.turn_seen(sid, input);
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        if let Some(id) = &tool_use_id {
-            s.inflight.retain(|t| t.tool_use_id.as_ref() != Some(id));
-            // A request handed back to the terminal and allowed there.
-            if let Some(pos) = s
-                .approvals
-                .iter()
-                .position(|a| !a.device_open && a.tool_use_id.as_ref() == Some(id))
-            {
-                let a = s.approvals.remove(pos);
-                if let Some(n) = a.n {
-                    let mut rec = Self::approval_rec(sid, &a, "allowed");
-                    rec.decided_by = Some("pc".into());
-                    rec.decision = Some("allow".into());
-                    self.ops.push(StoreOp::Approval(rec));
-                    self.emit(
-                        sid,
-                        EventBody::ApprovalResolved {
-                            n,
-                            decision: ApprovalResolution::Pc,
-                            by: Some("pc".into()),
-                        },
-                    );
-                }
-                self.refresh_turn(sid);
-            }
-        }
-        if !rc {
-            return;
-        }
         self.pull_transcript(sid, None);
         let image = self.hook_image_ref(sid);
         self.emit(
@@ -2622,10 +2429,9 @@ impl Engine {
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
-        if !aside && (s.rec.turn == TurnState::Stopping || s.rec.stop_requested) {
-            // A stop is underway (or waiting for the PC's answer to another request): nothing
-            // new is approved, from devices or by waiting; a request that may be of an
-            // earlier turn included, denying being the safe side.
+        if !aside && s.rec.turn == TurnState::Stopping {
+            // A stop is underway: nothing new is approved, a request that may be of an earlier
+            // turn included, denying being the safe side.
             return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
                 message: STOP_REASON.into(),
             })));
@@ -2642,10 +2448,8 @@ impl Engine {
         if aside && self.sessions[sid].rec.turn == TurnState::Idle {
             self.aside_turn(sid);
         }
-        let agent = self.sessions[sid].rec.agent;
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
-        let agent_id = s_str(input, "agent_id").map(str::to_owned);
         let cwd = s_str(input, "cwd").map(str::to_owned);
         // Codex's patch is its own diff.
         let diff = diff.or_else(|| {
@@ -2688,32 +2492,15 @@ impl Engine {
             + json_len(&summary)
             + 4096;
         let s = self.sessions.get_mut(sid).expect("rc on");
-        let matches: Vec<&InflightTool> = s
-            .inflight
-            .iter()
-            .filter(|t| {
-                t.name == tool
-                    && same_tool_input(agent, &tool_input, &t.input)
-                    && t.agent_id == agent_id
-            })
-            .collect();
-        // The daemon's own stream names the tool use; a hook's request doesn't.
-        let tool_use_id = match s_str(input, "tool_use_id") {
-            Some(id) => Some(id.to_owned()),
-            None if matches.len() == 1 => matches[0].tool_use_id.clone(),
-            None => None,
-        };
-        // Devices answer only what they can show in full, within one message.
-        let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
-        // Requests waiting on devices are bounded too: past that, the PC asks.
-        let crowded = s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING;
-        let why = if crowded {
-            AtPc::TooManyWaiting
-        } else {
-            AtPc::TooLarge
-        };
-        // A conversation the daemon runs has no terminal to answer it: it is denied.
-        if (omitted_input || size > MAX_APPROVAL_INPUT || crowded) && self.is_owned(sid) {
+        // Devices answer only what they can show in full, within one message, and only so many
+        // requests wait on them.
+        let crowded = s.approvals.len() >= MAX_WAITING;
+        if crowded || size > MAX_APPROVAL_INPUT {
+            let why = if crowded {
+                AtPc::TooManyWaiting
+            } else {
+                AtPc::TooLarge
+            };
             let summary = self.clip(&summary, 400);
             self.emit(
                 sid,
@@ -2730,44 +2517,6 @@ impl Engine {
                 message: "denrei: this request can't be shown on a device".into(),
             })));
         }
-        let s = self.sessions.get_mut(sid).expect("rc on");
-        if omitted_input || size > MAX_APPROVAL_INPUT || crowded {
-            // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
-            if let Some(rec) = s.make_room() {
-                self.ops.push(StoreOp::Approval(rec));
-            }
-            s.approvals.push(Approval {
-                key,
-                n: None,
-                turn_gen: s.rec.turn_gen,
-                tool,
-                input: Value::Null,
-                suggestions: None,
-                tool_use_id,
-                summary: summary.clone(),
-                diff: None,
-                command: None,
-                cwd: None,
-                displayable: false,
-                wait_until: 0,
-                device_open: false,
-                tx: None,
-                digest: None,
-                base: None,
-                aside,
-            });
-            let summary = self.clip(&summary, 400);
-            self.emit(
-                sid,
-                EventBody::notice(
-                    NoticeLevel::Warn,
-                    "approval.at_pc",
-                    Text::approval_at_pc(why, &summary),
-                    None,
-                ),
-            );
-            return HookReply::Done(None);
-        }
         let from_pc = s.rec.turn_origin != Some(Origin::Device);
         let wait = if from_pc {
             self.cfg.approval_wait
@@ -2780,9 +2529,6 @@ impl Engine {
         let command = (tool == "Bash")
             .then(|| s_str(&tool_input, "command").map(str::to_owned))
             .flatten();
-        if let Some(rec) = s.make_room() {
-            self.ops.push(StoreOp::Approval(rec));
-        }
         // An allow is bound to the files as they were read, or fails if they weren't.
         let base = crate::diff::edits_files(&tool)
             .then(|| base.map_or(FileBase::Unknown, FileBase::Files));
@@ -2797,11 +2543,9 @@ impl Engine {
             tool,
             input: tool_input,
             suggestions,
-            tool_use_id,
-            displayable: true,
+            tool_use_id: s_str(input, "tool_use_id").map(str::to_owned),
             wait_until,
-            device_open: true,
-            tx: Some(tx),
+            tx,
             digest: None,
             base,
             aside,
@@ -2812,16 +2556,14 @@ impl Engine {
             key,
             rx,
             deadline,
-            event: "PermissionRequest".into(),
         })
     }
 
-    /// The device-side wait of an approval ended without a decision.
-    /// A device's decision of approval `n` (its hook waiting with `key`) is on its way.
-    /// Kept in the database too, with the decision, so a restart before the hook takes it
+    /// A device's decision of approval `n` (the driver's request `key`) is on its way to the
+    /// agent. Kept in the database too, with the decision, so a restart before the agent has it
     /// reports it as no longer waiting.
     fn handing_over(&mut self, key: u64, n: i64, rec: ApprovalRec) {
-        // Hooks are handed theirs within moments; few can be under way at once.
+        // The agent has it within moments; few can be under way at once.
         if self.handed_over.len() >= 64
             && let Some((_, _, old)) = self.handed_over.pop_front()
         {
@@ -2891,35 +2633,20 @@ impl Engine {
         self.commit();
     }
 
-    pub fn approval_wait_ended(&mut self, sid: &str, key: u64, reason: CloseReason) {
-        if reason == CloseReason::HookLost {
-            // A device's decision may have come just before.
-            self.decision_undelivered(sid, key);
-        }
+    /// The time devices had to answer the driver's request `key` ran out. The one shown closes,
+    /// with everything held behind it; one held goes alone.
+    pub fn approval_wait_ended(&mut self, sid: &str, key: u64) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        if reason == CloseReason::HookLost
-            && let Some(pos) = s.allowing.iter().position(|a| a.key == key)
-        {
-            // A device's allow never reached the hook.
-            let a = s.allowing.remove(pos);
-            self.hand_back_allow(sid, a);
-            self.commit();
-            return;
-        }
         let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
             return;
         };
-        if !s.approvals[pos].device_open {
-            return;
-        }
         let shown = s.approvals[pos].n.is_some();
-        tracing::debug!(sid, key, ?reason, shown, "approval wait ended");
-        if shown || reason == CloseReason::AtTheMac {
-            // The open one goes to the terminal, and so does everything held behind it. So
-            // does all of it when the user is at the Mac, whichever wait saw it first.
-            self.hand_back_approvals(sid);
+        tracing::debug!(sid, key, shown, "approval wait ended");
+        if shown {
+            self.close_approvals(sid);
+            self.refresh_turn(sid);
         } else {
             s.approvals.remove(pos);
         }
@@ -2937,13 +2664,8 @@ impl Engine {
             return HookReply::Done(None);
         }
         if !self.rc_is_on(sid) {
-            // The turn ended: a pending or deferred stop is over, and so are its approvals.
-            let deferred = s.rec.stop_requested;
-            if was_stopping || deferred {
-                self.close_approvals(sid, ApprovalResolution::Expired);
-                if let Some(s) = self.sessions.get_mut(sid) {
-                    s.rec.stop_requested = false;
-                }
+            // The turn ended, and a pending stop with it.
+            if was_stopping {
                 self.set_turn(sid, TurnState::Idle, None);
             }
             return HookReply::Done(None);
@@ -2951,7 +2673,7 @@ impl Engine {
         // Claude Code ended a turn that nothing showed.
         let s = &self.sessions[sid];
         if s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle {
-            self.unseen_turn(sid);
+            self.pc_turn(sid);
         }
         self.hook_seen(sid);
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
@@ -2970,8 +2692,6 @@ impl Engine {
         let asked_aside = self.close_turns_approvals(sid);
         let background = self.running_background(input);
         let s = self.sessions.get_mut(sid).expect("rc on");
-        s.inflight.clear();
-        s.rec.stop_requested = false;
         // What still runs after the turn: Claude Code's background tasks; a subagent that
         // isn't one of them has ended with the turn (Codex waits for its subagents in it).
         s.subagents.retain(|a| {
@@ -3355,7 +3075,6 @@ impl Engine {
             return;
         };
         let origin = s.rec.turn_origin.unwrap_or(Origin::Pc);
-        s.inflight.clear();
         self.set_turn(sid, TurnState::Running, Some(origin));
         // `set_turn` does this for a PC turn.
         if origin != Origin::Pc
@@ -3416,16 +3135,12 @@ impl Engine {
             return CommandResult::err(id, "launch_active", Text::close_launch_active());
         }
         // A stop of the turn, or of the launch's process (End's), still under way.
-        if s.rec.turn == TurnState::Stopping
-            || s.rec.stop_requested
-            || self.launch_stop_pending(sid)
-        {
+        if s.rec.turn == TurnState::Stopping || self.launch_stop_pending(sid) {
             return CommandResult::err(id, "busy", Text::close_busy());
         }
         tracing::info!(sid, "closed from a device");
         self.report_unknown_delivery(sid);
         let s = self.sessions.get_mut(sid).expect("checked");
-        s.inflight.clear();
         s.rec.status = SessionStatus::Closed;
         s.rec.closed_at = Some(now_ms());
         self.dirty.insert(sid.to_owned());
@@ -3564,7 +3279,7 @@ impl Engine {
             .get(sid)?
             .approvals
             .iter()
-            .find(|a| a.n == Some(*n) && a.device_open)?;
+            .find(|a| a.n == Some(*n))?;
         Some(BaseCheck {
             sid: sid.clone(),
             n: *n,
@@ -4069,9 +3784,6 @@ impl Engine {
         let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
             return CommandResult::err(id, "closed", Text::request_closed());
         };
-        if !s.approvals[pos].device_open {
-            return CommandResult::err(id, "handed_back", Text::answer_at_pc());
-        }
         // Bound to the exact input the device showed.
         if let Some(d) = digest
             && s.approvals[pos].digest.as_deref() != Some(d)
@@ -4079,14 +3791,9 @@ impl Engine {
             return CommandResult::err(id, "changed", Text::not_the_request());
         }
         if now_ms() >= s.approvals[pos].wait_until {
-            // A conversation the daemon runs has no terminal: the request is denied.
-            let owned = self.is_owned(sid);
-            self.hand_back_approvals(sid);
-            return if owned {
-                CommandResult::err(id, "closed", Text::wait_ended_denied())
-            } else {
-                CommandResult::err(id, "handed_back", Text::wait_ended())
-            };
+            self.close_approvals(sid);
+            self.refresh_turn(sid);
+            return CommandResult::err(id, "closed", Text::wait_ended_denied());
         }
         // An allow of a file edit holds only for the files as they were shown: the diff of
         // one changed since is not what the user saw. Checked outside the lock right before
@@ -4105,20 +3812,22 @@ impl Engine {
                 }
             };
             if !holds {
-                let text = if self.is_owned(sid) {
-                    Text::file_changed_denied()
-                } else {
-                    Text::file_changed()
-                };
-                self.hand_back_approvals(sid);
-                return CommandResult::err(id, "changed", text);
+                self.close_approvals(sid);
+                self.refresh_turn(sid);
+                return CommandResult::err(id, "changed", Text::file_changed_denied());
             }
         }
         let s = self.sessions.get_mut(sid).expect("checked");
         let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
             return CommandResult::err(id, "closed", Text::request_closed());
         };
-        let mut a = s.approvals.remove(pos);
+        if s.approvals[pos].tx.is_closed() {
+            // Its driver is gone.
+            self.close_approvals(sid);
+            self.refresh_turn(sid);
+            return CommandResult::err(id, "closed", Text::request_closed());
+        }
+        let a = s.approvals.remove(pos);
         let mut message = None;
         let outcome = match decision {
             Decision::Allow => PermOutcome::Allow {
@@ -4148,29 +3857,13 @@ impl Engine {
         } else {
             decision
         };
-        let waiting = a.tx.as_ref().is_some_and(|tx| !tx.is_closed());
-        if waiting {
-            let tx = a.tx.take().expect("checked");
-            self.outbox.push((tx, outcome));
-        } else {
-            // The hook is gone; the agent asks at the PC.
-            let s = self.sessions.get_mut(sid).expect("checked");
-            s.approvals.insert(pos.min(s.approvals.len()), a);
-            let owned = self.is_owned(sid);
-            self.hand_back_approvals(sid);
-            return if owned {
-                CommandResult::err(id, "closed", Text::request_closed())
-            } else {
-                CommandResult::err(id, "handed_back", Text::request_gone())
-            };
-        }
-        a.device_open = false;
         let status = if decision == Decision::Deny {
             "denied"
         } else {
             "allowed"
         };
         let mut rec = Self::approval_rec(sid, &a, status);
+        self.outbox.push((a.tx, outcome));
         rec.decided_by = Some(device.to_owned());
         rec.decision = serde_json::to_value(applied)
             .ok()
@@ -4212,10 +3905,6 @@ impl Engine {
     }
 
     fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
-        // A stop already asked for (deferred behind a PC approval): as while stopping.
-        if self.sessions[sid].rec.stop_requested {
-            return CommandResult::ok(id, Some(Text::already_stopping()));
-        }
         match self.sessions[sid].rec.turn {
             TurnState::Idle => {
                 // A stop from the app with nothing running still clears the queue (a sealed
@@ -4238,63 +3927,40 @@ impl Engine {
         } else {
             self.deny_for_stop(sid, device);
         }
-        let handed_back = self.sessions[sid].approvals.iter().any(|a| !a.device_open);
-        if handed_back {
-            // The PC decides the open request first; the stop takes effect after it.
-            let s = self.sessions.get_mut(sid).expect("checked");
-            s.rec.stop_requested = true;
-            self.dirty.insert(sid.to_owned());
-            return CommandResult::ok(id, Some(Text::stop_after_approval().to_owned()));
-        }
         self.set_turn(sid, TurnState::Stopping, None);
         // A process the daemon runs is interrupted.
         self.owned_interrupt(sid);
         CommandResult::ok(id, Some(Text::stopping()))
     }
 
-    /// Session `sid`'s turn's requests still answerable from devices are denied with the stop
-    /// message, by `device`'s stop.
+    /// The requests of session `sid`'s turn are denied with the stop message, by `device`'s
+    /// stop. Those of background subagents aren't the turn's.
     fn deny_for_stop(&mut self, sid: &str, device: &str) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        let mut resolved = Vec::new();
-        let mut stop_denials = Vec::new();
-        // Those of background subagents aren't the turn's.
-        s.approvals.retain_mut(|a| {
-            if !a.device_open || a.aside {
-                return true;
-            }
-            if let Some(tx) = a.tx.take() {
-                stop_denials.push(tx);
-            }
+        let (kept, its): (Vec<Approval>, Vec<Approval>) = std::mem::take(&mut s.approvals)
+            .into_iter()
+            .partition(|a| a.aside);
+        s.approvals = kept;
+        for a in its {
             if let Some(n) = a.n {
-                let mut rec = Self::approval_rec(sid, a, "denied");
-                rec.device_open = false;
-                rec.decided_by = Some(device.to_owned());
-                rec.decision = Some("deny".into());
-                resolved.push((n, rec));
+                self.ops.push(StoreOp::Approval(ApprovalRec {
+                    decided_by: Some(device.to_owned()),
+                    decision: Some("deny".into()),
+                    ..Self::approval_rec(sid, &a, "denied")
+                }));
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n,
+                        decision: ApprovalResolution::Deny,
+                        by: Some(device.to_owned()),
+                    },
+                );
             }
-            false
-        });
-        for tx in stop_denials {
-            self.outbox.push((
-                tx,
-                PermOutcome::Deny {
-                    message: STOP_REASON.into(),
-                },
-            ));
-        }
-        for (n, rec) in resolved {
-            self.ops.push(StoreOp::Approval(rec));
-            self.emit(
-                sid,
-                EventBody::ApprovalResolved {
-                    n,
-                    decision: ApprovalResolution::Deny,
-                    by: Some(device.to_owned()),
-                },
-            );
+            let message = STOP_REASON.into();
+            self.outbox.push((a.tx, PermOutcome::Deny { message }));
         }
     }
 

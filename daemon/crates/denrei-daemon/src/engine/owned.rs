@@ -863,7 +863,6 @@ impl Engine {
             Agent::Claude => Text::interrupt_failed(&why),
             Agent::Codex => Text::codex_interrupt_failed(&why),
         };
-        s.rec.stop_requested = false;
         self.dirty.insert(sid.to_owned());
         self.set_turn(sid, TurnState::Running, None);
         self.refresh_turn(sid);
@@ -1128,12 +1127,10 @@ impl Engine {
             return;
         }
         self.release_waiter(sid);
-        self.close_approvals(sid, ApprovalResolution::Expired);
+        self.close_approvals(sid);
         if let Some(s) = self.sessions.get_mut(sid) {
-            s.inflight.clear();
             s.background.clear();
             s.subagents.clear();
-            s.rec.stop_requested = false;
             self.dirty.insert(sid.to_owned());
         }
         let turn = self
@@ -1234,8 +1231,7 @@ impl Engine {
         };
         let a = s.approvals.remove(pos);
         if let Some(n) = a.n {
-            let mut rec = Self::approval_rec(sid, &a, "expired");
-            rec.device_open = false;
+            let rec = Self::approval_rec(sid, &a, "expired");
             self.ops.push(StoreOp::Approval(rec));
             self.emit(
                 sid,
@@ -1316,7 +1312,6 @@ impl Engine {
         };
         let busy = s.turn_active()
             || s.rec.turn == TurnState::Stopping
-            || s.rec.stop_requested
             || !s.approvals.is_empty()
             || !s.queue.is_empty()
             || self.side.asks_run(run)
@@ -2669,7 +2664,6 @@ impl Engine {
             return;
         };
         s.rec.synced = true;
-        s.rec.stop_requested = false;
         self.dirty.insert(sid.clone());
         if s.rec.agent == Agent::Codex {
             // A new thread no turn is known to have run in (one may have run at the Mac while
@@ -2687,7 +2681,7 @@ impl Engine {
             // asked on devices went with the daemon, and a turn under way is followed again
             // at once, until it ends.
             let turn = s.rec.turn != TurnState::Idle;
-            self.close_approvals(&sid, ApprovalResolution::Expired);
+            self.close_approvals(&sid);
             if ending {
                 // An End was under way: it goes on.
                 self.codex_open_to_end(&sid);
@@ -2697,7 +2691,7 @@ impl Engine {
             return;
         }
         if s.rec.turn != TurnState::Idle {
-            self.close_approvals(&sid, ApprovalResolution::Expired);
+            self.close_approvals(&sid);
             self.set_turn(&sid, TurnState::Idle, None);
             self.emit(
                 &sid,

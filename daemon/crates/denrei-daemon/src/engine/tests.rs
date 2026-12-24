@@ -229,7 +229,8 @@ fn permission(e: &mut Engine, tool_use_id: &str, command: &str) -> PermWait {
     match hook(
         e,
         "PermissionRequest",
-        json!({"tool_name": "Bash", "tool_input": tool_input, "permission_suggestions": suggestions}),
+        json!({"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": tool_use_id,
+            "permission_suggestions": suggestions}),
     ) {
         HookReply::PermWait(p) => p,
         _ => panic!("expected an approval wait"),

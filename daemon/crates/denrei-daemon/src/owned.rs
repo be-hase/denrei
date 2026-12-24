@@ -19,9 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::attach::image_block_data;
 use crate::control::{SharedEngine, run_hook};
-use crate::engine::{
-    CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
-};
+use crate::engine::{Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output};
 use crate::launch::DirMark;
 use crate::owned::mac::{MacHold, Seen, held_elsewhere, held_in, live_records};
 use crate::side;
@@ -2565,7 +2563,7 @@ impl Driver {
                     let outcome = tokio::select! {
                         r = &mut rx => r.ok(),
                         () = tokio::time::sleep_until(p.deadline.into()) => {
-                            lock(&engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
+                            lock(&engine).approval_wait_ended(&sid, key);
                             rx.await.ok()
                         }
                     };

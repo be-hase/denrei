@@ -5026,7 +5026,7 @@ async fn requests_of_an_unsure_turn_found_to_be_the_daemons_are_answered_as_its(
     assert!(e["message"].as_str().is_some(), "{e}");
     // The approval's wait ends unanswered: declined, so the turn waits on nobody.
     let key = lock(&rig.engine).session_approval_keys(SID)[0];
-    lock(&rig.engine).approval_wait_ended(SID, key, crate::engine::CloseReason::Timeout);
+    lock(&rig.engine).approval_wait_ended(SID, key);
     assert_eq!(c.answer(74).await, json!({"decision": "decline"}));
     rig.driver.abort();
 }
