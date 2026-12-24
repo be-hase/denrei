@@ -213,7 +213,8 @@ struct NewSessionView: View {
                     if launching {
                         ProgressView()
                     } else if (selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
-                                || !images.sendable
+                                // Its words would miss the request.
+                                || !images.sendable || voice.active
                                 || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button(launchTitle) {}
@@ -864,7 +865,7 @@ struct LaunchView: View {
                     }
                 }
             } actions: {
-                if host.failedCopy(launch.id) != nil {
+                if host.failedRequest(launch.id) != nil {
                     Button("Change the Request") { host.change(failed: launch.id) }
                 }
                 // The Mac said it couldn't stop what this launch started: End tries again,

@@ -200,6 +200,8 @@ struct ElsewhereBanner: View {
     let host: HostConnection
     let session: SessionModel
     let mac: AtMac
+    /// Dictation goes on in the composer: its words would miss the copy.
+    let dictating: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -239,7 +241,7 @@ struct ElsewhereBanner: View {
                 } else {
                     Button("Continue in a Copy") { Task { await host.continueInCopy(session) } }
                         .buttonStyle(.borderedProminent)
-                        .disabled(host.state != .online || !session.images.sendable)
+                        .disabled(host.state != .online || !session.images.sendable || dictating)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)

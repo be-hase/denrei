@@ -117,7 +117,7 @@ struct SessionView: View {
                     AtMacBanner(host: host, session: session)
                 }
                 if let mac = session.elsewhere {
-                    ElsewhereBanner(host: host, session: session, mac: mac)
+                    ElsewhereBanner(host: host, session: session, mac: mac, dictating: voice.active)
                 } else if session.archived {
                     ArchivedBanner(host: host, session: session)
                 }
@@ -304,8 +304,8 @@ struct SessionView: View {
                                  compacting: $compacting, renewing: $renewing,
                                  planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
                                  compact: { args in
-                                     session.draft = ""
-                                     run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args))
+                                     run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args),
+                                         taking: true)
                                  },
                                  renew: renew, plan: plan, rename: rename))
         .confirmationDialog("End this session?",
@@ -429,10 +429,9 @@ struct SessionView: View {
             // A Mac without side chats: it needs the question.
             session.draft = "/btw "
         case .daemon:
-            session.draft = ""
             // What it says comes as its own row; until then, a line says it runs.
             session.runningNotice(command.name)
-            run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true)
+            run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true, taking: true)
         case .newSession:
             renewingEnd = host.endCommand(session: session.id)
             if session.endAsks(in: host) { renewing = command } else { renew() }
@@ -579,7 +578,11 @@ struct SessionView: View {
     }
 
     /// `quiet`: what the Mac answers isn't shown (a command whose output comes as its row).
-    private func run(_ op: Command.Op, commandID: String = UUIDv7.make(), quiet: Bool = false) {
+    /// `taking`: what is written in the composer is the command, and goes; it comes back if the
+    /// command fails, unless something else was written since.
+    private func run(_ op: Command.Op, commandID: String = UUIDv7.make(), quiet: Bool = false, taking: Bool = false) {
+        let written = taking ? session.draft : ""
+        if taking { session.draft = "" }
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
@@ -589,6 +592,7 @@ struct SessionView: View {
                 }
             } catch {
                 if case .sessionCommand = op { session.commandRefused() }
+                if session.draft.isEmpty { session.draft = written }
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }
         }
