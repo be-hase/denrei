@@ -6,6 +6,7 @@
 //! log isn't documented: without the line, the thread is let go of when it has been idle for long.
 
 use std::collections::HashMap;
+use std::fs::Metadata;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -16,7 +17,7 @@ const EVERY: Duration = Duration::from_millis(700);
 const FILES_EVERY: u32 = 6;
 /// The app writes into the directory of the day it was started on, which may be some days ago.
 const DAYS: usize = 14;
-/// Files not written to for so long are of an app that has quit.
+/// Files not written to for so long are as a rule of an app that has quit.
 const RECENT: Duration = Duration::from_secs(60 * 60);
 /// Most of a file read at once.
 const MOST: u64 = 1024 * 1024;
@@ -56,9 +57,20 @@ pub async fn watch(engine: crate::control::SharedEngine) {
 
 struct Log {
     root: PathBuf,
-    /// How far each file was read.
-    files: HashMap<PathBuf, u64>,
+    /// When the watch began: what a file made before has of then is past.
+    began: SystemTime,
+    /// Every file in the directories of the last days, written to lately or not.
+    files: HashMap<PathBuf, Seen>,
     looks: u32,
+}
+
+/// What is known of a file of the log.
+struct Seen {
+    /// How far it was read.
+    at: u64,
+    /// It is looked at each time. One not written to for long is only as files are looked for, and
+    /// goes on from where it was read.
+    live: bool,
 }
 
 impl Log {
@@ -66,13 +78,19 @@ impl Log {
     fn from_now(root: &Path) -> Self {
         let mut log = Self {
             root: root.to_owned(),
+            began: SystemTime::now(),
             files: HashMap::new(),
             looks: 0,
         };
-        for f in log.recent() {
-            let len = std::fs::metadata(&f).map_or(0, |m| m.len());
-            log.files.insert(f, len);
-        }
+        log.files = log
+            .there()
+            .into_iter()
+            .map(|(f, meta)| {
+                let live = is_recent(&meta);
+                let at = meta.len();
+                (f, Seen { at, live })
+            })
+            .collect();
         log
     }
 
@@ -80,16 +98,22 @@ impl Log {
     fn read(&mut self) -> Vec<String> {
         self.looks += 1;
         if self.looks.is_multiple_of(FILES_EVERY) {
-            let now = self.recent();
-            self.files.retain(|f, _| now.contains(f));
-            for f in now {
-                // One that is new was begun since.
-                self.files.entry(f).or_insert(0);
+            let now = self.there();
+            self.files.retain(|f, _| now.contains_key(f));
+            for (f, meta) in now {
+                let len = meta.len();
+                let seen = self.files.entry(f).or_insert_with(|| {
+                    // One that is new was begun since, but for one that was somewhere else then.
+                    let old = meta.created().is_ok_and(|t| t < self.began);
+                    let at = if old { len } else { 0 };
+                    Seen { at, live: true }
+                });
+                seen.live = is_recent(&meta) || len > seen.at;
             }
         }
         let mut out = Vec::new();
-        for (path, at) in &mut self.files {
-            for thread in read_on(path, at).unwrap_or_default() {
+        for (path, seen) in self.files.iter_mut().filter(|(_, s)| s.live) {
+            for thread in read_on(path, &mut seen.at).unwrap_or_default() {
                 if !out.contains(&thread) {
                     out.push(thread);
                 }
@@ -98,8 +122,8 @@ impl Log {
         out
     }
 
-    /// The files written to lately, in the directories of the last days (`YYYY/MM/DD`).
-    fn recent(&self) -> Vec<PathBuf> {
+    /// The files in the directories of the last days (`YYYY/MM/DD`).
+    fn there(&self) -> HashMap<PathBuf, Metadata> {
         let mut days = vec![self.root.clone()];
         for _ in 0..3 {
             days = days
@@ -109,17 +133,20 @@ impl Log {
             days.sort();
             days.drain(..days.len().saturating_sub(DAYS));
         }
-        let lately = SystemTime::now() - RECENT;
         days.iter()
             .flat_map(|d| super::root_entries(d, false))
             .filter(|f| f.extension().is_some_and(|e| e == "log"))
-            .filter(|f| {
-                std::fs::metadata(f)
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t >= lately)
+            .filter_map(|f| {
+                let meta = std::fs::metadata(&f).ok()?;
+                Some((f, meta))
             })
             .collect()
     }
+}
+
+fn is_recent(meta: &Metadata) -> bool {
+    let lately = SystemTime::now() - RECENT;
+    meta.modified().is_ok_and(|t| t >= lately)
 }
 
 /// The threads named in the complete lines of `path` after `at`, which moves on past them.
@@ -214,5 +241,45 @@ mod tests {
         assert!(refused(&line("not-an-id")).is_none());
         // No log at all.
         assert!(Log::from_now(&dir.path().join("none")).read().is_empty());
+    }
+
+    /// As the system says of a file last written to `hours` ago.
+    fn quiet(path: &Path, hours: u64) {
+        let at = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+        let f = std::fs::File::options().append(true).open(path).unwrap();
+        f.set_modified(at).unwrap();
+    }
+
+    #[test]
+    fn a_file_quiet_for_long_tells_only_what_is_written_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("2026/12/22/codex-desktop-1-t0.log");
+        let during = dir.path().join("2026/12/23/codex-desktop-2-t0.log");
+        write(&before, &format!("{}\n", line(A)));
+        write(&during, "started\n");
+        // One was quiet as the watch began, the other falls quiet later.
+        quiet(&before, 5);
+        let mut log = Log::from_now(dir.path());
+        let looks =
+            |log: &mut Log| -> Vec<String> { (0..FILES_EVERY).flat_map(|_| log.read()).collect() };
+        write(&during, &format!("{}\n", line(A)));
+        assert_eq!(looks(&mut log), [A]);
+        quiet(&during, 2);
+        assert!(looks(&mut log).is_empty());
+        for f in [&before, &during] {
+            write(f, "something else\n");
+            assert!(looks(&mut log).is_empty(), "what it had before is past");
+            quiet(f, 2);
+            assert!(looks(&mut log).is_empty());
+            // The first line written after so long counts.
+            write(f, &format!("{}\n", line(B)));
+            assert_eq!(looks(&mut log), [B]);
+        }
+        // One moved here from elsewhere is as old as it was.
+        let away = dir.path().join("away.log");
+        write(&away, &format!("{}\n", line(A)));
+        let mut log = Log::from_now(dir.path());
+        std::fs::rename(&away, dir.path().join("2026/12/23/moved.log")).unwrap();
+        assert!(looks(&mut log).is_empty());
     }
 }
