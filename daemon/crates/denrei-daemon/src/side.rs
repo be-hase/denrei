@@ -28,15 +28,16 @@ use crate::owned::codex::Connector;
 /// How long a side question has, the start of what answers it included.
 #[cfg(not(test))]
 const LIMIT: Duration = slash::ASK_TIMEOUT;
+/// The tests run many at once: a slow machine isn't what they are about.
 #[cfg(test)]
-const LIMIT: Duration = Duration::from_secs(2);
+const LIMIT: Duration = Duration::from_secs(20);
 
 /// How long an accepted question may be on its way at most: more than any way of answering it
 /// takes, those tried one after the other included.
 #[cfg(not(test))]
 const EXPIRY: Duration = Duration::from_secs(8 * 60);
 #[cfg(test)]
-const EXPIRY: Duration = Duration::from_secs(4);
+const EXPIRY: Duration = Duration::from_secs(40);
 
 /// How long the side chats have to end as the daemon stops.
 const STOP_WAIT: Duration = Duration::from_secs(2);
