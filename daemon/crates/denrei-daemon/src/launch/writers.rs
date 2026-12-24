@@ -7,7 +7,7 @@
 //! looked for. The files are only looked at, never opened, locked or removed. What is found is a
 //! hint: Codex itself decides, as a thread is resumed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,19 @@ struct Holder {
 /// app-server has open, for `codex` (`$CODEX_HOME`). What is found is remembered for every caller.
 /// Blocking.
 pub fn look(codex: &Path, threads: &[(String, Option<String>)]) -> HashMap<String, Elsewhere> {
+    look_at(codex, threads).elsewhere
+}
+
+/// Who has some threads open.
+#[derive(Default)]
+struct Looked {
+    /// Those another Codex than the resident app-server has.
+    elsewhere: HashMap<String, Elsewhere>,
+    /// Those the resident app-server has, or that something may have: who couldn't be told.
+    here: HashSet<String>,
+}
+
+fn look_at(codex: &Path, threads: &[(String, Option<String>)]) -> Looked {
     static SHARED: LazyLock<Mutex<HashMap<PathBuf, Writers>>> = LazyLock::new(Default::default);
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     shared
@@ -91,10 +104,9 @@ impl Writers {
         }
     }
 
-    /// Those of `threads` (each with its rollout, if known) that another Codex than the
-    /// resident app-server has open. Blocking.
-    fn look(&mut self, threads: &[(String, Option<String>)]) -> HashMap<String, Elsewhere> {
-        let mut out = HashMap::new();
+    /// Who has `threads` (each with its rollout, if known) open. Blocking.
+    fn look(&mut self, threads: &[(String, Option<String>)]) -> Looked {
+        let mut out = Looked::default();
         // By its real path, as the system names an open file.
         let Ok(locks) = self.codex.join("thread-writer-locks").canonicalize() else {
             return out;
@@ -151,9 +163,14 @@ impl Writers {
         let resident = resident_pid(&self.codex);
         for (thread, path, file) in there {
             let Some((_, h)) = self.found.get(&file) else {
+                // Left behind, unless it wasn't looked for (`MAX_WIDE`).
+                if !self.stale.contains_key(&file) {
+                    out.here.insert(thread.clone());
+                }
                 continue;
             };
             if Some(h.pid) == resident || self.is_resident(&h.exe) {
+                out.here.insert(thread.clone());
                 continue;
             }
             let since = h.start.split('.').next().and_then(|s| s.parse().ok());
@@ -166,7 +183,7 @@ impl Writers {
                 .as_deref()
                 .and_then(|p| last_turn_of(&mut self.turns, p))
                 .map(|(open, at)| open && e.may_run(at));
-            out.insert(thread.clone(), e);
+            out.elsewhere.insert(thread.clone(), e);
         }
         out
     }
@@ -204,12 +221,14 @@ pub async fn watch(engine: crate::control::SharedEngine) {
             .map(|(_, thread, path)| (thread.clone(), path.clone()))
             .collect();
         let codex = codex.clone();
-        let looked = tokio::task::spawn_blocking(move || look(&codex, &threads)).await;
+        let looked = tokio::task::spawn_blocking(move || look_at(&codex, &threads)).await;
         let Ok(mut seen) = looked else {
             continue;
         };
         for (sid, thread, path) in watched {
-            let by = seen.remove(&thread);
+            let by = seen.elsewhere.remove(&thread);
+            // Nothing has it at all: a turn it was left in, by an app that crashed say, is over.
+            let left = by.is_none() && !seen.here.contains(&thread);
             let (kept, id) = (path.clone(), thread.clone());
             // Let go of (while the daemon was stopped, maybe): the last of it comes before the
             // session is free, as an instruction opens the thread from then on.
@@ -241,7 +260,7 @@ pub async fn watch(engine: crate::control::SharedEngine) {
                 .await;
                 if let Ok(Some((now, path, moved))) = found
                     && (over || followed.get(&sid).is_none_or(|(_, read)| *read != now))
-                    && crate::owned::follow(&engine, &sid, &path, moved, over).await
+                    && crate::owned::follow(&engine, &sid, &path, moved, over, left).await
                 {
                     followed.insert(sid.clone(), (path, now));
                 }
@@ -266,7 +285,7 @@ pub async fn watch(engine: crate::control::SharedEngine) {
                     {
                         // What was written before that, while the daemon was stopped say.
                         let to = to.to_str().map(str::to_owned);
-                        crate::owned::follow(&engine, &sid, &path, to, true).await;
+                        crate::owned::follow(&engine, &sid, &path, to, true, true).await;
                     }
                     lock().codex_seen_archived(&sid, None, away.is_some());
                 }
@@ -603,6 +622,7 @@ mod tests {
             THREAD.into(),
             rollout.map(|p| p.to_str().unwrap().to_owned()),
         )])
+        .elsewhere
         .remove(THREAD)
     }
 
@@ -612,6 +632,8 @@ mod tests {
         let mut w = Writers::new(&home);
         // Left by a crash.
         assert_eq!(look(&mut w, None), None);
+        let here = |w: &mut Writers| w.look(&[(THREAD.into(), None)]).here.contains(THREAD);
+        assert!(!here(&mut w));
         assert!(lock.exists());
         // One that only reads it doesn't have the thread.
         let mut reads = std::process::Command::new("sleep")
@@ -653,11 +675,13 @@ mod tests {
         let pid = serde_json::json!({"pid": held.id(), "processStartTime": "x"});
         std::fs::write(home.join("app-server-daemon/daemon.pid"), pid.to_string()).unwrap();
         assert_eq!(look(&mut w, None), None);
+        assert!(here(&mut w));
         std::fs::remove_file(home.join("app-server-daemon/daemon.pid")).unwrap();
         // It ends, and leaves its file.
         held.kill().unwrap();
         held.wait().unwrap();
         assert_eq!(look(&mut w, None), None);
+        assert!(!here(&mut w));
         assert!(lock.exists());
         // Let go of.
         std::fs::remove_file(&lock).unwrap();

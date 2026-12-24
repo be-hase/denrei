@@ -769,8 +769,13 @@ pub struct CatchUpWant {
     pub follow: bool,
     /// Where the file is, when it was moved from `path` (Codex's archive) and may come back.
     pub moved_to: Option<String>,
-    /// With `follow`: nothing has the thread any more, so nothing more comes of a turn left open.
+    /// With `follow`: the other Codex has let go of the thread, so nothing more comes of the turn
+    /// that was followed.
     pub over: bool,
+    /// With `over`: nothing has the thread any more, so a turn left open is over too, and is shown
+    /// as far as it was written. Else it may be one the resident app-server runs, which is caught
+    /// up as the daemon opens the thread.
+    pub left: bool,
 }
 
 /// A prompt and the assistant text that answered it, in order.
@@ -942,7 +947,9 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     let mut open = 0;
     match open_turn {
         // Its prompt isn't written yet, or it isn't followed here: it is read from its start.
-        Some((at, at_mark, before)) if !want.follow || want.over || exchanges.len() == before => {
+        Some((at, at_mark, before))
+            if !want.follow || (want.over && !want.left) || exchanges.len() == before =>
+        {
             exchanges.truncate(before);
             end = at;
             mark = at_mark;
@@ -1452,6 +1459,7 @@ mod tests {
             follow: false,
             moved_to: None,
             over: false,
+            left: false,
         }
     }
 
@@ -1657,6 +1665,88 @@ mod tests {
             matches!(&read, CaughtUp::Read { rest, cut: true, open: 0, .. } if *rest == ["read"]),
             "{read:?}"
         );
+    }
+
+    #[test]
+    fn a_turn_an_app_was_ended_in_is_shown_as_far_as_it_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rollout.jsonl");
+        let path = p.to_str().unwrap();
+        let event = |kind: &str, turn: &str| {
+            json_line(
+                serde_json::json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn}}),
+            )
+        };
+        let message = |role: &str, kind: &str, text: &str| {
+            json_line(serde_json::json!({"type": "response_item",
+                "payload": {"type": "message", "role": role,
+                    "content": [{"type": kind, "text": text}]}}))
+        };
+        write(
+            &p,
+            &[json_line(
+                serde_json::json!({"type": "session_meta", "payload": {"id": ID}}),
+            )],
+        );
+        let from = Some((len(path), Some(mark_at(path, len(path)))));
+        let begun = len(path);
+        write(
+            &p,
+            &[
+                event("task_started", "t1"),
+                message("user", "input_text", "fix it"),
+                message("assistant", "output_text", "looking"),
+                message("assistant", "output_text", "found"),
+            ],
+        );
+        // Cut off in the middle of a record.
+        let whole = len(path);
+        write(&p, &["{\"type\":\"response_item\",\"pay".to_owned()]);
+        let look = |from: &Option<(u64, Option<String>)>, left: bool| {
+            CatchUpWant {
+                follow: true,
+                over: true,
+                left,
+                ..want(path, from.clone())
+            }
+            .read()
+        };
+        // Something else may have the thread, and run the turn: it is caught up later.
+        assert!(
+            matches!(look(&from, false), CaughtUp::Read { exchanges, end, .. }
+                if exchanges.is_empty() && end == begun)
+        );
+        let CaughtUp::Read {
+            exchanges: shown,
+            end,
+            mark,
+            open: 0,
+            ..
+        } = look(&from, true)
+        else {
+            panic!("not read");
+        };
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].prompt.as_str(), shown[0].texts.len()),
+            ("fix it", 2)
+        );
+        assert_eq!(end, whole);
+        // The next turn, whoever runs it, is read on from there, and nothing twice.
+        write(&p, &["\n".to_owned(), event("task_started", "t2")]);
+        write(&p, &[message("user", "input_text", "again")]);
+        let next = Some((end, Some(mark)));
+        assert!(
+            matches!(look(&next, false), CaughtUp::Read { exchanges, .. }
+            if exchanges.is_empty())
+        );
+        assert_eq!(
+            exchanges(&look(&next, true)),
+            [("again".to_owned(), vec![])]
+        );
+        // One with nothing of its own yet has nothing to show.
+        write(&p, &[event("task_started", "t3")]);
+        assert_eq!(exchanges(&look(&next, true)).len(), 1);
     }
 
     #[test]

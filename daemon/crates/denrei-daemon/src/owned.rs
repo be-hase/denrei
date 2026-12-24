@@ -494,18 +494,21 @@ pub(crate) async fn catch_up(
 
 /// Shows what another Codex wrote in the thread of session `sid` since the last look, from its
 /// rollout `path`, which is at `moved_to` if it was archived. `over`: it has let go of the thread,
-/// and nothing more comes. Whether the rollout was read.
+/// and nothing more comes of it. `left`: nothing else has the thread either
+/// (`CatchUpWant::left`). Whether the rollout was read.
 pub(crate) async fn follow(
     engine: &SharedEngine,
     sid: &str,
     path: &str,
     moved_to: Option<String>,
     over: bool,
+    left: bool,
 ) -> bool {
     let Some((run, mut want)) = lock(engine).follow_wanted(sid, Some(path), over) else {
         return false;
     };
     want.moved_to = moved_to;
+    want.left = left;
     let read = want.clone();
     let Ok(read) = tokio::task::spawn_blocking(move || read.read()).await else {
         return false;

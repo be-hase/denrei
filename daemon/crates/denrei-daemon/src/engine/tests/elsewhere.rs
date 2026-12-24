@@ -115,7 +115,8 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
             "content": [{"type": kind, "text": text}]}})
     };
     let mut look = |e: &mut Engine, over: bool| {
-        if let Some((run, want)) = e.follow_wanted(CSID, rollout.to_str(), over) {
+        if let Some((run, mut want)) = e.follow_wanted(CSID, rollout.to_str(), over) {
+            want.left = over;
             let read = want.read();
             e.caught_up(CSID, run, want, Some(read));
         }
@@ -166,6 +167,15 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
         event("task_complete"),
     ]);
     assert_eq!(look(&mut e, false), ["a cat."]);
+    // The app crashes during a turn that wasn't looked at yet: what there is of it is shown, once.
+    write(&[
+        event("task_started"),
+        said("user", "input_text", "and the lints"),
+        said("assistant", "output_text", "running those"),
+    ]);
+    assert_eq!(look(&mut e, true), ["> and the lints", "running those."]);
+    assert!(look(&mut e, true).is_empty());
+    assert!(!e.codex_follow_owed(CSID));
     // Free: the next instruction opens it here.
     e.codex_seen_elsewhere(CSID, None, None);
     let c = cmd(CommandOp::PromptSend {

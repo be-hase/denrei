@@ -565,6 +565,7 @@ impl Engine {
             follow,
             moved_to: None,
             over,
+            left: false,
         })
     }
 
