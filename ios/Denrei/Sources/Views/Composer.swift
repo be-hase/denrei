@@ -358,11 +358,11 @@ struct Composer: View {
         }
     }
 
-    /// Send while dictating: stops, and sends what was said with what was written.
+    /// Send while dictating: stops, and sends what was said with what was written. Discarded
+    /// before the last words were recognized, nothing is sent.
     private func sendDictation() {
         Task {
-            let text = await voice.stop()
-            if !text.isEmpty { session.draft = session.draft.appending(dictation: text) }
+            guard await voice.stopToSend({ session.draft = session.draft.appending(dictation: $0) }) else { return }
             if canSend { submit() }
         }
     }
@@ -379,8 +379,7 @@ struct Composer: View {
         voice.onSilence = { [weak voice] in
             guard let voice else { return }
             Task {
-                let text = await voice.stop()
-                guard !text.isEmpty else { return }
+                guard let text = await voice.stop(), !text.isEmpty else { return }
                 take(text, sendIfSure: true)
             }
         }

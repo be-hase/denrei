@@ -315,11 +315,11 @@ private struct SideComposer: View {
         }
     }
 
-    /// Send while dictating: stops, and asks what was said with what was written.
+    /// Send while dictating: stops, and asks what was said with what was written, unless it is
+    /// discarded meanwhile.
     private func askDictation() {
         Task {
-            let heard = await voice.stop()
-            if !heard.isEmpty { session.side.draft = session.side.draft.appending(dictation: heard) }
+            guard await voice.stopToSend({ side.draft = side.draft.appending(dictation: $0) }) else { return }
             if canAsk { ask(text) }
         }
     }

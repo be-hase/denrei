@@ -80,8 +80,8 @@ struct MicButton: View {
 
     private func stop(released byRelease: Bool = false) {
         Task {
-            let text = await voice.stop()
-            if !text.isEmpty { (byRelease ? released ?? said : said)(text) }
+            guard let text = await voice.stop(), !text.isEmpty else { return }
+            (byRelease ? released ?? said : said)(text)
         }
     }
 }
