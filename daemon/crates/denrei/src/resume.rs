@@ -35,6 +35,9 @@ pub struct Conversation {
     pub busy: bool,
     #[serde(default)]
     pub handoff: bool,
+    /// Nothing was said in it yet, so there is nothing to open.
+    #[serde(default)]
+    pub empty: bool,
     #[serde(default)]
     pub program: Option<String>,
 }
@@ -74,6 +77,9 @@ impl Conversation {
             return "being opened in a terminal".into();
         }
         let device = self.device_name();
+        if self.empty && !self.busy {
+            return format!("waits for its first prompt on {device}");
+        }
         match (self.held.as_str(), self.busy) {
             ("daemon", true) => format!("running a turn on {device}"),
             ("daemon", false) => format!("on {device}; opens here"),
@@ -477,6 +483,7 @@ mod tests {
             mac: None,
             busy,
             handoff: false,
+            empty: false,
             program: Some("/bin/echo".into()),
         }
     }
@@ -535,6 +542,11 @@ mod tests {
             "  p3\n     Claude Code · open in a terminal at this Mac · ~/src/p3 · id-3-000\n"
         ));
         assert!(text.ends_with("`denrei resume <id>`.\n"));
+        let mut new = conv(4, "claude", "daemon", false);
+        new.empty = true;
+        assert_eq!(new.place(), "waits for its first prompt on iPhone");
+        new.busy = true;
+        assert_eq!(new.place(), "running a turn on iPhone");
         assert!(render(&list, None, true).contains("  1  task 1\n"));
         assert!(render(&[], None, false).starts_with("No conversations"));
         assert_eq!(tilde("/Users/meme/x", Some("/Users/me")), "/Users/meme/x");

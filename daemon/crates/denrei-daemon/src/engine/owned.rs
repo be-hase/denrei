@@ -164,6 +164,14 @@ impl Engine {
         }
     }
 
+    /// Whether Claude Code hasn't begun the conversation of owned session `sid` yet: it has no
+    /// transcript, so nothing can resume it.
+    pub(super) fn owned_unbegun(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| {
+            l.rec.agent == Agent::Claude && !l.rec.owned_started && l.rec.resume.is_none()
+        })
+    }
+
     /// Where owned session `sid`'s conversation is.
     pub(super) fn held(&self, sid: &str) -> Option<Held> {
         self.owned_launch(sid).map(|l| l.held)

@@ -242,7 +242,8 @@ import os
     }
 
     /// The conversations from devices, for their submenu: each opens in a terminal, but one
-    /// open at the Mac already or held by a process from before a restart, which says why.
+    /// open at the Mac already, held by a process from before a restart, or still without its
+    /// first prompt, which says why.
     var conversationLines: [(conversation: DeviceConversation, text: String)] {
         guard let conversations else { return [] }
         return conversations.prefix(Self.conversationsShown).map { c in
@@ -265,6 +266,9 @@ import os
     static func placeName(_ c: DeviceConversation) -> String? {
         if c.handoff, c.place == .releasing || c.place == .released {
             return String(localized: "Being opened in a terminal")
+        }
+        if c.empty, !c.busy, c.place != .mac, c.place != .leftover {
+            return String(localized: "Needs its first prompt from your iPhone")
         }
         switch c.place {
         case .daemon:

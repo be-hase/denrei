@@ -302,15 +302,17 @@ import Testing
                      "device": "My iPad", "held": "shared", "busy": false],
                     ["session": "claude:u3", "agent": "claude", "id": "u3", "cwd": "/work/doc",
                      "held": "released", "handoff": true],
+                    ["session": "claude:u4", "agent": "claude", "id": "u4", "cwd": "/work/new",
+                     "held": "daemon", "empty": true],
                     ["agent": "claude"],
                 ]
             ])
         }
         let list = try await daemon.client.deviceConversations()
-        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t", "claude:u3"])
-        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc"])
-        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released])
-        #expect(list.map(\.canOpen) == [true, false, true, false])
+        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t", "claude:u3", "claude:u4"])
+        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc", "new"])
+        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released, .daemon])
+        #expect(list.map(\.canOpen) == [true, false, true, false, false])
         #expect(list.first?.busy == true)
     }
 

@@ -292,10 +292,12 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
     public var busy: Bool
     /// Being opened in a terminal already (`denrei resume`).
     public var handoff: Bool
+    /// Nothing was said in it yet: there is no conversation for a terminal to open.
+    public var empty: Bool
 
     public init(
         id: String, agent: String, title: String?, cwd: String, device: String, place: Place, busy: Bool,
-        handoff: Bool = false
+        handoff: Bool = false, empty: Bool = false
     ) {
         self.id = id
         self.agent = agent
@@ -305,6 +307,7 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         self.place = place
         self.busy = busy
         self.handoff = handoff
+        self.empty = empty
     }
 
     public init?(_ v: JSONValue) {
@@ -317,14 +320,15 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         place = Place(v["held"]?.stringValue ?? "")
         busy = v["busy"]?.boolValue ?? false
         handoff = v["handoff"]?.boolValue ?? false
+        empty = v["empty"]?.boolValue ?? false
     }
 
     /// Whether `denrei resume` can open it: not while a terminal has it or is opening it, or
-    /// a process from before a restart may have it.
+    /// a process from before a restart may have it, nor before its first prompt.
     public var canOpen: Bool {
         switch place {
         case .mac, .leftover: false
-        default: !handoff
+        default: !handoff && !empty
         }
     }
 
