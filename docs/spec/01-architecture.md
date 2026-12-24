@@ -91,7 +91,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 
 ### Requests from the Mac app
 
-The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection like the CLI. It is the only request of its own: the gateway reaches the daemon over the daemon's own connection, so nothing passes through the app.
+The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection like the CLI. Its only other request is `codex.resident`, which starts Codex's resident app-server if it doesn't run and answers with the path of its control `socket`, for opening the ChatGPT app on it ([08-setup-and-operations](08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too)). The gateway reaches the daemon over the daemon's own connection, so nothing passes through the app.
 
 **`status`** answers:
 

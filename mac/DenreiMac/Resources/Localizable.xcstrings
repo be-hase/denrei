@@ -1852,6 +1852,116 @@
           }
         }
       }
+    },
+    "Share Codex Conversations with ChatGPT…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの会話をChatGPTと共有…"
+          }
+        }
+      }
+    },
+    "Share Codex conversations with ChatGPT?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの会話をChatGPTと共有しますか？"
+          }
+        }
+      }
+    },
+    "The same conversation can then be open in ChatGPT, in a terminal and on your iPhone at the same time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPT、ターミナル、iPhoneで、同じ会話を同時に開けるようになります。"
+          }
+        }
+      }
+    },
+    "ChatGPT quits and opens again. What Codex is doing in it stops." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTをいったん終了して、開き直します。ChatGPTで作業中のCodexは止まります。"
+          }
+        }
+      }
+    },
+    "This lasts until you quit ChatGPT. It isn't an official setting, so an update of ChatGPT may end it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTを終了すると元に戻ります。公式の設定ではないので、ChatGPTのアップデートで使えなくなることがあります。"
+          }
+        }
+      }
+    },
+    "Reopen ChatGPT" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTを開き直す"
+          }
+        }
+      }
+    },
+    "Open ChatGPT" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTを開く"
+          }
+        }
+      }
+    },
+    "ChatGPT couldn't be opened with shared conversations" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話を共有してChatGPTを開けませんでした"
+          }
+        }
+      }
+    },
+    "Codex's folder has a name ChatGPT can't be given: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのフォルダの名前に、ChatGPTに渡せない文字があります：%@"
+          }
+        }
+      }
+    },
+    "ChatGPT isn't installed on this Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacにはChatGPTが入っていません。"
+          }
+        }
+      }
+    },
+    "ChatGPT didn't quit. Quit it yourself, then try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTが終了しませんでした。自分で終了してから、もう一度試してください。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

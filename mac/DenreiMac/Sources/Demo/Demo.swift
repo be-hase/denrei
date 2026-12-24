@@ -111,6 +111,7 @@ enum Demo {
         draw(LoginItem.question(), "10-login-question", in: directory)
         draw(CommandLineTool.question(), "11-command-line-tool", in: directory)
         draw(InstalledPlugins.alert(plugins), "11b-installed-plugins", in: directory)
+        draw(ChatGPTApp.question(running: true), "11c-share-codex", in: directory)
         draw(
             AcknowledgementsView(), "12-acknowledgements", title: String(localized: "Acknowledgements"),
             size: CGSize(width: 640, height: 560), in: directory)

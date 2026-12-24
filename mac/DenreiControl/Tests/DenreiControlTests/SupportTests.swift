@@ -143,3 +143,15 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) 
         }
     }
 }
+
+@Suite struct CodexSharingTests {
+    @Test func theAddressNamesTheSocketOnLocalhost() {
+        #expect(
+            CodexSharing.address(socket: "/Users/me/.codex/app-server-control/app-server-control.sock")
+                == "ws+unix://localhost/Users/me/.codex/app-server-control/app-server-control.sock:/rpc")
+        // What can't be written in an address as it is: a colon would end the path.
+        for path in ["/Users/me/a:b/s.sock", "/Users/me/my codex/s.sock", "relative.sock", ""] {
+            #expect(CodexSharing.address(socket: path) == nil)
+        }
+    }
+}
