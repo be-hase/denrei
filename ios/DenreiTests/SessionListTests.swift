@@ -157,9 +157,10 @@ struct SessionListTests {
         #expect(waiting.summary.section == .needsYou && waiting.activity == .waitingAtMac)
         for state in ["idle", "background", "suspended", "unknown"] {
             let s = try atMac(state)
-            #expect(s.summary.section == .idle && s.activity == nil)
+            #expect(s.summary.section == .idle && s.activity == nil && !s.turnRuns)
         }
-        #expect(!busy.stoppable)
+        // Its tool calls stay open, and it can't be stopped from here.
+        #expect(busy.turnRuns && waiting.turnRuns && !busy.stoppable)
     }
 
     @Test func oneOpenAtTheMacStaysOpenThere() throws {

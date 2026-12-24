@@ -43,7 +43,7 @@ struct SessionView: View {
     @State private var composerHeight: CGFloat = 0
 
     private var timeline: some View {
-        let entries = TimelineEntry.layout(session.items, running: session.summary.turn != .idle)
+        let entries = TimelineEntry.layout(session.items, running: session.turnRuns)
         // Only the latest instruction says it was delivered; the others say so only when
         // something went otherwise.
         let latest = session.pending.isEmpty

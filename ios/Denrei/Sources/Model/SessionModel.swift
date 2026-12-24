@@ -560,6 +560,9 @@ final class SessionModel: Identifiable {
         return .tool(name: tool.name, about: item.about(under: summary.cwd), whole: item.about)
     }
 
+    /// A turn runs, here or at the Mac.
+    var turnRuns: Bool { summary.turn != .idle || summary.launchMac?.working == true }
+
     /// Since when that goes on: the turn's start, or at the Mac, since when it is so there.
     var activitySince: Date? { summary.turn == .idle ? summary.launchMac?.since : turnSince }
 
