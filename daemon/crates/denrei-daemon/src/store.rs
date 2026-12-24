@@ -306,6 +306,10 @@ pub struct CodexWork {
     /// Devices were told that it may be the Mac's, so End left it: the next End ends it.
     #[serde(default)]
     pub told: bool,
+    /// The daemon didn't follow the thread for a time since it began: the Mac may have given the
+    /// subagent work the daemon didn't hear of.
+    #[serde(skip)]
+    pub missed: bool,
 }
 
 /// How many ended tasks are kept per session.
@@ -1936,6 +1940,7 @@ mod shown_tests {
                 owner: WorkOwner::Mac,
                 agent: false,
                 told: true,
+                missed: false,
             }];
             store
                 .apply(&[StoreOp::Launch(Box::new(l.clone()))])

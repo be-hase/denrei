@@ -706,6 +706,9 @@ pub(super) async fn drive(
         rejoined: false,
         failure: None,
     };
+    // Loaded: the daemon followed none of it since it was stored.
+    work::missed(&mut t.work);
+    work::missed(&mut t.told_work);
     if spec.worktree {
         match make_worktree(&engine, &spec).await {
             Ok(dir) => t.cwd = dir,
@@ -894,9 +897,13 @@ async fn end_only(
             .turn
             .as_ref()
             .map(|(t, o)| (t.clone(), Owner::parse(o).of_work())),
-        work: spec.work.clone(),
+        work: {
+            let mut work = spec.work.clone();
+            work::missed(&mut work);
+            work
+        },
     };
-    let mut known = work::Known::new(None, whose);
+    let mut known = work::Known::new(engine.clone(), None, whose);
     let ended = async {
         let first = work::end(None, &*connector, &spec.cwd, &mut known).await;
         let Err(why) = first else { return first };
@@ -4088,7 +4095,7 @@ impl Thread {
         let (tx, connector) = (self.ev_tx.clone(), connector.clone());
         let rpc = (self.open && self.tx.is_some()).then(|| work::Rpc::Driver(tx.clone()));
         let cwd = self.cwd.clone();
-        let mut known = work::Known::new(Some(tx.clone()), self.whose());
+        let mut known = work::Known::new(self.engine.clone(), Some(tx.clone()), self.whose());
         tokio::spawn(async move {
             let r = work::end(rpc, &*connector, &cwd, &mut known).await;
             let _ = tx.send(Event::Ended(r));
@@ -4275,6 +4282,7 @@ impl Thread {
             owner: self.work_owner(turn),
             agent,
             told: false,
+            missed: false,
         });
     }
 
@@ -4367,8 +4375,9 @@ impl Thread {
         self.asking_work = true;
         let first = std::mem::take(&mut self.first_work);
         let (tx, thread, turns) = (self.ev_tx.clone(), self.thread.clone(), self.turns);
+        let mut known = work::Known::new(self.engine.clone(), Some(tx.clone()), self.whose());
         tokio::spawn(async move {
-            let r = work::running(&work::Rpc::Driver(tx.clone()), &thread).await;
+            let r = work::running(&work::Rpc::Driver(tx.clone()), &thread, &mut known).await;
             let _ = tx.send(Event::Work {
                 first,
                 idle,
@@ -4395,6 +4404,7 @@ impl Thread {
                     }
                 }
                 self.known = true;
+                self.settle_missed(&list);
                 if self.turn.is_none() && turns == self.turns {
                     // Between turns the list is all there is: a command not in it has ended. A
                     // subagent stays known, and is news again if it runs later.
@@ -4456,6 +4466,29 @@ impl Thread {
         }
     }
 
+    /// Whose work the subagents do that ran while the daemon didn't follow the thread, as `list`,
+    /// just read, says. What was heard since only takes from it that it is the session's.
+    fn settle_missed(&mut self, list: &[Value]) {
+        for w in self.work.iter_mut().filter(|w| w.missed) {
+            let its = list.iter().filter(|t| t.get("top") == Some(&json!(w.id)));
+            let told: Option<Vec<WorkOwner>> = its
+                .map(|t| serde_json::from_value(t.get("settled")?.clone()).ok()?)
+                .collect();
+            let Some(told) = told.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            w.missed = false;
+            if w.owner == WorkOwner::Ours && !told.iter().all(|o| *o == WorkOwner::Ours) {
+                let macs = told.iter().all(|o| *o == WorkOwner::Mac);
+                w.owner = if macs {
+                    WorkOwner::Mac
+                } else {
+                    WorkOwner::Unsure
+                };
+            }
+        }
+    }
+
     /// The run ends. One that opened the thread to free it sooner waits until it is unloaded: the
     /// next run would open the same one, and keep it with that second for good, so that a
     /// connection lost for a moment would end what runs in it.
@@ -4487,6 +4520,7 @@ impl Thread {
         self.tx = None;
         self.open = false;
         self.reported = None;
+        work::missed(&mut self.work);
         // What came on the connection is gone with it; a stop waiting for the turn to be
         // known wasn't sent, and waits for the next connection.
         self.reconciling = false;

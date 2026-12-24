@@ -239,6 +239,10 @@ struct Work {
     /// The thread's turn, once the fake answers for it (`Work::answers`): its id, and the
     /// client that sent its first message (`None`: it has none).
     turn: Option<(String, Option<Value>)>,
+    /// The turns before it, newest first.
+    past: Vec<(String, Option<Value>)>,
+    /// Which turn of the thread gave which subagent more to do, or started it.
+    given: Vec<(String, String)>,
     /// Whether reads of the thread and interrupts of its turn are answered here; else they
     /// are the test's to answer.
     answers: bool,
@@ -294,7 +298,7 @@ impl Work {
             return None;
         }
         let mine = method.starts_with("thread/backgroundTerminals/")
-            || method == "thread/list"
+            || matches!(method, "thread/list" | "thread/items/list")
             || (!ours && matches!(method, "thread/turns/list" | "turn/interrupt"))
             || (ours
                 && self.answers
@@ -345,7 +349,26 @@ impl Work {
                 };
                 json!({"thread": {"id": THREAD, "status": {"type": status}}})
             }
-            "thread/turns/list" if ours => turns(self.turn.clone()),
+            "thread/turns/list" if ours => {
+                let mut r = turns(self.turn.clone());
+                let past = self.past.iter().map(|t| {
+                    let mut t = turns(Some(t.clone()))["data"][0].clone();
+                    t["status"] = json!("completed");
+                    t
+                });
+                r["data"].as_array_mut().unwrap().extend(past);
+                r
+            }
+            "thread/items/list" => {
+                let of = self.given.iter().filter(|(t, _)| p["turnId"] == json!(t));
+                let data: Vec<Value> = of
+                    .map(|(t, kid)| {
+                        json!({"turnId": t, "item": {"type": "subAgentActivity", "id": "i",
+                            "kind": "interacted", "agentThreadId": kid}})
+                    })
+                    .collect();
+                json!({"data": data, "nextCursor": null})
+            }
             "thread/turns/list" => {
                 let mut r = turns(
                     kid.and_then(|k| self.kids[k].turn.clone())
@@ -6141,6 +6164,96 @@ async fn end_before_the_thread_is_open_again_after_a_restart_ends_the_devices_tu
     rig.driver.abort();
 }
 
+/// What the Mac gave a subagent of the session's while the daemon wasn't connected isn't ended:
+/// Codex tells whose turn the subagent's own came of, and which turns gave it more. What it can't
+/// tell is named first.
+#[tokio::test]
+async fn end_leaves_what_the_mac_gave_a_subagent_while_the_connection_was_lost() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        /// It did a new task, of the Mac's turn.
+        Task,
+        /// It got a message, into the turn it ran.
+        Message,
+        /// The Mac's turn had nothing to do with it.
+        Nothing,
+        /// Codex doesn't say what it does.
+        Untold,
+    }
+    use Meanwhile::*;
+    for restart in [false, true] {
+        for what in [Task, Message, Nothing, Untold] {
+            let case = format!("{what:?} {restart}");
+            let (lab, mut rig) = Restarts::new();
+            let (c, p) = rig.running("first", "t1").await;
+            rig.subagent_runs("t1", "kid");
+            c.completed("t1");
+            rig.until_background(1).await;
+            {
+                let mut w = rig.work();
+                w.answers = true;
+                w.past = vec![
+                    ("t2".into(), Some(json!("tui"))),
+                    ("t1".into(), Some(p["clientUserMessageId"].clone())),
+                ];
+                w.given.push(("t1".into(), "kid".into()));
+                w.kids[0].commands = 0;
+                match what {
+                    Task => {
+                        w.kids[0].turn = Some("kid-turn-2".into());
+                        w.kids[0].root = "t2".into();
+                        w.given.push(("t2".into(), "kid".into()));
+                    }
+                    Message => w.given.push(("t2".into(), "kid".into())),
+                    Nothing => {}
+                    Untold => w.kids[0].root = "t0".into(),
+                }
+            }
+            if restart {
+                rig = lab.restart(rig, false).await;
+            }
+            drop(c);
+            let mut c = rig.conn().await;
+            c.hello("0.180.0").await;
+            let (rid, _) = c.call("thread/resume").await;
+            c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
+            // Devices are shown whose it is, too.
+            rig.until_background(1).await;
+            let owner = match what {
+                Nothing => WorkOwner::Ours,
+                Task => WorkOwner::Mac,
+                Message | Untold => WorkOwner::Unsure,
+            };
+            rig.until(&case, |e| e.stored_codex_work(SID)[0].owner == owner)
+                .await;
+            let mut events = lock(&rig.engine).subscribe();
+            end(&rig);
+            match what {
+                Nothing => {
+                    rig.until_ended().await;
+                    assert_eq!(rig.work().ended, ["kid-turn"], "{case}");
+                }
+                Task => {
+                    rig.until_ended().await;
+                    assert!(rig.work().ended.is_empty(), "{case}");
+                    let told = notices(&drain(&mut events), "session.left_at_mac");
+                    assert_eq!(told.len(), 1, "{case}");
+                }
+                Message | Untold => {
+                    let told = rig.until_left(&mut events).await;
+                    assert!(told.contains("kid"), "{case}: {told}");
+                    assert!(rig.work().ended.is_empty(), "{case}");
+                    // Asked again, it is ended.
+                    end(&rig);
+                    rig.until_ended().await;
+                    assert_eq!(rig.work().ended, ["kid-turn"], "{case}");
+                }
+            }
+            rig.driver.abort();
+        }
+    }
+}
+
 /// Whose each command and subagent is holds across a restart, for a thread opened again and for
 /// an End that was under way: the device's go, also while the Mac runs a turn, and the Mac's
 /// stay.
@@ -6148,7 +6261,9 @@ async fn end_before_the_thread_is_open_again_after_a_restart_ends_the_devices_tu
 async fn whose_the_work_is_holds_across_a_restart() {
     for under_way in [false, true] {
         let (lab, mut rig) = Restarts::new();
-        let (c, _) = rig.running("first", "t1").await;
+        let (c, p) = rig.running("first", "t1").await;
+        let first = (String::from("t1"), Some(p["clientUserMessageId"].clone()));
+        rig.work().past.push(first);
         rig.command_runs("t1", "ours");
         rig.subagent_runs("t1", "kid");
         c.completed("t1");

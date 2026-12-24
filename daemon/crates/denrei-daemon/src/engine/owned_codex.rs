@@ -584,6 +584,12 @@ impl Engine {
         self.commit();
     }
 
+    /// Whether `id` is of a command a device sent (in the last week): Codex names it as the client
+    /// of the message it was, if it was an instruction.
+    pub fn is_devices_command(&self, id: &str) -> bool {
+        matches!(self.store.command_result(id), Ok(Some(_)))
+    }
+
     /// A turn has run in owned Codex session `sid`'s thread: Codex has a rollout of it.
     pub fn codex_ran(&mut self, sid: &str) {
         let Some(l) = self.owned_launch_mut(sid).filter(|l| !l.rec.turn_ran) else {

@@ -486,3 +486,10 @@ The ChatGPT app can use the resident app-server, as one more client of the threa
 - The app gives a thread tools of its own (`dynamicTools`), a permission profile (`:workspace`, `:read-only`, `:danger-full-access`) or a sandbox with its folder under `$CODEX_HOME/visualizations` as an extra writable place, a reviewer (`guardian_subagent`, which Codex names `auto_review`), and one of the approval policies `on-request`, `never` and `{"granular": …}`.
 - A call of such a tool (`item/tool/call`, its `callId` the item's id) is sent to every client of the thread. The first answer counts, an error too: the call then failed, though the app answered later. No `serverRequest/resolved` follows, only the item's `item/completed`. With the app gone, the turn waits for good.
 - After a device's turn, the app's tools and its service tier were still the thread's, and the app's next turn ran, naming its settings or none. With none, it has what the device's turn named: the reviewer `user`, the sandbox, the model and the collaboration mode.
+
+### 2026-12-24, Codex CLI 0.179.0 and 0.180.0: whose work a subagent does
+
+With both kinds of collaboration tools (by the model: gpt-5.4 has one, gpt-6.2-sol the other), a scripted model, and two clients:
+
+- `thread/turns/list` of a subagent gives each turn's `rootTurnId`: the turn of the thread whose work it is, a later one for a task given later. A message sent to a subagent at work leaves its turn, and that turn's root, as they were.
+- `thread/items/list` with a `turnId` lists what a turn of the thread did with its subagents, also while it runs: `subAgentActivity` (`interacted`, `agentThreadId`), or `collabAgentToolCall` (`sendInput`, `receiverThreadIds`). So does `thread/turns/list` with `itemsView: full`; `summary` has only the messages, the one that opened the turn with its `clientId`.

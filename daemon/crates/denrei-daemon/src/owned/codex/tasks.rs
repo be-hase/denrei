@@ -268,7 +268,9 @@ impl Thread {
                 self.tasks.ending.extend(ids.iter().cloned());
                 let (tx, thread, sid) = (self.ev_tx.clone(), self.thread.clone(), self.sid.clone());
                 // Unless the user means the Mac's too: only while it is the session's.
-                let mut known = (!mac).then(|| work::Known::new(Some(tx.clone()), self.whose()));
+                let known =
+                    || work::Known::new(self.engine.clone(), Some(tx.clone()), self.whose());
+                let mut known = (!mac).then(known);
                 let shown = self.tasks.agents.clone();
                 tokio::spawn(async move {
                     let stop: Stop = ids
