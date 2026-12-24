@@ -84,7 +84,8 @@ final class ImageChip: Identifiable {
     }
 }
 
-/// The images of one instruction, up to `AttachmentTransfer.maxPerMessage`.
+/// The images of one instruction. It holds more than one takes (`AttachmentTransfer.maxPerMessage`)
+/// when more are given to it, so that none is lost, and isn't sent until some are removed.
 @MainActor
 @Observable
 final class ImageDraft {
@@ -120,8 +121,10 @@ final class ImageDraft {
             }
         }
     }
-    /// Each can be sent: none is still preparing or can't be read.
-    var sendable: Bool { !busy && chips.allSatisfy(\.usable) }
+    /// More than one instruction takes.
+    var tooMany: Bool { chips.count > AttachmentTransfer.maxPerMessage }
+    /// Each can be sent: none is still preparing or can't be read, and there aren't too many.
+    var sendable: Bool { !busy && !tooMany && chips.allSatisfy(\.usable) }
 
     /// What `upload` gave: the ids to send, and the chips they came from.
     struct Uploaded {
@@ -131,14 +134,12 @@ final class ImageDraft {
 
     /// Prepares `data` (from Photos, the camera, the pasteboard) as the settings say.
     func add(_ data: Data) {
-        guard let chip = reserve() else { return }
-        prepare(data, into: chip)
+        prepare(data, into: reserve())
     }
 
     /// A chip for an image still being read (from Photos), so that it counts and holds the
     /// instruction back meanwhile.
-    func reserve() -> ImageChip? {
-        guard remaining > 0 else { return nil }
+    func reserve() -> ImageChip {
         let chip = ImageChip()
         chips.append(chip)
         return chip
@@ -170,15 +171,15 @@ final class ImageDraft {
         return chips
     }
 
-    /// Images another draft handed over, as many as there is room for.
+    /// Images another draft handed over, all of them, also past what an instruction takes.
     func take(_ given: [ImageChip], for host: HostConnection) {
         guard !given.isEmpty else { return }
         uploadedTo = host
-        chips += given.prefix(remaining)
+        chips += given
     }
 
     private func add(_ ids: [String], from host: KeyID) {
-        for id in ids.prefix(remaining) {
+        for id in ids {
             let chip = ImageChip()
             chip.kept(id)
             chips.append(chip)

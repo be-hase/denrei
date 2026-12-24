@@ -83,7 +83,7 @@ struct Composer: View {
         }
         .dropDestination(for: ImageData.self) { dropped, _ in
             guard !sending else { return false }
-            for image in dropped.prefix(images.remaining) { images.add(image.data) }
+            for image in dropped { images.add(image.data) }
             return !dropped.isEmpty
         }
         .onChange(of: handsFree) { _, _ in listenHandsFree() }
