@@ -583,6 +583,12 @@ struct LaunchTests {
         let defaults = try #require(UserDefaults(suiteName: "denrei-test-\(UUID().uuidString)"))
         #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())
         LaunchSettings.remember(LaunchSettings(model: "opus", mode: "plan"), for: .claude, in: defaults)
+        // The agent picked, too.
+        #expect(LastAgent.read(in: defaults) == .claude)
+        LastAgent.picked(.codex, in: defaults)
+        #expect(LastAgent.read(in: defaults) == .codex)
+        LastAgent.picked("another", in: defaults)
+        #expect(LastAgent.read(in: defaults) == .claude)
         LaunchSettings.remember(LaunchSettings(effort: "high"), for: .codex, in: defaults)
         #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings(model: "opus", mode: "plan"))
         #expect(LaunchSettings.remembered(for: .codex, in: defaults) == LaunchSettings(effort: "high"))
