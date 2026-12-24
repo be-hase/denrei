@@ -510,6 +510,8 @@ struct Thread {
     /// A read of it is under way; it is read once more after it.
     asking_work: bool,
     work_again: bool,
+    /// ...and lets go of the thread if nothing runs in it.
+    again_idle: bool,
     /// The turn a stop's interrupt was sent for: the command it waits for is ended once it is
     /// over. What it has in the background goes on.
     stopped: Option<String>,
@@ -636,6 +638,7 @@ pub(super) async fn drive(
         first_work: true,
         asking_work: false,
         work_again: false,
+        again_idle: false,
         stopped: None,
         stopping_work: 0,
         tasks: tasks::Tasks::default(),
@@ -771,9 +774,7 @@ pub(super) async fn drive(
             () = sleep_until(idle_at), if idle_at.is_some() => {
                 // Let go of once Codex says that nothing runs in it (`Event::Work`).
                 // With something running it stays, until the user tries again there.
-                // Asked something already, it is asked again once that is answered.
-                t.free_soon = t.wanted;
-                t.wanted &= t.asking_work;
+                t.free_soon |= std::mem::take(&mut t.wanted);
                 t.idle_since = None;
                 t.ask_work(true);
             }
@@ -816,6 +817,11 @@ pub(super) async fn drive(
     }
     if !stopping {
         t.finish(&connector, &mut rx, &mut ev_rx).await;
+        if t.rejoined {
+            // The connection was lost, or an answer didn't come: unloaded all the same
+            // (`Thread::let_go`).
+            tokio::time::sleep(UNLOAD_WAIT).await;
+        }
     }
     t.end();
 }
@@ -3917,7 +3923,8 @@ impl Thread {
             // The engine lets the thread go.
             Ok(left) if left.unsure.is_empty() => {
                 // Ended here, it may go on in the ChatGPT app next.
-                self.free_soon = true;
+                // What the Mac has running there goes on for that minute, as it would have.
+                self.free_soon = !left.mac;
                 return self.e().codex_ended(&self.sid, self.run, left.mac);
             }
             Ok(left) => {
@@ -4157,6 +4164,7 @@ impl Thread {
         }
         if self.asking_work {
             self.work_again = true;
+            self.again_idle |= idle;
             if idle {
                 self.idle_since.get_or_insert_with(Instant::now);
             }
@@ -4233,9 +4241,6 @@ impl Thread {
                     self.tasks_settled();
                     if idle && empty && quiet && !again {
                         self.e().owned_idle(&self.sid, self.run);
-                    } else if idle && quiet && again {
-                        // Read again first: it is still wanted.
-                        self.wanted |= self.free_soon;
                     }
                 }
             }
@@ -4251,7 +4256,9 @@ impl Thread {
             self.idle_since.get_or_insert_with(Instant::now);
         }
         if again {
-            self.ask_work(false);
+            // One that was to let go of the thread still is: this answer may be of before.
+            let idle = std::mem::take(&mut self.again_idle) || idle;
+            self.ask_work(idle);
         }
     }
 
@@ -4265,6 +4272,7 @@ impl Thread {
             Duration::ZERO
         };
         self.close_by = Some(Instant::now() + wait);
+        self.rejoined = false;
     }
 
     fn unsubscribe(&mut self) {

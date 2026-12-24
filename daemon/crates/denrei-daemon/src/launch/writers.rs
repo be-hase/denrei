@@ -251,13 +251,24 @@ pub async fn watch(engine: crate::control::SharedEngine) {
                 lock().codex_seen_elsewhere(&sid, None, None);
                 // Archived, the rollout is no longer where it was.
                 let locations = locations.clone();
-                let archived = tokio::task::spawn_blocking(move || {
-                    let there = kept.as_ref().is_some_and(|p| Path::new(p).exists());
-                    !there && super::history::codex_archived(&locations, &id)
+                let was = kept.clone();
+                let away = tokio::task::spawn_blocking(move || {
+                    let there = was.as_ref().is_some_and(|p| Path::new(p).exists());
+                    (!there)
+                        .then(|| super::history::codex_archived_rollout(&locations, &id))
+                        .flatten()
                 })
                 .await;
-                if let Ok(archived) = archived {
-                    lock().codex_seen_archived(&sid, None, archived);
+                if let Ok(away) = away {
+                    let known = lock().codex_is_archived(&sid);
+                    if let (Some(to), Some(path)) = (&away, kept)
+                        && !known
+                    {
+                        // What was written before that, while the daemon was stopped say.
+                        let to = to.to_str().map(str::to_owned);
+                        crate::owned::follow(&engine, &sid, &path, to, true).await;
+                    }
+                    lock().codex_seen_archived(&sid, None, away.is_some());
                 }
             }
         }

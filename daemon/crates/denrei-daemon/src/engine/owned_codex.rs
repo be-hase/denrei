@@ -436,6 +436,11 @@ impl Engine {
         self.commit();
     }
 
+    /// Whether the thread of session `sid` is known to be archived.
+    pub fn codex_is_archived(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| l.archived())
+    }
+
     /// `session.unarchive` of session `sid`: its thread, to take out of the archive.
     pub fn unarchive_wanted(&self, sid: &str) -> Result<String, (&'static str, Text)> {
         if !self.sessions.contains_key(sid) {

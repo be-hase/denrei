@@ -209,7 +209,7 @@ A thread the daemon has open can't be opened in the ChatGPT app, which says that
 
 - The app writes each such try to its log (`~/Library/Logs/com.openai.codex/<year>/<month>/<day>/*.log`: "Failed to resume conversation", with the `conversationId`, and "already has an active writer"). While the daemon has a Codex thread open, it reads the lines added there every 700 ms, and nothing else of them.
 - The thread named is let go of if it is idle, as when its time is up (Idle, above: not with anything running in it), and else once its turn is over, unless a device sends another instruction first. The app's next try then opens it. No other thread is touched.
-- Codex keeps a thread that nobody has open for a minute more. To have it free at once, the daemon opens it again with `thread_unload_delay_secs` 1, lets go again, and waits until it is unloaded before it opens it for anything else. That starts its MCP servers anew, so it is done only here, and when a session is ended.
+- Codex keeps a thread that nobody has open for a minute more. To have it free at once, the daemon opens it again with `thread_unload_delay_secs` 1, lets go again, and waits until it is unloaded before it opens it for anything else. That starts its MCP servers anew, so it is done only here, and when a session is ended with nothing of the Mac's running in its thread. A thread the daemon let go of for being idle, less than a minute ago, is free when that minute is over.
 - A terminal that has the thread open too keeps it.
 
 Devices are told nothing until the app opens the thread, and then what they are told of any other ([Held by another Codex](#held-by-another-codex)).

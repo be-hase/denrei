@@ -1778,7 +1778,6 @@ async fn an_idle_thread_is_let_go_and_the_next_instruction_resumes_it() {
 async fn a_thread_goes_at_once_for_the_app_at_the_mac() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (mut c, _) = rig.running("first", "t1").await;
-    let id = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
     // During a turn it waits for the end.
     assert!(lock(&rig.engine).codex_has_open());
     lock(&rig.engine).codex_wanted_in_app("01a2a4df-1eef-7f12-a469-d800b1f6df62");
