@@ -187,7 +187,7 @@ impl Group {
                     tracing::warn!(
                         pgid = self.pgid,
                         left = n,
-                        "what a Claude Code process started outlived SIGKILL"
+                        "what a process of the daemon's started outlived SIGKILL"
                     );
                     break;
                 }
