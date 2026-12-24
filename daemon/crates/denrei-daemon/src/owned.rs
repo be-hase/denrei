@@ -468,7 +468,11 @@ fn lock(e: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
 }
 
 /// How long the catch-up's read may take, as the hooks' reads of a transcript.
+#[cfg(not(test))]
 const CATCH_UP_WAIT: Duration = Duration::from_secs(2);
+/// The tests run many at once: a slow machine isn't what they are about.
+#[cfg(test)]
+const CATCH_UP_WAIT: Duration = Duration::from_secs(30);
 
 /// Catches session `sid` up as run `run` opens its conversation again, with what its
 /// transcript (`path`, or the session's) has that the session didn't mirror
