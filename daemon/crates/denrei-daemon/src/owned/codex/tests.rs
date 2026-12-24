@@ -5788,6 +5788,46 @@ async fn a_resumed_thread_the_session_didnt_mirror_is_caught_up_from_its_start()
     rig.driver.abort();
 }
 
+/// A thread a terminal at the Mac runs a turn of is joined in it: the turn shows, as one, and
+/// what the device sent goes once it is over.
+#[tokio::test]
+async fn a_thread_is_opened_during_a_turn_of_the_macs() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.append_rollout(&mac_turn("one", ["a", "b"]));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch_with("go on", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": THREAD, "status": {"type": "active"}}}),
+    );
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    c.opening("m1", &[json!("tui")]).await;
+    rig.until("the turn shows", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    assert!(!c.asked("turn/start"));
+    let shown = drain(&mut events);
+    let begun = |e: &&EventBody| {
+        matches!(
+            e,
+            EventBody::TurnUpdated {
+                state: TurnState::Running,
+                ..
+            }
+        )
+    };
+    assert_eq!(shown.iter().filter(begun).count(), 1, "{shown:?}");
+    c.completed("m1");
+    let p = c.turn("t1").await;
+    assert_eq!(p["input"][0]["text"], "go on");
+    rig.driver.abort();
+}
+
 #[tokio::test]
 async fn a_thread_resumed_again_is_caught_up_from_where_its_session_stopped() {
     let mut rig = Rig::new(Duration::from_secs(600));

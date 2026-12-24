@@ -2270,7 +2270,11 @@ impl Engine {
             return;
         }
         self.pc_turn(sid);
-        self.pull_transcript(sid, None);
+        // A turn joined while it runs has said something already, which goes under its prompt.
+        let joined = input.get("denrei_joined").and_then(Value::as_bool) == Some(true);
+        if !joined {
+            self.pull_transcript(sid, None);
+        }
         if !prompt.trim().is_empty() {
             let text = self.clip(&prompt, MAX_EVENT_TEXT);
             self.emit(
@@ -2284,6 +2288,9 @@ impl Engine {
                     command: None,
                 },
             );
+        }
+        if joined {
+            self.pull_transcript(sid, None);
         }
     }
 

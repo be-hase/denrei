@@ -358,6 +358,9 @@ struct Turn {
     /// It shows under a generation of its own, begun with its prompt (`ensure_shown`), not
     /// under the instruction's.
     own: bool,
+    /// It ran already as the thread was opened for the first time: what it said until then is
+    /// read from the rollout, after its prompt.
+    joined: bool,
 }
 
 /// An approval Codex asked for, shown on devices.
@@ -1509,9 +1512,17 @@ impl Thread {
         } else {
             // Another turn: the one followed ended (how isn't known), and this one is a turn
             // of its own, never under the one before's generation.
-            self.turn_over(None).await;
+            // One that only stood for what might run, as the thread was opened, was none.
+            let stands = |t: &Turn| t.id.is_none() && !t.shown;
+            let joined = self.sent.is_none() && self.turn.as_ref().is_some_and(stands);
+            if joined {
+                self.turn = None;
+            } else {
+                self.turn_over(None).await;
+            }
             self.turn_started(id.clone());
             if let Some(t) = self.turn.as_mut() {
+                t.joined = joined;
                 t.owner = Owner::Unknown;
                 t.shown = false;
                 t.prompt = prompt.clone();
@@ -1813,7 +1824,9 @@ impl Thread {
             }
             (Call::Read, Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
                 s if at_rest(s) => self.resume(),
-                Some("active") => self.fail(Text::resume_running()),
+                // A turn of the Mac's: joined, and followed until it ends. What the device sent
+                // waits for that.
+                Some("active") => self.resume(),
                 _ => self.fail(Text::history_unreadable()),
             },
             (Call::Config | Call::Own, _) if self.closing => {}
@@ -2028,6 +2041,7 @@ impl Thread {
                                 reads: 0,
                                 verified: false,
                                 own: false,
+                                joined: false,
                             });
                         }
                     }
@@ -2143,6 +2157,7 @@ impl Thread {
                                 reads: 0,
                                 verified: false,
                                 own: false,
+                                joined: false,
                             });
                         }
                         self.read_running(Some(command_id));
@@ -2159,6 +2174,7 @@ impl Thread {
                             reads: 0,
                             verified: false,
                             own: false,
+                            joined: false,
                         });
                         self.turn_over(None).await;
                     } else {
@@ -2379,6 +2395,7 @@ impl Thread {
                     reads: 0,
                     verified: false,
                     own: false,
+                    joined: false,
                 });
                 self.turn_over(None).await;
             }
@@ -2405,6 +2422,7 @@ impl Thread {
                         reads: 0,
                         verified: false,
                         own: Owner::parse(&owner) == Owner::Mac,
+                        joined: false,
                     })
                 });
                 let turn = match kept {
@@ -2425,6 +2443,7 @@ impl Thread {
                         reads: 0,
                         verified: false,
                         own: false,
+                        joined: false,
                     },
                 };
                 // Whose a turn not told yet is, its first message tells: by the instruction
@@ -3555,6 +3574,7 @@ impl Thread {
                         reads: 0,
                         verified: false,
                         own: false,
+                        joined: false,
                     });
                 }
                 if turn.get("status").and_then(Value::as_str) == Some("failed") {
@@ -3662,6 +3682,7 @@ impl Thread {
                     reads: 0,
                     verified,
                     own: false,
+                    joined: false,
                 });
             }
         }
@@ -3706,6 +3727,7 @@ impl Thread {
                     reads: 0,
                     verified: true,
                     own: false,
+                    joined: false,
                 });
             }
             Some(t) if t.owner == Owner::Unknown => {
@@ -3779,8 +3801,10 @@ impl Thread {
         }
         t.shown = true;
         t.own = true;
+        let joined = std::mem::take(&mut t.joined);
         let mut input = self.input("UserPromptSubmit");
         input["prompt"] = json!(prompt.unwrap_or_default());
+        input["denrei_joined"] = json!(joined);
         self.hook("UserPromptSubmit", input).await;
     }
 
