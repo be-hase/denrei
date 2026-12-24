@@ -21,7 +21,7 @@ What the app shares with its extensions, and with which (`ios/DenreiKit/Sources/
 | --- | --- | --- |
 | The App Group (`DENREI_APP_GROUP`) | No extension: the app's own | The hosts (`hosts.json`), the device outbox (`outbox.json`) and the settings (its `UserDefaults` suite) |
 | The keychain access group (`DENREI_KEYCHAIN_GROUP`) | No extension: the app's own | The device keys: the signing key (in the Secure Enclave where there is one) and the box key that opens sealed replies |
-| The widget group (`DENREI_WIDGET_GROUP`) | The widgets | The sessions that need you (`attention.json`) |
+| The widget group (`DENREI_WIDGET_GROUP`) | The widgets | How many sessions need you, the first one's Mac, id and name, and when the app saw that (`needs-you.json`) |
 | The share group (`DENREI_SHARE_GROUP`) | The share extension | The sessions it may share to (`sessions.json`: per Mac the 50 most recently active that aren't closed, and every one that needs you), how to prepare images (its `UserDefaults` suite), and the queue it leaves what was shared in |
 
 The widgets and the share extension have no keychain group and can't read the app's group, so neither can read keys, hosts or the outbox; what needs those (the outbox, signing) the app does when it takes a share.
@@ -203,7 +203,7 @@ A Codex conversation that another app at the Mac has open can be read here but n
 
 ### Names
 
-A session's name, in the list, its header, the widget and the share extension, is the first of these that there is:
+A session's name, in the list, its header, the Home Screen widget and the share extension, is the first of these that there is:
 
 1. the user's (`label`);
 2. the agent's own title (`title`), unless it is only the name of the directory, or of the repository its worktree is of: denrei for Mac 0.1.4 and older started its sessions with that name;
@@ -304,7 +304,9 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 
 ## Widget
 
-- **The attention widget** (a small Home Screen widget, and circular and rectangular Lock Screen accessories, "Needs You") shows how many sessions need you, from what the app last shared with it, and when the app saw that. Tapping it opens the first session that needs you.
+- **The attention widget** (a small Home Screen widget, and circular and rectangular Lock Screen accessories, "Needs You") shows how many sessions need you, from what the app last shared with it. Tapping it opens the app, at the session when only one needs you.
+- **On the Home Screen** it also shows the name of the first session that needs you, and when the app saw that. The name may be words of the conversation, so it is marked as sensitive, and the system can hide it where a locked device shows the widget.
+- **On the Lock Screen**, which anyone can read, it shows the count only, and is given no name.
 - **Updates.** The app shares that again, and so updates the widget, whenever a session of a connected Mac starts or stops needing you. What a Mac not connected to since the app started last showed stays. Nothing else updates it: no push reaches the device.
 - **Unavailable.** When the widget can't read it (before the phone is first unlocked, or before the app ran), it says it is unavailable and reads again 15 minutes later.
 

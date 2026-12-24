@@ -221,7 +221,7 @@ public struct ShareQueue: Sendable {
 }
 
 /// The sessions the share extension offers, as the app last saw them: written by the app,
-/// read by the extensions.
+/// read by the extension.
 public struct SharedSessions: Codable, Sendable, Equatable {
     public struct Host: Codable, Sendable, Equatable {
         public var id: String
@@ -266,7 +266,41 @@ public struct SharedSessions: Codable, Sendable, Equatable {
         self.hosts = hosts
         self.updated = updated
     }
+}
+
+/// What the attention widget shows, as the app last saw it: written by the app, read by the
+/// widget, and no more than it shows.
+public struct SharedAttention: Codable, Sendable, Equatable {
+    /// The first session that needs you.
+    public struct First: Codable, Sendable, Equatable {
+        public var host: String
+        public var session: String
+        /// Its name, which may be words of the conversation; nil on the Lock Screen.
+        public var name: String?
+    }
 
     /// Sessions that need you, over all hosts.
-    public var needingYou: Int { hosts.reduce(0) { $0 + $1.sessions.count(where: \.needsYou) } }
+    public var count: Int
+    public var first: First?
+    /// When the app wrote it, ms since the Unix epoch.
+    public var updated: Int64
+
+    public init(_ sessions: SharedSessions) {
+        let needing = sessions.hosts.flatMap { host in host.sessions.filter(\.needsYou).map { (host.id, $0) } }
+        count = needing.count
+        first = needing.first.map { host, s in
+            First(host: host, session: s.id, name: s.label ?? "\(s.agent == "codex" ? "Codex" : "Claude") · \(s.dir)")
+        }
+        updated = sessions.updated
+    }
+
+    /// What a Lock Screen widget gets of it: anyone can read one, so nothing of a conversation.
+    public var onLockScreen: SharedAttention {
+        var out = self
+        out.first?.name = nil
+        return out
+    }
+
+    /// Whether the widget shows the same with `other`, but for when the app saw it.
+    public func shows(_ other: SharedAttention?) -> Bool { count == other?.count && first == other?.first }
 }
