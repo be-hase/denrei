@@ -56,17 +56,6 @@ pub fn new_id() -> String {
     random_chars(8)
 }
 
-fn is_id(s: &str) -> bool {
-    s.len() == 8 && s.bytes().all(|b| ID_CHARS.contains(&b))
-}
-
-/// Characters of a launch's secret in a marker.
-const SECRET_LEN: usize = 32;
-
-fn is_secret(s: &str) -> bool {
-    s.len() == SECRET_LEN && s.bytes().all(|b| ID_CHARS.contains(&b))
-}
-
 /// Whether `id` is a UUID in its usual form (lowercase or not): a session id the agent
 /// gave its hooks, taken as a positional argument (or an option's value) only then, so it
 /// can never read as a flag.
@@ -78,39 +67,10 @@ pub fn is_uuid(id: &str) -> bool {
         })
 }
 
-/// What a marked prompt carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Marker {
-    /// `[denrei <launch secret>]`: the first prompt of a launch.
-    Launch(String),
-    /// `[denrei-wake <wake id>]`: a Codex resume confirmation.
-    Wake(String),
-}
-
-/// The marker a prompt starts with. A prompt that starts with either form, well formed or
-/// not, is marked: `Some(None)` is a malformed marker.
-pub fn marker(prompt: &str) -> Option<Option<Marker>> {
-    let (rest, wake) = if let Some(r) = prompt.strip_prefix("[denrei-wake ") {
-        (r, true)
-    } else {
-        (prompt.strip_prefix("[denrei ")?, false)
-    };
-    let id = rest
-        .split_once(']')
-        .map(|(id, _)| id)
-        .filter(|id| if wake { is_id(id) } else { is_secret(id) });
-    Some(id.map(|id| {
-        if wake {
-            Marker::Wake(id.to_owned())
-        } else {
-            Marker::Launch(id.to_owned())
-        }
-    }))
-}
-
-/// Whether a prompt is denrei's own (`[denrei <id>]` or `[denrei-wake <id>]`).
+/// Whether a prompt is one an earlier version of denrei wrote to confirm a launch
+/// (`[denrei <secret>]`) or a wake (`[denrei-wake <id>]`), as conversations of then have them.
 pub fn is_marked(prompt: &str) -> bool {
-    marker(prompt).is_some()
+    prompt.starts_with("[denrei ") || prompt.starts_with("[denrei-wake ")
 }
 
 /// A directory a device can launch in.
@@ -1255,24 +1215,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn markers() {
-        let id = new_id();
-        assert!(is_id(&id));
-        let secret = "a".repeat(SECRET_LEN);
-        assert_eq!(
-            marker(&format!("[denrei {secret}] go")),
-            Some(Some(Marker::Launch(secret)))
-        );
-        // A launch marker carries the secret, not an id.
-        assert_eq!(marker(&format!("[denrei {id}] go")), Some(None));
-        assert_eq!(
-            marker(&format!("[denrei-wake {id}] go on")),
-            Some(Some(Marker::Wake(id)))
-        );
-        assert_eq!(marker("[denrei nope] x"), Some(None));
-        assert_eq!(marker("[denrei-wake ABCDEFGH] x"), Some(None));
-        assert_eq!(marker("hello [denrei abcdefgh]"), None);
-        assert!(!is_marked("[denreix abcdefgh]"));
+    fn prompts_of_earlier_versions_are_told_by_their_marker() {
+        for marked in [
+            "[denrei abcdefghijklmnopqrstuvwxyz234567] go",
+            "[denrei-wake abcdefgh] go on",
+            "[denrei nope] x",
+        ] {
+            assert!(is_marked(marked), "{marked}");
+        }
+        for not in [
+            "hello [denrei abcdefgh]",
+            "[denreix abcdefgh]",
+            // An instruction delivered to a terminal's session.
+            "[denrei] fix it",
+        ] {
+            assert!(!is_marked(not), "{not}");
+        }
     }
 
     fn write(path: &Path, text: &str) {

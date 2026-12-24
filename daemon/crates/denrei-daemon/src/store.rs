@@ -144,8 +144,6 @@ pub struct SessionRec {
     /// The offset at which a reply at the Mac goes on whose prompt was mirrored, while the
     /// cursor is there: a catch-up from it shows the rest of the reply.
     pub transcript_reply_at: Option<u64>,
-    /// The current turn is a launch's check turn: not mirrored, no tools.
-    pub check_turn: bool,
     /// The agent's own title for the session (Claude Code's session title, or the launch's
     /// own), shown when the user hasn't renamed it (`label`).
     pub title: Option<String>,
@@ -732,7 +730,7 @@ impl Store {
             "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
                     turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
-                    transcript_path, transcript_offset, check_turn, title, transcript_file,
+                    transcript_path, transcript_offset, title, transcript_file,
                     transcript_echoes, transcript_reply_at
              FROM sessions",
         )?;
@@ -1458,13 +1456,14 @@ fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite:
     Ok(())
 }
 
+/// `check_turn`, which an earlier version used, is cleared.
 fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
-           check_turn, title, transcript_file, transcript_echoes, transcript_reply_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+           title, transcript_file, transcript_echoes, transcript_reply_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1473,7 +1472,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            approval_seq = excluded.approval_seq, last_active_at = excluded.last_active_at,
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
-           check_turn = excluded.check_turn, title = excluded.title,
+           check_turn = 0, title = excluded.title,
            transcript_file = excluded.transcript_file, transcript_echoes = excluded.transcript_echoes,
            transcript_reply_at = excluded.transcript_reply_at",
         params![
@@ -1502,7 +1501,6 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             s.last_seq,
             s.transcript_path,
             s.transcript_offset as i64,
-            s.check_turn,
             s.title,
             s.transcript_file,
             (!s.transcript_echoes.is_empty())
@@ -1541,14 +1539,13 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
         last_seq: r.get(22)?,
         transcript_path: r.get(23)?,
         transcript_offset: r.get::<_, i64>(24)?.max(0) as u64,
-        check_turn: r.get(25)?,
-        title: r.get(26)?,
-        transcript_file: r.get(27)?,
+        title: r.get(25)?,
+        transcript_file: r.get(26)?,
         transcript_echoes: r
-            .get::<_, Option<String>>(28)?
+            .get::<_, Option<String>>(27)?
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default(),
-        transcript_reply_at: r.get::<_, Option<i64>>(29)?.map(|o| o.max(0) as u64),
+        transcript_reply_at: r.get::<_, Option<i64>>(28)?.map(|o| o.max(0) as u64),
     })
 }
 
@@ -1587,7 +1584,6 @@ mod tests {
             transcript_file: Some("1:2".into()),
             transcript_echoes: vec![7, u64::MAX],
             transcript_reply_at: Some(42),
-            check_turn: true,
             title: Some("Fix the build".into()),
         }
     }
@@ -1632,6 +1628,26 @@ mod tests {
         assert!(tables.iter().any(|t| t == "sealed_results"));
         assert_eq!(store.meta("push_token").unwrap(), None);
         assert_eq!(store.meta("kept").unwrap().as_deref(), Some("x"));
+    }
+
+    /// A session an earlier version stored with a launch's check turn: it loads, and its next
+    /// write clears that.
+    #[test]
+    fn a_check_turn_of_an_earlier_version_is_cleared() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.apply(&[StoreOp::Session(Box::new(rec()))]).unwrap();
+        store
+            .conn
+            .execute("UPDATE sessions SET check_turn = 1", [])
+            .unwrap();
+        let loaded = store.load_sessions().unwrap();
+        assert_eq!(loaded, [rec()]);
+        store.apply(&[StoreOp::Session(Box::new(rec()))]).unwrap();
+        let left: i64 = store
+            .conn
+            .query_row("SELECT check_turn FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

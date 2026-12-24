@@ -32,12 +32,6 @@ pub const STOP_REASON: &str =
 pub const PREFIX: &str = "[denrei] ";
 /// What the list of an instruction's images starts with, after its text.
 pub const ATTACHED: &str = "\n\n[denrei] Attached images";
-/// Tool calls in a launch's or a wake's check turn are denied with this.
-pub const CHECK_REASON: &str = "denrei launch check: no tools. Reply only 'ready'.";
-/// In the output of a `UserPromptSubmit` with a marked prompt: the daemon bound the launch
-/// or started the wake. The hook client lets a marked prompt run only with it, and takes
-/// it out of what it prints.
-pub const LAUNCH_CONFIRMED: &str = "denrei_launch_confirmed";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
 /// The most background tasks and subagents a session summary lists.
 const MAX_RUNNING: usize = 16;
@@ -325,8 +319,6 @@ pub struct Session {
     waiter: Option<Waiter>,
     approvals: Vec<Approval>,
     inflight: Vec<InflightTool>,
-    /// The one-line turn that answers `on`: not mirrored.
-    on_turn: bool,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
     /// Codex: an instruction handed to the `Stop` hook and the turn it continues, until a
@@ -409,15 +401,12 @@ impl Session {
     fn new(rec: SessionRec) -> Self {
         let rollout = rec.transcript_path.clone();
         let pc_turn_seq = rec.last_seq;
-        // A launch's check turn stays one across a restart: not mirrored, no tools.
-        let on_turn = rec.check_turn;
         Self {
             rec,
             queue: VecDeque::new(),
             waiter: None,
             approvals: Vec::new(),
             inflight: Vec::new(),
-            on_turn,
             last_final: None,
             sent_summary: None,
             sent: None,
@@ -489,8 +478,6 @@ impl Session {
             && self.rec.synced
             && self.rec.status == SessionStatus::Active
             && (self.turn_active() || self.rec.turn == TurnState::Stopping)
-            && !self.on_turn
-            && !self.rec.check_turn
             && !self.tail_gone
             && self.rec.transcript_path.is_some()
     }
@@ -558,9 +545,6 @@ pub struct Engine {
     next_id: u64,
     /// Codex: the sandbox read for the hook being handled.
     hook_sandbox: Option<SandboxReading>,
-    /// The last prompt of the transcript of the session whose Stop is being handled, read
-    /// off the lock when it may end a launch's check turn (`last_prompt_wanted`).
-    hook_last_prompt: Option<String>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
@@ -945,7 +929,6 @@ impl Engine {
             dirty: HashSet::new(),
             next_id: 1,
             hook_sandbox: None,
-            hook_last_prompt: None,
             attachments: attachments::Attachments::default(),
             attachments_dir: None,
             attachments_dir_id: None,
@@ -1195,7 +1178,6 @@ impl Engine {
             // No hook brings what these wait for.
             s.rec.synced = true;
             s.rec.stop_requested = false;
-            s.rec.check_turn = false;
             self.dirty.insert(sid.clone());
             if connected {
                 tracing::info!(sid, "ended a session of a terminal at the Mac");
@@ -1821,9 +1803,6 @@ impl Engine {
         s.tail_hold = None;
         s.tail_gone = false;
         self.dirty.insert(sid.to_owned());
-        if s.on_turn {
-            return;
-        }
         if let (Some(f), Some(last)) = (final_text, texts.last())
             && last.trim() == f.trim()
         {
@@ -2158,15 +2137,6 @@ impl Engine {
         }
         let reply = self.hook_inner(call);
         self.commit();
-        // A launch confirmed but not stored isn't confirmed.
-        if self.store_failed
-            && let HookReply::Done(Some(v)) = &reply
-            && v.get(LAUNCH_CONFIRMED).is_some()
-        {
-            return HookReply::Done(block(
-                "denrei: the launch couldn't be recorded, so it was not run.",
-            ));
-        }
         reply
     }
 
@@ -2255,9 +2225,6 @@ impl Engine {
                     && self.stop_from_before(&sid)
                     && !self.codex_newer_turn(&sid, &input))
                 || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
-            if !stale {
-                self.check_turn_disproved(&sid, &event, &input);
-            }
             if !stale && !prompt && event != "SessionEnd" {
                 if self.is_unseen_turn(&sid, &input) {
                     self.unseen_turn(&sid, &input);
@@ -2457,46 +2424,6 @@ impl Engine {
     pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
         let sid = session_key(agent, input)?;
         self.sessions.get(&sid).map(|s| s.rec.turn_gen)
-    }
-
-    /// Claude, after a restart: a Stop of a session whose launch check turn may still run
-    /// names no turn. The transcript to read its last prompt from, to tell whether it is
-    /// that turn's.
-    pub fn last_prompt_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
-        if agent != Agent::Claude || event != "Stop" {
-            return None;
-        }
-        let s = self.sessions.get(&session_key(agent, input)?)?;
-        (s.rec.check_turn && !s.rec.synced)
-            .then(|| s_str(input, "transcript_path").map(str::to_owned))
-            .flatten()
-    }
-
-    /// Hands over what `last_prompt_wanted` asked to read, for the next hook.
-    pub fn set_hook_last_prompt(&mut self, prompt: Option<String>) {
-        self.hook_last_prompt = prompt;
-    }
-
-    /// A current hook of session `sid` that shows a turn other than its launch's check
-    /// turn ends that: an unmarked prompt, or (Codex) another turn's id. Its turn is then
-    /// mirrored as usual.
-    fn check_turn_disproved(&mut self, sid: &str, event: &str, input: &Value) {
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return;
-        };
-        if !s.rec.check_turn {
-            return;
-        }
-        let unmarked = event == "UserPromptSubmit"
-            && crate::launch::marker(s_str(input, "prompt").unwrap_or("")).is_none();
-        let other = s.rec.agent == Agent::Codex
-            && prompt_id(input).is_some_and(|id| Some(&id) != s.rec.turn_prompt_id.as_ref());
-        if unmarked || other {
-            tracing::debug!(sid, "a launch's check turn is over");
-            s.rec.check_turn = false;
-            s.on_turn = false;
-            self.dirty.insert(sid.to_owned());
-        }
     }
 
     /// The transcript read a report needs, for the caller to do off the lock and hand to
@@ -3000,8 +2927,6 @@ impl Engine {
             return;
         };
         s.inflight.clear();
-        s.on_turn = false;
-        s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
@@ -3059,9 +2984,6 @@ impl Engine {
             }
             let s = self.sessions.get_mut(sid)?;
             let new_turn = pid.is_none() || pid != s.rec.turn_prompt_id;
-            if is_user && new_turn {
-                s.rec.check_turn = false;
-            }
             let leftover = s.rec.stop_requested || !s.approvals.is_empty();
             if is_user && leftover && new_turn {
                 // A new turn: what the previous one left (a deferred stop, requests answered
@@ -3102,8 +3024,6 @@ impl Engine {
             self.close_approvals(sid, ApprovalResolution::Pc);
             let s = self.sessions.get_mut(sid).expect("checked");
             s.inflight.clear();
-            s.on_turn = false;
-            s.rec.check_turn = false;
             s.rec.stop_requested = false;
             s.rec.synced = true;
             s.rec.turn_prompt_id = pid;
@@ -3177,7 +3097,6 @@ impl Engine {
                 transcript_file: None,
                 transcript_echoes: Vec::new(),
                 transcript_reply_at: None,
-                check_turn: false,
                 title: None,
             };
             self.sessions.insert(sid.to_owned(), Session::new(rec));
@@ -3201,8 +3120,6 @@ impl Engine {
         s.rec.turn_prompt_id = None;
         s.rec.last_active_at = now;
         s.inflight.clear();
-        s.on_turn = false;
-        s.rec.check_turn = false;
         // Where mirroring starts is the caller's to say; the end of the transcript, as it is when
         // next read, until then.
         s.rec.transcript_offset = transcript::FROM_THE_END;
@@ -3246,11 +3163,6 @@ impl Engine {
         }
         if stale {
             return None;
-        }
-        // A launch's check turn never uses tools, rc on or not.
-        if s.rec.check_turn {
-            self.hook_seen(sid);
-            return deny_tool(CHECK_REASON);
         }
         if !self.rc_is_on(sid) {
             return None;
@@ -3713,15 +3625,8 @@ impl Engine {
         // names no turn) when no turn was running, since input at the PC during a wait
         // starts one without a prompt hook. (Codex turns named otherwise were handled as
         // the hook came in.)
-        // After a restart, a Claude Stop (which names no turn) is the check turn's, and isn't
-        // mirrored, only when its transcript's last prompt is the check's marked one. When
-        // that can't be told, the turn is mirrored: a check reply shown beats a reply hidden.
-        let last_prompt = self.hook_last_prompt.take();
-        let check = s.rec.agent == Agent::Claude
-            && s.rec.check_turn
-            && last_prompt.is_some_and(|p| crate::launch::marker(&p).is_some());
         let unseen = if resync {
-            !same_turn && !check
+            !same_turn
         } else {
             s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
         };
@@ -3734,8 +3639,7 @@ impl Engine {
         let s = self.sessions.get_mut(sid).expect("rc on");
         // A turn that ended without the instruction handed to it has no reply to it: the text
         // is the one before.
-        if !s.on_turn
-            && !self.hook_discarded
+        if !self.hook_discarded
             && let Some(text) = final_text.filter(|t| !t.trim().is_empty())
         {
             s.last_final = Some(text.clone());
@@ -3752,8 +3656,6 @@ impl Engine {
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.idle_since = self.hook_arrival;
         s.inflight.clear();
-        s.on_turn = false;
-        s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
         // What still runs after the turn: Claude Code's background tasks; a subagent that
@@ -4413,8 +4315,6 @@ impl Engine {
             .clone()
             .map(|p| (s.rec.turn_gen + 1, vec![p]));
         s.inflight.clear();
-        s.on_turn = false;
-        s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
         s.rec.turn_prompt_id = pid;

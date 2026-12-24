@@ -2674,7 +2674,6 @@ impl Engine {
         };
         s.rec.synced = true;
         s.rec.stop_requested = false;
-        s.rec.check_turn = false;
         self.dirty.insert(sid.clone());
         if s.rec.agent == Agent::Codex {
             // A new thread no turn is known to have run in (one may have run at the Mac while

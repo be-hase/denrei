@@ -678,7 +678,6 @@ impl Engine {
                     {
                         s.launch = Some(r);
                         s.rec.synced = true;
-                        s.rec.check_turn = false;
                     }
                     self.launch_changed(id);
                     if let Some(sid) = &rec.session_id {
