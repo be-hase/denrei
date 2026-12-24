@@ -34,9 +34,10 @@ struct SideChatSheet: View {
                 }
                 .defaultScrollAnchor(side.exchanges.isEmpty ? .top : .bottom)
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: side.exchanges) { _, _ in
-                    withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
-                }
+                .modifier(FollowsEnd(shown: side.exchanges, end: Self.end, proxy: proxy) { before, now in
+                    // Asked here.
+                    now.last?.state == .sending && now.last?.id != before.last?.id
+                })
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 SideComposer(session: session, online: online, ended: session.summary.section == .ended, voice: voice,

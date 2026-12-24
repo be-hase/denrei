@@ -83,10 +83,12 @@ struct SessionView: View {
                 try? await Task.sleep(for: .milliseconds(300))
                 proxy.scrollTo(Self.end, anchor: .bottom)
             }
-            .onChange(of: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
-                                      activity: session.activity != nil)) { _, _ in
-                withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
-            }
+            .modifier(FollowsEnd(shown: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
+                                                    activity: session.activity != nil),
+                                 end: Self.end, proxy: proxy) { before, now in
+                // Sent here.
+                now.pending.contains { !before.pending.contains($0) }
+            })
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
