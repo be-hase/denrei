@@ -375,7 +375,7 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 | `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
 | `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
 | `wait_until` | When the daemon stops waiting for a device: the request is then denied, or, in a turn a terminal started on a Codex thread, left to the terminal |
-| `displayable` | False if the input was too large or omitted; the request must then be answered at the PC |
+| `displayable` | True. False from a daemon up to 0.1.4 whose request must be answered at the PC, its input too large or omitted |
 | `digest` | Binds a decision to what was shown (below) |
 
 **Digest.** `digest` is the SHA-256, base64url, of the canonical JSON of what the request shows:
@@ -394,9 +394,9 @@ Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as
 | `decision` | Meaning |
 | --- | --- |
 | `allow`, `allow_session`, `deny` | Decided from a device; `by` names it |
-| `expired` | The request went away without a decision: the turn ended, the session closed, or the daemon restarted |
+| `expired` | The request went away without a decision: nobody answered in time, the turn or the session ended, rc went off, the agent took it back, or the daemon restarted |
 | `pc` | Decided at the PC: on a Codex thread, answered at the Mac first, while it waited for a device, or before a device's decision that a later `approval.resolved` corrects |
-| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, or rc off, in a turn a terminal started on a Codex thread; or a Codex allow withheld by the daemon's last check. From a daemon up to 0.1.4 also input at the Mac, and a lost hook |
+| `handed_back` | A Codex allow withheld by the daemon's last check. From a daemon up to 0.1.4, that devices can no longer answer it, and the PC decides |
 
 A Codex allow is resolved only after the daemon's final check of the session and the turn, so its `approval.decide` result can come before the `approval.resolved`. A request can be resolved twice: a decision is corrected to `expired` when it didn't reach the agent, or, for a thread the daemon runs, when it isn't known to be the answer that counted, and to `pc` when the Mac's answer counted.
 
@@ -501,7 +501,7 @@ Goes on from the device with a conversation that a terminal at the Mac has open 
 | It is suspended (Ctrl-Z) | `busy` | `mac_suspended` |
 | The daemon can't close what has it | `not_allowed` | `mac_not_closable` |
 
-The refusals but the usual ones (`no_session`, `not_launched`, those of a session that isn't rc on, synced or fresh) carry what has the conversation now, `data.mac`. The answer goes by what the daemon last saw; closing it is checked again and takes up to 5 seconds, so what goes wrong then comes as a `session.take_over_failed` notice. Channel only, from paired devices. An older daemon answers `unsupported`, and sends no `mac.take_over`, so a device doesn't offer it.
+The refusals but the usual ones (`no_session`, `not_launched`, those of a session that isn't rc on, or of a stale command) carry what has the conversation now, `data.mac`. The answer goes by what the daemon last saw; closing it is checked again and takes up to 5 seconds, so what goes wrong then comes as a `session.take_over_failed` notice. Channel only, from paired devices. An older daemon answers `unsupported`, and sends no `mac.take_over`, so a device doesn't offer it.
 
 #### session.release
 
@@ -514,7 +514,7 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
 - Once the process has exited, and the session records, read again then, show no other process with the conversation open, the session's `launch.held` becomes `released` and its `attach_hint` is set. No notice says so: the command is only the session's, while its `launch.held` is `released`. After a restart of the daemon, a conversation shows `releasing` (and gets no `attach_hint`) until the daemon has looked for it in Claude Code's session records. Opened at the Mac meanwhile, it becomes `mac` instead.
 - The daemon also lets go of a conversation on its own, after `release_after` idle, with no notice: the next instruction starts the process again. Devices don't offer `session.release`; the Mac's `denrei resume` lets go of a conversation the same way ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)).
 - What is queued is discarded (`busy_releasing`). The session stays rc on; an instruction sent before the process has exited is queued and starts a new process once it has, and one sent later starts the process again.
-- Refused: an unknown session (`no_session`); one that isn't a launched Claude session the daemon runs (`not_launched`); as any command on a session, one that is rc off, unsynced or a stale command.
+- Refused: an unknown session (`no_session`); one that isn't a launched Claude session the daemon runs (`not_launched`); as any command on a session, one that is rc off or a stale command.
 - Channel only. An older daemon answers `unsupported`.
 
 #### prompt.send
@@ -531,7 +531,7 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
 
 #### approval.decide
 
-- Only the session's latest open approval can be decided: an older `n` is `not_latest`, one no longer open `closed`, and one handed back to the PC `handed_back`. In a Claude session the daemon runs, one whose wait ended is denied and `closed` (`wait_ended_denied`).
+- Only the session's latest open approval can be decided: an older `n` is `not_latest`, one no longer open `closed`, with `wait_ended_denied` when its wait has just run out.
 - `digest` is the one from `approval.requested`. It is required in sealed messages, and the daemon refuses a decision whose digest doesn't match (`changed`).
 - An allow of a file edit (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, a Codex patch) holds only for the files as they were shown. The daemon reads the files again right before it applies the allow, and refuses it (`changed`) when:
   - a file it changes is no longer as it was when the request was shown;
@@ -539,7 +539,7 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
   - for a file to be created, the directory it goes in is no longer the same;
   - where a file is can't be told (a link that leads nowhere, an unreadable directory).
 
-  The request is then handed back to the PC; a Claude session the daemon runs has no PC, so there it is denied (`file_changed_denied`). A file changed after that check, before the tool runs, is not caught.
+  The request is then denied (`file_changed_denied`). A file changed after that check, before the tool runs, is not caught.
 
 ### Results
 
@@ -570,10 +570,11 @@ Result codes:
 | `storage` | The daemon can't read or write its database or files, or is stopping |
 | `too_large` | The result was too large for one record ([above](#messages-too-large-for-a-record)), or an upload declared empty or over 10 MiB |
 | `stale` | Sent too long ago: `staleThreshold` on a channel; 10 minutes, or more than 1 minute ahead, for a sealed message |
-| `no_session`, `rc_off`, `unsynced` | The session is unknown, not rc on, or not yet synced after a daemon restart ([03](03-session-lifecycle.md)). With `unsynced`, `message` says whether a launched session is being resumed (`waking`, `resuming_claude`) |
+| `no_session`, `rc_off` | The session is unknown, or not rc on ([03](03-session-lifecycle.md)) |
+| `unsynced` | Only from a daemon up to 0.1.4: it doesn't know the state of the session's agent after a restart yet. `message` says whether a launched session is being resumed (`waking`, `resuming_claude`) |
 | `old_epoch`, `newer_turn`, `stopped` | A reply bound to what the user saw no longer applies ([prompt.send](#promptsend)) |
 | `empty`, `queue_full` | An instruction with no text and no images; a session whose queue is full (`queueLimit`) |
-| `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
+| `not_latest`, `closed`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)). From a daemon up to 0.1.4 also `handed_back`, for a request only the PC can answer |
 | `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
 | `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
 | `busy` | Also an instruction or `/compact` for a launched Claude Code conversation that a process from before a restart of the daemon may still run (`leftover_running`) |
@@ -1093,7 +1094,7 @@ A value outside these, or an empty one, is refused (`bad_setting`, with `message
 **Changing them.** `launch.settings` names the session (`s`) and gives the full new set:
 
 - A session not launched from a device, or whose launch isn't bound to it any more, is refused (`not_launched`).
-- The session must be rc on and synced, and the command fresh, as for an instruction (`rc_off`, `unsynced`, `stale`).
+- The session must be rc on, and the command fresh, as for an instruction (`rc_off`, `stale`).
 - Both agents take new settings at any time, a turn under way included.
 - A Codex session that has a model, effort or permission mode can't go back to the default for it (`bad_setting`).
 - The same settings again answer ok with `message` "unchanged".
@@ -1152,7 +1153,7 @@ A device offers a session's slash commands in its composer. How each one runs, a
  "s": "claude:b337…", "name": "compact", "args": "keep the API decisions"}
 ```
 
-- `context`, `usage` (Claude Code), `review` (Codex), `btw` and `diff` (both) run for any session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), even while a turn runs. They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name`, `args` (absent when empty: `btw`'s question, `review`'s instructions) and `text`, Markdown of at most 32,768 characters, or with `format: "diff"` a unified diff of at most 64 KiB (`diff`; "Not a Git repository." or "No changes." are Markdown). A `format` the app doesn't know is shown as plain text. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
+- `context`, `usage` (Claude Code), `review` (Codex), `btw` and `diff` (both) run for any session that is rc on, and a command that is fresh (`rc_off`, `stale`), even while a turn runs. They answer ok with "running; what it says follows in the session". What the command said then comes as a `command.output` event, stored in the session's log like any event: `command_id`, `name`, `args` (absent when empty: `btw`'s question, `review`'s instructions) and `text`, Markdown of at most 32,768 characters, or with `format: "diff"` a unified diff of at most 64 KiB (`diff`; "Not a Git repository." or "No changes." are Markdown). A `format` the app doesn't know is shown as plain text. If it said nothing or failed, a `command.failed` notice says why ("/context failed (it didn't finish in time).").
 
 ```json
 {"t": "event", "s": "codex:019b…", "seq": 17, "at": 1765700000900, "kind": "command.output", "command_id": "0193…", "name": "diff",
@@ -1163,7 +1164,7 @@ A device offers a session's slash commands in its composer. How each one runs, a
 ```
 
 - `btw` needs a question (`bad_request`, "say what to ask after the command").
-- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command"), rc on, synced and fresh. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; queued with `queued_at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it after a turn), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
+- `compact` runs only for a launched session (`not_launched`, "only sessions launched from a device can run this command") that is rc on, and a fresh command. Like the launch commands, it comes from paired devices; a local client gets `not_allowed` unless the config allows it. It answers ok with "compacting". For Claude Code it is queued as the instruction `/compact <args>`, taken on the terms of `prompt.send` (`queue_full`; queued with `queued_at_mac` while the conversation is open at the Mac; `busy` while the daemon lets go of it after a turn), and the daemon's process runs it when it is next idle, starting the process first if none runs; devices then get a `command.compacted` notice ("Compacted the conversation: 27.7k → 6.8k tokens."). For Codex it is queued as an instruction too, on the same terms, and run in its turn as the thread's own compaction (`thread/compact/start`, [02-agent-adapters](02-agent-adapters.md#commands-the-daemon-runs)); devices then get a `command.compacted` notice ("Compacted the conversation."), and a compaction Codex refuses is `discarded` with its error.
 - Any other name, or one the session's agent doesn't have, is `bad_command` ("this session doesn't offer this command"). Arguments as for `prompt.send` (`bad_request`). `args` is used by `compact` (Claude Code: the instructions for the summary), `btw` (the question) and `review` (what to review, in place of the uncommitted changes); the others ignore it.
 - `session.command` is stored and de-duplicated like other commands, and goes over a channel only.
 
@@ -1181,7 +1182,7 @@ A side chat is asked beside the session's conversation, which never sees it ([02
  "command_id": "0193…", "state": "answered", "answer": "`parses_dates` in `date.rs`."}
 ```
 
-- **`side.ask`.** `side` names the side chat within its session: an id the device makes (a UUID; at most 64 letters, digits and `-`, else `bad_request`), new for a new side chat. `text` has 1 to 8,000 characters (`bad_request`, `side_length`). It needs a session that is rc on and synced, and a command that is fresh (`rc_off`, `unsynced`, `stale`), and is taken while a turn runs or the conversation is open at the Mac. While a question of the side chat, or two of the session's, are on their way it is `busy` (`side_busy`). The answer is ok "asking beside the conversation" (`side_asking`).
+- **`side.ask`.** `side` names the side chat within its session: an id the device makes (a UUID; at most 64 letters, digits and `-`, else `bad_request`), new for a new side chat. `text` has 1 to 8,000 characters (`bad_request`, `side_length`). It needs a session that is rc on, and a command that is fresh (`rc_off`, `stale`), and is taken while a turn runs or the conversation is open at the Mac. While a question of the side chat, or two of the session's, are on their way it is `busy` (`side_busy`). The answer is ok "asking beside the conversation" (`side_asking`).
 - **`side.updated`** says how a question stands, by the `command_id` of its `side.ask`: `asking` with `question`; then `answered` with `answer` (Markdown, at most 32,768 characters), `failed` with `reason` and `detail` ([Text codes](#text-codes)), or `cancelled`. Every device gets it, so all show the same side chats, and any may ask in one.
 - **`side.partial`** has all of the answer so far, Markdown, for Codex: each replaces the one before. It isn't an event: it isn't logged or replayed, and the `answered` event has the whole answer. Its last word may be missing, and more of it where a key block isn't complete, since a secret is known for one only once it is whole ([06-security](06-security.md#masking)). With `redact_extra_patterns` configured none is sent: what the user's own patterns match can't be told of a part. One for a question that isn't `asking` is ignored.
 - **`side.cancel`** ends question `asked` (the `command_id` of its `side.ask`), if it is still on its way. Otherwise it does nothing, whatever else is asked in the side chat by then, and the answer is ok "nothing is running". **`side.clear`** ends it too, and the daemon forgets the side chat: `cleared`, with the `command_id` of the `side.clear`. Both are taken for an ended session too.

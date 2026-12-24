@@ -126,7 +126,7 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 
 ```
 [Device] command prompt.send {s, text, attachments, epoch?, after_seq?}
-  → channel → Channels → Engine: accept (rc on, synced, fresh, this epoch) and queue FIFO
+  → channel → Channels → Engine: accept (rc on, fresh, this epoch) and queue FIFO
   → between turns: Claude: a user message on the process's input; Codex: turn/start
   → the agent's turn runs; what it reports becomes events in the log → devices
 ```
@@ -176,13 +176,13 @@ CREATE TABLE sessions (
   rc                  INTEGER NOT NULL,    -- 1 = on
   rc_epoch            INTEGER NOT NULL,    -- +1 on each rc on
   rc_epoch_at         INTEGER NOT NULL,    -- when the current epoch began
-  synced              INTEGER NOT NULL,    -- 0 after a daemon restart, until the agent's state is known
+  synced              INTEGER NOT NULL,    -- 1, but for a session that had ended before the daemon restarted (0)
   turn_state          TEXT NOT NULL,       -- idle | running | awaiting_approval | stopping
-  turn_gen            INTEGER NOT NULL,    -- +1 for each new turn or resync
+  turn_gen            INTEGER NOT NULL,    -- +1 for each new turn
   turn_origin         TEXT,                -- pc | device
-  turn_prompt_id      TEXT,                -- Claude prompt_id / Codex turn_id of the input that started the turn
+  turn_prompt_id      TEXT,                -- unused (NULL)
   delivery_command_id TEXT,                -- instruction handed over that nothing showed the agent received yet
-  stop_requested      INTEGER NOT NULL DEFAULT 0,
+  stop_requested      INTEGER NOT NULL DEFAULT 0,  -- only read, as set by denrei up to 0.1.4
   approval_seq        INTEGER NOT NULL DEFAULT 0,  -- the latest approval number n
   created_by          TEXT NOT NULL,       -- pc | device
   created_at          INTEGER NOT NULL,
@@ -218,7 +218,7 @@ CREATE TABLE approvals (
   input_json     TEXT NOT NULL,
   suggestions    TEXT,                     -- Claude permission_suggestions
   status         TEXT NOT NULL,            -- pending | allowed | denied | expired
-  device_open    INTEGER NOT NULL,         -- can devices still answer it? Once 0, never 1 again
+  device_open    INTEGER NOT NULL,         -- 1 while pending
   decided_by     TEXT,                     -- device id | pc
   decision       TEXT,                     -- allow | allow_session | deny
   reason         TEXT,

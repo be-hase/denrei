@@ -38,4 +38,5 @@ With the second, the first gives little. A conversation begun at the Mac is clos
 - A conversation that is busy at the Mac can't be taken over from the phone: it has to be closed there. Whoever left it open at the desk has to go back, or start a new session.
 - Approvals of a Codex turn started at the Mac are asked at both ends at once, so the question of when to hand them to the Mac is gone, and with it the look at keyboard and mouse input ([ADR-0016](0016-approvals-wait-until-the-user-is-at-the-mac.md)).
 - The engine still has the transitions of attached sessions, which nothing reaches, and the model still covers them. They are removed in steps of their own, the model with them.
+  - **2026-12-24:** they are gone from the engine, the model and the specification. What stays reads an older database, whose attached sessions end as the daemon starts, and keeps `denrei hook`, the `hook` request and the wire format as above.
 - The wire format keeps `surface`, `rc`, `synced`, `session.rc_off` and `session.close`, and the texts of attached sessions: apps and Macs update apart ([05-protocol](../spec/05-protocol.md#terminal-sessions-the-plugins-and-the-database)).
