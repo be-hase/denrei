@@ -79,6 +79,7 @@ impl Engine {
 
     /// The daemon stops: the driver's queue closes, and with it the processes.
     pub fn stop_owned_driver(&mut self) {
+        self.tell_work_over();
         self.owned_tx = None;
     }
 
@@ -385,6 +386,17 @@ impl Engine {
         l.mac_open = false;
         let (lid, run, now) = (l.rec.id.clone(), l.run, l.held);
         if was == Held::Daemon {
+            let runs = self.work_titles(sid);
+            if to == Held::Mac && !runs.is_empty() {
+                // Over in the same step, so that a restart doesn't tell of it again.
+                self.tasks_over(sid);
+                let what = self.clip(&runs.join(", "), 400);
+                self.owned_notice(
+                    sid,
+                    "background.stopped",
+                    Text::background_stopped_for_mac(&what),
+                );
+            }
             self.release_waiter(sid);
             self.owned_actions.push(OwnedAction::Close {
                 sid: sid.to_owned(),
@@ -1501,7 +1513,10 @@ impl Engine {
                     }
                     let text = match hold {
                         Some(h) if h.place == Place::ClaudeApp => Text::claude_app_answers(),
-                        _ => Text::opened_at_mac_waits(),
+                        _ => {
+                            self.note_opened(sid);
+                            Text::opened_at_mac_waits()
+                        }
                     };
                     self.emit(
                         sid,
@@ -1885,7 +1900,7 @@ impl Engine {
 
     /// Tells devices of each instruction queued for owned session `sid` that it waits for the
     /// Mac.
-    fn tell_queued_for_mac(&mut self, sid: &str) {
+    pub(super) fn tell_queued_for_mac(&mut self, sid: &str) {
         let Some(s) = self.sessions.get(sid) else {
             return;
         };
@@ -2270,6 +2285,10 @@ impl Engine {
         }
         let (notice, result) = match self.launches.get(lid).map(|l| l.rec.agent) {
             Some(Agent::Codex) => (Text::codex_settings_changed(), Text::next_turn()),
+            // The Mac's process has settings of its own.
+            _ if held == Held::Mac => {
+                (Text::claude_settings_later(), Text::claude_settings_later())
+            }
             _ => (Text::claude_settings_taken(), Text::claude_settings_taken()),
         };
         self.emit(
@@ -2293,6 +2312,19 @@ impl Engine {
         sid: &str,
         interrupt: bool,
         sent_at: i64,
+    ) -> CommandResult {
+        self.let_go(command_id, sid, interrupt, sent_at, false)
+    }
+
+    /// `session_release`, or, for a hand-off to a terminal (`to_terminal`), the same but that
+    /// what is queued waits there, as for any conversation open at the Mac.
+    pub(super) fn let_go(
+        &mut self,
+        command_id: &str,
+        sid: &str,
+        interrupt: bool,
+        sent_at: i64,
+        to_terminal: bool,
     ) -> CommandResult {
         if !self.sessions.contains_key(sid) {
             return CommandResult::err(command_id, "no_session", Text::unknown_session());
@@ -2348,21 +2380,26 @@ impl Engine {
         };
         if held == Held::Releasing {
             // What was queued for the next process goes, as it would from the process.
-            self.discard_queue(sid, Text::busy_releasing());
+            if !to_terminal {
+                self.discard_queue(sid, Text::busy_releasing());
+            }
             return waiting(Text::releasing());
         }
         let busy = self.owned_busy(sid);
-        self.discard_queue(sid, Text::busy_releasing());
+        if !to_terminal {
+            self.discard_queue(sid, Text::busy_releasing());
+        }
         if busy && !interrupt {
             if let Some(l) = self.owned_launch_mut(sid) {
                 l.release_after_turn = true;
             }
             return waiting(Text::release_after_turn());
         }
-        // A turn stopped as Stop stops one has been interrupted already; one that couldn't be
-        // is interrupted as the process is let go of.
-        let stopped = busy && self.stop_turn("denrei", sid, command_id).ok;
-        self.owned_close(sid, Held::Released, busy && !stopped);
+        // Interrupted as Stop does it, before the process is let go of.
+        if self.sessions[sid].turn_active() {
+            self.stop_running_turn("denrei", sid);
+        }
+        self.owned_close(sid, Held::Released, false);
         let mut r = waiting(Text::releasing());
         r.data = Some(json!({"held": Held::Releasing.as_str()}));
         r

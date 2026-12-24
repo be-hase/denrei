@@ -71,7 +71,10 @@ extension SessionModel {
         guard summary.agent == .claude, summary.surface == .launched, let held else {
             return summary.attachHint.flatMap { $0.isEmpty ? nil : $0 }
         }
-        guard let id = conversationID else { return nil }
+        // Open there already, or held by a process left from before a restart: nothing opens it.
+        guard let id = conversationID, held != .mac, held != .leftover else { return nil }
+        // Nothing was said in it yet: there is nothing to open.
+        if summary.turn == .idle, unbegun { return nil }
         if endable(in: host) { return "denrei resume \(id)" }
         guard held == .released, host.state == .online else { return nil }
         if let hint = summary.attachHint, !hint.isEmpty { return hint }

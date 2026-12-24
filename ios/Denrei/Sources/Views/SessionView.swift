@@ -8,6 +8,8 @@ struct SessionView: View {
     @State private var error: String?
     @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
+    /// Stop of a turn started at the Mac, to confirm.
+    @State private var stoppingAtMac: Command.Op?
     /// End, while it is confirmed.
     @State private var ending: EndRequest?
     @State private var showingSettings = false
@@ -97,7 +99,8 @@ struct SessionView: View {
                                  projectDir: session.summary.cwd,
                                  // Connected, and caught up since: a decision can reach the Mac.
                                  actionable: host.state == .online && session.approvalActionable,
-                                 available: height > 0 ? height - composerHeight - 24 : .infinity) { decision, reason in
+                                 available: height > 0 ? height - composerHeight - 24 : .infinity,
+                                 atMac: session.summary.turnAtMac) { decision, reason in
                         await decide(approval, decision, reason)
                     }
                     .id(approval.n)
@@ -133,7 +136,8 @@ struct SessionView: View {
                              online: host.state == .online && session.summary.rc, voice: voice,
                              handsFree: handsFree, openSettings: { showingSettings = true },
                              openModes: { showingModes = true },
-                             stop: { run(session.stop) }, perform: perform)
+                             stop: stop, perform: perform)
+                        .modifier(StopAtMacDialog(asked: $stoppingAtMac) { run($0) })
                         // What is written stays as it was sent with the copy, until that is there.
                         .disabled(session.startingCopy)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
@@ -273,6 +277,7 @@ struct SessionView: View {
                 showingSide = false
                 resuming = false
                 openOnMac = false
+                stoppingAtMac = nil
                 ending = nil
                 quiet()
             }
@@ -305,14 +310,7 @@ struct SessionView: View {
             }
             reader.read(reply.markdown)
         }
-        .modifier(CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime,
-                                 ends: session.endMessage(in: host),
-                                 compacting: $compacting, renewing: $renewing,
-                                 planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
-                                 compact: { args in
-                                     run(command: "compact", args)
-                                 },
-                                 renew: renew, plan: plan, rename: rename))
+        .modifier(commandDialogs)
         .confirmationDialog("End this session?",
                             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
                             titleVisibility: .visible, presenting: ending) { end in
@@ -327,6 +325,14 @@ struct SessionView: View {
         }
     }
 
+    private var commandDialogs: CommandDialogs {
+        CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime, atMac: session.openAtMac,
+                       worktree: session.fresh(in: host).worktree, ends: session.endMessage(in: host),
+                       compacting: $compacting, renewing: $renewing, planning: $planning, renaming: $renaming,
+                       exported: $exported, toast: $toast, compact: { run(command: "compact", $0) },
+                       renew: renew, plan: plan, rename: rename)
+    }
+
     /// What slash commands show: the confirmations of `/compact`, `/clear` and `/plan`, the
     /// name `/rename` asks for, `/export`'s share sheet and `/copy`'s confirmation. Apart so
     /// the body type-checks in time.
@@ -334,6 +340,10 @@ struct SessionView: View {
         let agent: Agent
         /// Claude Code takes settings and compacts in place (the Mac's denrei runs it).
         let inPlace: Bool
+        /// The Mac has the conversation: what is changed here waits for it.
+        let atMac: Bool
+        /// The new session of `/clear` starts in a new worktree.
+        let worktree: Bool
         /// What becomes of the session and its conversation once it is ended.
         let ends: String
         @Binding var compacting: String?
@@ -367,13 +377,17 @@ struct SessionView: View {
                                     titleVisibility: .visible, presenting: renewing) { _ in
                     Button("End and Start New", role: .destructive, action: renew)
                 } message: { _ in
-                    Text(ends + "\n" + String(localized: "A new session starts in the same directory with the same settings."))
+                    Text(ends + "\n" + (worktree
+                        ? String(localized: "A new session starts in a new worktree of the same repository, with the same settings. Changes that aren't committed stay in the old one.")
+                        : String(localized: "A new session starts in the same directory with the same settings.")))
                 }
                 .confirmationDialog("Switch to Plan mode?", isPresented: $planning, titleVisibility: .visible) {
                     Button("Switch to Plan Mode", action: plan)
                 } message: {
                     if agent == .codex {
                         Text("Codex is in Plan mode from its next turn, with the same model and effort. It proposes a plan before it changes anything.")
+                    } else if atMac {
+                        Text("Claude Code is in Plan mode once the conversation goes on here, with the same model and effort. It plans, and asks before it changes anything.")
                     } else if inPlace {
                         Text("Claude Code switches to Plan mode at once, with the same model and effort. It plans, and asks before it changes anything.")
                     } else {
@@ -437,7 +451,8 @@ struct SessionView: View {
             run(command: command.name, args)
         case .newSession:
             renewingEnd = host.endCommand(session: session.id)
-            if session.endAsks(in: host) { renewing = command } else { renew() }
+            // A new worktree doesn't have what wasn't committed in this one.
+            if session.endAsks(in: host) || session.fresh(in: host).worktree { renewing = command } else { renew() }
         default:
             break
         }
@@ -495,32 +510,54 @@ struct SessionView: View {
         if let message { session.localNotice(message.userText) }
     }
 
+    /// Stops the turn that runs: at once, or after a confirmation when it was started at the Mac.
+    private func stop() {
+        if session.stopsAtMac { stoppingAtMac = session.stop } else { run(session.stop) }
+    }
+
     /// Ends this session: at once, or after a confirmation when something is lost by it.
     private func end() {
         let request = host.endRequest(session)
         if session.endAsks(in: host) { ending = request } else { run(request.command, quiet: true) }
     }
 
-    /// Ends this session, then launches a new one in its directory with its settings; the
-    /// new launch's screen shows how it starts.
+    /// Launches a new session in this one's directory with its settings, and ends this one once
+    /// that has started, so one that can't be launched costs nothing; the new launch's screen
+    /// shows how it starts.
     private func renew() {
         let s = session.summary
+        let place = session.fresh(in: host)
         let request = LaunchRequest(
             agent: s.agent,
-            candidate: LaunchCandidate(name: URL(fileURLWithPath: s.cwd).lastPathComponent, path: s.cwd, lastUsed: 0, git: false),
-            worktree: false, prompt: "", settings: s.launchSettings)
+            candidate: LaunchCandidate(name: URL(fileURLWithPath: place.path).lastPathComponent, path: place.path,
+                                       lastUsed: 0, git: place.worktree),
+            worktree: place.worktree, prompt: "", settings: s.launchSettings)
         let end = renewingEnd ?? host.endCommand(session: session.id)
         session.draft = ""
         Task {
+            var ended = false
             do {
-                try await host.send(end)
-            } catch {
-                self.error = LaunchRefusal.text(error, for: .end)
-                return
-            }
-            do {
-                let id = try await host.launch(request)
+                let id: String
+                do {
+                    id = try await host.launch(request)
+                } catch let failed as HostConnection.CommandFailed where failed.code == "limit" {
+                    // The list is full: this one makes room.
+                    try await host.send(end)
+                    ended = true
+                    id = try await host.launch(request)
+                }
                 host.openLaunch = id
+                guard !ended, let started = await host.started(launch: id) else {
+                    if !ended { session.localNotice(String(localized: "This session is still open: the new one hadn't started after two minutes.")) }
+                    return
+                }
+                guard started else { return }
+                do {
+                    try await host.send(end)
+                } catch {
+                    // This session's screen is gone: it says so when it is opened.
+                    session.localNotice(LaunchRefusal.text(error, for: .end), level: .warn)
+                }
             } catch {
                 self.error = LaunchRefusal.text(error, for: .start)
             }
@@ -566,7 +603,7 @@ struct SessionView: View {
             }
             if let decision = session.resolutions[approval.n] {
                 self.error = decision == .handedBack
-                    ? String(localized: "This request went back to the Mac. Answer it at the Mac.")
+                    ? String(localized: "This request is no longer open: the turn it was for is over.")
                     : String(localized: "This request changed, and is no longer waiting: \(SessionModel.describe(decision)).")
             } else if session.approval?.n == approval.n {
                 self.error = String(localized: "This request changed; look at it again.")
@@ -610,6 +647,23 @@ struct SessionView: View {
                 session.commandFailed(id, refused: error is HostConnection.CommandFailed)
                 self.error = error.userText
             }
+        }
+    }
+}
+
+/// Asks before Stop ends a turn started in a terminal at the Mac.
+private struct StopAtMacDialog: ViewModifier {
+    @Binding var asked: Command.Op?
+    let stop: (Command.Op) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Stop what runs at the Mac?", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }),
+            titleVisibility: .visible, presenting: asked
+        ) { op in
+            Button("Stop", role: .destructive) { stop(op) }
+        } message: { _ in
+            Text("This turn was started in a terminal at the Mac.")
         }
     }
 }
@@ -998,7 +1052,7 @@ private struct UserBubble: View {
                                 }
                         }
                         // Its images aren't kept here: those are added again in the composer.
-                        if failure.images == 0 {
+                        if failure.resendable {
                             Button(action: resend) { Text("Send Again").frame(minHeight: 44) }.disabled(!canResend)
                         }
                     }
@@ -1145,7 +1199,7 @@ private struct StatusLine: View {
             // The state, not the dots; the time only to the minute, so nothing is read out
             // every second.
             .accessibilityLabel(activity.spoken)
-            .accessibilityValue(Self.spokenValue(seconds, others))
+            .accessibilityValue(Self.spokenValue(seconds, others, running: running))
         }
         if others > 0 {
             Button(action: showTasks) { row }
@@ -1156,10 +1210,11 @@ private struct StatusLine: View {
         }
     }
 
-    private static func spokenValue(_ seconds: Int?, _ others: Int) -> String {
+    private static func spokenValue(_ seconds: Int?, _ others: Int, running: Int) -> String {
         var parts: [String] = []
         if let seconds, case let time = TurnActivity.spokenElapsed(seconds), !time.isEmpty { parts.append(time) }
-        if others > 0 { parts.append(String(localized: "\(others) more running")) }
+        if running > 0 { parts.append(String(localized: "\(running) more running")) }
+        if others > running { parts.append(String(localized: "\(others - running) scheduled")) }
         return parts.joined(separator: ", ")
     }
 

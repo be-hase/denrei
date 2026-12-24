@@ -52,7 +52,7 @@ struct MenuContent: View {
                 .disabled(!model.updater.canCheck)
         }
         Divider()
-        Button("Quit denrei for Mac") { AppDelegate.quit() }
+        Button("Quit denrei for Mac") { model.quit() }
             .keyboardShortcut("q")
     }
 

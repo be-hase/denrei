@@ -2591,3 +2591,90 @@ fn a_delivered_instruction_stays_delivered_after_a_restart() {
     assert!(!unknown(true));
     assert!(unknown(false));
 }
+
+#[test]
+fn what_a_stop_of_the_daemon_ends_is_told() {
+    for orderly in [true, false] {
+        let lab = Lab::new();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("denrei.db");
+        {
+            let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+            e.set_launch_locations(lab.locations());
+            idle_owned(&lab, &mut e);
+            let run = e.launches.values().next().unwrap().run;
+            let (door, _asks) = tokio::sync::mpsc::unbounded_channel();
+            e.tasks_door(LSID, run, door);
+            let list = json!({"background_tasks": [
+                {"id": "b1", "type": "shell", "status": "running", "description": "npm run dev"},
+                {"id": "c1", "type": "schedule", "status": "running", "description": "check"},
+            ]});
+            e.owned_background(LSID, run, &list);
+            if orderly {
+                e.stop_owned_driver();
+            }
+            e.shutdown();
+        }
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let bodies: Vec<_> = e
+            .events_page(LSID, 0)
+            .into_iter()
+            .map(|ev| ev.body)
+            .collect();
+        let told = notices(&bodies, "background.stopped");
+        assert_eq!(told.len(), 1, "{orderly}");
+        assert!(told[0].ends_with(": npm run dev"));
+        // One that was killed can't say what was scheduled.
+        let waits = notices(&bodies, "schedule.waits");
+        assert_eq!(waits.len(), usize::from(orderly));
+    }
+}
+
+#[test]
+fn settings_changed_while_the_mac_has_it_are_said_to_come_later() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_owned(&lab, &mut e);
+    let run = e.launches[&id].run;
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    e.owned_exited(LSID, run, None);
+    let mut events = e.subscribe();
+    let settings = LaunchSettings {
+        effort: Some("high".into()),
+        ..e.launches[&id].rec.settings.clone()
+    };
+    let r = e.owned_settings("c", &id, LSID, settings);
+    e.commit();
+    assert_eq!(
+        r.text()
+            .and_then(|t| t.code().map(str::to_owned))
+            .as_deref(),
+        Some("claude_settings_later")
+    );
+    let told = notices(&drain(&mut events), "launch.settings_changed");
+    assert_eq!(
+        told,
+        ["The new settings apply once the conversation goes on here."]
+    );
+}
+
+#[test]
+fn an_instruction_queued_says_what_it_is() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    bound_claude(&lab, &mut e, "go");
+    let mut events = e.subscribe();
+    let key = "sk-abcdefghijklmnopqrstuvwxyz012345";
+    assert!(lab_send(&mut e, LSID, &format!("then use {key}")).ok);
+    assert!(lab_send(&mut e, LSID, &"x".repeat(MESSAGE_WITH_PREVIEWS + 1)).ok);
+    let texts: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::PromptState { text, .. } => text,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(texts[0].starts_with("then use [REDACTED"), "{}", texts[0]);
+    assert!(texts[1].len() < MESSAGE_WITH_PREVIEWS);
+}

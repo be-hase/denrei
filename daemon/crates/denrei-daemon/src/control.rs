@@ -1284,7 +1284,23 @@ async fn resume_cli(
                 return failed("resume.release needs a session");
             };
             // An interrupt names the turn it was asked for, so it never stops another.
-            let interrupt = args.get("interrupt_turn").and_then(Value::as_i64);
+            // What runs in the background is named the same way.
+            let interrupt = args
+                .get("interrupt_turn")
+                .and_then(Value::as_i64)
+                .map(|turn| crate::engine::Interrupt {
+                    turn,
+                    background: args
+                        .get("interrupt_background")
+                        .and_then(Value::as_array)
+                        .map(|l| {
+                            l.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                });
             let deadline = tokio::time::Instant::now() + RESUME_WAIT;
             // By its start time too, so that the pid given to another process later doesn't
             // keep the conversation.

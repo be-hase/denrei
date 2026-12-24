@@ -196,6 +196,9 @@ struct ResumeSheet: View {
 /// on with (docs/spec/07-ios-app.md#new-session). Picking one goes back to the form.
 struct ConversationPicker: View {
     let choice: ConversationChoice
+    /// What opens the session a conversation (its id) has in the list of sessions; nil when it
+    /// has none there.
+    var open: (_ conversation: String) -> (() -> Void)? = { _ in nil }
     /// Asks for the first page again, or for the next one with one to show.
     let load: (_ more: Bool, _ shows: @escaping (PastConversation) -> Bool) -> Void
     @State private var query = ""
@@ -219,14 +222,16 @@ struct ConversationPicker: View {
             ForEach(days) { day in
                 Section {
                     ForEach(day.conversations) { c in
-                        row(picked: choice.picked?.id == c.id) {
-                            choice.pick(c)
+                        // One in use in a session of the list: that is where it goes on.
+                        let shown = c.available ? nil : open(c.id)
+                        row(picked: choice.picked?.id == c.id, leads: shown != nil) {
+                            if let shown { shown() } else { choice.pick(c) }
                         } label: {
                             PastConversationLabel(conversation: c)
                         }
                         // In use, or open at the Mac in what denrei can't close: it can't go on
                         // here until it ends there.
-                        .disabled(!c.available)
+                        .disabled(!c.available && shown == nil)
                     }
                 } header: {
                     switch day.id {
@@ -250,7 +255,10 @@ struct ConversationPicker: View {
         load(more) { $0.matches(query) }
     }
 
-    private func row(picked: Bool, pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+    /// `leads`: it opens a session, rather than being picked.
+    private func row(picked: Bool, leads: Bool = false, pick: @escaping () -> Void, @ViewBuilder label: () -> some View)
+        -> some View
+    {
         Button {
             pick()
             dismiss()
@@ -258,6 +266,10 @@ struct ConversationPicker: View {
             HStack(spacing: 10) {
                 label()
                 Spacer(minLength: 0)
+                if leads {
+                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
                 if picked {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.semibold))

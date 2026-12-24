@@ -1751,6 +1751,40 @@ fn message_vectors() -> Value {
                 reason: None,
                 detail: None,
                 position: None,
+                text: None,
+                partial: false,
+                images: None,
+                command: None,
+            },
+        }))
+        .unwrap(),
+        "prompt_queued": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 11,
+            at: 1_765_700_000_400,
+            body: EventBody::prompt_queued(
+                "0193b2c4-0000-7000-8000-000000000001",
+                Some(Text::queued_at_mac()),
+                2,
+                ("/review-pr 42".into(), true),
+                1,
+                Some(PromptCommand {
+                    name: "review-pr".into(),
+                    args: "42".into(),
+                }),
+            ),
+        }))
+        .unwrap(),
+        "tool_lost": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 13,
+            at: 1_765_700_000_550,
+            body: EventBody::ToolFinished {
+                tool_use_id: Some("toolu_1".into()),
+                ok: false,
+                excerpt: None,
+                image: None,
+                lost: true,
             },
         }))
         .unwrap(),

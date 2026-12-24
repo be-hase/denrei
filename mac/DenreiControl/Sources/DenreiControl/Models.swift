@@ -46,11 +46,15 @@ public struct DaemonStatus: Sendable, Equatable {
         /// The session's name, if it has one.
         public var title: String?
         public var device: String
+        /// It was opened in a terminal here while a turn from the device runs, which the terminal
+        /// doesn't have. False: it was open in one, and went on on the device.
+        public var opened: Bool
 
-        public init(id: String, title: String?, device: String) {
+        public init(id: String, title: String?, device: String, opened: Bool = false) {
             self.id = id
             self.title = title
             self.device = device
+            self.opened = opened
         }
     }
 
@@ -121,7 +125,8 @@ public struct DaemonStatus: Sendable, Equatable {
         installedPlugins = Self.installedPlugins(o["installed_plugins"])
         continued = (o["continued"]?.arrayValue ?? []).compactMap { entry in
             guard let id = entry["id"]?.stringValue, let device = entry["device"]?.stringValue else { return nil }
-            return Continued(id: id, title: entry["title"]?.stringValue, device: device)
+            return Continued(
+                id: id, title: entry["title"]?.stringValue, device: device, opened: entry["opened"]?.boolValue ?? false)
         }
     }
 
@@ -301,6 +306,16 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
     public var handoff: Bool
     /// Nothing was said in it yet: there is no conversation for a terminal to open.
     public var empty: Bool
+    /// What runs in the background of the daemon's process, by its titles.
+    public var background: [String] = []
+    /// Something is scheduled in it (`/loop`), which the daemon's process runs.
+    public var scheduled = false
+    /// How many instructions from devices wait.
+    public var queued = 0
+    /// Codex: another Codex at the Mac has the thread (the ChatGPT app).
+    public var elsewhere = false
+    /// Codex: the thread is archived.
+    public var archived = false
 
     public init(
         id: String, agent: String, title: String?, cwd: String, device: String, place: Place, busy: Bool,
@@ -328,14 +343,27 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         busy = v["busy"]?.boolValue ?? false
         handoff = v["handoff"]?.boolValue ?? false
         empty = v["empty"]?.boolValue ?? false
+        background = v["background"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        scheduled = v["scheduled"]?.boolValue ?? false
+        queued = v["queued"]?.intValue.map { Int($0) } ?? 0
+        elsewhere = v["elsewhere"]?.boolValue ?? false
+        archived = v["archived"]?.boolValue ?? false
     }
 
+    /// The daemon runs a turn of it that ends with the daemon. A Codex turn goes on in Codex.
+    public var stopsTurn: Bool { busy && place == .daemon }
+
+    /// Something of it is lost when the daemon stops: a turn, what runs in the background, or
+    /// what waits; or stands still, as what is scheduled does.
+    public var stopLoses: Bool { stopsTurn || !background.isEmpty || scheduled || queued > 0 }
+
     /// Whether `denrei resume` can open it: not while a terminal has it or is opening it, or
-    /// a process from before a restart may have it, nor before its first prompt.
+    /// a process from before a restart may have it, nor before its first prompt; nor a Codex
+    /// thread that another Codex has, or that is archived.
     public var canOpen: Bool {
         switch place {
         case .mac, .leftover: false
-        default: !handoff && !empty
+        default: !handoff && !empty && !elsewhere && !archived
         }
     }
 

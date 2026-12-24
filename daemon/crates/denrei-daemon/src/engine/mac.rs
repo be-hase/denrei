@@ -67,6 +67,27 @@ pub struct MacConversation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
     pub last_active_at: i64,
+    /// What runs in the background of the daemon's process, by its titles: it ends with the
+    /// process.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<String>,
+    /// Something is scheduled in it (`/loop`), which the daemon's process runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
+    /// How many instructions from devices wait.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queued: usize,
+    /// Codex: another Codex at the Mac has the thread (the ChatGPT app), so a terminal can't
+    /// open it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+    /// Codex: the thread is archived, so a terminal can't open it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a request of the Mac's reads off the engine lock (`Engine::mac_scan`): Claude Code's
@@ -130,6 +151,21 @@ impl MacScan {
     }
 }
 
+/// What the user agreed to stop for a hand-off: the turn of generation `turn`, and what ran in
+/// the background, by its ids, as an earlier answer said (`MacRelease`).
+#[derive(Debug, Clone, Default)]
+pub struct Interrupt {
+    pub turn: i64,
+    pub background: Vec<String>,
+}
+
+impl Interrupt {
+    /// Whether it says all of `running`: something begun since wasn't agreed to.
+    fn covers(&self, running: &[(String, String)]) -> bool {
+        running.iter().all(|(id, _)| self.background.contains(id))
+    }
+}
+
 /// The answer to a request to hand a conversation to a terminal.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MacRelease {
@@ -137,7 +173,8 @@ pub struct MacRelease {
     pub agent: Agent,
     /// `free`: open it with `program` and `args` in `cwd`, with `env`, now. `releasing`: the
     /// daemon's process is still ending; ask again (`mac_handoff_poll`). `busy`: a turn
-    /// runs (`turn`), and its interrupt wasn't asked for, so nothing was changed.
+    /// runs (`turn_runs`), or something runs in the background (`background`), which would be
+    /// stopped, and that wasn't asked for (an interrupt of `turn`), so nothing was changed.
     /// `superseded`: a device took the conversation up again, or the hand-off expired.
     /// `mac`, `leftover`: as `held` says; nothing opens it. `empty`: nothing was said in it yet,
     /// so nothing could; it stays the daemon's (`message` says so).
@@ -146,6 +183,14 @@ pub struct MacRelease {
     /// While `busy`: the turn's generation, which an interrupt names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub turn_runs: bool,
+    /// While `busy`: what runs in the background of it, by its titles, and by the ids an
+    /// interrupt names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background_ids: Vec<String>,
     /// The command that opens it (`claude --resume <id>`, `codex resume <id>`), only while
     /// it is `free`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +209,8 @@ pub struct MacRelease {
 }
 
 /// A conversation a device went on with that was open in a terminal at the Mac, which was closed
-/// for it: denrei for Mac tells the user of it there.
+/// for it, or one opened there while a device's turn runs (`opened`): denrei for Mac tells the
+/// user of it there.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Continued {
     /// Unique among them, also across daemons.
@@ -175,6 +221,9 @@ pub struct Continued {
     pub device: String,
     /// When (ms since the epoch).
     pub at: i64,
+    /// It was opened in a terminal while the daemon's turn runs, which the terminal doesn't have.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
 }
 
 /// How long one is told of, and how many at most: denrei for Mac asks every 30 seconds.
@@ -195,6 +244,19 @@ impl Engine {
 
     /// Session `sid` was closed in a terminal at the Mac, for `device`.
     pub(super) fn note_continued(&mut self, sid: &str, device: String) {
+        self.note_at_mac(sid, device, false);
+    }
+
+    /// Session `sid` was opened in a terminal at the Mac while a turn of the daemon's runs.
+    pub(super) fn note_opened(&mut self, sid: &str) {
+        let device = self
+            .owned_launch(sid)
+            .map(|l| l.rec.device_name.clone())
+            .unwrap_or_default();
+        self.note_at_mac(sid, device, true);
+    }
+
+    fn note_at_mac(&mut self, sid: &str, device: String, opened: bool) {
         let Some(s) = self.sessions.get(sid) else {
             return;
         };
@@ -204,6 +266,7 @@ impl Engine {
             title,
             device,
             at: now_ms(),
+            opened,
         });
         if self.continued.len() > CONTINUED_MAX {
             self.continued.pop_front();
@@ -299,6 +362,8 @@ impl Engine {
             Agent::Codex => "shared",
         };
         let s = &self.sessions[sid];
+        let l = &self.launches[&lid];
+        let daemons = l.held == Held::Daemon;
         let busy = match agent {
             Agent::Claude => self.owned_busy(sid),
             Agent::Codex => s.turn_active() || s.rec.turn == TurnState::Stopping,
@@ -330,6 +395,15 @@ impl Engine {
             empty: self.owned_unbegun(sid),
             program: self.mac_program(agent),
             last_active_at: s.rec.last_active_at,
+            background: if daemons {
+                self.work_titles(sid)
+            } else {
+                Vec::new()
+            },
+            scheduled: daemons && self.has_schedule(sid),
+            queued: s.queue.len(),
+            elsewhere: l.elsewhere().is_some(),
+            archived: l.archived(),
         })
     }
 
@@ -355,7 +429,7 @@ impl Engine {
     pub fn mac_release(
         &mut self,
         key: &str,
-        interrupt: Option<i64>,
+        interrupt: Option<Interrupt>,
         holder: Option<(u32, String)>,
         seen: &MacSeen,
     ) -> Result<MacRelease, String> {
@@ -365,7 +439,7 @@ impl Engine {
     fn mac_release_now(
         &mut self,
         key: &str,
-        interrupt: Option<i64>,
+        interrupt: Option<Interrupt>,
         holder: Option<(u32, String)>,
     ) -> Result<MacRelease, String> {
         let Some(sid) = self.mac_session(key) else {
@@ -387,9 +461,17 @@ impl Engine {
             .is_some_and(|l| l.shown_held() == Held::Daemon)
             && self.owned_busy(&sid);
         let turn = self.sessions[&sid].rec.turn_gen;
-        if busy && interrupt != Some(turn) {
+        // What runs in the background would end with the daemon's process, too.
+        let background = match self.owned_launch(&sid).map(|l| l.shown_held()) {
+            Some(Held::Daemon) => self.work(&sid),
+            _ => Vec::new(),
+        };
+        let asked = interrupt.is_some_and(|i| i.turn == turn && i.covers(&background));
+        if (busy || !background.is_empty()) && !asked {
             out.state = "busy";
             out.turn = Some(turn);
+            out.turn_runs = busy;
+            (out.background_ids, out.background) = background.into_iter().unzip();
             return Ok(out);
         }
         // Nothing to resume: let go of, `claude --resume` would find no conversation, and what
@@ -404,7 +486,7 @@ impl Engine {
             return Ok(out);
         }
         let command_id = format!("mac-{}", self.next_id());
-        let r = self.session_release(&command_id, &sid, busy, now_ms());
+        let r = self.let_go(&command_id, &sid, busy, now_ms(), true);
         if !r.ok {
             self.mac_commit()?;
             return Err(r.message.unwrap_or_else(|| "the daemon refused".into()));
@@ -426,6 +508,7 @@ impl Engine {
                 until: Instant::now() + if free { HANDOFF_KEPT } else { HANDOFF_ENDING },
             };
             self.mac_handoffs.insert(sid.clone(), handoff);
+            self.tell_queued_for_mac(&sid);
         }
         out.state = match held {
             Some("released") => "free",
@@ -606,6 +689,9 @@ impl Engine {
             state: "releasing",
             cwd: s.map(|s| s.rec.cwd.clone()).unwrap_or_default(),
             turn: None,
+            turn_runs: false,
+            background: vec![],
+            background_ids: vec![],
             command: None,
             program: None,
             args: vec![],

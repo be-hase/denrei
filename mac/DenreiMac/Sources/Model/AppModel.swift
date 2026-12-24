@@ -58,6 +58,11 @@ import os
         supervisor.start()
         watchMenu()
         restartPolling()
+        updater.mayRelaunch = { [weak self] in
+            await self?.mayStop(
+                String(localized: "Restart now to update?"), go: String(localized: "Restart"),
+                stay: String(localized: "Update When I Quit")) ?? true
+        }
         updater.start()
     }
 
@@ -270,6 +275,8 @@ import os
         if c.empty, !c.busy, c.place != .mac, c.place != .leftover {
             return String(localized: "Needs its first prompt from your iPhone")
         }
+        if c.elsewhere { return String(localized: "Open in another app at the Mac") }
+        if c.archived { return String(localized: "Archived") }
         switch c.place {
         case .daemon:
             return c.busy ? String(localized: "Running on your iPhone") : String(localized: "Can be opened at the Mac")
@@ -394,9 +401,65 @@ import os
 
     func setHub(_ on: Bool) {
         guard on != hub else { return }
-        hub = on
-        UserDefaults.standard.set(on, forKey: DaemonSupervisor.hubKey)
-        Task { await supervisor.restart() }
+        Task {
+            guard await mayStop(
+                String(localized: "Restart denrei now?"), go: String(localized: "Restart"),
+                why: String(localized: "This setting takes effect once denrei has restarted.")), on != hub
+            else { return }
+            hub = on
+            UserDefaults.standard.set(on, forKey: DaemonSupervisor.hubKey)
+            await supervisor.restart()
+        }
+    }
+
+    /// The menu's Quit.
+    func quit() {
+        Task {
+            if await mayStop(String(localized: "Quit denrei for Mac?"), go: String(localized: "Quit")) { AppDelegate.quit() }
+        }
+    }
+
+    /// Whether the daemon may stop: asked when something devices started would be lost by it
+    /// (`DeviceConversation.stopLoses`). A daemon started elsewhere isn't stopped with the app.
+    func mayStop(
+        _ title: String, go: String, stay: String = String(localized: "Cancel"), why: String? = nil
+    ) async -> Bool {
+        guard !askingToStop else { return false }
+        guard supervisor.state == .running else { return true }
+        askingToStop = true
+        defer { askingToStop = false }
+        // Asked now, not as the last poll had it. No answer is no "nothing runs".
+        let lost = try? await client.deviceConversations().filter(\.stopLoses)
+        if let lost, lost.isEmpty { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = lost.map { Self.stopText($0, why: why) } ?? [
+            why, String(localized: "denrei didn't say whether something still runs from your iPhone. It would stop."),
+        ].compactMap(\.self).joined(separator: "\n")
+        alert.addButton(withTitle: go)
+        alert.addButton(withTitle: stay)
+        return await Alerts.present(alert) == .alertFirstButtonReturn
+    }
+
+    private var askingToStop = false
+
+    /// What stopping the daemon does to `lost`, a line for each conversation.
+    static func stopText(_ lost: [DeviceConversation], why: String?) -> String {
+        let shown = 6
+        var lines = [why, String(localized: "This stops what these conversations from your iPhone are doing:")].compactMap(\.self)
+        for c in lost.prefix(shown) {
+            var parts: [String] = []
+            if c.stopsTurn { parts.append(String(localized: "a running turn")) }
+            if !c.background.isEmpty {
+                parts.append(String(localized: "in the background: \(short(c.background.joined(separator: ", "), limit: 60))"))
+            }
+            if c.queued > 0 { parts.append(String(localized: "instructions waiting: \(c.queued)")) }
+            if c.scheduled { parts.append(String(localized: "a schedule, until your next instruction")) }
+            lines.append("• " + String(localized: "\(short(c.name, limit: 40)) — \(parts.formatted(.list(type: .and, width: .narrow)))"))
+        }
+        if lost.count > shown { lines.append(String(localized: "and \(lost.count - shown) more")) }
+        return lines.joined(separator: "\n")
     }
 
     func openLogs() {

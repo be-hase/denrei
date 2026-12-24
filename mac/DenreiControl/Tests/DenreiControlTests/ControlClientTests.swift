@@ -265,10 +265,11 @@ import Testing
             DaemonStatus(appStatus: [
                 "continued": [
                     ["id": "1", "title": "Fix the build", "device": "iPhone", "at": 1_798_039_486_455],
-                    ["id": "2", "device": "iPhone"], ["title": "no id"],
+                    ["id": "2", "device": "iPhone", "opened": true], ["title": "no id"],
                 ]
             ]).continued == [
-                .init(id: "1", title: "Fix the build", device: "iPhone"), .init(id: "2", title: nil, device: "iPhone"),
+                .init(id: "1", title: "Fix the build", device: "iPhone"),
+                .init(id: "2", title: nil, device: "iPhone", opened: true),
             ])
         // As the daemon writes it: the local path's port or null, the relay's connection time
         // in Unix seconds.
@@ -304,16 +305,27 @@ import Testing
                      "held": "released", "handoff": true],
                     ["session": "claude:u4", "agent": "claude", "id": "u4", "cwd": "/work/new",
                      "held": "daemon", "empty": true],
+                    ["session": "claude:u5", "agent": "claude", "id": "u5", "cwd": "/work/bg",
+                     "held": "daemon", "background": ["npm run dev"], "scheduled": true, "queued": 2],
+                    ["session": "codex:e", "agent": "codex", "id": "e", "cwd": "/work/app2",
+                     "held": "shared", "elsewhere": true, "busy": true],
+                    ["session": "codex:a", "agent": "codex", "id": "a", "cwd": "/work/old",
+                     "held": "shared", "archived": true],
                     ["agent": "claude"],
                 ]
             ])
         }
         let list = try await daemon.client.deviceConversations()
-        #expect(list.map(\.id) == ["claude:u1", "claude:u2", "codex:t", "claude:u3", "claude:u4"])
-        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc", "new"])
-        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released, .daemon])
-        #expect(list.map(\.canOpen) == [true, false, true, false, false])
+        #expect(list.map(\.id) == [
+            "claude:u1", "claude:u2", "codex:t", "claude:u3", "claude:u4", "claude:u5", "codex:e", "codex:a",
+        ])
+        #expect(list.map(\.name) == ["Fix the build", "lib", "web", "doc", "new", "bg", "app2", "old"])
+        #expect(list.map(\.place) == [.daemon, .mac, .shared, .released, .daemon, .daemon, .shared, .shared])
+        #expect(list.map(\.canOpen) == [true, false, true, false, false, true, false, false])
         #expect(list.first?.busy == true)
+        // What a stop of the daemon ends: not a Codex turn, which goes on in Codex.
+        #expect(list.map(\.stopLoses) == [true, false, false, false, false, true, false, false])
+        #expect(list[5].background == ["npm run dev"] && list[5].scheduled && list[5].queued == 2)
     }
 
     @Test func noDeviceConversationsFromAnOlderDaemon() async throws {

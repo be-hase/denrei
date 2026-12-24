@@ -13,6 +13,8 @@ struct ApprovalCard: View {
     /// How tall the card may be: it scrolls as a whole where it doesn't fit, and with hardly
     /// any room (a large text size, a phone on its side, the keyboard) opens in a sheet.
     var available: CGFloat = .infinity
+    /// It is asked by a turn started in a terminal at the Mac (Codex), where it can be answered too.
+    var atMac = false
     /// Whether the answer was taken up: not when Face ID was cancelled, say.
     let decide: (Decision, String?) async -> Bool
 
@@ -86,10 +88,11 @@ struct ApprovalCard: View {
                     let now = Date.now
                     if until > now, until.timeIntervalSince(now) <= 3601 {
                         let left = Text(timerInterval: now...until, countsDown: true)
-                        Text("\(left) left", comment: "The time until an approval goes back to the Mac")
+                        Text("\(left) left", comment: "The time an approval still waits for an answer")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("Goes back to the Mac at \(until, style: .time)")
+                            .accessibilityLabel(atMac ? "Can be answered only at the Mac from \(until, style: .time)"
+                                                : "Denied at \(until, style: .time) without an answer")
                     }
                 }
             }
@@ -131,7 +134,9 @@ struct ApprovalCard: View {
                     SessionRulesText(rules: approval.sessionRules, partial: approval.sessionRulesPartial)
                 }
                 if !approval.exactNumbers {
-                    Text("A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it.")
+                    Text(atMac
+                         ? "A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it."
+                         : "A number in this request can't be shown exactly as the Mac sent it, so it can only be denied.")
                         .font(.caption).foregroundStyle(Color.warningText)
                 }
                 if !showsInputByDefault {
@@ -143,8 +148,7 @@ struct ApprovalCard: View {
                         .textFieldStyle(.roundedBorder)
                 }
                 if agent == .codex {
-                    // Codex takes no session-wide rules from hooks (docs/spec/02-agent-adapters.md).
-                    Text("Allow applies to this request only. Codex may still ask at the Mac if its rules require approval there.")
+                    Text("Allow applies to this request only.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 // In a row, or one under the other where they don't fit.
@@ -258,11 +262,11 @@ struct SessionRulesText: View {
         let lines = SessionRules.lines(rules)
         Group {
             if partial {
-                Text("Allow for this session would also add rules that masking changed, so they can't be shown in full here: \(lines.joined(separator: "; ")). Answer at the Mac to grant them.")
+                Text("Allow for this session would also add rules that masking changed, so they can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
             } else if lines.isEmpty {
                 Text("Allow for this session adds no rule here: it allows this request only.")
             } else if !SessionRules.allKnown(rules) {
-                Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Answer at the Mac to grant them.")
+                Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
             } else {
                 Text("Allow for this session also applies, until the session ends: \(lines.joined(separator: "; "))")
             }

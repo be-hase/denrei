@@ -2,8 +2,9 @@ import DenreiControl
 import Foundation
 import UserNotifications
 
-/// Tells the user at the Mac that a conversation open in a terminal here went on on a device:
-/// the daemon closed Claude Code there for it, and nothing in the terminal says why.
+/// Tells the user at the Mac what a terminal here doesn't say: that a conversation open in it went
+/// on on a device, for which the daemon closed Claude Code there; or that one just opened in it
+/// lacks the turn that still runs from a device.
 @MainActor final class ContinuedNotices {
     private var told: Set<String> = []
 
@@ -28,8 +29,13 @@ import UserNotifications
 
     static func content(_ c: DaemonStatus.Continued) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = String(localized: "Continued on \(c.device)")
         content.subtitle = c.title ?? ""
+        if c.opened {
+            content.title = String(localized: "A turn from \(c.device) is still running")
+            content.body = String(localized: "The terminal doesn't have it. To go on here, close the conversation there once the turn has ended, and open it again.")
+            return content
+        }
+        content.title = String(localized: "Continued on \(c.device)")
         content.body = String(localized: "It was closed in the terminal, which shows the command that opens it again.")
         return content
     }

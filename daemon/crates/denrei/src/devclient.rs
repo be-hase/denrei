@@ -264,7 +264,8 @@ impl State {
                         // A Codex thread another Codex has: it is held by nobody here.
                         Some(m) => {
                             let held = l.held.as_deref().unwrap_or("elsewhere");
-                            format!("{held} ({}, {})", m.place, m.state)
+                            let scheduled = if m.scheduled { ", scheduled" } else { "" };
+                            format!("{held} ({}, {}{scheduled})", m.place, m.state)
                         }
                         None if l.archived => "archived".into(),
                         None => l.held.clone()?,
@@ -401,6 +402,7 @@ impl State {
                 state,
                 reason,
                 position,
+                text: said,
                 ..
             } => {
                 let mut text = format!("  instruction: {state:?}");
@@ -409,6 +411,9 @@ impl State {
                 }
                 if let Some(r) = reason {
                     text.push_str(&format!(": {r}"));
+                }
+                if let Some(said) = said {
+                    text.push_str(&format!(" \u{201c}{said}\u{201d}"));
                 }
                 p(text);
             }

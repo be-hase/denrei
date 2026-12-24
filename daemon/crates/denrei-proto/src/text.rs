@@ -367,10 +367,12 @@ fixed! {
     event_withheld = "An event was withheld because masking changed its structure.";
     claude_settings_changed = "Claude Code restarted with the new settings.";
     claude_settings_taken = "Claude Code runs with the new settings.";
-    opened_at_mac_waits = "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.";
+    claude_settings_later = "The new settings apply once the conversation goes on here.";
+    opened_at_mac_waits = "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there.";
     claude_app_answers = "The Claude app at the Mac works in this conversation too. What you send waits until it is done.";
     answered_twice = "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.";
     turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
+    schedule_waits = "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
     earlier_turns_left_out = "Earlier turns at the Mac aren't shown here.";
@@ -490,6 +492,29 @@ impl Text {
         .with("what", what)
     }
 
+    /// The conversation was opened at the Mac, which ended the daemon's process and what ran in
+    /// the background in it. `what`: the titles of it.
+    pub fn background_stopped_for_mac(what: &str) -> Self {
+        Self::coded(
+            "background_stopped_for_mac",
+            format!(
+                "The conversation was opened at the Mac, which stopped what ran in the background here: {what}"
+            ),
+        )
+        .with("what", what)
+    }
+
+    /// The daemon restarted, and what ran in the background ended with it.
+    pub fn background_stopped_by_restart(what: &str) -> Self {
+        Self::coded(
+            "background_stopped_by_restart",
+            format!(
+                "denrei on the Mac restarted, which stopped what ran in the background: {what}"
+            ),
+        )
+        .with("what", what)
+    }
+
     /// The queue is full.
     pub fn queue_full(waiting: usize) -> Self {
         Self::coded(
@@ -510,11 +535,13 @@ impl Text {
         .with("waiting", waiting)
     }
 
-    /// `maxLaunched` launched sessions run already.
+    /// `maxLaunched` launched sessions are open already, whatever they do.
     pub fn launches_full(running: usize) -> Self {
         Self::coded(
             "launches_full",
-            format!("{running} launched sessions are already running; end one first"),
+            format!(
+                "denrei keeps {running} sessions at most; end one or take it off the list first"
+            ),
         )
         .with("running", running)
     }
@@ -609,6 +636,20 @@ impl Text {
             "approval_unshown",
             format!(
                 "Denied a request devices can't show ({}): {summary}",
+                why.english()
+            ),
+        )
+        .with("why", why.code())
+        .with("summary", summary)
+    }
+
+    /// Notice `approval.unshown`: a request devices can't show, in a turn of the Mac's, which is
+    /// answered there; `summary` is the tool's, masked.
+    pub fn approval_unshown_at_mac(why: AtPc, summary: &str) -> Self {
+        Self::coded(
+            "approval_unshown_at_mac",
+            format!(
+                "A request devices can't show waits at the Mac ({}): {summary}",
                 why.english()
             ),
         )
@@ -1027,6 +1068,8 @@ impl Text {
             Text::queue_full(20),
             Text::queue_full_waking(20),
             Text::background_done("Agent \"Look for the config loader\" completed"),
+            Text::background_stopped_for_mac("npm run dev"),
+            Text::background_stopped_by_restart("npm run dev"),
             Text::launches_full(4),
             Text::command_not_found("codex"),
             Text::ended_from("my iPhone"),
@@ -1039,6 +1082,7 @@ impl Text {
             Text::approval_at_pc(AtPc::TooManyWaiting, "Bash: ls"),
             Text::approval_at_pc(AtPc::TooLarge, "Write: notes.md"),
             Text::approval_unshown(AtPc::TooLarge, "Write: notes.md"),
+            Text::approval_unshown_at_mac(AtPc::TooLarge, "Write: notes.md"),
             Text::released("claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"),
             Text::claude_too_old("2.1.300", "2.1.354"),
             Text::dir_changed("/Users/u/app"),

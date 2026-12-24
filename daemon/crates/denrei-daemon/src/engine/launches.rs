@@ -152,6 +152,7 @@ pub(super) fn at_mac(hold: Option<&MacHold>) -> Option<denrei_proto::AtMac> {
         take_over: name.is_some(),
         hold: name,
         remote: h.remote,
+        scheduled: h.scheduled,
         ..Default::default()
     })
 }
@@ -1379,16 +1380,9 @@ impl Engine {
             if let Some(w) = &s.waiter {
                 let _ = w.tx.send(WaitSignal::Wake);
             }
+            let queued = self.prompt_queued(&p, None, position);
             self.ops.push(StoreOp::Prompt(p));
-            self.emit(
-                sid,
-                EventBody::prompt_state(
-                    rec.command_id.clone(),
-                    PromptState::Queued,
-                    None,
-                    Some(position),
-                ),
-            );
+            self.emit(sid, queued);
         }
     }
 

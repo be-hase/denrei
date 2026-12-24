@@ -259,10 +259,10 @@ struct LaunchTests {
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
             != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
         let limit = LaunchRefusal.text(HostConnection.CommandFailed(
-            code: "limit", message: MacText("3 launched sessions are already running; end one first", detail: .object([
+            code: "limit", message: MacText("denrei keeps 3 sessions at most; end one or take it off the list first", detail: .object([
                 "code": .string("launches_full"), "running": .integer(3),
             ]))), for: .start)
-        #expect(limit.contains("3 launched sessions"))
+        #expect(limit.contains("denrei keeps 3 sessions"))
         // An unknown code: the Mac's own words.
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")), for: .start) == "The Mac refused: odd thing")
         #expect(LaunchRefusal.advice(

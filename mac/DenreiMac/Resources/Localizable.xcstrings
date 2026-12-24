@@ -109,6 +109,36 @@
         }
       }
     },
+    "a running turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中のターン"
+          }
+        }
+      }
+    },
+    "a schedule, until your next instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予定（次の指示を送るまで）"
+          }
+        }
+      }
+    },
+    "A turn from %@ is still running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@からのターンがまだ実行中です"
+          }
+        }
+      }
+    },
     "About denrei for Mac" : {
       "localizations" : {
         "ja" : {
@@ -166,6 +196,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "システム設定でdenrei for Macを許可してください"
+          }
+        }
+      }
+    },
+    "Archived" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アーカイブされています"
           }
         }
       }
@@ -458,6 +498,16 @@
         }
       }
     },
+    "denrei didn't say whether something still runs from your iPhone. It would stop." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneからの処理がまだ動いているか確認できませんでした。動いていれば止まります。"
+          }
+        }
+      }
+    },
     "Devices" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -553,6 +603,16 @@
         }
       }
     },
+    "in the background: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンド：%@"
+          }
+        }
+      }
+    },
     "In the denrei app, tap + and scan this code." : {
       "localizations" : {
         "ja" : {
@@ -609,6 +669,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiコマンドラインツールをインストールしますか？"
+          }
+        }
+      }
+    },
+    "instructions waiting: %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中の指示：%lld件"
           }
         }
       }
@@ -1004,6 +1074,16 @@
         }
       }
     },
+    "Open in another app at the Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのほかのアプリで使用中"
+          }
+        }
+      }
+    },
     "Open Logs" : {
       "localizations" : {
         "ja" : {
@@ -1220,12 +1300,32 @@
         }
       }
     },
+    "Quit" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了"
+          }
+        }
+      }
+    },
     "Quit denrei for Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "denrei for Macを終了"
+          }
+        }
+      }
+    },
+    "Quit denrei for Mac?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macを終了しますか？"
           }
         }
       }
@@ -1266,6 +1366,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名前を変更…"
+          }
+        }
+      }
+    },
+    "Restart" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動"
+          }
+        }
+      }
+    },
+    "Restart denrei now?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiを今すぐ再起動しますか？"
+          }
+        }
+      }
+    },
+    "Restart now to update?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今すぐ再起動してアップデートしますか？"
           }
         }
       }
@@ -1504,6 +1634,16 @@
         }
       }
     },
+    "The terminal doesn't have it. To go on here, close the conversation there once the turn has ended, and open it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルには、そのターンの内容が入っていません。ここで続けるには、ターンが終わってから会話をいったん閉じて、開き直してください。"
+          }
+        }
+      }
+    },
     "There is already %@ named denrei in %@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder." : {
       "localizations" : {
         "en" : {
@@ -1536,6 +1676,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このビルドにはdenreiが含まれていません"
+          }
+        }
+      }
+    },
+    "This setting takes effect once denrei has restarted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この設定は、denreiを再起動すると有効になります。"
+          }
+        }
+      }
+    },
+    "This stops what these conversations from your iPhone are doing:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneから使っている次の会話の処理が止まります："
           }
         }
       }
@@ -1586,6 +1746,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denrei for Mac %@にアップデート…"
+          }
+        }
+      }
+    },
+    "Update When I Quit" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了するときにアップデート"
           }
         }
       }

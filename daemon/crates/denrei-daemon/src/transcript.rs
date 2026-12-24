@@ -1150,10 +1150,21 @@ fn content_of(v: &Value) -> Option<&Value> {
     v.get("message").and_then(|m| m.get("content"))
 }
 
+/// Claude Code writes "No response requested." itself, in the name of no model, where a turn
+/// ended with nothing said: nobody said it.
+fn filler(v: &Value) -> bool {
+    v.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+        && v.pointer("/message/content/0/text").and_then(Value::as_str)
+            == Some("No response requested.")
+}
+
 /// Claude: `{"type":"assistant","message":{"content":[{"type":"text","text":...}]}}`.
 /// Codex rollout: `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":...}]}}`.
 /// Each as written (masks see the text whole); only blank ones are left out.
 fn assistant_texts(v: &Value) -> Vec<String> {
+    if filler(v) {
+        return Vec::new();
+    }
     let blocks = if v.get("type").and_then(Value::as_str) == Some("assistant") {
         content_of(v)
     } else if v.get("type").and_then(Value::as_str) == Some("response_item")
@@ -2115,5 +2126,16 @@ mod tests {
         assert!(rest.len() > 10 && rest.len() <= AT_MAC_TEXTS);
         // As the daemon opens it, only whole exchanges are caught up.
         assert!(matches!(read(false), CaughtUp::Read { rest, .. } if rest.is_empty()));
+    }
+
+    #[test]
+    fn what_claude_code_fills_in_is_no_reply() {
+        let of = |model: &str, text: &str| {
+            assistant_texts(&serde_json::json!({"type": "assistant", "message": {
+                "model": model, "content": [{"type": "text", "text": text}]}}))
+        };
+        assert!(of("<synthetic>", "No response requested.").is_empty());
+        assert_eq!(of("claude", "No response requested.").len(), 1);
+        assert_eq!(of("<synthetic>", "API Error: overloaded").len(), 1);
     }
 }

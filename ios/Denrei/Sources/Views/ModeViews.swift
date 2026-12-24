@@ -117,6 +117,8 @@ struct ModeSheet: View {
                         if let blocked { Text(blocked) }
                         if agent == .codex {
                             Text("Codex takes the new mode from its next turn.")
+                        } else if session.openAtMac {
+                            Text("The new mode applies once the conversation goes on here.")
                         } else if session.takesSettingsAnytime {
                             Text("Claude Code takes the new mode at once; the conversation goes on.")
                         } else {

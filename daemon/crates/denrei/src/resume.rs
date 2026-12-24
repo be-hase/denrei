@@ -205,6 +205,14 @@ pub struct Release {
     pub cwd: String,
     #[serde(default)]
     pub turn: Option<i64>,
+    /// While `busy`: a turn runs, and what runs in the background, by its titles.
+    #[serde(default)]
+    pub turn_runs: bool,
+    #[serde(default)]
+    pub background: Vec<String>,
+    /// The same by its ids, for the interrupt to name.
+    #[serde(default)]
+    pub background_ids: Vec<String>,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
@@ -223,8 +231,8 @@ pub type Request<'a> =
 pub struct Prompts<'a> {
     /// Which conversation of the list to open; `None`: none.
     pub choose: &'a dyn Fn(&[Conversation]) -> anyhow::Result<Option<usize>>,
-    /// Whether to stop the turn that runs.
-    pub interrupt: &'a dyn Fn(&Conversation) -> anyhow::Result<bool>,
+    /// Whether to stop what runs (`Release::running` says what).
+    pub interrupt: &'a dyn Fn(&Conversation, &str) -> anyhow::Result<bool>,
     /// Whether there is a terminal to ask in.
     pub terminal: bool,
 }
@@ -304,13 +312,14 @@ pub fn run(
         return Ok(Err(ExitCode::FAILURE));
     };
     let mut turn: Option<i64> = None;
+    let mut background: Vec<String> = Vec::new();
     let mut asked: Option<i64> = None;
     // `--interrupt` stops the turn found; one that started meanwhile is asked about again,
     // a few times at most.
     for _ in 0..4 {
         let (output, message) = request(
             "resume.release",
-            json!({"session": c.session, "interrupt_turn": turn}),
+            json!({"session": c.session, "interrupt_turn": turn, "interrupt_background": background}),
             RELEASE_TIMEOUT,
         )?;
         let output = output.unwrap_or_default();
@@ -343,27 +352,27 @@ pub fn run(
                     anyhow::bail!("the daemon didn't say which turn runs");
                 };
                 if asked.is_some() {
-                    eprintln!("A new turn has started meanwhile.");
+                    eprintln!("Something else has started meanwhile.");
                 }
+                let running = r.running();
                 let stop = if interrupt {
                     true
                 } else if prompts.terminal {
-                    (prompts.interrupt)(&c)?
+                    (prompts.interrupt)(&c, &running)?
                 } else {
                     false
                 };
                 if !stop {
                     eprintln!(
-                        "denrei: a turn of this conversation is running on {} (or waits for an \
-                         approval). Run `denrei resume {} --interrupt` to stop it and open the \
-                         conversation here, or try again once it ends.",
-                        c.device_name(),
+                        "denrei: {running} Run `denrei resume {} --interrupt` to stop it and open \
+                         the conversation here, or try again once it ends.",
                         short_ids(std::slice::from_ref(&c))[0]
                     );
                     return Ok(Err(ExitCode::FAILURE));
                 }
                 asked = Some(now);
                 turn = Some(now);
+                background = r.background_ids;
             }
             state => {
                 eprintln!("denrei: {}", refusal(state, r.message.as_deref()));
@@ -424,11 +433,28 @@ pub fn choose(list: &[Conversation]) -> anyhow::Result<Option<usize>> {
     }
 }
 
-/// Asks whether to stop the turn.
-pub fn ask_interrupt(c: &Conversation) -> anyhow::Result<bool> {
+impl Release {
+    /// What opening the conversation here would stop, as a sentence or two.
+    fn running(&self) -> String {
+        let mut says = Vec::new();
+        // (a daemon that doesn't say which has a turn)
+        if self.turn_runs || self.background.is_empty() {
+            says.push("A turn is running from a device (or waits for an approval).".to_owned());
+        }
+        if !self.background.is_empty() {
+            says.push(format!(
+                "This runs in the background: {}.",
+                printable(&self.background.join(", "))
+            ));
+        }
+        says.join(" ")
+    }
+}
+
+/// Asks whether to stop what runs in the conversation.
+pub fn ask_interrupt(c: &Conversation, running: &str) -> anyhow::Result<bool> {
     print!(
-        "A turn of \"{}\" is running on {} (or waits for an approval).\nStop it and open the \
-         conversation here? [y/N] ",
+        "\"{}\", from {}: {running}\nStop it and open the conversation here? [y/N] ",
         c.name(),
         c.device_name()
     );
@@ -591,7 +617,7 @@ mod tests {
     fn go(f: &Fake, interrupt: bool, yes: bool) -> Result<(Conversation, Opening), ExitCode> {
         let prompts = Prompts {
             choose: &|_| Ok(None),
-            interrupt: &|_| Ok(yes),
+            interrupt: &|_, _| Ok(yes),
             terminal: true,
         };
         run(
@@ -610,7 +636,7 @@ mod tests {
         assert_eq!(go(&f, false, false), Err(ExitCode::FAILURE));
         assert_eq!(
             *f.asked.borrow(),
-            [json!({"session": "claude:u", "interrupt_turn": null})]
+            [json!({"session": "claude:u", "interrupt_turn": null, "interrupt_background": []})]
         );
         // Yes: the interrupt names the turn; a new one meanwhile is asked about again.
         let f = fake(vec![busy(4), busy(5), free()]);
@@ -641,7 +667,7 @@ mod tests {
                 &|cmd, args, _| Ok(fake(vec![other.clone()]).request(cmd, args)),
                 &Prompts {
                     choose: &|_| Ok(None),
-                    interrupt: &|_| Ok(false),
+                    interrupt: &|_, _| Ok(false),
                     terminal: false
                 },
             )

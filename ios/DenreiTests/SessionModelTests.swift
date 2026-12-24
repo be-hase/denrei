@@ -297,6 +297,31 @@ struct SessionModelTests {
         #expect(Delivery.unconfirmed.text == "May not have arrived")
     }
 
+    /// The app was started again since it was sent (or another device sent it).
+    @Test func anInstructionThatWaitsShowsWhatItSaysAndCanBeSentAgain() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"queued","position":1,"text":"run the tests""#), live: false)
+        try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"c2","state":"queued","position":2,"text":"look at this","images":2"#), live: false)
+        #expect(model.pending.map(\.text) == ["run the tests", "look at this"])
+        #expect(notices(model).isEmpty)
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c1","state":"discarded","reason":"stopped""#), live: true)
+        #expect(model.pending.map(\.commandID) == ["c2"])
+        let row = try #require(model.items.last)
+        #expect(row.commandID == "c1" && model.failures["c1"]?.images == 0)
+        model.requestResend(row)
+        #expect(model.resendRequest?.text == "run the tests")
+        try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"c2","state":"discarded","reason":"stopped""#), live: true)
+        #expect(model.failures["c2"]?.images == 2)
+    }
+
+    @Test func aCallAtTheMacWhoseResultWasNeverReadIsNoFailure() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"tool.started","tool_use_id":"t","name":"Bash","summary":"make""#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"tool.finished","tool_use_id":"t","ok":false,"lost":true"#), live: true)
+        guard case .tool(let tool)? = model.items.last?.kind else { Issue.record("no tool row"); return }
+        #expect(tool.ok == nil && tool.untold)
+    }
+
     @Test func aClaudeInstructionSentToTheMacsProcessShowsAsSendingUntilDelivered() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"sent""#), live: true)

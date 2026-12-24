@@ -794,6 +794,27 @@
       "state": "discarded",
       "t": "event"
     },
+    "prompt_queued": {
+      "at": 1765700000400,
+      "command": {
+        "args": "42",
+        "name": "review-pr"
+      },
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "code": "queued_at_mac"
+      },
+      "images": 1,
+      "kind": "prompt.state",
+      "partial": true,
+      "position": 2,
+      "reason": "queued; it will be delivered once the conversation is closed at the Mac",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 11,
+      "state": "queued",
+      "t": "event",
+      "text": "/review-pr 42"
+    },
     "prompt_send_command": {
       "command": {
         "args": "Carol",
@@ -1400,6 +1421,16 @@
       "id": "8",
       "ok": true,
       "t": "result"
+    },
+    "tool_lost": {
+      "at": 1765700000550,
+      "kind": "tool.finished",
+      "lost": true,
+      "ok": false,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 13,
+      "t": "event",
+      "tool_use_id": "toolu_1"
     },
     "welcome_local_only": {
       "clock": 1765700000456,
@@ -3535,9 +3566,15 @@
     },
     {
       "detail": {
+        "code": "claude_settings_later"
+      },
+      "english": "The new settings apply once the conversation goes on here."
+    },
+    {
+      "detail": {
         "code": "opened_at_mac_waits"
       },
-      "english": "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there."
+      "english": "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there."
     },
     {
       "detail": {
@@ -3556,6 +3593,12 @@
         "code": "turn_interrupted"
       },
       "english": "The turn was interrupted: the denrei daemon restarted."
+    },
+    {
+      "detail": {
+        "code": "schedule_waits"
+      },
+      "english": "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something."
     },
     {
       "detail": {
@@ -3605,10 +3648,24 @@
     },
     {
       "detail": {
+        "code": "background_stopped_for_mac",
+        "what": "npm run dev"
+      },
+      "english": "The conversation was opened at the Mac, which stopped what ran in the background here: npm run dev"
+    },
+    {
+      "detail": {
+        "code": "background_stopped_by_restart",
+        "what": "npm run dev"
+      },
+      "english": "denrei on the Mac restarted, which stopped what ran in the background: npm run dev"
+    },
+    {
+      "detail": {
         "code": "launches_full",
         "running": 4
       },
-      "english": "4 launched sessions are already running; end one first"
+      "english": "denrei keeps 4 sessions at most; end one or take it off the list first"
     },
     {
       "detail": {
@@ -3695,6 +3752,14 @@
         "why": "too_large"
       },
       "english": "Denied a request devices can't show (too large to show on a device): Write: notes.md"
+    },
+    {
+      "detail": {
+        "code": "approval_unshown_at_mac",
+        "summary": "Write: notes.md",
+        "why": "too_large"
+      },
+      "english": "A request devices can't show waits at the Mac (too large to show on a device): Write: notes.md"
     },
     {
       "detail": {

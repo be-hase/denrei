@@ -35,6 +35,11 @@ pub(super) struct AgentWork {
     tools: Vec<(String, String)>,
 }
 
+/// What a task is called: its title, or its id.
+fn named(title: &str, id: &str) -> String {
+    if title.trim().is_empty() { id } else { title }.to_owned()
+}
+
 impl Live {
     /// Whether subagent `id` runs in the background.
     pub fn runs_agent(&self, id: &str) -> bool {
@@ -234,11 +239,90 @@ impl Engine {
     /// At the daemon's start: what is stored as running ended while no daemon looked. (A Codex
     /// thread's that still runs is listed again as its thread is opened.)
     pub(super) fn recover_tasks(&mut self) -> anyhow::Result<()> {
+        // What a daemon that was killed couldn't tell (`tell_work_over`).
+        let mut cut: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for mut rec in self.store.running_tasks()? {
+            if rec.session_id.starts_with("claude:") {
+                let title = named(&rec.info.title, &rec.info.id);
+                cut.entry(rec.session_id.clone()).or_default().push(title);
+            }
             rec.info.state = "ended".into();
             self.ops.push(StoreOp::Task(Box::new(rec)));
         }
+        for (sid, titles) in cut {
+            self.background_cut(&sid, &titles);
+        }
         Ok(())
+    }
+
+    /// The daemon stops, and Claude Code's processes with it: devices are told what that stops
+    /// beside a turn, and what waits for the next process.
+    pub(super) fn tell_work_over(&mut self) {
+        let sids: Vec<String> = self
+            .tasks
+            .keys()
+            .filter(|sid| sid.starts_with("claude:"))
+            .cloned()
+            .collect();
+        for sid in sids {
+            let Some(live) = self.live(&sid) else {
+                continue;
+            };
+            let titles: Vec<String> = live
+                .running
+                .values()
+                .map(|t| named(&t.info.title, &t.info.id))
+                .collect();
+            let scheduled = !live.schedules.is_empty();
+            // Over in the same step, so that the next start doesn't tell of it again.
+            self.tasks_over(&sid);
+            if !titles.is_empty() {
+                self.background_cut(&sid, &titles);
+            }
+            if scheduled {
+                self.owned_notice(&sid, "schedule.waits", Text::schedule_waits());
+            }
+        }
+    }
+
+    fn background_cut(&mut self, sid: &str, titles: &[String]) {
+        let text = Text::background_stopped_by_restart(&self.clip(&titles.join(", "), 400));
+        self.owned_notice(sid, "background.stopped", text);
+    }
+
+    /// What runs in the background of session `sid` in the daemon's own process and ends with
+    /// it: ids and titles. What is scheduled doesn't: Claude Code takes it up again.
+    pub(super) fn work(&self, sid: &str) -> Vec<(String, String)> {
+        // As its driver lists it: the summary has a few only.
+        let run = self.owned_launch(sid).map(|l| l.run);
+        if let Some(live) = self.tasks.get(sid).filter(|l| Some(l.run) == run) {
+            return live
+                .running
+                .values()
+                .map(|t| (t.info.id.clone(), named(&t.info.title, &t.info.id)))
+                .collect();
+        }
+        self.sessions.get(sid).map_or_else(Vec::new, |s| {
+            s.background
+                .iter()
+                .filter(|t| t.kind != SCHEDULE && t.by.as_deref() != Some("mac"))
+                .map(|t| (t.id.clone(), named(&t.description, &t.id)))
+                .collect()
+        })
+    }
+
+    /// The titles of `work`.
+    pub(super) fn work_titles(&self, sid: &str) -> Vec<String> {
+        self.work(sid).into_iter().map(|(_, title)| title).collect()
+    }
+
+    /// Whether something is scheduled in session `sid`'s conversation.
+    pub(super) fn has_schedule(&self, sid: &str) -> bool {
+        self.live(sid).is_some_and(|l| !l.schedules.is_empty())
+            || self
+                .sessions
+                .get(sid)
+                .is_some_and(|s| s.background.iter().any(|t| t.kind == SCHEDULE))
     }
 
     /// What `tasks.list` answers for session `sid`: what runs besides its turn, oldest first;

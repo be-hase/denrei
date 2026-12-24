@@ -1669,3 +1669,28 @@ fn welcome_says_when_the_mac_is_a_hub() {
     e.set_hub(true);
     assert_eq!(e.welcome(&hello).0.host.hub, Some(true));
 }
+
+#[test]
+fn an_oversized_request_of_the_macs_turn_is_left_there() {
+    let mut e = engine();
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut events = e.subscribe();
+    let large = json!({"tool_name": "Write", "denrei_mac_answers": true, "tool_input":
+        {"file_path": "/tmp/a", "content": "x".repeat(MAX_APPROVAL_INPUT + 1)}});
+    hook(&mut e, "PermissionRequest", large);
+    let codes: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::Notice { code, detail, .. } => Some((code, detail?["code"].clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [(
+            "approval.unshown".to_owned(),
+            json!("approval_unshown_at_mac")
+        )]
+    );
+}

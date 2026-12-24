@@ -504,6 +504,11 @@ pub struct AtMac {
     /// A device can go on in a copy of the conversation (`launch.start` with `copy`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy: bool,
+    /// `terminal`, `idle`: something is scheduled in it (`/loop`), which the terminal runs when it
+    /// is due. Closed there for a device, it runs again once the daemon's process has the
+    /// conversation: from the device's next instruction.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheduled: bool,
     /// In `launch.history`, Claude Code: a device can open the conversation as it is there, with
     /// nothing closed at the Mac (`launch.start` with `read`).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -834,6 +839,10 @@ pub enum EventBody {
         /// An image the tool read or returned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<AttachmentRef>,
+        /// How it went isn't known: a call at the Mac whose result was never read. `ok` is
+        /// false then.
+        #[serde(default, skip_serializing_if = "is_false")]
+        lost: bool,
     },
     #[serde(rename = "approval.requested")]
     ApprovalRequested {
@@ -898,6 +907,21 @@ pub enum EventBody {
         detail: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<usize>,
+        /// With the first `queued`: what the instruction says, so that a device that didn't
+        /// send it, or was started again since, can show it, and send it again if it is
+        /// dropped. Shortened as `message.user`'s is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// With `text`: it isn't all of what the agent gets, or not as it is (masked, or
+        /// shortened), so it isn't to be sent again from here.
+        #[serde(default, skip_serializing_if = "is_false")]
+        partial: bool,
+        /// With `text`: how many images go with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<usize>,
+        /// With `text`: the slash command it runs, as in `message.user`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<PromptCommand>,
     },
     #[serde(rename = "notice")]
     Notice {
@@ -979,7 +1003,38 @@ impl EventBody {
             reason,
             detail,
             position,
+            text: None,
+            partial: false,
+            images: None,
+            command: None,
         }
+    }
+
+    /// The first `prompt.state` of an instruction, `queued` at `position`, with what it says
+    /// (and whether that is only a part of it).
+    pub fn prompt_queued(
+        command_id: impl Into<String>,
+        reason: Option<Text>,
+        position: usize,
+        (said, cut): (String, bool),
+        images: usize,
+        runs: Option<PromptCommand>,
+    ) -> Self {
+        let mut body = Self::prompt_state(command_id, PromptState::Queued, reason, Some(position));
+        if let Self::PromptState {
+            text,
+            partial,
+            images: count,
+            command,
+            ..
+        } = &mut body
+        {
+            *text = Some(said);
+            *partial = cut;
+            *count = (images > 0).then_some(images);
+            *command = runs;
+        }
+        body
     }
 
     /// A `notice` event.

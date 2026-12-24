@@ -32,11 +32,15 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 - **Why a `.command` file.** Opening a file needs no permission: an AppleScript to Terminal would make macOS ask the user to let denrei for Mac control Terminal (Automation), and the app would need the Apple Events entitlement. A `.command` file also opens in other terminals than Terminal.
 - **Which terminal.** **Settings > Open Conversations In** chooses among the terminals installed that run a `.command` file they are given (Terminal, iTerm, Ghostty, Warp and kitty are known); it shows only when there is more than one. **Default** is the app macOS opens `.command` files with if it is one of these, else Terminal: an editor that is the default for them would show the script's text. A choice that was uninstalled since counts as **Default**. Checked with iTerm 3.6.11 and Ghostty 1.4.0.
 - **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
-- **Disabled items.** A conversation open at the Mac already, being opened in a terminal, or held by a Claude Code process from before the daemon restarted, says so and can't be chosen.
+- **Disabled items.** A conversation open at the Mac already, being opened in a terminal, held by a Claude Code process from before the daemon restarted, or, for Codex, open in another app or archived, says so and can't be chosen.
+
+## Quitting
+
+Quitting the app stops the daemon, and with it what Claude Code does for devices. So **Quit denrei for Mac**, turning **Hub for Macs on This Network** on or off (which restarts the daemon) and Sparkle's restart for an update ask first when something would be lost, and list it by conversation: a running turn, what runs in the background, instructions that wait, and schedules, which stand still until the next instruction (`resume.list`). A Codex turn goes on in Codex, so it isn't listed. An update that is turned down is installed as the app quits. A quit from elsewhere (logging out, `SIGTERM`, a script) doesn't ask.
 
 ## Notifications
 
-When a device goes on with a conversation that was open in a terminal at this Mac, the daemon closes it there ([02-agent-adapters](../docs/spec/02-agent-adapters.md#closing-a-terminal-for-a-device)), and the app posts "Continued on <device>" (`continued` of the daemon's `status`, asked for every 30 seconds). macOS asks for the permission the first time there is one to show.
+When a device goes on with a conversation that was open in a terminal at this Mac, the daemon closes it there ([02-agent-adapters](../docs/spec/02-agent-adapters.md#closing-a-terminal-for-a-device)), and the app posts "Continued on <device>" (`continued` of the daemon's `status`, asked for every 30 seconds). When a conversation is opened in a terminal while a turn of a device runs, it posts "A turn from <device> is still running": the terminal doesn't have that turn, so the conversation is to be closed there once the turn has ended, and opened again. macOS asks for the permission the first time there is one to show.
 
 ## Updates
 

@@ -405,9 +405,7 @@ def main(work):
         got = delivered("slow: the Mac", "the slow instruction")
         pid = got["pid"]
         close = at_mac(uuid_)
-        until(lambda l: l.rstrip().endswith("The conversation was opened at the Mac. It goes on there once "
-                                            "this turn ends; instructions from devices wait until it is closed "
-                                            "there."), "the notice", 10)
+        until(lambda l: "The conversation was opened at the Mac while a turn runs here" in l, "the notice", 10)
         send("not now")
         until(lambda l: l.strip() == "ok: queued; it will be delivered once the conversation is closed at the Mac",
               "the instruction queued during the turn", 10)
@@ -472,7 +470,9 @@ def main(work):
         pid = delivered("take it here", "the instruction once the terminal was closed")["pid"]
         until(lambda l: l.rstrip().endswith("◆ done: take it here"), "its answer", 10)
         told = daemon.control({"type": "app", "cmd": "status", "args": {}})["output"]["continued"]
-        assert [c["device"] for c in told] == ["e2e-device"] and "release notes" in told[0]["title"], told
+        # The one opened during a turn (above), then the one closed for the device.
+        assert [c.get("opened", False) for c in told] == [True, False], told
+        assert all(c["device"] == "e2e-device" and "release notes" in c["title"] for c in told), told
         time.sleep(10)  # opened again sooner, it would be told as coming back
         close = at_mac(uuid_, status="busy")
         until(lambda l: "held: mac (terminal, busy)" in l, "the terminal at work", 10)

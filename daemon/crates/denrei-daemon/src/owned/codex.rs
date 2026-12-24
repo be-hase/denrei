@@ -3437,6 +3437,10 @@ impl Thread {
         if let Some(cwd) = cwd {
             input["cwd"] = json!(cwd);
         }
+        if owner != Owner::Ours {
+            // One devices can't be shown is left to the Mac, not denied.
+            input["denrei_mac_answers"] = json!(true);
+        }
         match self.hook("PermissionRequest", input).await {
             HookReply::PermWait(w) => {
                 self.asking.insert(
@@ -4033,7 +4037,10 @@ impl Thread {
             self.after_stop();
         }
         let mut input = self.input("Stop");
-        if let Some(text) = &t.last_text {
+        // A turn that was interrupted has no last reply: what it said on the way stays that.
+        let interrupted =
+            turn.and_then(|t| t.get("status")).and_then(Value::as_str) == Some("interrupted");
+        if let Some(text) = t.last_text.as_ref().filter(|_| !interrupted) {
             input["last_assistant_message"] = json!(text);
         }
         // As last read; read again below.

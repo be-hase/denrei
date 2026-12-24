@@ -25,6 +25,8 @@ struct AtMacBanner: View {
         switch (mac.place, mac.state) {
         case (.claudeApp, .background):
             return "Something still runs or is scheduled there. What you send here is delivered once that is over."
+        case (.claudeApp, .waiting):
+            return "The Claude app waits for your answer. What you send here is delivered once it's done."
         case (.claudeApp, _):
             return "The Claude app is answering. What you send here is delivered once it's done."
         case (.other, _):
@@ -35,6 +37,8 @@ struct AtMacBanner: View {
             return "It can't be closed from here. It may be open in more than one terminal. Close it there to continue here."
         case (.terminal, _) where mac.whenIdle:
             return "The terminal at the Mac is closed then, and what you send here is delivered."
+        case (.terminal, .idle) where mac.scheduled && session.summary.queue == 0:
+            return "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost. What is scheduled in it runs again once you send something here."
         case (.terminal, .idle):
             return "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost."
         case (.terminal, .waiting):

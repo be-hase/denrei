@@ -998,6 +998,9 @@ public struct AtMac: Sendable, Equatable {
     public var app: String?
     /// This device can go on in a copy of the conversation (`launch.start` with `copy`).
     public var copy = false
+    /// A terminal, idle: something is scheduled in it (`/loop`), which runs again here only from
+    /// the next instruction on.
+    public var scheduled = false
     /// Claude Code: this device can open the conversation as it is there, with nothing closed at the
     /// Mac (`launch.start` with `read`).
     public var read = false
@@ -1027,6 +1030,7 @@ public struct AtMac: Sendable, Equatable {
         if !text("app").isEmpty { app = text("app") }
         copy = o["copy"] == .bool(true)
         read = o["read"] == .bool(true)
+        scheduled = o["scheduled"] == .bool(true)
     }
 
     /// A turn is under way there.
@@ -1205,6 +1209,11 @@ public struct Event: Decodable, Sendable {
     /// `message.user`: the slash command a device's instruction named (`prompt.send`
     /// `command`); its `text` is what the agent got.
     public var command: PromptCommand?
+    /// `prompt.state` `queued`, the first of an instruction: what it says (its `command` as
+    /// above; `partial`: masked or shortened, so not to be sent again), and how many images go with it. Nil in the later ones, and from an older Mac.
+    public var queued: (text: String, partial: Bool, images: Int)?
+    /// `tool.finished`: how it went isn't known (`ok` is false).
+    public var lost = false
 
     public enum Body: Sendable {
         case sessionUpdated(SessionSummary)
@@ -1288,6 +1297,11 @@ public struct Event: Decodable, Sendable {
         kind = try c.req("kind")
         body = (try? Self.body(kind, c, decoder)) ?? .unknown
         if kind == "message.user" { command = PromptCommand(json: c.opt("command")) }
+        if kind == "prompt.state", let text: String = c.opt("text") {
+            command = PromptCommand(json: c.opt("command"))
+            queued = (text, c.get("partial", false), c.get("images", 0))
+        }
+        lost = c.get("lost", false)
     }
 
     private static func body(_ kind: String, _ c: KeyedDecodingContainer<JSONKey>, _ decoder: any Decoder) throws -> Body {

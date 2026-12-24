@@ -147,7 +147,7 @@
       }
     },
     "%@ left" : {
-      "comment" : "The time until an approval goes back to the Mac",
+      "comment" : "The time an approval still waits for an answer",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -623,6 +623,16 @@
         }
       }
     },
+    "A new session starts in a new worktree of the same repository, with the same settings. Changes that aren't committed stay in the old one." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じリポジトリの新しいワークツリーで、同じ設定の新しいセッションを開始します。コミットしていない変更は、今のワークツリーに残ります。"
+          }
+        }
+      }
+    },
     "A new session starts in the same directory with the same settings." : {
       "localizations" : {
         "ja" : {
@@ -649,6 +659,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返信先のメッセージのあとに、Macで新しいターンが始まっています。"
+          }
+        }
+      }
+    },
+    "A number in this request can't be shown exactly as the Mac sent it, so it can only be denied." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストには正確に表示できない数値が含まれているため、拒否しかできません。"
           }
         }
       }
@@ -826,12 +846,12 @@
         }
       }
     },
-    "Allow applies to this request only. Codex may still ask at the Mac if its rules require approval there." : {
+    "Allow applies to this request only." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "許可はこのリクエストにだけ適用されます。Codexのルールによっては、Macでも承認を求められることがあります。"
+            "value" : "許可は、このリクエストだけに適用されます。"
           }
         }
       }
@@ -866,22 +886,22 @@
         }
       }
     },
-    "Allow for this session would also add rules that masking changed, so they can't be shown in full here: %@. Answer at the Mac to grant them." : {
+    "Allow for this session would also add rules that masking changed, so they can't be shown in full here: %@. Only this request can be allowed." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「このセッションで許可」で追加されるルールの一部は伏せ字になっていて、ここではすべてを表示できません：%@。許可するにはMacで応答してください。"
+            "value" : "「このセッションで許可」で追加されるルールの一部は伏せ字になっていて、ここではすべてを表示できません：%@。許可できるのは、このリクエストだけです。"
           }
         }
       }
     },
-    "Allow for this session would also change rules that can't be shown in full here: %@. Answer at the Mac to grant them." : {
+    "Allow for this session would also change rules that can't be shown in full here: %@. Only this request can be allowed." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「このセッションで許可」で変わるルールの一部は、ここではすべてを表示できません：%@。許可するにはMacで応答してください。"
+            "value" : "「このセッションで許可」で変わるルールの一部は、ここではすべてを表示できません：%@。許可できるのは、このリクエストだけです。"
           }
         }
       }
@@ -1312,6 +1332,16 @@
         }
       }
     },
+    "Can be answered only at the Mac from %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を過ぎると、応答できるのはMacだけになります"
+          }
+        }
+      }
+    },
     "Can be run only at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1498,6 +1528,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Codeは、このセッションが最後に動いていたときの設定のまま続けます。"
+          }
+        }
+      }
+    },
+    "Claude Code is in Plan mode once the conversation goes on here, with the same model and effort. It plans, and asks before it changes anything." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話がここで続くと、Claude Codeが同じモデルとエフォートのままプランモードになります。計画を立て、変更する前に確認します。"
           }
         }
       }
@@ -2202,6 +2242,16 @@
         }
       }
     },
+    "Denied at %@ without an answer" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答がなければ%@に拒否されます"
+          }
+        }
+      }
+    },
     "Deny" : {
       "localizations" : {
         "ja" : {
@@ -2791,16 +2841,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Git"
-          }
-        }
-      }
-    },
-    "Goes back to the Mac at %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@にMacへ戻ります"
           }
         }
       }
@@ -3749,6 +3789,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新規セッション"
+          }
+        }
+      }
+    },
+    "New settings apply once the conversation goes on here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、会話がここで続くときに適用されます。"
           }
         }
       }
@@ -5363,6 +5413,26 @@
         }
       }
     },
+    "The Claude app waits for your answer. What you send here is delivered once it's done." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeアプリが応答を待っています。ここで送った指示は、それが終わると届きます。"
+          }
+        }
+      }
+    },
+    "The list of sessions is full. End one or take it off the list first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの一覧がいっぱいです。先にどれかを終了するか、一覧から外してください。"
+          }
+        }
+      }
+    },
     "The Mac answered. Connecting directly…" : {
       "localizations" : {
         "ja" : {
@@ -5895,6 +5965,16 @@
         }
       }
     },
+    "The new mode applies once the conversation goes on here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいモードは、会話がここで続くときに適用されます。"
+          }
+        }
+      }
+    },
     "The next instruction tries again. It can also be continued at the Mac." : {
       "localizations" : {
         "ja" : {
@@ -6208,6 +6288,16 @@
         }
       }
     },
+    "This request is no longer open: the turn it was for is over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストにはもう応答できません。対象のターンが終わっています。"
+          }
+        }
+      }
+    },
     "This request is too large to show here. Answer it at the Mac." : {
       "localizations" : {
         "ja" : {
@@ -6278,12 +6368,32 @@
         }
       }
     },
+    "This session is still open: the new one hadn't started after two minutes." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいセッションが2分たっても始まらなかったため、このセッションは開いたままです。"
+          }
+        }
+      }
+    },
     "This session was resumed since. Try again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションは、そのあとに再開されています。もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "This turn was started in a terminal at the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このターンは、Macのターミナルで始まりました。"
           }
         }
       }
@@ -6314,6 +6424,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ここで続けると、Macのターミナルでは閉じます。入力途中の文章は失われます。"
+          }
+        }
+      }
+    },
+    "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost. What is scheduled in it runs again once you send something here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けると、Macのターミナルでは閉じます。入力途中の文章は失われます。予定は、ここで次の指示を送ると再び動きます。"
           }
         }
       }
@@ -6424,16 +6544,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "インターネット経由のリクエストが多すぎます。しばらくしてから再試行します。"
-          }
-        }
-      }
-    },
-    "Too many sessions are running on the Mac. End one first." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中のセッションの数がMacの上限に達しています。先にどれかを終了してください。"
           }
         }
       }
@@ -6731,6 +6841,16 @@
       }
     },
     "What is scheduled in it won't run while it's ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了しているあいだ、予定は実行されません。"
+          }
+        }
+      }
+    },
+    "What is scheduled in them won't run while they're ended." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {

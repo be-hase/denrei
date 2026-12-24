@@ -326,11 +326,11 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
 | `message.assistant` | `final` (bool), `markdown` |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `diff_detail?` (as in [approval.requested](#approvalrequested)), `subagent?` (true for a subagent's tool; absent when false) |
-| `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)) |
+| `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)), `lost?` (`true`, with `ok` false: how it went isn't known, for a call at the Mac whose result was never read) |
 | `approval.requested` | See [approval.requested](#approvalrequested) |
 | `approval.resolved` | `n`, `decision`, `by?`. See [approval.resolved](#approvalresolved) |
 | `turn.updated` | `state` (as `turn` above), `gen`, `origin` (pc or device) |
-| `prompt.state` | `command_id`, `state`, `reason?`, `detail?` (what `reason` says, [Text codes](#text-codes)), `position?`. See [prompt.state](#promptstate) |
+| `prompt.state` | `command_id`, `state`, `reason?`, `detail?` (what `reason` says, [Text codes](#text-codes)), `position?`, `text?`, `partial?`, `images?`, `command?`. See [prompt.state](#promptstate) |
 | `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices), `command_id?` (of the `session.command`, in `command.failed`) |
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
@@ -350,6 +350,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 - `take_over?`: `true` when the daemon can close it for a device ([session.take_over](#sessiontake_over)). In `launch.history`, not for a conversation denrei has open: that one goes on in its session. `hold?` then names the process: opaque, and good until the daemon restarts.
 - `app?`, with `codex_app`: the app's name (`ChatGPT`).
 - `copy?`: `true` when a device can go on in a copy of the conversation ([Copying](#copying)).
+- `scheduled?`: `true` for a `terminal`, `idle`, with something scheduled in it (`/loop`). Closed for a device, it runs again from the device's next instruction on.
 - `read?`, in `launch.history`, Claude Code: `true` when a device can open the conversation as the Mac has it (`launch.start` with `read`). Not for one denrei has open.
 - `remote?`: `true` when it is also connected to the Claude app's Remote Control.
 - `when_idle?`, `closing?`, in a session's `launch`: `true` while it is to be closed once it is idle, and while it is being closed.
@@ -407,7 +408,7 @@ A Codex allow is resolved only after the daemon's final check of the session and
 
 | `state` | Meaning |
 | --- | --- |
-| `queued` | Accepted and waiting; `position` is its place in the queue |
+| `queued` | Accepted and waiting; `position` is its place in the queue. The first one has the instruction itself: `text` (masked, and shortened as `message.user`'s; `partial` when either changed it, so that it isn't sent again as it is), `images` (how many go with it) and `command` (as in `message.user`), so that a device that didn't send it, or was started again since, shows it, and can send it again if it is dropped. `/compact` has none |
 | `sent` | Codex: its `turn/start` sent, and not answered yet ([02](02-agent-adapters.md#codex-1)). Claude Code: taken for its process, still to be written to its input ([02](02-agent-adapters.md#claude-code-1)). `delivered` follows |
 | `delivered` | Codex: answered with the turn it runs in. Claude Code: written to its process's input |
 | `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
@@ -883,7 +884,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `event_withheld` | An event was withheld because masking changed its structure. |
 | `claude_settings_changed` | Claude Code restarted with the new settings. |
 | `claude_settings_taken` | Claude Code runs with the new settings. |
-| `opened_at_mac_waits` | The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there. |
+| `claude_settings_later` | The new settings apply once the conversation goes on here. |
+| `opened_at_mac_waits` | The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there. |
 | `claude_app_answers` | The Claude app at the Mac works in this conversation too. What you send waits until it is done. |
 | `mac_reopened` | It was opened at the Mac again. |
 | `answered_twice` | This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one. |
@@ -901,7 +903,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queue_full` | `waiting` | {waiting} instructions are already waiting |
 | `queue_full_waking` | `waiting` | {waiting} instructions are already waiting; resuming the Codex session to deliver them |
 | `background_done` | `what` (the agent's summary) | A background task finished: {what} |
-| `launches_full` | `running` | {running} launched sessions are already running; end one first |
+| `background_stopped_for_mac` | `what` (titles) | The conversation was opened at the Mac, which stopped what ran in the background here: {what} |
+| `background_stopped_by_restart` | `what` (titles) | denrei on the Mac restarted, which stopped what ran in the background: {what} |
+| `launches_full` | `running` | denrei keeps {running} sessions at most; end one or take it off the list first |
 | `command_not_found` | `agent` (claude, codex) | the {agent} command wasn't found |
 | `leftover_running` | `pid` | a Claude Code process denrei ran before it restarted may still run this conversation (pid {pid}), and denrei couldn't end it; end it at the Mac, then send again |
 | `session_unsafe` | `mode` (below) | the session {mode} |
@@ -915,6 +919,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `unsafe_mode_off` | `mode` | The session {mode}, so rc was turned off. |
 | `approval_at_pc` | `why` (`too_many_waiting`: too many requests waiting on devices; `too_large`: too large to show on a device), `summary` | Approval needed at the PC ({why}): {summary} |
 | `approval_unshown` | `why` (as for `approval_at_pc`), `summary` | Denied a request devices can't show ({why}): {summary} |
+| `approval_unshown_at_mac` | `why` (as for `approval_at_pc`), `summary` | A request devices can't show waits at the Mac ({why}): {summary} |
 | `codex_unshown_request` | `method` (the app-server's request) | Codex asked for something denrei can't show ({method}); answer it at the Mac |
 | `codex_unshown_declined` | `method` (the app-server's request) | Codex asked for something denrei can't show in full ({method}), so denrei declined it |
 | `codex_left_to_mac` | `method` (the app-server's request) | Codex asked for something ({method}) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there |
@@ -1106,7 +1111,7 @@ A value outside these, or an empty one, is refused (`bad_setting`, with `message
 
 The answer doesn't wait for the change:
 
-- **Claude Code** answers ok with "Claude Code runs with the new settings." (`claude_settings_taken`): the daemon's process takes them in place, a turn under way included, and the session's `settings` change at once. Devices get a `launch.settings_changed` notice; if Claude Code refuses one, or doesn't answer within 30 seconds, a `launch.settings_failed` notice ("Claude Code didn't take the new settings (…). It keeps running with its previous settings.", `claude_settings_refused`) and the settings go back. Settings changed while no process runs, or while one is being let go of, go to the next process as its flags.
+- **Claude Code** answers ok with "Claude Code runs with the new settings." (`claude_settings_taken`): the daemon's process takes them in place, a turn under way included, and the session's `settings` change at once. Devices get a `launch.settings_changed` notice; if Claude Code refuses one, or doesn't answer within 30 seconds, a `launch.settings_failed` notice ("Claude Code didn't take the new settings (…). It keeps running with its previous settings.", `claude_settings_refused`) and the settings go back. Settings changed while no process runs, or while one is being let go of, go to the next process as its flags. While the Mac has the conversation, the result and the notice say `claude_settings_later` instead.
 - **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice ("The new settings apply from Codex's next turn."), and the next turn the daemon starts names them (its `turn/start`). A turn under way goes on with what it started with. A turn Codex refuses for them drops its instruction with Codex's error (`codex_turn_refused`), and the settings stay.
 
 Launch commands are a paired device's. From a local client they are refused (`not_allowed`) unless the daemon's config allows it for development (`[launch] dev_local_clients`, [02](02-agent-adapters.md#limits)).

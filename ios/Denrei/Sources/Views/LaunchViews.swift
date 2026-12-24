@@ -16,6 +16,7 @@ struct NewSessionView: View {
     let host: HostConnection
     /// With the id of the launch once the Mac took it.
     let launched: (String) -> Void
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var agent = LastAgent.read()
     @State private var query = ""
@@ -104,7 +105,15 @@ struct NewSessionView: View {
                 if showsHistory {
                     Section {
                         NavigationLink {
-                            ConversationPicker(choice: conversation) { more, shows in
+                            ConversationPicker(choice: conversation, open: { conversation in
+                                let session = "\(agent.rawValue):\(conversation)"
+                                // It is in the list already: there, in place of this form.
+                                guard host.sessions[session].map({ $0.summary.section != .ended }) == true else { return nil }
+                                return {
+                                    dismiss()
+                                    model.open(host: host.id, session: session)
+                                }
+                            }) { more, shows in
                                 Task { await loadHistory(more: more, shows: shows) }
                             }
                         } label: {
@@ -972,6 +981,9 @@ struct EndSessionsView: View {
         var path: String
         /// Its conversation is open at the Mac, where it stays (`SessionModel.openAtMac`).
         var openAtMac = false
+        /// Instructions wait in it, and something is scheduled in it that ending it stops.
+        var queued = false
+        var scheduled = false
         /// Something is lost by ending it (`SessionModel.endAsks`), or it is still starting.
         var asks = true
         /// The agent, the directory, and what else is to know.
@@ -989,6 +1001,7 @@ struct EndSessionsView: View {
             items.append((
                 Item(target: .launch(launch.id), title: session?.title ?? URL(fileURLWithPath: path).lastPathComponent,
                      agent: launch.agent, path: path, openAtMac: session?.openAtMac ?? false,
+                     queued: (session?.summary.queue ?? 0) > 0, scheduled: session?.endsSchedule ?? false,
                      asks: session?.endAsks(in: host) ?? true),
                 launch.state == .starting ? .starting : session?.openAtMac == true ? .openAtMac : nil))
         }
@@ -1004,6 +1017,7 @@ struct EndSessionsView: View {
             if covered.contains(target) { continue }
             items.append((
                 Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, openAtMac: s.openAtMac,
+                     queued: s.summary.queue > 0, scheduled: s.endsSchedule,
                      asks: s.endAsks(in: host)),
                 s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
         }
@@ -1121,17 +1135,25 @@ struct EndSessionsView: View {
 
     /// What ending `items` does. Those open at the Mac go on there.
     static func endMessage(_ items: [Item], in host: HostConnection) -> String {
+        var lines: [String]
         if !items.isEmpty, items.allSatisfy(\.openAtMac) {
-            return String(localized: "These sessions end here, and their conversations stay open at the Mac.")
+            lines = [String(localized: "These sessions end here, and their conversations stay open at the Mac.")]
+        } else {
+            lines = [
+                String(localized: "Their agents stop on the Mac, and work under way is interrupted."),
+                items.contains { host.cannotResume($0.agent) }
+                    ? String(localized: "The conversations stay, and you can continue them at the Mac.")
+                    : String(localized: "The conversations stay, and you can resume them at any time."),
+            ]
+            if items.contains(where: \.openAtMac) {
+                lines.append(String(localized: "The ones open at the Mac stay open there."))
+            }
         }
-        var lines = [
-            String(localized: "Their agents stop on the Mac, and work under way is interrupted."),
-            items.contains { host.cannotResume($0.agent) }
-                ? String(localized: "The conversations stay, and you can continue them at the Mac.")
-                : String(localized: "The conversations stay, and you can resume them at any time."),
-        ]
-        if items.contains(where: \.openAtMac) {
-            lines.append(String(localized: "The ones open at the Mac stay open there."))
+        if items.contains(where: \.scheduled) {
+            lines.append(String(localized: "What is scheduled in them won't run while they're ended."))
+        }
+        if items.contains(where: \.queued) {
+            lines.append(String(localized: "Instructions still waiting are discarded."))
         }
         return lines.joined(separator: "\n")
     }
@@ -1265,6 +1287,8 @@ struct LaunchSettingsSheet: View {
                         if let blocked { Text(blocked) }
                         if session.summary.agent == .codex {
                             Text("New settings apply from Codex's next turn.")
+                        } else if session.openAtMac {
+                            Text("New settings apply once the conversation goes on here.")
                         } else if session.takesSettingsAnytime {
                             Text("Claude Code takes new settings at once; the conversation goes on.")
                         } else {

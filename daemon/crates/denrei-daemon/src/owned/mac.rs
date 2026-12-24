@@ -79,6 +79,8 @@ pub struct MacHold {
     pub since: Option<i64>,
     /// It is also connected to the Claude app's Remote Control.
     pub remote: bool,
+    /// A terminal's idle process has something scheduled (`/loop`), which it runs when it is due.
+    pub scheduled: bool,
     /// The process, when the daemon may close it (`close_terminal`): Claude Code in a terminal,
     /// surely the one its record is of, and the only one with the conversation.
     pub process: Option<Process>,
@@ -125,6 +127,7 @@ impl MacHold {
         doing: Doing::Idle,
         since: None,
         remote: false,
+        scheduled: false,
         process: None,
     };
     /// The desktop app, in a turn.
@@ -133,6 +136,7 @@ impl MacHold {
         doing: Doing::Busy,
         since: None,
         remote: false,
+        scheduled: false,
         process: None,
     };
 
@@ -285,6 +289,7 @@ impl Live {
             doing,
             since: (self.status_at > 0).then_some(self.status_at),
             remote: self.remote,
+            scheduled: place == Place::Terminal && doing == Doing::Idle && self.scheduled(),
             process,
         })
     }
@@ -309,17 +314,27 @@ impl Live {
     /// Whether the idle process may start a turn by itself, as the transcript tells
     /// (`Work`). One that can't be read in time may.
     fn goes_on(&self) -> bool {
-        let Some(conversation) = &self.conversation else {
-            return true;
-        };
+        self.work(|w| w.under_way(self.status_at, crate::util::now_ms()))
+            .unwrap_or(true)
+    }
+
+    /// Whether the idle process has something scheduled, as far as its transcript was read.
+    fn scheduled(&self) -> bool {
+        self.work(|w| w.scheduled(self.status_at, crate::util::now_ms()))
+            .unwrap_or(false)
+    }
+
+    /// What `of` says of the process's work; `None` when its transcript can't be read in time.
+    fn work(&self, of: impl FnOnce(&Work) -> bool) -> Option<bool> {
+        let conversation = self.conversation.as_ref()?;
         let key = (self.pid, self.started_at, conversation.clone());
         let mut all = WORK.lock().unwrap_or_else(|e| e.into_inner());
         if !all.contains_key(&key) {
             all.retain(|(pid, ..), _| pid_alive(*pid));
         }
         let work = all.entry(key).or_default();
-        let read = work.read(self, Instant::now() + WORK_WAIT);
-        !read || work.under_way(self.status_at, crate::util::now_ms())
+        work.read(self, Instant::now() + WORK_WAIT)
+            .then(|| of(work))
     }
 }
 
@@ -327,7 +342,7 @@ impl Live {
 /// read on at the next look.
 const WORK_WAIT: Duration = Duration::from_millis(500);
 
-/// What was read of each idle desktop process's transcript: by its pid, start and
+/// What was read of each idle process's transcript: by its pid, start and
 /// conversation.
 type Works = HashMap<(u32, i64, String), Work>;
 static WORK: std::sync::LazyLock<Mutex<Works>> = std::sync::LazyLock::new(Default::default);
@@ -400,7 +415,7 @@ impl Work {
                 // Still being written: read at the next look.
                 Ok(_) if line.last() != Some(&b'\n') => return true,
                 Ok(n) => {
-                    self.line(&line, live.started_at);
+                    self.line(&line, live.started_at, live.entrypoint.as_deref());
                     self.offset += n as u64;
                 }
                 Err(_) => return false,
@@ -414,7 +429,7 @@ impl Work {
     /// Takes in one line. What was written after the process started by another process (the
     /// daemon's own, say) is that one's. Commands end with their process; schedules are taken
     /// over by the next one that opens the conversation.
-    fn line(&mut self, line: &[u8], started_at: i64) {
+    fn line(&mut self, line: &[u8], started_at: i64, entrypoint: Option<&str>) {
         if !TELLING.is_match(line) {
             return;
         }
@@ -434,12 +449,16 @@ impl Work {
             .and_then(ms_of)
             .unwrap_or(started_at);
         let before = at < started_at;
-        let own = v.get("entrypoint").and_then(Value::as_str) == Some("claude-desktop");
+        let own = v.get("entrypoint").and_then(Value::as_str) == entrypoint;
         let Some(r) = v.get("toolUseResult").filter(|_| before || own) else {
             return;
         };
         let text = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
-        let number = |k: &str| r.get(k).and_then(Value::as_i64);
+        // (a schedule's next time has a fraction)
+        let number = |k: &str| {
+            let v = r.get(k)?;
+            v.as_i64().or_else(|| v.as_f64().map(|n| n as i64))
+        };
         if !before {
             if let Some(id) = text("backgroundTaskId") {
                 self.tasks.insert(id, None);
@@ -477,18 +496,22 @@ impl Work {
     /// Whether anything is still to come at `now`. `idle_since`: when the process last went
     /// idle; what was due before that has come.
     fn under_way(&self, idle_since: i64, now: i64) -> bool {
-        let to_come = |at: i64| at > idle_since && now < at + SCHEDULE_GRACE;
         self.tasks
             .values()
             .any(|until| until.is_none_or(|at| now < at + SCHEDULE_GRACE))
-            || self.schedules.values().any(|s| {
-                if s.once {
-                    to_come(s.at)
-                } else {
-                    s.until.is_none_or(|until| now < until)
-                }
-            })
-            || to_come(self.wakeup)
+            || self.scheduled(idle_since, now)
+    }
+
+    /// Whether anything is scheduled to come, as in `under_way`.
+    fn scheduled(&self, idle_since: i64, now: i64) -> bool {
+        let to_come = |at: i64| at > idle_since && now < at + SCHEDULE_GRACE;
+        self.schedules.values().any(|s| {
+            if s.once {
+                to_come(s.at)
+            } else {
+                s.until.is_none_or(|until| now < until)
+            }
+        }) || to_come(self.wakeup)
     }
 }
 

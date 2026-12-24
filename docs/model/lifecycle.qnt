@@ -1707,7 +1707,8 @@ module lifecycle {
 
   // The Mac hands session s's conversation to a terminal there (`denrei
   // resume`: `resume.release`), as a device's session.release lets go of it
-  // (`handleRelease`), but during a turn it changes nothing. Let go of, or
+  // (`handleRelease`), but during a turn it changes nothing, and what is
+  // queued stays, to wait as for any conversation open at the Mac. Let go of, or
   // being let go of, it is kept for the terminal (`reserved`): while the
   // process that asked for it lives (`holder`: known by its pid and start
   // time), else for a time. Meanwhile no process of the daemon's starts for
@@ -1718,8 +1719,7 @@ module lifecycle {
     val L = getOr(st.launches, l, UNUSED_LAUNCH)
     val st1 =
       if (L.held == Released and not(L.unscanned)) readRecords(st, l)
-      else if (L.held == Releasing) discardQueue(st, s)
-      else if (L.held == Daemon) letGo(discardQueue(st, s), s, Released, "handoff")
+      else if (L.held == Daemon) letGo(st, s, Released, "handoff")
       else st
     val kept = st1.launches.get(l).held == Released or st1.launches.get(l).held == Releasing
     val kind = if (holder) 1 else 2

@@ -21,7 +21,21 @@ fn release(
     interrupt: Option<i64>,
     holder: Option<(u32, String)>,
 ) -> Result<crate::engine::MacRelease, String> {
+    release_with(e, key, interrupt, &["b1"], holder)
+}
+
+fn release_with(
+    e: &mut Engine,
+    key: &str,
+    interrupt: Option<i64>,
+    background: &[&str],
+    holder: Option<(u32, String)>,
+) -> Result<crate::engine::MacRelease, String> {
     let seen = e.mac_scan().read();
+    let interrupt = interrupt.map(|turn| crate::engine::Interrupt {
+        turn,
+        background: background.iter().map(|t| t.to_string()).collect(),
+    });
     e.mac_release(key, interrupt, holder, &seen)
 }
 
@@ -420,4 +434,98 @@ fn only_conversations_the_daemon_runs_are_given() {
     let mut e = lab.engine(Config::default());
     assert!(list(&mut e).unwrap().is_empty());
     assert!(release(&mut e, UUID, None, None).is_err());
+}
+
+/// What a driver lists of a process: a command in the background, and a schedule.
+fn background() -> Value {
+    json!({"background_tasks": [
+        {"id": "b1", "type": "shell", "status": "running", "description": "npm run dev"},
+        {"id": "c1", "type": "schedule", "status": "running", "description": "check the CI"},
+    ]})
+}
+
+#[test]
+fn what_runs_in_the_background_is_asked_about_before_a_hand_off() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    super::owned::idle_owned(&lab, &mut e);
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_background(LSID, run, &background());
+    e.take_owned_actions();
+    let c = listed(&mut e, LSID);
+    assert_eq!((c.busy, c.scheduled), (false, true));
+    assert_eq!(c.background, ["npm run dev"]);
+    let r = release(&mut e, LSID, None, None).unwrap();
+    assert_eq!((r.state, r.turn_runs), ("busy", false));
+    assert_eq!(r.background, ["npm run dev"]);
+    // Begun since the user was asked: asked about again.
+    let again = release_with(&mut e, LSID, r.turn, &["b0"], None).unwrap();
+    assert_eq!(again.state, "busy");
+    assert!(e.take_owned_actions().is_empty());
+    let r = release(&mut e, LSID, r.turn, None).unwrap();
+    assert_eq!(r.state, "releasing");
+    // A schedule alone goes on in the terminal: nothing to ask.
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    super::owned::idle_owned(&lab, &mut e);
+    let run = e.launches.values().next().unwrap().run;
+    let mut list = background();
+    list["background_tasks"].as_array_mut().unwrap().remove(0);
+    e.owned_background(LSID, run, &list);
+    let r = release(&mut e, LSID, None, None).unwrap();
+    assert_eq!(r.state, "releasing");
+}
+
+#[test]
+fn what_waits_goes_on_waiting_through_a_hand_off() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let run = running(&lab, &mut e);
+    assert!(lab_send(&mut e, LSID, "then this").ok);
+    let mut events = e.subscribe();
+    let turn = release(&mut e, LSID, None, None).unwrap().turn;
+    let r = release(&mut e, LSID, turn, Some((std::process::id(), "1.0".into()))).unwrap();
+    assert_eq!(r.state, "releasing");
+    let waits: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::PromptState { state, detail, .. } => {
+                Some((state, detail.unwrap()["code"].clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waits, [(PromptState::Queued, json!("queued_at_mac"))]);
+    e.owned_exited(LSID, run, None);
+    assert_eq!(poll(&mut e, LSID).unwrap().state, "free");
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    e.mac_handoff_taken(LSID, std::process::id());
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+    e.owned_mac(LSID, None);
+    assert_eq!(opens(&e.take_owned_actions()), 1);
+}
+
+#[test]
+fn a_terminal_opened_by_hand_that_stops_the_background_is_told_of() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    super::owned::idle_owned(&lab, &mut e);
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_background(LSID, run, &background());
+    let mut events = e.subscribe();
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    let told = super::owned::notices(&drain(&mut events), "background.stopped");
+    assert_eq!(told.len(), 1);
+    assert!(told[0].ends_with(": npm run dev"), "{told:?}");
+}
+
+#[test]
+fn a_terminal_opened_during_a_devices_turn_is_told_of_at_the_mac() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    running(&lab, &mut e);
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    let told = e.continued();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].opened && told[0].title.as_deref() == Some("go"));
 }

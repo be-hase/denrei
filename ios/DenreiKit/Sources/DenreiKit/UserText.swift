@@ -292,9 +292,17 @@ public struct MacText: Hashable, Sendable {
         case "background_done":
             guard let what = string("what") else { return nil }
             return LocalizedStringResource("A background task finished: \(what)", bundle: kit)
+        case "background_stopped_for_mac":
+            guard let what = string("what") else { return nil }
+            return LocalizedStringResource(
+                "The conversation was opened at the Mac, which stopped what ran in the background here: \(what)", bundle: kit)
+        case "background_stopped_by_restart":
+            guard let what = string("what") else { return nil }
+            return LocalizedStringResource(
+                "denrei on the Mac restarted, which stopped what ran in the background: \(what)", bundle: kit)
         case "launches_full":
             guard let n = count("running") else { return nil }
-            return LocalizedStringResource("\(n) launched sessions are already running; end one first", bundle: kit)
+            return LocalizedStringResource("denrei keeps \(n) sessions at most; end one or take it off the list first", bundle: kit)
         case "command_not_found":
             guard let agent = string("agent"), ["claude", "codex"].contains(agent) else { return nil }
             return LocalizedStringResource("the \(agent) command wasn't found", bundle: kit)
@@ -343,14 +351,16 @@ public struct MacText: Hashable, Sendable {
             return LocalizedStringResource(
                 "Claude Code couldn't restart with the new settings (\(why)). It keeps running with its previous settings.",
                 bundle: kit)
-        case "approval_unshown":
+        case "approval_unshown", "approval_unshown_at_mac":
             let why: String? = switch string("why") {
             case "too_many_waiting": String(localized: "too many requests waiting on devices", bundle: .module)
             case "too_large": String(localized: "too large to show on a device", bundle: .module)
             default: nil
             }
             guard let why, let summary = string("summary") else { return nil }
-            return LocalizedStringResource("Denied a request devices can't show (\(why)): \(summary)", bundle: kit)
+            return code == "approval_unshown"
+                ? LocalizedStringResource("Denied a request devices can't show (\(why)): \(summary)", bundle: kit)
+                : LocalizedStringResource("A request devices can't show waits at the Mac (\(why)): \(summary)", bundle: kit)
         // Sent by daemons that told devices when they let go of a conversation.
         case "let_go":
             return LocalizedStringResource("denrei let go of the conversation; you can continue it at the Mac", bundle: kit)
@@ -924,9 +934,15 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("An event was withheld because masking changed its structure.", bundle: kit)
         case "claude_settings_changed": LocalizedStringResource("Claude Code restarted with the new settings.", bundle: kit)
         case "claude_settings_taken": LocalizedStringResource("Claude Code runs with the new settings.", bundle: kit)
+        case "claude_settings_later":
+            LocalizedStringResource("The new settings apply once the conversation goes on here.", bundle: kit)
+        case "schedule_waits":
+            LocalizedStringResource(
+                "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.",
+                bundle: kit)
         case "opened_at_mac_waits":
             LocalizedStringResource(
-                "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there.",
+                "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there.",
                 bundle: kit)
         // Going on with a conversation a terminal at the Mac has open.
         case "taking_over":

@@ -335,6 +335,21 @@ extension HostConnection {
         return id
     }
 
+    /// Whether launch `id` starts: waits for its session, or for its failure. Nil: neither came in
+    /// two minutes.
+    func started(launch id: String) async -> Bool? {
+        let end = ContinuousClock.now + .seconds(120)
+        while ContinuousClock.now < end {
+            switch launches[id]?.state {
+            case .bound?: return true
+            case .starting?, nil: break
+            default: return false
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return nil
+    }
+
     /// Ends a launched session.
     func end(session: String) async throws {
         try await send(endCommand(session: session))
@@ -421,6 +436,9 @@ extension SessionModel {
     /// Something is scheduled in it (`/loop`), which runs only while it is open.
     private var scheduled: Bool { summary.background.contains { $0.kind == "schedule" } }
 
+    /// Ending it stops what is scheduled in it: not while the Mac has it, where it goes on.
+    var endsSchedule: Bool { scheduled && !openAtMac }
+
     /// What End says before it ends the session, when it asks: that work under way is
     /// interrupted, what else is lost, and that the conversation stays. One open at the Mac
     /// goes on there: the Mac's denrei doesn't run its agent then, so End stops none.
@@ -499,6 +517,18 @@ extension SessionModel {
     /// runs (one whose summary says where its conversation is).
     var takesSettingsAnytime: Bool { summary.agent == .claude && held != nil }
 
+    /// Where `/clear` and `/new` start the new session: the directory the session was launched
+    /// in. One in a worktree an agent made gets a new worktree of the same repository, since
+    /// nothing is launched in the old one.
+    func fresh(in host: HostConnection) -> (path: String, worktree: Bool) {
+        let cwd = summary.cwd
+        let launch = summary.launchID.flatMap { host.launches[$0] } ?? host.launch(of: id)
+        let made = launch?.worktree == true || cwd.contains("/.claude/worktrees/") || cwd.contains("/.codex/worktrees/")
+        guard made else { return (cwd, false) }
+        if let launch { return (launch.path, true) }
+        return (cwd.range(of: "/.claude/worktrees/").map { String(cwd[..<$0.lowerBound]) } ?? cwd, true)
+    }
+
     /// What its launch started couldn't be stopped, and no stop since was told.
     func stopFailed(in host: HostConnection) -> Bool {
         guard let launch = summary.launchID ?? host.launch(of: id)?.id else { return false }
@@ -569,7 +599,7 @@ enum LaunchRefusal {
         case ("bad_request", .end): String(localized: "The Mac couldn't read which session to end.")
         case ("unsupported", _): String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
         case ("stale", _): String(localized: "The request took too long to reach the Mac. Try again.")
-        case ("limit", _): String(localized: "Too many sessions are running on the Mac. End one first.")
+        case ("limit", _): String(localized: "The list of sessions is full. End one or take it off the list first.")
         case ("not_launched", _): String(localized: "Only sessions started from the app can be ended here. End this one at the Mac.")
         case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
         case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")

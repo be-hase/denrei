@@ -104,6 +104,7 @@ fn who_has_a_conversation_is_told_from_the_entrypoint_and_the_status() {
                 doing,
                 since: Some(1_798_036_503_000),
                 remote: false,
+                scheduled: false,
                 process: None,
             }),
             None => Seen::Free,
@@ -172,6 +173,7 @@ fn an_idle_desktop_process_holds_while_a_command_of_its_runs() {
         doing: Doing::Background,
         since: Some(1_798_036_503_000),
         remote: false,
+        scheduled: false,
         process: None,
     });
     assert_eq!(mac.seen(), holds);
@@ -576,4 +578,20 @@ mod closing {
             None
         ));
     }
+}
+
+#[test]
+fn an_idle_terminal_says_what_is_scheduled_in_it() {
+    let started = crate::util::now_ms() - 60_000;
+    let mac = Mac::new(json!({"entrypoint": "cli", "status": "idle", "startedAt": started}));
+    let scheduled = || match mac.seen() {
+        Seen::Held(h) => (h.doing, h.scheduled),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(scheduled(), (Doing::Idle, false));
+    let cron = json!({"id": "c1", "recurring": true, "nextFireAt": started as f64 + 0.1973, "maxAgeMs": 3_600_000});
+    mac.write(&[result("cli", started + 1000, cron)]);
+    assert_eq!(scheduled(), (Doing::Idle, true));
+    mac.write(&[result("cli", started + 2000, json!({"id": "c1"}))]);
+    assert_eq!(scheduled(), (Doing::Idle, false));
 }

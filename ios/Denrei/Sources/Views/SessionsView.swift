@@ -466,6 +466,9 @@ private struct SessionRow: View {
             parts.append(AtMac.label(session.atMac))
         } else if let mac = session.elsewhere {
             parts.append(AtMac.label(mac))
+        } else if s.turn != .idle, s.turnAtMac {
+            // Codex: a turn started in a terminal there, which can be used here too.
+            parts.append(String(localized: "Working at the Mac"))
         } else if session.archived {
             parts.append(String(localized: "Archived"))
         }

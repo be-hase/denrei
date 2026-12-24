@@ -105,6 +105,8 @@ struct PendingPrompt: Identifiable, Equatable {
     var command: PromptCommand? = nil
     /// How many times the Mac refused it before, sent again with Send Again.
     var failures = 0
+    /// Its text isn't all the Mac has of it (masked or shortened): Send Again can't send it.
+    var partial = false
     var id: String { "pending-\(commandID)" }
 }
 
@@ -117,6 +119,9 @@ struct FailedPrompt: Equatable {
     var count: Int
     /// Its images, which Send Again can't send again.
     var images: Int
+    /// Its text here isn't all of it.
+    var partial = false
+    var resendable: Bool { images == 0 && !partial }
 }
 
 /// Send Again asked for an instruction's row: the composer sends its text.
@@ -214,8 +219,11 @@ final class SessionModel: Identifiable {
     var toolShownLast: Bool {
         guard case .tool? = activity, pending.isEmpty, let last = items.last, case .tool(let tool) = last.kind
         else { return false }
-        return tool.ok == nil && tool.id == running.last?.id
+        return tool.ok == nil && !tool.untold && tool.id == running.last?.id
     }
+    /// The turn that runs was started in a terminal at the Mac (Codex): Stop ends it there, so
+    /// it asks first.
+    var stopsAtMac: Bool { stoppable && summary.turnAtMac }
     /// A turn runs that Stop ends.
     var stoppable: Bool {
         (summary.turn == .running || summary.turn == .awaitingApproval) && !summary.aside
@@ -389,7 +397,7 @@ final class SessionModel: Identifiable {
     /// Send Again on the row of a refused instruction: possible for one without images.
     func requestResend(_ item: TimelineItem) {
         guard let commandID = item.commandID, case .user(let text, _, _) = item.kind,
-              let failure = failures[commandID], failure.images == 0 else { return }
+              let failure = failures[commandID], failure.resendable else { return }
         resendRequest = ResendRequest(commandID: commandID, text: text, command: item.command)
     }
 
@@ -409,7 +417,9 @@ final class SessionModel: Identifiable {
     /// The palette's commands: the session's own, with the ones the app runs itself
     /// (`SlashPalette.merged`).
     var paletteCommands: [SlashCommand] {
-        SlashPalette.merged(commands, side: side.offered)
+        // Nothing goes on in a Codex thread another Codex has, or an archived one.
+        SlashPalette.merged(elsewhere == nil && !archived ? commands : commands.filter { $0.name != "compact" },
+                            side: side.offered)
     }
 
     enum CommandsState: Equatable {
@@ -530,6 +540,11 @@ final class SessionModel: Identifiable {
     /// The replay after the welcome is over: what shows now is current.
     func caughtUp() {
         catchingUp = false
+        // Some history may be gone, and with it what became of instructions shown as queued: the
+        // latest are the ones the Mac still has.
+        let queued = pending.filter { if case .queued = $0.delivery { true } else { false } }.map(\.commandID)
+        let over = Set(queued.dropLast(summary.queue))
+        pending.removeAll { over.contains($0.commandID) }
     }
 
     /// The open approval can be answered from here.
@@ -643,6 +658,18 @@ final class SessionModel: Identifiable {
 
     func localNotice(_ text: String, level: NoticeLevel = .info) {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
+    }
+
+    /// Nothing was said in it yet, as far as its history tells: there is no conversation to open.
+    var unbegun: Bool {
+        !items.isEmpty && !items.contains {
+            if $0.id.hasPrefix("gap-") { return true }
+            return switch $0.kind {
+            case .user: !$0.id.hasPrefix("failed-")
+            case .assistant, .tool: true
+            default: false
+            }
+        }
     }
 
     /// The latest reply's Markdown (`/copy`): the last final reply, or the latest text of a
@@ -805,10 +832,11 @@ final class SessionModel: Identifiable {
             if let i = running.lastIndex(where: { toolUseID == nil || $0.id == toolUseID }) { running.remove(at: i) }
             // The latest running row of that tool use (or the latest running row at all).
             if let index = items.lastIndex(where: {
-                guard case .tool(let t) = $0.kind, t.ok == nil else { return false }
+                guard case .tool(let t) = $0.kind, t.ok == nil, !t.untold else { return false }
                 return t.id == toolUseID
             }), case .tool(var t) = items[index].kind {
-                t.ok = ok
+                t.ok = event.lost ? nil : ok
+                t.untold = event.lost
                 t.excerpt = excerpt
                 t.image = image
                 items[index].kind = .tool(t)
@@ -880,6 +908,15 @@ final class SessionModel: Identifiable {
                     draft = draft.appending(dictation: text)
                 }
             }
+            // Sent by another device, or before the app was started again: it shows like this
+            // device's own, on its way.
+            if state == .queued, let queued = event.queued, !refusedIDs.contains(commandID),
+               !pending.contains(where: { $0.commandID == commandID }),
+               !items.contains(where: { $0.commandID == commandID }) {
+                pending.append(PendingPrompt(commandID: commandID, text: queued.text, images: queued.images,
+                                             delivery: .queued(position: position), command: event.command,
+                                             partial: queued.partial))
+            }
             // The instruction's row shows how far it got; a notice says so only for one not
             // shown, and for one whose words went back into the composer.
             let shown = pending.contains { $0.commandID == commandID }
@@ -896,7 +933,8 @@ final class SessionModel: Identifiable {
                         if delivery == .notDelivered, !back, !refusedIDs.contains(commandID) {
                             // Refused or discarded: its row stays where it was sent, with why.
                             noteFailure(commandID, FailedPrompt(
-                                reason: reason.map(Self.why), count: prompt.failures + 1, images: prompt.images))
+                                reason: reason.map(Self.why), count: prompt.failures + 1, images: prompt.images,
+                                partial: prompt.partial))
                             append(TimelineItem(id: "failed-\(commandID)", at: at,
                                                 kind: .user(text: prompt.text, origin: .device), commandID: commandID,
                                                 command: prompt.command))

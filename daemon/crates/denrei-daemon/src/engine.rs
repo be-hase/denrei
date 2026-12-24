@@ -1890,6 +1890,7 @@ impl Engine {
                 ok,
                 excerpt,
                 image,
+                lost: false,
             },
         );
     }
@@ -1914,6 +1915,7 @@ impl Engine {
                 ok: false,
                 excerpt: None,
                 image: None,
+                lost: true,
             },
         );
     }
@@ -2594,6 +2596,7 @@ impl Engine {
                 ok: diff::tool_ok(&name, &response),
                 excerpt: diff::tool_excerpt(&name, &response),
                 image,
+                lost: false,
             },
         );
     }
@@ -2682,15 +2685,17 @@ impl Engine {
                 AtPc::TooLarge
             };
             let summary = self.clip(&summary, 400);
-            self.emit(
-                sid,
-                EventBody::notice(
-                    NoticeLevel::Warn,
-                    "approval.denied",
-                    Text::approval_unshown(why, &summary),
-                    None,
-                ),
-            );
+            // One of a Codex turn at the Mac isn't denied: it is answered there.
+            let at_mac = input.get("denrei_mac_answers").and_then(Value::as_bool) == Some(true);
+            let (code, text) = if at_mac {
+                (
+                    "approval.unshown",
+                    Text::approval_unshown_at_mac(why, &summary),
+                )
+            } else {
+                ("approval.denied", Text::approval_unshown(why, &summary))
+            };
+            self.emit(sid, EventBody::notice(NoticeLevel::Warn, code, text, None));
             // A turn shown for this alone is over with it.
             self.refresh_turn(sid);
             return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
@@ -3048,23 +3053,10 @@ impl Engine {
         }
         let mut attachments = self.show_attachments(&p.attachments);
         // The event must fit in a message: a long instruction keeps its images' ids but not
-        // their previews, and one too long even alone is shown shortened (masked first, so
-        // a cut never hides the start of a secret). The agent gets all of it.
+        // their previews. The agent gets all of its text, however much is shown.
         let size = |t: &str| serde_json::to_string(t).map_or(usize::MAX, |j| j.len());
         let masked = self.redactor.text(&p.text);
-        let shortened = size(&masked) > MESSAGE_WITH_PREVIEWS;
-        let text = if shortened {
-            let mut keep = masked.chars().count();
-            let mut short = masked.clone();
-            // Sized as it is sent: masked once more.
-            while keep > 0 && size(&self.redactor.text(&short)) > MESSAGE_WITH_PREVIEWS {
-                keep /= 2;
-                short = truncate_chars(&masked, keep);
-            }
-            short
-        } else {
-            p.text.clone()
-        };
+        let (text, shortened) = self.shown_prompt(&p.text);
         let previews: usize = attachments
             .iter()
             .filter_map(|a| a.thumb.as_ref().map(String::len))
@@ -3090,6 +3082,38 @@ impl Engine {
         self.carry_aside(sid);
         self.positions_changed(sid);
         Some(())
+    }
+
+    /// The text of an instruction as devices are shown it, and whether it is shortened: one too
+    /// long for a message is (masked first, so a cut never hides the start of a secret).
+    fn shown_prompt(&self, text: &str) -> (String, bool) {
+        let size = |t: &str| serde_json::to_string(t).map_or(usize::MAX, |j| j.len());
+        let masked = self.redactor.text(text);
+        if size(&masked) <= MESSAGE_WITH_PREVIEWS {
+            return (text.to_owned(), false);
+        }
+        let mut keep = masked.chars().count();
+        let mut short = masked.clone();
+        // Sized as it is sent: masked once more.
+        while keep > 0 && size(&self.redactor.text(&short)) > MESSAGE_WITH_PREVIEWS {
+            keep /= 2;
+            short = truncate_chars(&masked, keep);
+        }
+        (short, true)
+    }
+
+    /// Instruction `p` was queued at `position`: what devices are told, with what it says.
+    fn prompt_queued(&self, p: &PromptRec, why: Option<Text>, position: usize) -> EventBody {
+        let (text, shortened) = self.shown_prompt(&p.text);
+        let partial = shortened || self.redactor.text(&p.text) != p.text;
+        EventBody::prompt_queued(
+            p.command_id.clone(),
+            why,
+            position,
+            (text, partial),
+            p.attachments.len(),
+            p.command.clone(),
+        )
     }
 
     /// It was claimed, but couldn't be written: delivery is unknown.
@@ -3782,20 +3806,13 @@ impl Engine {
                 }
                 self.bind_attachments(attachments, Some(sid), None);
                 self.dirty.insert(sid.clone());
-                self.ops.push(StoreOp::Prompt(p));
                 // Open at the Mac: it waits until the conversation is closed there.
                 let at_mac = self
                     .owned_queued_for_mac(sid)
                     .then(|| self.queued_for_mac_text(sid));
-                self.emit(
-                    sid,
-                    EventBody::prompt_state(
-                        id.clone(),
-                        PromptState::Queued,
-                        at_mac.clone(),
-                        Some(position),
-                    ),
-                );
+                let queued = self.prompt_queued(&p, at_mac.clone(), position);
+                self.ops.push(StoreOp::Prompt(p));
+                self.emit(sid, queued);
                 // A conversation the daemon runs whose process was let go: it starts again.
                 let started = !waiting && self.owned_queued(sid);
                 let codex = self
@@ -4107,6 +4124,12 @@ impl Engine {
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
         self.discard_queue(sid, Text::turn_stopped());
+        self.stop_running_turn(device, sid);
+        CommandResult::ok(id, Some(Text::stopping()))
+    }
+
+    /// Stops session `sid`'s turn, which runs or awaits approval. What is queued stays.
+    pub(super) fn stop_running_turn(&mut self, device: &str, sid: &str) {
         if self.owned_codex_driven(sid) {
             // A Codex thread the daemon runs: its driver sends the interrupt only for a turn
             // whose owner is settled, so what the stop denies waits for that.
@@ -4118,7 +4141,6 @@ impl Engine {
         self.set_turn(sid, TurnState::Stopping, None);
         // A process the daemon runs is interrupted.
         self.owned_interrupt(sid);
-        CommandResult::ok(id, Some(Text::stopping()))
     }
 
     /// The requests of session `sid`'s turn are denied with the stop message, by `device`'s
@@ -4524,7 +4546,7 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 mod mac;
-pub use mac::{Continued, MacConversation, MacRelease, MacScan, MacSeen};
+pub use mac::{Continued, Interrupt, MacConversation, MacRelease, MacScan, MacSeen};
 mod owned;
 mod owned_codex;
 pub use launches::Reporter;

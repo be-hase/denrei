@@ -40,8 +40,8 @@ struct AtMacTests {
             #"{"id":"\#(id)","agent":"claude","cwd":"/w/app","surface":"launched","rc":\#(rc),"status":"\#(status)","turn":"idle","launch":{\#(launch)}}"#
         }
         let sessions = [
-            // The Mac's denrei has it, it is open at the Mac, or it is held by a process from
-            // before a restart: `denrei resume` hands it over when it runs, whatever it is then.
+            // The Mac's denrei has it, or had it: `denrei resume` hands it over when it runs.
+            // Open at the Mac, or held by a process from before a restart, nothing opens it.
             launched("claude:d-1", #""id":"k1","held":"daemon""#),
             launched("claude:m-1", #""id":"k2","held":"mac""#),
             launched("claude:l-1", #""id":"k3","held":"leftover""#),
@@ -73,7 +73,8 @@ struct AtMacTests {
         #expect(await eventually { host.state == .online && host.sessions.count == sessions.count })
         func command(_ id: String) -> String? { host.sessions[id]?.commandAtMac(in: host) }
 
-        for id in ["d-1", "m-1", "l-1", "r-1"] {
+        #expect(command("claude:m-1") == nil && command("claude:l-1") == nil)
+        for id in ["d-1", "r-1"] {
             #expect(command("claude:\(id)") == "denrei resume \(id)")
             #expect(host.sessions["claude:\(id)"]?.handsOverAtMac(in: host) == true)
         }

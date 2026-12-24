@@ -83,16 +83,6 @@
         }
       }
     },
-    "%lld launched sessions are already running; end one first" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "起動したセッションがすでに%lld件実行中です。先に1件終了してください"
-          }
-        }
-      }
-    },
     "/%@ failed (%@)." : {
       "localizations" : {
         "en" : {
@@ -205,6 +195,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "応答したメッセージの後に、Macで新しいターンが始まりました"
+          }
+        }
+      }
+    },
+    "A request devices can't show waits at the Mac (%@): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A request devices can't show waits at the Mac (%1$@): %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスに表示できないリクエストがMacで応答を待っています（%1$@）：%2$@"
           }
         }
       }
@@ -1256,6 +1262,16 @@
         }
       }
     },
+    "denrei keeps %lld sessions at most; end one or take it off the list first" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションは%lld件までです。先にどれかを終了するか、一覧から外してください"
+          }
+        }
+      }
+    },
     "denrei let go of the conversation; continue it at the Mac with %@" : {
       "localizations" : {
         "ja" : {
@@ -1302,6 +1318,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiはCodexのスレッドを見失いました（%@）。次の指示で再び開きます。"
+          }
+        }
+      }
+    },
+    "denrei on the Mac restarted, which stopped what ran in the background: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiが再起動したため、バックグラウンドタスクが止まりました：%@"
+          }
+        }
+      }
+    },
+    "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiが再起動しました。この会話の予定は、次の指示を送ると再び動きます。"
           }
         }
       }
@@ -2549,22 +2585,32 @@
         }
       }
     },
+    "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中に、この会話がMacで開かれました。Macの画面には、このターンの内容が入っていません。Macで続けるには、このターンが終わってからいったん閉じて、開き直してください。デバイスから送った指示は、Macで閉じられるまで待機します。"
+          }
+        }
+      }
+    },
+    "The conversation was opened at the Mac, which stopped what ran in the background here: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話がMacで開かれたため、バックグラウンドタスクが止まりました：%@"
+          }
+        }
+      }
+    },
     "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "この会話がMacで開かれました。このターンが終わるとdenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
-          }
-        }
-      }
-    },
-    "The conversation was opened at the Mac. It goes on there once this turn ends; instructions from devices wait until it is closed there." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話がMacで開かれました。このターンが終わるとMacで続きます。Macで閉じられるまで、デバイスからの指示は待機します。"
           }
         }
       }
@@ -3075,6 +3121,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新しい設定は、Codexの次のターンから適用されます。"
+          }
+        }
+      }
+    },
+    "The new settings apply once the conversation goes on here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、会話がここで続くときに適用されます。"
           }
         }
       }

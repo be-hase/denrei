@@ -635,6 +635,21 @@ import Testing
         #expect(!only.host.internet && both.host.internet)
     }
 
+    /// An instruction's first `queued` says what it is, and a call whose result was never read
+    /// that it is lost.
+    @Test func whatWaitsAndWhatWasLostIsRead() throws {
+        guard case .event(let queued) = try ServerMessage(json: message("prompt_queued")),
+              case let .promptState(_, state, reason, position) = queued.body
+        else { Issue.record("prompt_queued isn't a prompt.state event"); return }
+        #expect(state == .queued && position == 2 && reason?.code == "queued_at_mac")
+        #expect(queued.queued?.text == "/review-pr 42" && queued.queued?.images == 1 && queued.queued?.partial == true)
+        #expect(queued.command == PromptCommand(name: "review-pr", args: "42"))
+        guard case .event(let lost) = try ServerMessage(json: message("tool_lost")),
+              case .toolFinished("toolu_1", false, nil, nil) = lost.body
+        else { Issue.record("tool_lost isn't a tool.finished event"); return }
+        #expect(lost.lost && !queued.lost)
+    }
+
     /// What the Mac writes for the user comes with its code, read into a `MacText`.
     @Test func textsCarryTheirCodes() throws {
         guard case .result(let queued) = try ServerMessage(json: message("result_queued"))

@@ -10,7 +10,8 @@ import os
 ///
 /// An update replaces the whole app. Sparkle asks the app to quit, which stops the daemon as any
 /// quit does (`AppDelegate.applicationShouldTerminate`), and the new app starts its own daemon.
-@Observable final class Updater: NSObject, SPUStandardUserDriverDelegate {
+/// Before that, `mayRelaunch` is asked: something may still run for a device.
+@Observable final class Updater: NSObject, SPUStandardUserDriverDelegate, SPUUpdaterDelegate {
     /// Whether this build updates itself.
     let isAvailable: Bool
     /// Whether a check can start now (not while one runs).
@@ -24,6 +25,10 @@ import os
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let log = Logger(subsystem: BuildInfo.bundleID, category: "updates")
+
+    /// Whether the app may quit now for the update. Refused, the update is installed as the app
+    /// next quits.
+    @ObservationIgnored var mayRelaunch: () async -> Bool = { true }
 
     override init() {
         isAvailable = Self.configured(Bundle.main)
@@ -41,7 +46,7 @@ import os
     func start() {
         guard isAvailable, controller == nil else { return }
         let controller = SPUStandardUpdaterController(
-            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
+            startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         self.controller = controller
         let updater = controller.updater
         // Never the system profile, whatever the preferences say, before the first check.
@@ -70,6 +75,16 @@ import os
     func setChecksAutomatically(_ on: Bool) {
         controller?.updater.automaticallyChecksForUpdates = on
         checksAutomatically = controller?.updater.automaticallyChecksForUpdates ?? false
+    }
+
+    // MARK: SPUUpdaterDelegate
+
+    func updater(
+        _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+        untilInvokingBlock installHandler: @escaping () -> Void
+    ) -> Bool {
+        Task { if await mayRelaunch() { installHandler() } }
+        return true
     }
 
     // MARK: SPUStandardUserDriverDelegate
