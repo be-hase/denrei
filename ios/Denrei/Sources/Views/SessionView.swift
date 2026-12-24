@@ -459,9 +459,7 @@ struct SessionView: View {
         case "btw":
             showingSide = true
             // One at a time: while an answer is on its way, the question waits in the sheet.
-            if !args.isEmpty {
-                if session.side.asking == nil { host.ask(args, beside: session) } else { session.side.draft = args }
-            }
+            if !args.isEmpty { host.askOrKeep(args, beside: session) }
         case "rename":
             if args.isEmpty { renaming = session.title } else { rename(args) }
         default:

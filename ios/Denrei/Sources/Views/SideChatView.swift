@@ -64,11 +64,8 @@ struct SideChatSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Side Chat", systemImage: "square.and.pencil") {
-                        host.clearSideChat(of: session)
-                        focused = true
-                    }
-                    .disabled(side.exchanges.isEmpty)
+                    Button("New Side Chat", systemImage: "square.and.pencil", action: clear)
+                        .disabled(side.exchanges.isEmpty || side.clearing != nil || host.state != .online)
                 }
             }
         }
@@ -103,6 +100,17 @@ struct SideChatSheet: View {
     private func stop() {
         Task {
             do { try await host.stopAsking(beside: session) } catch { self.error = error.userText }
+        }
+    }
+
+    private func clear() {
+        Task {
+            do {
+                try await host.clearSideChat(of: session)
+                focused = true
+            } catch {
+                self.error = error.userText
+            }
         }
     }
 

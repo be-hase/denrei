@@ -1,4 +1,4 @@
-import DenreiKit
+@testable import DenreiKit
 import Foundation
 import Testing
 
@@ -125,10 +125,69 @@ struct SideChatTests {
         #expect(side.clear() == nil)
         let asked = side.begin("Why?")
         #expect(side.clear() == asked.side)
+        side.cleared(asked.side)
         try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
         try side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: true)
         #expect(side.exchanges.isEmpty && !side.unread)
         #expect(side.begin("Again?").side != asked.side)
+    }
+
+    private func session(_ hosts: FakeHosts) throws -> SessionModel {
+        let host = hosts.connection
+        host.demo([Data(#"{"t":"welcome","clock":1,"host":{"name":"mac"},"sessions":[{"id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":true,"status":"active","turn":"idle","launch":{"id":"k"}}]}"#.utf8)],
+                  path: .local)
+        return try #require(host.sessions["claude:a"])
+    }
+
+    /// New Side Chat: the side chat goes once the Mac has forgotten it, and stays, with why, when
+    /// the Mac never got the command.
+    @Test func itStaysUntilTheMacHasClearedIt() async throws {
+        let hosts = FakeHosts()
+        let session = try session(hosts), host = hosts.connection, side = session.side
+        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        // Not connected: nothing is sent.
+        await #expect(throws: ConnectionError.self) { try await host.clearSideChat(of: session) }
+        #expect(side.exchanges.map(\.question) == ["One?"] && side.clearing == nil)
+        // The next question still goes on in it.
+        #expect(side.clear() == "s1")
+        // What is asked while it is being cleared isn't lost with it.
+        let next = side.begin("Two?")
+        #expect(next.side != "s1")
+        side.cleared("s1")
+        #expect(side.exchanges.map(\.question) == ["Two?"])
+        // The Mac has it.
+        var sent: [Command.Op] = []
+        host.demoAnswer = { op in
+            sent.append(op)
+            return try? JSONDecoder().decode(CommandResult.self, from: Data(#"{"t":"result","ok":true}"#.utf8))
+        }
+        try await host.clearSideChat(of: session)
+        #expect(side.exchanges.isEmpty && sent.count == 1)
+        guard case .sideClear("claude:a", next.side)? = sent.first else { Issue.record("not a side.clear"); return }
+        // Its answer was lost, but its log told that it is cleared: that is no failure.
+        let last = side.begin("Three?")
+        #expect(side.clear() == last.side)
+        try side.apply(update(last.side, "c9", "cleared"), live: true)
+        #expect(!side.notCleared(last.side) && side.exchanges.isEmpty)
+    }
+
+    /// `/btw` while an answer is on its way: its question waits in the sheet, after what is written
+    /// there.
+    @Test func aQuestionFromTheComposerDoesntReplaceTheOneBeingWritten() throws {
+        let hosts = FakeHosts()
+        let session = try session(hosts), host = hosts.connection, side = session.side
+        host.demoAnswer = { _ in try? JSONDecoder().decode(CommandResult.self, from: Data(#"{"t":"result","ok":true}"#.utf8)) }
+        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        host.askOrKeep("Which file?", beside: session)
+        #expect(side.draft == "Which file?")
+        side.draft = "And why? "
+        host.askOrKeep("Which file?", beside: session)
+        #expect(side.draft == "And why?\n\nWhich file?" && side.exchanges.count == 1)
+        // With nothing on its way it is asked, and what is written stays.
+        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        host.askOrKeep("Which line?", beside: session)
+        #expect(side.exchanges.map(\.question) == ["One?", "Which line?"] && side.draft == "And why?\n\nWhich file?")
     }
 
     @Test func oneThatFailedOrWasStoppedCanBeAskedAgain() throws {
