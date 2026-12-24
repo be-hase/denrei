@@ -136,6 +136,32 @@ struct VoiceTests {
         #expect(activity.quiet < .milliseconds(200), "only the buffer after the gap")
     }
 
+    /// ↑ sends once the last words are recognized: ✕ until then calls the send off, for what was
+    /// typed before too, in the composer and in the side chat.
+    @Test func discardingDictationCallsOffTheSendThatWaitsForIt() async {
+        let voice = VoiceInput()
+        var draft = "delete the old logs"
+        func send() -> Task<Bool, Never> {
+            Task { await voice.stopToSend { draft = draft.appending(dictation: $0) } }
+        }
+        voice.listening(to: "but only on staging", until: Task { try? await Task.sleep(for: .seconds(30)) })
+        let dropped = send()
+        #expect(await eventually { voice.state == .finishing })
+        voice.cancel()
+        #expect(await !dropped.value && draft == "delete the old logs")
+        // Cut short, it is kept to look at, and isn't sent either.
+        voice.listening(to: "but only on staging", until: Task { try? await Task.sleep(for: .seconds(30)) })
+        let cut = send()
+        #expect(await eventually { voice.state == .finishing })
+        voice.interrupt("a call")
+        #expect(await !cut.value && voice.takeLeftover() == "but only on staging")
+        // Left to finish, it goes with what was written; so does what was written alone.
+        voice.listening(to: "but only on staging", until: Task {})
+        #expect(await send().value && draft == "delete the old logs but only on staging")
+        voice.listening(to: "", until: Task {})
+        #expect(await send().value && voice.state == .idle)
+    }
+
     @Test func dictationIsAddedToTheDraft() {
         #expect("".appending(dictation: "run the tests") == "run the tests")
         #expect("Please ".appending(dictation: "run them") == "Please run them")

@@ -58,7 +58,9 @@ final class SideChat {
     private var all: [Exchange] = []
     /// The side chat shown and asked in; nil: none yet.
     private var current: String?
-    /// The side chats cleared here: what still comes of one is past.
+    /// The side chat the Mac is asked to forget, until it has.
+    private(set) var clearing: String?
+    /// The side chats cleared: what still comes of one is past.
     private var cleared: Set<String> = []
     /// The questions whose answer is news also when the replay brings it: those asked here
     /// since the app started, and those on their way as the connection was lost.
@@ -81,9 +83,16 @@ final class SideChat {
         unseen.removeAll { $0 == current }
     }
 
-    /// A question asked here: what `side.ask` names.
+    /// A question for the sheet to ask once an answer is in: after what is written there already.
+    func addToDraft(_ question: String) {
+        let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = written.isEmpty ? question : written + "\n\n" + question
+    }
+
+    /// A question asked here: what `side.ask` names. One asked while the side chat is being
+    /// cleared begins another.
     func begin(_ question: String) -> Exchange {
-        let side = current ?? UUIDv7.make()
+        let side = current == clearing ? UUIDv7.make() : current ?? UUIDv7.make()
         current = side
         let exchange = Exchange(id: UUIDv7.make(), side: side, question: question, state: .sending)
         all.append(exchange)
@@ -102,15 +111,27 @@ final class SideChat {
         all.removeAll { $0.id == id && $0.state.over }
     }
 
-    /// The side chat is over: the next question begins another. Its id, for the Mac to forget
-    /// it, if anything was asked in it.
+    /// The side chat is to be over: its id, for the Mac to forget it, if anything was asked in it
+    /// and it isn't being cleared already. It stays until the Mac has it (`cleared`), as another
+    /// device shows it until then too.
     func clear() -> String? {
-        guard let side = current else { return nil }
-        forget(side)
+        guard let side = current, clearing == nil else { return nil }
+        clearing = side
         return side
     }
 
+    /// The Mac forgot it: the next question begins another.
+    func cleared(_ side: String) { forget(side) }
+
+    /// The Mac didn't say that it forgot it. Whether it is still here: the Mac's log may have told.
+    func notCleared(_ side: String) -> Bool {
+        guard clearing == side else { return false }
+        clearing = nil
+        return true
+    }
+
     private func forget(_ side: String) {
+        if clearing == side { clearing = nil }
         cleared.insert(side)
         all.removeAll { $0.side == side }
         if current == side { current = nil }
@@ -126,6 +147,7 @@ final class SideChat {
     func reset() {
         all = []
         current = nil
+        clearing = nil
         unseen = []
     }
 
@@ -188,16 +210,27 @@ extension HostConnection {
         }
     }
 
+    /// `/btw`'s question: asked at once, or, one at a time, left in the sheet's draft while an
+    /// answer is on its way. What is written there stays either way.
+    func askOrKeep(_ question: String, beside session: SessionModel) {
+        if session.side.asking == nil { ask(question, beside: session) } else { session.side.addToDraft(question) }
+    }
+
     /// Gives up the question on its way in the session's side chat.
     func stopAsking(beside session: SessionModel) async throws {
         guard let asking = session.side.asking else { return }
         try await send(.sideCancel(session: session.id, side: asking.side, asked: asking.id))
     }
 
-    /// Ends the session's side chat: the next question begins another. The Mac keeps an old
-    /// one it isn't told of until its log goes, which harms nothing.
-    func clearSideChat(of session: SessionModel) {
+    /// Ends the session's side chat, once the Mac has: the next question begins another. Throws,
+    /// with the side chat as it was, when the Mac didn't get it.
+    func clearSideChat(of session: SessionModel) async throws {
         guard let side = session.side.clear() else { return }
-        Task { _ = try? await send(.sideClear(session: session.id, side: side)) }
+        do {
+            try await send(.sideClear(session: session.id, side: side))
+            session.side.cleared(side)
+        } catch {
+            if session.side.notCleared(side) { throw error }
+        }
     }
 }

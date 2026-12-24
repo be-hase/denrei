@@ -936,6 +936,16 @@
         }
       }
     },
+    "An instruction takes up to %lld images. Remove some to send it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に付けられる画像は%lld枚までです。送信するには、いくつか削除してください。"
+          }
+        }
+      }
+    },
     "Another program has it open. What you send here is delivered once it's closed there." : {
       "localizations" : {
         "ja" : {

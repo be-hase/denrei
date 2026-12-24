@@ -579,6 +579,18 @@ struct LaunchTests {
         #expect(SettingsDraft.summary(LaunchSettings(model: "gpt-a"), agent: .codex, catalog: catalog) == "GPT-A")
     }
 
+    /// Model and Effort doesn't show the mode: one changed meanwhile isn't put back by Apply.
+    @Test func modelAndEffortTakesAModeChangedMeanwhile() {
+        let before = LaunchSettings(model: "opus", mode: "acceptEdits"), now = LaunchSettings(model: "opus", mode: "manual")
+        var edited = SettingsDraft(agent: .claude, settings: before, current: before)
+        edited.effort = "high"
+        edited.follow(now, from: before)
+        #expect(edited.settings == LaunchSettings(model: "opus", effort: "high", mode: "manual") && edited.changed)
+        var untouched = SettingsDraft(agent: .claude, settings: before, current: before)
+        untouched.follow(now, from: before)
+        #expect(untouched.settings == now && !untouched.changed)
+    }
+
     @Test func theLastSettingsAreRememberedPerAgent() throws {
         let defaults = try #require(UserDefaults(suiteName: "denrei-test-\(UUID().uuidString)"))
         #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())

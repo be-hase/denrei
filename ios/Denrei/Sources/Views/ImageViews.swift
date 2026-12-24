@@ -31,7 +31,7 @@ struct ImageSourceButtons: View {
             picked = []
             for item in items {
                 // Counted at once, so that nothing is sent without it while it loads.
-                guard let chip = draft.reserve() else { break }
+                let chip = draft.reserve()
                 // The original file: its orientation and type are read when it is prepared.
                 draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
             }
@@ -42,7 +42,7 @@ struct ImageSourceButtons: View {
                 .accessibilityLabel("Camera")
                 .fullScreenCover(isPresented: $camera) {
                     CameraPicker { photo in
-                        guard let chip = draft.reserve() else { return }
+                        let chip = draft.reserve()
                         // Written with its orientation, which preparing applies; off the main
                         // thread, as a full-size encode takes a while.
                         draft.prepare(into: chip) { photo.jpegData(compressionQuality: 0.95) }
@@ -52,7 +52,7 @@ struct ImageSourceButtons: View {
         }
         PasteButton(payloadType: ImageData.self) { images in
             Task { @MainActor in
-                for image in images.prefix(draft.remaining) { draft.add(image.data) }
+                for image in images { draft.add(image.data) }
             }
         }
         .labelStyle(.iconOnly)
@@ -102,14 +102,14 @@ struct ImageAddMenu: View {
             picked = []
             for item in items {
                 // Counted at once, so that nothing is sent without it while it loads.
-                guard let chip = draft.reserve() else { break }
+                let chip = draft.reserve()
                 // The original file: its orientation and type are read when it is prepared.
                 draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
             }
         }
         .fullScreenCover(isPresented: $camera) {
             CameraPicker { photo in
-                guard let chip = draft.reserve() else { return }
+                let chip = draft.reserve()
                 draft.prepare(into: chip) { photo.jpegData(compressionQuality: 0.95) }
             }
             .ignoresSafeArea()
@@ -129,7 +129,7 @@ struct PasteImageChip: View {
             if available, draft.remaining > 0 {
                 PasteButton(payloadType: ImageData.self) { images in
                     Task { @MainActor in
-                        for image in images.prefix(draft.remaining) { draft.add(image.data) }
+                        for image in images { draft.add(image.data) }
                     }
                 }
                 .labelStyle(.titleAndIcon)
@@ -174,6 +174,10 @@ struct ImageChipsView: View {
                         }
                     }
                     .padding(.top, 6)
+                }
+                if draft.tooMany {
+                    Text("An instruction takes up to \(AttachmentTransfer.maxPerMessage) images. Remove some to send it.")
+                        .font(.caption).foregroundStyle(Color.badText)
                 }
                 ForEach(draft.chips) { chip in
                     if case .failed(let reason) = chip.state {

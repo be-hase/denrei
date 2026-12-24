@@ -1451,11 +1451,13 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// What was asked for with launch `id`, a copy that couldn't be made: for New Session to begin
-    /// from. Nil for any other launch.
-    func failedCopy(_ id: String) -> LaunchRequest? {
-        guard launches[id]?.state == .failed else { return nil }
-        return sentRequest(id).flatMap { $0.request.copy ? $0.request : nil }
+    /// What was asked for with launch `id`, which failed: for New Session to begin from. Nil when
+    /// nothing was written with it, but for a copy.
+    func failedRequest(_ id: String) -> LaunchRequest? {
+        guard launches[id]?.state == .failed, let request = sentRequest(id)?.request else { return nil }
+        let written = !request.prompt.isEmpty || !request.attachments.isEmpty || request.draft?.isEmpty == false
+            || openedDrafts[id]?.images.isEmpty == false
+        return written || request.copy ? request : nil
     }
 
     private func sentRequest(_ id: String) -> SentLaunch? {
@@ -1463,9 +1465,15 @@ final class HostConnection: Identifiable {
         return sentPrompts.first { $0.id == id || command != nil && $0.commandID == command }
     }
 
-    /// Puts what was asked for with launch `id`, a copy that couldn't be made, in New Session.
+    /// Puts what was asked for with launch `id`, which failed, in New Session.
     func change(failed id: String) {
-        guard let request = failedCopy(id), let sent = sentRequest(id) else { return }
+        guard let request = failedRequest(id), let sent = sentRequest(id) else { return }
+        // Images written for a conversation to be read weren't sent: they go back as they are.
+        if let waiting = openedDrafts.removeValue(forKey: id), !waiting.images.isEmpty {
+            let form = launchDraft ?? LaunchForm()
+            form.images.take(waiting.images, for: self)
+            launchDraft = form
+        }
         // Its images went with the launch: they are uploaded anew.
         settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
         changeRequest = true

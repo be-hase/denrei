@@ -2,7 +2,7 @@ import DenreiKit
 import Foundation
 import WidgetKit
 
-// What the app shares with its extensions, each in a group of its own: the sessions that
+// What the app shares with its extensions, each in a group of its own: how many sessions
 // need you (for the attention widget), and the sessions to share to with how to prepare
 // images (for the share extension). And what the share extension left for it to send.
 
@@ -41,12 +41,10 @@ extension AppModel {
             },
             updated: Date.now.unixMilliseconds)
         if before?.hosts != current.hosts { Self.write(current, to: file) }
-        // The widget gets the sessions that need you, and nothing else.
-        let attention = SharedSessions(
-            hosts: current.hosts.map { SharedSessions.Host(id: $0.id, name: $0.name, sessions: $0.sessions.filter(\.needsYou)) },
-            updated: current.updated)
-        let widget = SharedFile<SharedSessions>(url: SharedPaths.attention)
-        if widget.read()?.hosts != attention.hosts, Self.write(attention, to: widget) {
+        // The widget gets what it shows, and nothing else.
+        let attention = SharedAttention(current)
+        let widget = SharedFile<SharedAttention>(url: SharedPaths.attention)
+        if !attention.shows(widget.read()), Self.write(attention, to: widget) {
             WidgetCenter.shared.reloadAllTimelines()
         }
         let defaults = SharedPaths.shareDefaults
@@ -57,7 +55,7 @@ extension AppModel {
     }
 
     @discardableResult
-    private static func write(_ value: SharedSessions, to file: SharedFile<SharedSessions>) -> Bool {
+    private static func write<T: Codable>(_ value: T, to file: SharedFile<T>) -> Bool {
         do {
             try file.update(initial: value) { stored in
                 stored = value

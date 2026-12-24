@@ -113,6 +113,16 @@ final class VoiceInput {
     }
     #endif
 
+    #if DEBUG
+    /// Listening, with `words` heard, the last of them recognized once `rest` is over: for tests,
+    /// which have no microphone.
+    func listening(to words: String, until rest: Task<Void, Never>) {
+        state = .listening
+        finalized = words
+        results = rest
+    }
+    #endif
+
     var active: Bool { state != .idle }
 
     /// How loud it was lately, for the waveform.
@@ -229,15 +239,17 @@ final class VoiceInput {
         }
     }
 
-    /// Stops listening: what was said, once the last words are recognized. Only the stop
-    /// that ends listening gets it; stopped before the microphone was on, nothing was said.
+    /// Stops listening: what was said, once the last words are recognized; stopped before the
+    /// microphone was on, nothing was. Only the stop that ends listening gets it. Nil when it
+    /// didn't: what was said was dropped (`cancel`) or cut short (`leftover`) meanwhile, or
+    /// another stop gets it.
     @discardableResult
-    func stop() async -> String {
+    func stop() async -> String? {
         if state == .preparing, !capturing {
             cancel()
             return ""
         }
-        guard state == .listening || state == .preparing else { return "" }
+        guard state == .listening || state == .preparing else { return nil }
         state = .finishing
         let generation = generation
         // This run's: a newer one may start while these finish.
@@ -248,7 +260,7 @@ final class VoiceInput {
         var finished = true
         do { try await analyzer?.finalizeAndFinishThroughEndOfInput() } catch { finished = false }
         await results?.value
-        guard generation == self.generation else { return "" }
+        guard generation == self.generation else { return nil }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // Before the session is let go, while its route is this run's.
         lastStopSendable = finished && !recognitionFailed && !gapped.isSet && !broken.isSet
@@ -256,6 +268,14 @@ final class VoiceInput {
         await teardown()
         state = .idle
         return text
+    }
+
+    /// Stops listening, to send what was said: hands it to `said`, to go with what is written.
+    /// False when listening ended otherwise meanwhile: the send is off, for what is written too.
+    func stopToSend(_ said: (String) -> Void) async -> Bool {
+        guard let text = await stop() else { return false }
+        if !text.isEmpty { said(text) }
+        return true
     }
 
     /// Ends listening cut short, keeping what was heard as `leftover` (for review, never to be

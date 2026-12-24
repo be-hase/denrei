@@ -34,9 +34,10 @@ struct SideChatSheet: View {
                 }
                 .defaultScrollAnchor(side.exchanges.isEmpty ? .top : .bottom)
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: side.exchanges) { _, _ in
-                    withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
-                }
+                .modifier(FollowsEnd(shown: side.exchanges, end: Self.end, proxy: proxy) { before, now in
+                    // Asked here.
+                    now.last?.state == .sending && now.last?.id != before.last?.id
+                })
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 SideComposer(session: session, online: online, ended: session.summary.section == .ended, voice: voice,
@@ -64,11 +65,8 @@ struct SideChatSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Side Chat", systemImage: "square.and.pencil") {
-                        host.clearSideChat(of: session)
-                        focused = true
-                    }
-                    .disabled(side.exchanges.isEmpty)
+                    Button("New Side Chat", systemImage: "square.and.pencil", action: clear)
+                        .disabled(side.exchanges.isEmpty || side.clearing != nil || host.state != .online)
                 }
             }
         }
@@ -103,6 +101,17 @@ struct SideChatSheet: View {
     private func stop() {
         Task {
             do { try await host.stopAsking(beside: session) } catch { self.error = error.userText }
+        }
+    }
+
+    private func clear() {
+        Task {
+            do {
+                try await host.clearSideChat(of: session)
+                focused = true
+            } catch {
+                self.error = error.userText
+            }
         }
     }
 
@@ -315,11 +324,11 @@ private struct SideComposer: View {
         }
     }
 
-    /// Send while dictating: stops, and asks what was said with what was written.
+    /// Send while dictating: stops, and asks what was said with what was written, unless it is
+    /// discarded meanwhile.
     private func askDictation() {
         Task {
-            let heard = await voice.stop()
-            if !heard.isEmpty { session.side.draft = session.side.draft.appending(dictation: heard) }
+            guard await voice.stopToSend({ side.draft = side.draft.appending(dictation: $0) }) else { return }
             if canAsk { ask(text) }
         }
     }

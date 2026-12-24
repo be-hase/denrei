@@ -2648,6 +2648,36 @@ async fn the_sandbox_is_computed_never_taken_from_the_thread() {
     assert_eq!(p["sandboxPolicy"]["networkAccess"], true);
     assert_eq!(p["approvalsReviewer"], "user");
     rig.driver.abort();
+    // The folder the ChatGPT app gives a thread for what it draws, made or not; not a link there, nor
+    // another place beside it.
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let codex = lock(&rig.engine).launch_locations().codex;
+    let day = codex.join("visualizations/2026/12/23");
+    std::fs::create_dir_all(day.join(THREAD)).unwrap();
+    let other = "01a2a503-5082-7712-a558-b4a1759c0622";
+    std::os::unix::fs::symlink("/", day.join("01a2a4de-1d74-7bf2-9530-ee08aa6b5569")).unwrap();
+    let at = |p: &str| day.join(p).to_str().unwrap().to_owned();
+    for (root, ok) in [
+        (at(THREAD), true),
+        (at(other), true),
+        (at("01a2a4de-1d74-7bf2-9530-ee08aa6b5569"), false),
+        (at(""), false),
+        (at("notes"), false),
+        (at(&format!("{THREAD}/../../../../..")), false),
+        (codex.to_str().unwrap().to_owned(), false),
+    ] {
+        assert_eq!(super::drawings(&root, &codex), ok, "{root}");
+    }
+    rig.launch("go");
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (sid, _) = c.call("thread/start").await;
+    let mut a = thread_answer(&rig.repo, &rig.rollout, "idle");
+    a["sandbox"]["writableRoots"] = json!([at(THREAD)]);
+    c.reply(&sid, a);
+    let p = c.turn("t1").await;
+    assert_eq!(p["sandboxPolicy"]["writableRoots"], json!([at(THREAD)]));
+    rig.driver.abort();
     // A mode the device chose: the workspace sandbox of the session's directory alone.
     let mut rig = Rig::new(Duration::from_secs(600));
     rig.launch_with("go", Some("manual"), false);
