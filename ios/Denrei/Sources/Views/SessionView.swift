@@ -304,8 +304,7 @@ struct SessionView: View {
                                  compacting: $compacting, renewing: $renewing,
                                  planning: $planning, renaming: $renaming, exported: $exported, toast: $toast,
                                  compact: { args in
-                                     run(.sessionCommand(session: session.id, name: "compact", args: args.isEmpty ? nil : args),
-                                         taking: true)
+                                     run(command: "compact", args)
                                  },
                                  renew: renew, plan: plan, rename: rename))
         .confirmationDialog("End this session?",
@@ -431,7 +430,7 @@ struct SessionView: View {
         case .daemon:
             // What it says comes as its own row; until then, a line says it runs.
             session.runningNotice(command.name)
-            run(.sessionCommand(session: session.id, name: command.name, args: args.isEmpty ? nil : args), quiet: true, taking: true)
+            run(command: command.name, args)
         case .newSession:
             renewingEnd = host.endCommand(session: session.id)
             if session.endAsks(in: host) { renewing = command } else { renew() }
@@ -488,7 +487,7 @@ struct SessionView: View {
     private func apply(mode: String?) async throws {
         let current = session.summary.launchSettings
         let settings = LaunchSettings(model: current.model, effort: current.effort, mode: mode)
-        let message = try await host.change(settings: settings, of: session.id)
+        let message = try await host.change(settings: settings, keep: [.model, .effort], of: session.id)
         if let message { session.localNotice(message.userText) }
     }
 
@@ -577,23 +576,32 @@ struct SessionView: View {
         return true
     }
 
-    /// `quiet`: what the Mac answers isn't shown (a command whose output comes as its row).
-    /// `taking`: what is written in the composer is the command, and goes; it comes back if the
-    /// command fails, unless something else was written since.
-    private func run(_ op: Command.Op, commandID: String = UUIDv7.make(), quiet: Bool = false, taking: Bool = false) {
-        let written = taking ? session.draft : ""
-        if taking { session.draft = "" }
+    /// `quiet`: what the Mac answers isn't shown.
+    private func run(_ op: Command.Op, quiet: Bool = false) {
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
-                let result = try await host.send(op, commandID: commandID)
-                if !quiet, let message = result.message, message.code != "compacting" {
-                    session.localNotice(message.userText)
-                }
+                let result = try await host.send(op)
+                if !quiet, let message = result.message { session.localNotice(message.userText) }
             } catch {
-                if case .sessionCommand = op { session.commandRefused() }
-                if session.draft.isEmpty { session.draft = written }
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
+            }
+        }
+    }
+
+    /// Has the Mac run built-in `name`, which what is written in the composer asks for. That
+    /// goes, and comes back if the command fails.
+    private func run(command name: String, _ args: String) {
+        let id = session.sending(command: name, args: args)
+        Task {
+            do {
+                // What comes of it is a row of its own.
+                try await host.send(
+                    .sessionCommand(session: session.id, name: name, args: args.isEmpty ? nil : args), commandID: id)
+                session.commandTaken(id)
+            } catch {
+                session.commandFailed(id, refused: error is HostConnection.CommandFailed)
+                self.error = error.userText
             }
         }
     }

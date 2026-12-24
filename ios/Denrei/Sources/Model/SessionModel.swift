@@ -638,9 +638,69 @@ final class SessionModel: Identifiable {
         return latest
     }
 
-    /// A command the Mac refused: its running line goes.
-    func commandRefused() {
-        items.removeAll { $0.id.hasPrefix("running-") }
+    /// A built-in command (`session.command`) sent from here, until what came of it is known.
+    struct SentCommand: Equatable {
+        let id: String
+        let name: String
+        let args: String
+        /// What the composer had for it.
+        let written: String
+        let at: Date
+        /// The Mac answered that it runs it.
+        var taken = false
+    }
+    private(set) var sentCommands: [SentCommand] = []
+
+    /// Command `name` goes out with `args`, taken from the composer: the id to send it by. One
+    /// whose answer never came may have reached the Mac, so the same command sent again a
+    /// moment later has the same id: the Mac runs it once.
+    func sending(command name: String, args: String, now: Date = .now) -> String {
+        let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = ""
+        if let same = sentCommands.last(where: { $0.name == name && $0.args == args && !$0.taken }),
+           now.timeIntervalSince(same.at) < 10 * 60 {
+            return same.id
+        }
+        let command = SentCommand(id: UUIDv7.make(), name: name, args: args, written: written, at: now)
+        sentCommands = Array((sentCommands + [command]).suffix(8))
+        return command.id
+    }
+
+    /// The Mac runs command `id`.
+    func commandTaken(_ id: String) {
+        if let i = sentCommands.firstIndex(where: { $0.id == id }) { sentCommands[i].taken = true }
+    }
+
+    /// Command `id` didn't go through: its words are back in the composer. `refused`: the Mac
+    /// said no, so sent again it is another command.
+    func commandFailed(_ id: String, refused: Bool) {
+        // What came of it was seen already: only its answer was lost.
+        guard let i = sentCommands.firstIndex(where: { $0.id == id }) else { return }
+        let command = sentCommands[i]
+        items.removeAll { $0.id.hasPrefix("running-\(command.name)-") }
+        if refused { sentCommands.remove(at: i) }
+        giveBack(command)
+    }
+
+    /// Its words go back into the composer: beside what was written since, only when there is
+    /// more to them than the command's name.
+    private func giveBack(_ command: SentCommand) {
+        let now = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if now.isEmpty {
+            draft = command.written
+        } else if !command.args.isEmpty, now != command.written {
+            draft = draft.appending(dictation: command.written)
+        }
+    }
+
+    /// What came of a command, by its id or its name: it is over. Words that went back into the
+    /// composer, as its answer was lost, go again.
+    @discardableResult
+    private func commandOver(id: String? = nil, name: String) -> SentCommand? {
+        guard let i = sentCommands.firstIndex(where: { id == nil ? $0.name == name : $0.id == id }) else { return nil }
+        let command = sentCommands.remove(at: i)
+        if !command.taken, draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written { draft = "" }
+        return command
     }
 
     /// The line that says command `name` (`/context`, `/usage`) runs, until what it says
@@ -814,7 +874,13 @@ final class SessionModel: Identifiable {
         case let .notice(level, code, text, _):
             if code == "turn.stopped" { turnStopped = true }
             // A command that failed says so itself.
-            if code == "command.failed" { items.removeAll { $0.id.hasPrefix("running-") } }
+            if code == "command.failed" {
+                items.removeAll { $0.id.hasPrefix("running-") }
+                // What it was to do is there to send again.
+                if case .object(let d)? = text.detail, case .string(let name)? = d["name"],
+                   let command = commandOver(name: name), !command.args.isEmpty { giveBack(command) }
+            }
+            if code == "command.compacted" { commandOver(name: "compact") }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
             append(TimelineItem(id: id, at: at, kind: .notice(text: text.userText, level: level)))
             if let code = text.code, NoticeCard.codes.contains(code), let detail = text.detail {
@@ -825,6 +891,7 @@ final class SessionModel: Identifiable {
             }
         case .commandOutput(let output):
             items.removeAll { $0.id.hasPrefix("running-\(output.name)-") }
+            commandOver(id: output.commandID, name: output.name)
             let title = output.name == "btw" ? output.args : nil
             append(TimelineItem(id: id, at: at, kind: .output(
                 name: output.name, markdown: output.text, title: title, format: output.format)))

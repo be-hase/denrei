@@ -272,10 +272,10 @@ extension HostConnection {
     }
 
     /// Changes all the settings of the launched `session` (one left out is the agent's
-    /// default); what the Mac says happens next ("restarting", say).
+    /// default), but those in `keep`; what the Mac says happens next ("restarting", say).
     @discardableResult
-    func change(settings: LaunchSettings, of session: String) async throws -> MacText? {
-        try await send(.launchSettings(session: session, settings: settings)).message
+    func change(settings: LaunchSettings, keep: Set<LaunchSettings.Name> = [], of session: String) async throws -> MacText? {
+        try await send(.launchSettings(session: session, settings: settings, keep: keep)).message
     }
 
     /// Whether `request` fits in one channel message.

@@ -381,6 +381,11 @@ import Testing
                 session: "codex:019b2c4d-0000-7000-8000-000000000002",
                 settings: LaunchSettings(model: "gpt-5.2-codex", mode: "auto")),
             "launch_settings_codex_mode")
+        try expectCommand(
+            .launchSettings(
+                session: "claude:019b2c4d-0000-7000-8000-000000000002",
+                settings: LaunchSettings(model: "opus", effort: "high", mode: "plan"), keep: [.effort, .mode]),
+            "launch_settings_keep")
     }
 
     @Test func launchModels() throws {

@@ -1341,6 +1341,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                     model: settings.model,
                     effort: settings.effort,
                     mode: settings.mode,
+                    keep: vec![],
                 })
             })
         }

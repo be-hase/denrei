@@ -1192,6 +1192,11 @@ pub enum CommandOp {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
+        /// Settings (`model`, `effort`, `mode`) this command doesn't mean to change: the session
+        /// keeps the one it has, whatever is given for it, which is for a daemon that doesn't
+        /// know this field. Other names are ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<String>,
     },
     /// Starts or resumes an upload.
     #[serde(rename = "attach.begin")]

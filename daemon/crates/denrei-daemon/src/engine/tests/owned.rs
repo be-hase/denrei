@@ -282,6 +282,7 @@ fn settings_change_in_place_during_a_turn_too() {
             model: new.model.clone(),
             effort: new.effort.clone(),
             mode: new.mode.clone(),
+            keep: vec![],
         }),
     );
     assert!(r.ok, "{r:?}");
@@ -1697,6 +1698,7 @@ fn a_refusal_of_a_setting_never_undoes_a_later_change_of_it() {
                 model: Some(model.into()),
                 effort: None,
                 mode: None,
+                keep: vec![],
             }),
         );
         assert!(r.ok, "{r:?}");
@@ -1936,6 +1938,7 @@ fn a_mode_reported_before_a_change_was_answered_doesnt_undo_it() {
             model: None,
             effort: None,
             mode: Some("acceptEdits".into()),
+            keep: vec![],
         }),
     );
     assert!(r.ok, "{r:?}");

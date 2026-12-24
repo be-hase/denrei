@@ -249,6 +249,21 @@ struct CopyTests {
         third.change(failed: "k2")
         #expect(third.settledLaunch?.request?.draft == "and this")
         #expect(third.launchDraft?.images.chips.map(\.uploadedID) == ["img1"])
+        // Asked for again with the form still there: once.
+        third.change(failed: "k2")
+        #expect(third.launchDraft?.images.chips.count == 1)
+        // The form is given up: they are still there for the next try.
+        third.launchDraft?.images.clear()
+        third.launchDraft = nil
+        third.changed(taken: false)
+        #expect(third.failedRequest("k2") != nil)
+        third.change(failed: "k2")
+        #expect(third.launchDraft?.images.chips.count == 1)
+        // The Mac took the changed one: they went with it.
+        third.launchDraft = nil
+        third.changed(taken: true)
+        third.change(failed: "k2")
+        #expect(third.launchDraft == nil)
     }
 
     /// The composer it goes to has as many images as an instruction takes already: all are kept,

@@ -5,6 +5,7 @@ import SwiftUI
 struct DenreiApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var lock = AppLock()
+    @State private var cover = SwitcherCover()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -60,6 +61,8 @@ struct DenreiApp: App {
             @unknown default:
                 break
             }
+            // After the lock: what shows when the cover goes is locked already.
+            cover.scene(phase)
         }
     }
 }

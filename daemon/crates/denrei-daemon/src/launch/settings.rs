@@ -56,6 +56,18 @@ pub fn of(
     }
 }
 
+/// Puts the settings of `now` that `keep` names in `new`. Names it doesn't know are ignored.
+pub fn keep(new: &mut LaunchSettings, now: &LaunchSettings, keep: &[String]) {
+    for name in keep {
+        match name.as_str() {
+            "model" => new.model.clone_from(&now.model),
+            "effort" => new.effort.clone_from(&now.effort),
+            "mode" => new.mode.clone_from(&now.mode),
+            _ => {}
+        }
+    }
+}
+
 /// Checks `s` for `agent`. `allow_unsafe`: `attach.allow_unsafe_modes`. `catalog`: the
 /// effort levels Codex's catalog has for the model chosen (`models::Catalog::efforts`),
 /// taken besides the fixed list as long as they are ones `models::valid_effort` takes.

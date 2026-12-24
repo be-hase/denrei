@@ -50,6 +50,17 @@ struct SideChatTests {
         #expect(!side.unread)
     }
 
+    /// The chat goes to what was asked here, also when the Mac has it before it was shown; not to
+    /// another device's question.
+    @Test func whatIsAskedHereIsCounted() throws {
+        let side = SideChat()
+        let asked = side.begin("Why?")
+        try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
+        #expect(side.asked == 1)
+        try side.apply(update(asked.side, "c9", "asking", #","question":"Else?""#), live: true)
+        #expect(side.asked == 1)
+    }
+
     @Test func theLatestSideChatShowsWhicheverDeviceBeganIt() throws {
         let side = SideChat()
         try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: false)

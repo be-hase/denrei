@@ -1410,6 +1410,7 @@ async fn settings_and_modes_go_with_the_next_turn() {
         model: Some("gpt-other".into()),
         effort: Some("high".into()),
         mode: Some("plan".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     rig.until("the settings are the session's", |e| {
@@ -1444,6 +1445,7 @@ async fn settings_and_modes_go_with_the_next_turn() {
         model: Some("gpt-other".into()),
         effort: Some("high".into()),
         mode: Some("auto".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     assert!(rig.send("do it").ok);

@@ -9,6 +9,9 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
     /// The permission mode, in Claude Code's names (Codex takes `manual`, `auto` and `plan`).
     public var mode: String?
 
+    /// One of the settings.
+    public enum Name: String, Sendable, Hashable { case model, effort, mode }
+
     public init(model: String? = nil, effort: String? = nil, mode: String? = nil) {
         self.model = model
         self.effort = effort

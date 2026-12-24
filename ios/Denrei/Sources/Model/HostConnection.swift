@@ -1465,15 +1465,27 @@ final class HostConnection: Identifiable {
         return sentPrompts.first { $0.id == id || command != nil && $0.commandID == command }
     }
 
+    /// The failed launch whose request New Session has, to change.
+    private(set) var changing: String?
+
+    /// New Session is done with the request it had to change: the Mac took it (`taken`), and what
+    /// was kept of the failed launch goes, or it was given up.
+    func changed(taken: Bool) {
+        if taken, let changing { openedDrafts[changing] = nil }
+        changing = nil
+    }
+
     /// Puts what was asked for with launch `id`, which failed, in New Session.
     func change(failed id: String) {
         guard let request = failedRequest(id), let sent = sentRequest(id) else { return }
-        // Images written for a conversation to be read weren't sent: they go back as they are.
-        if let waiting = openedDrafts.removeValue(forKey: id), !waiting.images.isEmpty {
+        // Images written for a conversation to be read weren't sent: the form has them as they
+        // are. They stay here too, for the next try, until one is taken (`changed`).
+        if let waiting = openedDrafts[id], !waiting.images.isEmpty {
             let form = launchDraft ?? LaunchForm()
-            form.images.take(waiting.images, for: self)
+            form.images.take(waiting.images.filter { chip in !form.images.chips.contains { $0.id == chip.id } }, for: self)
             launchDraft = form
         }
+        changing = id
         // Its images went with the launch: they are uploaded anew.
         settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
         changeRequest = true

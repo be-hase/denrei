@@ -134,6 +134,68 @@ struct SessionCommandsTests {
         #expect(!session.items.contains { $0.id.hasPrefix("running-") })
     }
 
+    /// The answer to `/compact` was lost: sent again, it is the same command to the Mac, which
+    /// runs it once.
+    @Test func aBuiltInWhoseAnswerWasLostIsSentAgainAsTheSame() throws {
+        let session = try model()
+        let now = Date.now
+        session.draft = "/compact keep the API"
+        let first = session.sending(command: "compact", args: "keep the API", now: now)
+        #expect(session.draft.isEmpty)
+        session.commandFailed(first, refused: false)
+        #expect(session.draft == "/compact keep the API")
+        #expect(session.sending(command: "compact", args: "keep the API", now: now + 30) == first)
+        // Another one, or much later, is a command of its own.
+        #expect(session.sending(command: "compact", args: "keep it short", now: now + 30) != first)
+        #expect(session.sending(command: "compact", args: "keep the API", now: now + 601) != first)
+        // One the Mac answered for, too.
+        let usage = session.sending(command: "usage", args: "", now: now)
+        session.commandTaken(usage)
+        #expect(session.sending(command: "usage", args: "", now: now) != usage)
+        // And one it refused.
+        let context = session.sending(command: "context", args: "", now: now)
+        session.commandFailed(context, refused: true)
+        #expect(session.sending(command: "context", args: "", now: now) != context)
+    }
+
+    /// It ran although its answer was lost: its words don't stay to be sent again.
+    @Test func aBuiltInSeenToHaveRunLeavesTheComposer() throws {
+        let session = try model()
+        session.draft = "/compact"
+        let id = session.sending(command: "compact", args: "")
+        session.commandFailed(id, refused: false)
+        #expect(session.draft == "/compact")
+        try session.apply(event(2, #""kind":"notice","level":"info","code":"command.compacted","text":"Compacted the conversation.""#), live: false)
+        #expect(session.draft.isEmpty && session.sentCommands.isEmpty)
+        session.draft = "/diff"
+        let diff = session.sending(command: "diff", args: "")
+        // Its output came before the wait for the answer was given up.
+        try session.apply(event(3, #""kind":"command.output","command_id":"\#(diff)","name":"diff","text":"No changes.""#), live: true)
+        session.commandFailed(diff, refused: false)
+        #expect(session.draft.isEmpty)
+    }
+
+    /// What a command was to do isn't lost when it fails later, or while something else is written.
+    @Test func theWordsOfABuiltInThatFailsComeBack() throws {
+        let session = try model()
+        session.draft = "/review only the parser"
+        let id = session.sending(command: "review", args: "only the parser")
+        session.commandTaken(id)
+        let failed = #""kind":"notice","level":"warn","code":"command.failed","text":"/review failed (no).","detail":{"code":"command_failed","name":"review","reason":{"text":"no"}}"#
+        try session.apply(event(2, failed), live: true)
+        #expect(session.draft == "/review only the parser")
+        // Beside another draft, and only when there is more to it than its name.
+        let again = session.sending(command: "review", args: "only the parser")
+        session.draft = "and then"
+        session.commandFailed(again, refused: true)
+        #expect(session.draft.contains("and then") && session.draft.contains("/review only the parser"))
+        session.draft = "/usage"
+        let usage = session.sending(command: "usage", args: "")
+        session.draft = "something else"
+        session.commandFailed(usage, refused: true)
+        #expect(session.draft == "something else")
+    }
+
     @Test func aRetryOfTheSameCommandIsTheSameAttempt() throws {
         let session = try model()
         let command = PromptCommand(name: "hello", args: "Carol")

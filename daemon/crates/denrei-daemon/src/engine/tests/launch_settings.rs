@@ -35,6 +35,10 @@ fn start_with(lab: &Lab, e: &mut Engine, agent: Agent, s: &LaunchSettings) -> Co
 }
 
 fn change(e: &mut Engine, sid: &str, s: &LaunchSettings) -> CommandResult {
+    change_but(e, sid, s, &[])
+}
+
+fn change_but(e: &mut Engine, sid: &str, s: &LaunchSettings, keep: &[&str]) -> CommandResult {
     e.command(
         "phone",
         &cmd(CommandOp::LaunchSettings {
@@ -42,6 +46,7 @@ fn change(e: &mut Engine, sid: &str, s: &LaunchSettings) -> CommandResult {
             model: s.model.clone(),
             effort: s.effort.clone(),
             mode: s.mode.clone(),
+            keep: keep.iter().map(|k| k.to_string()).collect(),
         }),
     )
 }
@@ -140,6 +145,40 @@ fn settings_are_checked_and_change_only_for_launched_sessions() {
         change(&mut e, LSID, &new).code.as_deref(),
         Some("not_launched")
     );
+}
+
+/// A device that changes one setting sends the others as it last saw them. Another device may
+/// have changed those meanwhile: named in `keep`, they aren't put back.
+#[test]
+fn settings_kept_are_the_sessions_own() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let (_, _w) = waiting_codex(&lab, &mut e, &rollout);
+    let auto = chosen(Some("gpt-a"), Some("low"), Some("auto"));
+    assert!(change(&mut e, CSID, &auto).ok);
+    assert!(
+        change(
+            &mut e,
+            CSID,
+            &chosen(Some("gpt-a"), Some("low"), Some("manual"))
+        )
+        .ok
+    );
+    // From a device that still shows `auto`, and has no effort yet.
+    let r = change_but(
+        &mut e,
+        CSID,
+        &chosen(Some("gpt-b"), None, Some("auto")),
+        &["mode", "effort", "later"],
+    );
+    assert!(r.ok, "{r:?}");
+    let settings = |e: &Engine| e.session(CSID).unwrap().launch.unwrap().settings;
+    let now = chosen(Some("gpt-b"), Some("low"), Some("manual"));
+    assert_eq!(settings(&e), now);
+    // Without it, all are taken as given.
+    assert!(change(&mut e, CSID, &auto).ok);
+    assert_eq!(settings(&e), auto);
 }
 
 #[test]

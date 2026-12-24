@@ -611,6 +611,21 @@
       "sent_at": 1765700000123,
       "t": "cmd"
     },
+    "launch_settings_keep": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "effort": "high",
+      "id": "7",
+      "keep": [
+        "effort",
+        "mode"
+      ],
+      "mode": "plan",
+      "model": "opus",
+      "op": "launch.settings",
+      "s": "claude:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
     "launch_start": {
       "agent": "claude",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",

@@ -298,6 +298,7 @@ struct NewSessionView: View {
             host.launchDraft = form.kept(locked: lock.locked, taken: taken)
             // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
             // the unanswered request, which may still be sent again.
+            if taken || host.launchDraft == nil { host.changed(taken: taken) }
             if host.launchDraft == nil, !taken {
                 images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
             }
@@ -1306,7 +1307,8 @@ struct LaunchSettingsSheet: View {
             defer { sending = false }
             do {
                 // What happens next ("restarting", say); how it went comes as a notice.
-                let message = try await host.change(settings: settings, of: session.id)
+                // The mode isn't here to change (`modeless`).
+                let message = try await host.change(settings: settings, keep: [.mode], of: session.id)
                 if let message { session.localNotice(message.userText) }
                 dismiss()
             } catch {

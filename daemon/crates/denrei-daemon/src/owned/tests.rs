@@ -484,6 +484,7 @@ async fn stop_and_settings_are_control_requests() {
         model: Some("opus".into()),
         effort: Some("high".into()),
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     let mut subtypes = Vec::new();
@@ -528,6 +529,7 @@ async fn stop_and_settings_are_control_requests() {
         model: Some("nope".into()),
         effort: Some("high".into()),
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     let m = p.read().await.unwrap();
@@ -1440,6 +1442,7 @@ async fn settings_changed_while_a_process_ends_go_to_the_next_one() {
         model: Some("opus".into()),
         effort: None,
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     p.exit(None);
