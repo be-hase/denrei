@@ -268,7 +268,7 @@ Start with `denrei doctor` and the menu bar.
 
 ### Removing the agent plugins
 
-denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the command for that install:
+denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it, but that Claude Code uninstalls it by itself after its copy of the marketplace is updated ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the command for that install:
 
 ```sh
 claude plugin uninstall denrei@denrei

@@ -422,8 +422,6 @@ daemon/                  Rust workspace
   crates/denrei-rtc/     the internet path's WebRTC data channels, on str0m (also linked by the iOS app)
   crates/denrei/         the denrei binary (daemon, CLI)
   vendor/                vendored str0m crates
-plugins/                 the agent plugins, which denrei doesn't need (02-agent-adapters.md, The agent plugins)
-  claude/, codex/
 gateway/                 the gateway: Cloudflare Worker (TypeScript, cf CLI; modes.ts names each mode's Worker)
 mac/                     denrei for Mac: Xcode project (XcodeGen), bundles the denrei binary
   DenreiMac/             the app
@@ -441,4 +439,5 @@ site/                    the website (GitHub Pages), with the Mac app's appcast
 docs/model/              Quint model of the session lifecycle, ProVerif models, Kani proofs
 docs/spec/, docs/adr/
 .claude-plugin/marketplace.json, .agents/plugins/marketplace.json
+                         marketplaces with no plugin in them (02-agent-adapters.md, The agent plugins)
 ```

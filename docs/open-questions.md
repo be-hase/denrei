@@ -499,6 +499,14 @@ With both kinds of collaboration tools (by the model: gpt-5.4 has one, gpt-6.2-s
 - `thread/turns/list` of a subagent gives each turn's `rootTurnId`: the turn of the thread whose work it is, a later one for a task given later. A message sent to a subagent at work leaves its turn, and that turn's root, as they were.
 - `thread/items/list` with a `turnId` lists what a turn of the thread did with its subagents, also while it runs: `subAgentActivity` (`interacted`, `agentThreadId`), or `collabAgentToolCall` (`sendInput`, `receiverThreadIds`). So does `thread/turns/list` with `itemsView: full`; `summary` has only the messages, the one that opened the turn with its `clientId`.
 
+### 2026-12-24, Claude Code 2.1.357 and Codex CLI 0.180.0: a plugin gone from its marketplace
+
+In a temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, with this repository's URL sent to a local copy (`insteadOf`): denrei's plugins installed, then `plugins/` removed there and both marketplaces emptied (Claude Code's with `"renames": {"denrei": null}` and `"forceRemoveDeletedPlugins": true`), and the marketplaces updated.
+
+- Claude Code: `claude plugin marketplace update denrei` succeeds and the plugin shows as disabled. After the next `claude -p` it is gone from `installed_plugins.json`; `claude plugin uninstall` then says that it isn't installed. `claude plugin validate` passes, with a warning that the marketplace has no plugins.
+- Codex: `codex plugin marketplace upgrade denrei` succeeds. `codex plugin list` no longer shows the plugin, but `config.toml` keeps it enabled, the installed copy stays, and `hooks/list` of an app-server still has its hooks. The app-server starts, and starts a thread, with no error. `codex plugin remove denrei@denrei` still removes it.
+- Not tried: a model turn, and Codex's own refresh of the marketplace at a start.
+
 ### 2026-12-24, the ChatGPT app 26.1218.42203 on the resident app-server
 
 Started with `CODEX_APP_SERVER_WS_URL` ([08](spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too)), beside the resident app-server of Codex 0.180.0. What the app does with the setting was read in its bundle.

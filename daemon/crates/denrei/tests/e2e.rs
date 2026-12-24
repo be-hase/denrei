@@ -61,11 +61,12 @@ fn hook(mut cmd: Command, args: &[&str], stdin: &[u8]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// The hook launcher of `plugins/<agent>`, as the agent runs it, with `denrei` found by
+/// The hook launcher of denrei's last plugin for `agent` (`tests/plugins/`: the parts of it
+/// that an installed one still runs), as the agent runs it, with `denrei` found by
 /// `DENREI_BIN`.
 fn launcher(home: &Path, agent: &str) -> Command {
     let plugin = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../plugins")
+        .join("tests/plugins")
         .join(agent);
     let mut cmd = Command::new(plugin.join("bin/denrei-hook"));
     cmd.env("DENREI_BIN", BIN)
@@ -74,10 +75,10 @@ fn launcher(home: &Path, agent: &str) -> Command {
     cmd
 }
 
-/// The events `plugins/<agent>` registers.
+/// The events that plugin registers.
 fn events(agent: &str) -> Vec<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../plugins")
+        .join("tests/plugins")
         .join(agent)
         .join("hooks/hooks.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -135,7 +136,7 @@ fn hooks_do_nothing(home: &Path) {
     }
     // Its own `on` command is blocked, with how to go on.
     let skill = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../plugins/codex/skills/on/SKILL.md")
+        .join("tests/plugins/codex/skills/on/SKILL.md")
         .canonicalize()
         .unwrap();
     for (agent, event, input) in [

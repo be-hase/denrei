@@ -3,17 +3,5 @@
   "interface": {
     "displayName": "denrei"
   },
-  "plugins": [
-    {
-      "name": "denrei",
-      "source": {
-        "source": "local",
-        "path": "./plugins/codex"
-      },
-      "policy": {
-        "installation": "AVAILABLE"
-      },
-      "category": "Productivity"
-    }
-  ]
+  "plugins": []
 }

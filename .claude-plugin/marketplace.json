@@ -5,11 +5,9 @@
   "owner": {
     "name": "be-hase"
   },
-  "plugins": [
-    {
-      "name": "denrei",
-      "source": "./plugins/claude",
-      "description": "Remote control for this Claude Code session from your own devices, through your own denrei daemon"
-    }
-  ]
+  "plugins": [],
+  "renames": {
+    "denrei": null
+  },
+  "forceRemoveDeletedPlugins": true
 }

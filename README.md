@@ -83,7 +83,7 @@ It updates itself: it checks for updates once a day, and **Check for Updates…*
 
 ### Removing the plugins
 
-denrei for Mac up to 0.1.4 needed a plugin in Claude Code and Codex. One that is still installed does nothing. To remove it:
+denrei for Mac up to 0.1.4 needed a plugin in Claude Code and Codex. One that is still installed does nothing. To remove it (Claude Code may have done so by itself, and then says that it isn't installed):
 
 ```sh
 claude plugin uninstall denrei@denrei
@@ -100,7 +100,6 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
 | [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too |
-| [plugins/claude/](plugins/claude/), [plugins/codex/](plugins/codex/) | The Claude Code and Codex plugins that denrei for Mac up to 0.1.4 needs, listed by `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` |
 | [mac/](mac/README.md) | denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [gateway/](gateway/README.md) | The gateway and its relay (Cloudflare Worker, deployed with the `cf` CLI) |
