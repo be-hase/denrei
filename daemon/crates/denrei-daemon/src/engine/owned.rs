@@ -219,7 +219,11 @@ impl Engine {
         // until then mirrored from its end, wherever that is when it is next read.
         let (offset, file, from_start) = match (&rec.resume, &transcript) {
             (Some(_), Some(p)) => match mirrored {
-                Some((was, offset, file)) if was == *p => (offset, file, false),
+                // (one still to be read from its start, as its last launch ended or the daemon
+                // stopped, still is)
+                Some((was, offset, file)) if was == *p && offset != transcript::FROM_THE_END => {
+                    (offset, file, false)
+                }
                 _ => (transcript::FROM_THE_END, None, true),
             },
             _ => (0, None, false),
@@ -641,6 +645,12 @@ impl Engine {
             if want.at_mac && !found {
                 // Not followed from its end, which would pass over all of it.
                 l.unread_tries += 1;
+                if l.unread_tries == MAX_UNREAD_TRIES {
+                    let why = Text::history_unreadable();
+                    let level = NoticeLevel::Warn;
+                    self.emit(sid, EventBody::notice(level, "session.unread", why, None));
+                    self.commit();
+                }
             } else {
                 l.catch_up_start = false;
             }
@@ -691,7 +701,7 @@ impl Engine {
         }
         // What works at the Mac hasn't given its reply yet.
         let working = want.at_mac
-            && !exchanges.is_empty()
+            && !(exchanges.is_empty() && rest.is_empty())
             && self
                 .owned_launch(sid)
                 .and_then(|l| l.mac.as_ref())
@@ -2740,6 +2750,11 @@ impl Engine {
         };
         s.rec.synced = true;
         self.dirty.insert(sid.clone());
+        if s.rec.agent == Agent::Claude && s.rec.transcript_offset == transcript::FROM_THE_END {
+            // The daemon stopped before it had read a conversation it resumed: from its start, still.
+            let l = self.launches.get_mut(lid).expect("recovered");
+            l.catch_up_start = l.rec.resume.is_some();
+        }
         if s.rec.agent == Agent::Codex {
             // A new thread no turn is known to have run in (one may have run at the Mac while
             // the daemon was stopped): Codex is asked at once, by opening it. One it can't

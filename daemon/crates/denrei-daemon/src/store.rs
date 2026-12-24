@@ -48,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0036_codex_open.sql"),
     include_str!("../migrations/0037_codex_work.sql"),
     include_str!("../migrations/0040_tasks.sql"),
+    include_str!("../migrations/0041_unread_conversations.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -2038,5 +2039,75 @@ mod shown_tests {
                 "{with_shown}"
             );
         }
+    }
+
+    /// Conversations 0.2.1 followed from their end, without having read them, are to be read from
+    /// their start; others keep their place.
+    #[test]
+    fn conversations_never_read_are_read_after_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("denrei.db");
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..38] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 38).unwrap();
+        let session = |id: &str, resume: Option<&str>, events: &[(i64, &str, &str)]| {
+            conn.execute(
+                "INSERT INTO sessions (id, agent, agent_session_id, cwd, surface, status, rc, rc_epoch,
+                   rc_epoch_at, synced, turn_state, turn_gen, created_by, transcript_offset,
+                   created_at, last_active_at)
+                 VALUES (?1, 'claude', ?1, '/w', 'launched', 'active', 1, 1, 0, 1, 'idle', 0,
+                   'device', 100, 0, 0)",
+                [id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
+                   prompt, state, secret, session_id, resume, sent_at, created_at, updated_at)
+                 VALUES (?1, 'd', 'd', ?1, 'claude', '/w', '/w', 0, '', 'bound', '', ?1, ?2, 0, 0, 0)",
+                params![id, resume],
+            )
+            .unwrap();
+            for (seq, kind, body) in events {
+                conn.execute(
+                    "INSERT INTO events (session_id, seq, kind, body_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 0)",
+                    params![id, seq, kind, body],
+                )
+                .unwrap();
+            }
+        };
+        let (on, said, asked) = ("session.connected", "message.assistant", "message.user");
+        session("nothing", Some("c"), &[(1, on, "{}")]);
+        session(
+            "within",
+            Some("c"),
+            &[(1, on, "{}"), (2, said, "{}"), (3, asked, "{}")],
+        );
+        session(
+            "read",
+            Some("c"),
+            &[(1, on, "{}"), (2, asked, "{}"), (3, said, "{}")],
+        );
+        session("new", None, &[(1, on, "{}")]);
+        session("pruned", Some("c"), &[(7, said, "{}")]);
+        let cut = r#"{"code":"session.caught_up"}"#;
+        session(
+            "cut",
+            Some("c"),
+            &[(1, on, "{}"), (2, "notice", cut), (3, said, "{}")],
+        );
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let mut unread: Vec<String> = store
+            .load_sessions()
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.transcript_offset == crate::transcript::FROM_THE_END)
+            .map(|s| s.id)
+            .collect();
+        unread.sort();
+        assert_eq!(unread, ["nothing", "within"]);
     }
 }

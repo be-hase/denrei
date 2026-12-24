@@ -461,6 +461,58 @@ fn one_opened_to_be_read_is_read_in_the_end() {
     assert!(e.at_mac_unread().is_empty() && e.take_owned_actions().is_empty());
 }
 
+/// What of the conversation is still to be read from its start, and is read now: the prompts shown.
+fn reads(e: &mut Engine) -> Vec<String> {
+    let mut events = e.subscribe();
+    for (sid, run, want) in e.at_mac_unread() {
+        let read = want.read();
+        e.caught_up(&sid, run, want, Some(read));
+    }
+    drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageUser { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The daemon stopped before it had read what was said (an update, say): it is read after the
+/// restart, and so is one that ended before it was, once it is opened again.
+#[test]
+fn one_never_read_is_read_after_a_restart() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let open = || {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        e
+    };
+    let busy = MacHold::closable(77, Doing::Busy);
+    {
+        let mut e = open();
+        assert!(start(&lab, &mut e, 77, &busy, None, None, true).ok);
+    }
+    let mut e = open();
+    assert_eq!(reads(&mut e), ["Fix the login bug"]);
+    // Once is enough.
+    drop(e);
+    assert!(reads(&mut open()).is_empty());
+
+    // Ended before it was read, and opened again.
+    let mut e = open();
+    e.sessions.get_mut(LSID).unwrap().rec.transcript_offset = crate::transcript::FROM_THE_END;
+    let over = CommandOp::SessionEnd {
+        s: Some(LSID.into()),
+        launch: None,
+    };
+    assert!(e.command("phone", &cmd(over)).ok);
+    assert!(start(&lab, &mut e, 77, &busy, None, None, true).ok);
+    assert_eq!(reads(&mut e), ["Fix the login bug"]);
+}
+
 /// It is only opened: an instruction with it is refused, and so is one of Codex.
 #[test]
 fn nothing_is_sent_with_one_opened_to_be_read() {

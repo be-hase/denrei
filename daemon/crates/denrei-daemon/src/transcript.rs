@@ -715,6 +715,12 @@ const CATCH_UP_WINDOW: u64 = 4 * 1024 * 1024;
 /// Most of a rollout read on at once while another Codex's turn is followed.
 const FOLLOW_WINDOW: u64 = 32 * 1024 * 1024;
 
+/// Most of a transcript read, back from its end, as a conversation open at the Mac is opened to be
+/// read: a turn that works for long writes much more than it says.
+const AT_MAC_WINDOW: u64 = 16 * 1024 * 1024;
+/// Most texts shown of a turn there whose prompt is before that.
+const AT_MAC_TEXTS: usize = 40;
+
 /// How much of a transcript's start is looked at for whose conversation it is.
 const OWNER_WINDOW: u64 = 1024 * 1024;
 
@@ -814,6 +820,8 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     // What a turn being followed wrote since the last look isn't left out for its size.
     let window = if want.follow && want.from.is_some() {
         FOLLOW_WINDOW
+    } else if want.at_mac {
+        AT_MAC_WINDOW
     } else {
         CATCH_UP_WINDOW
     };
@@ -843,7 +851,12 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     // A launch's check turn (its prompt marked) isn't shown either.
     let mut skipping = true;
     // Followed, a turn whose start is before the window has at least what it wrote since.
-    let mut in_rest = !lost && if cut { want.follow } else { want.continues };
+    let mut in_rest = !lost
+        && if cut {
+            want.follow || want.at_mac
+        } else {
+            want.continues
+        };
     let mut rest: Vec<String> = Vec::new();
     // Codex: a turn that started and hasn't ended, from where (its start, and the place
     // and exchanges there). It is followed as it runs, not caught up.
@@ -943,6 +956,14 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             }
         }
         _ => {}
+    }
+    if want.at_mac && cut {
+        // The end of a turn whose prompt wasn't read, unless enough was said after it.
+        if exchanges.len() < CATCH_UP_EXCHANGES {
+            rest.drain(..rest.len().saturating_sub(AT_MAC_TEXTS));
+        } else {
+            rest.clear();
+        }
     }
     let left_out = exchanges.len().saturating_sub(CATCH_UP_EXCHANGES);
     exchanges.drain(..left_out);
@@ -1933,5 +1954,55 @@ mod tests {
                 .starts_with(&format!("q{} ", i - 1))
         );
         assert_eq!(end, len(path));
+    }
+
+    /// Opened to be read while a long turn runs at the Mac: its prompt is before what is read, and
+    /// the end of what it said shows all the same.
+    #[test]
+    fn a_turn_longer_than_what_is_read_shows_its_last_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let id = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        let line = |v: Value| format!("{v}\n");
+        let said = |t: &str| {
+            line(
+                serde_json::json!({"type": "assistant", "sessionId": id, "message": {"role": "assistant",
+                "stop_reason": "tool_use", "content": [{"type": "text", "text": t}]}}),
+            )
+        };
+        let result = line(
+            serde_json::json!({"type": "user", "sessionId": id, "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x".repeat(1 << 20)}]}}),
+        );
+        let prompt = line(serde_json::json!({"type": "user", "sessionId": id,
+            "message": {"role": "user", "content": "do it all"}}));
+        let mut text = prompt + &said("first");
+        for n in 0..18 {
+            text += &result;
+            text += &said(&format!("step {n}"));
+        }
+        std::fs::write(&path, text).unwrap();
+        let read = |at_mac| {
+            CatchUpWant {
+                at_mac,
+                conversation: id.to_owned(),
+                ..want(path.to_str().unwrap(), None)
+            }
+            .read()
+        };
+        let CaughtUp::Read {
+            rest,
+            exchanges,
+            cut,
+            ..
+        } = read(true)
+        else {
+            panic!("read")
+        };
+        assert!(cut && exchanges.is_empty());
+        assert_eq!(rest.last().map(String::as_str), Some("step 17"));
+        assert!(rest.len() > 10 && rest.len() <= AT_MAC_TEXTS);
+        // As the daemon opens it, only whole exchanges are caught up.
+        assert!(matches!(read(false), CaughtUp::Read { rest, .. } if rest.is_empty()));
     }
 }
