@@ -17,7 +17,7 @@ struct NewSessionView: View {
     /// With the id of the launch once the Mac took it.
     let launched: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var agent: Agent = .claude
+    @State private var agent = LastAgent.read()
     @State private var query = ""
     /// The directories listed, for `listed`.
     @State private var candidates: [LaunchCandidate] = []
@@ -88,7 +88,10 @@ struct NewSessionView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Agent", selection: $agent) {
+                    Picker("Agent", selection: Binding { agent } set: {
+                        agent = $0
+                        LastAgent.picked($0)
+                    }) {
                         Text(Agent.claude.displayName).tag(Agent.claude)
                         Text(Agent.codex.displayName).tag(Agent.codex)
                     }

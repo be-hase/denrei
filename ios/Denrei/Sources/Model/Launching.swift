@@ -829,6 +829,24 @@ struct SettingsDraft: Equatable {
     }
 }
 
+/// The agent last picked in New session, which the next one starts with, on any Mac.
+enum LastAgent {
+    private static let key = "newSessionAgent"
+
+    /// Claude Code until one was picked, and for one New session doesn't offer.
+    static func read(in defaults: UserDefaults = .standard) -> Agent {
+        #if DEBUG
+        // The screenshots start the same each time.
+        if Demo.current != nil { return .claude }
+        #endif
+        return defaults.string(forKey: key) == Agent.codex.rawValue ? .codex : .claude
+    }
+
+    static func picked(_ agent: Agent, in defaults: UserDefaults = .standard) {
+        defaults.set(agent.rawValue, forKey: key)
+    }
+}
+
 /// The settings last launched with, for each agent: New session starts from them.
 nonisolated extension LaunchSettings: KeptForHost {
     static func key(agent: Agent) -> String { "launchSettings." + agent.rawValue }
