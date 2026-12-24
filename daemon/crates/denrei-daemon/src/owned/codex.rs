@@ -1797,7 +1797,7 @@ impl Thread {
                 self.fail(why);
             }
             (Call::Read, Ok(r)) => match r.pointer("/thread/status/type").and_then(Value::as_str) {
-                Some("idle" | "notLoaded") => self.resume(),
+                s if at_rest(s) => self.resume(),
                 Some("active") => self.fail(Text::resume_running()),
                 _ => self.fail(Text::history_unreadable()),
             },
@@ -1987,7 +1987,7 @@ impl Thread {
                 match r {
                     Ok(r) => {
                         let status = r.pointer("/thread/status/type").and_then(Value::as_str);
-                        let idle = matches!(status, Some("idle" | "notLoaded"));
+                        let idle = at_rest(status);
                         if idle && self.turn.is_none() {
                             self.note_read(&r);
                             return self.send_delivery(d).await;
@@ -2766,7 +2766,7 @@ impl Thread {
             return Some(Text::compact_settings_changed());
         };
         let status = r.pointer("/thread/status/type").and_then(Value::as_str);
-        if !matches!(status, Some("idle" | "notLoaded")) || self.turn.is_some() {
+        if !at_rest(status) || self.turn.is_some() {
             return Some(Text::compact_settings_changed());
         }
         let t = r.get("thread").cloned().unwrap_or(Value::Null);
@@ -4724,6 +4724,12 @@ impl Policy {
             p["sandboxPolicy"] = sb.clone();
         }
     }
+}
+
+/// Whether a thread of status `status` runs no turn. `systemError` is one whose last turn failed
+/// (the model couldn't be reached, say): the next one starts as ever.
+fn at_rest(status: Option<&str>) -> bool {
+    matches!(status, Some("idle" | "notLoaded" | "systemError"))
 }
 
 /// What `sandbox`, as Codex names it, says of `k`.

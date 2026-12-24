@@ -493,3 +493,4 @@ With both kinds of collaboration tools (by the model: gpt-5.4 has one, gpt-6.2-s
 
 - `thread/turns/list` of a subagent gives each turn's `rootTurnId`: the turn of the thread whose work it is, a later one for a task given later. A message sent to a subagent at work leaves its turn, and that turn's root, as they were.
 - `thread/items/list` with a `turnId` lists what a turn of the thread did with its subagents, also while it runs: `subAgentActivity` (`interacted`, `agentThreadId`), or `collabAgentToolCall` (`sendInput`, `receiverThreadIds`). So does `thread/turns/list` with `itemsView: full`; `summary` has only the messages, the one that opened the turn with its `clientId`.
+- After a turn that failed (the model's API answered with an error), `thread/read` says `systemError`, not `idle`, until the next turn, which starts as ever.

@@ -2766,6 +2766,37 @@ async fn the_sandbox_is_computed_never_taken_from_the_thread() {
     rig.driver.abort();
 }
 
+/// A turn that failed (a usage limit, no network) leaves its thread `systemError`, in which
+/// nothing runs: the next instruction is sent as ever.
+#[tokio::test]
+async fn after_a_turn_that_failed_the_next_instruction_starts_one() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("first", "t1").await;
+    c.note(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": "t1", "status": "failed",
+            "error": {"message": "You've hit your usage limit."}}}),
+    );
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    assert!(rig.send("again").ok);
+    c.check("systemError").await;
+    let (_, p) = c.call("turn/start").await;
+    assert_eq!(p["input"][0]["text"], "again");
+    rig.driver.abort();
+    // Resumed from a device, too.
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch_with("go on", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    c.check("systemError").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "systemError"));
+    c.check("systemError").await;
+    c.call("turn/start").await;
+    rig.driver.abort();
+}
+
 /// Codex's answer that opened a thread, which runs with permission profile `id` and `sandbox`.
 fn with_profile(mut answer: Value, id: &str, sandbox: Value) -> Value {
     answer["activePermissionProfile"] = json!({"id": id, "extends": ":workspace"});
