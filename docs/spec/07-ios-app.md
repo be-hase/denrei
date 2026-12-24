@@ -118,7 +118,7 @@ A chat timeline, newest at the bottom, with what the session does now and the co
 
 The composer's Stop is for the turn shown as it is tapped (`turn_gen`), and isn't there while only a background subagent asks for something (`aside`).
 
-What runs in the session besides its turn, and what did ([05-protocol](05-protocol.md#background-tasks)): a sheet, half the screen at first, opened from the session's menu, always there, and from the status line. An ended session's shows what has ended.
+What runs in the session besides its turn, and what did ([05-protocol](05-protocol.md#background-tasks)): a sheet, half the screen at first, opened from the session's menu, always there, and from the status line. An ended session's shows what has ended, and what a process at the Mac that has the conversation open runs.
 
 - **Subagents** and **Commands**, those that run: each with an icon, what it does and for how long it runs, a subagent also with its type, how many tools it has called and the one that runs ("Explore · 40 s · 12 tools · Running Grep"), and "Started at the Mac" or "May have been started at the Mac" on a Codex thread. With more than one of the session's own, **Stop All** under both asks first ("Stop 2 tasks?"), since the work in all of them is lost, and leaves the Mac's. It stops those that ran as it was tapped, each by its id (`task.stop` with `task`), so one begun while the question was open goes on.
 - What a terminal or the Claude app runs in a Claude Code conversation that is open at the Mac is listed and opened as the rest, without Stop.

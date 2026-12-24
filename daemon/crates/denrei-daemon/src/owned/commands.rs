@@ -27,6 +27,9 @@ struct Read {
     /// The process it was read for (`since`), and how far.
     since: i64,
     offset: u64,
+    /// When it was seen to be gone (ms since the Unix epoch): what the transcript has after
+    /// that is another process's.
+    gone: Option<i64>,
     /// What each call without a result would run, by its id: command line and description.
     calls: HashMap<String, (String, String)>,
     /// The commands, as they were called: not masked, nor cut.
@@ -59,7 +62,7 @@ pub fn all(log: &Path, since: Option<i64>, redactor: &Redactor) -> Vec<TaskInfo>
         .commands
         .iter()
         .filter(|(id, _)| super::agents::fit(id, redactor))
-        .map(|(id, c)| c.shown(id, since.is_some(), redactor))
+        .map(|(id, c)| c.shown(id, read.gone, redactor))
         .collect();
     tasks.sort_by_key(|t| (t.state != "running", t.started_at));
     tasks
@@ -78,7 +81,13 @@ fn read_on<'a>(
         }
     }
     let read = known.entry(log.to_owned()).or_default();
-    read.on(log, since.unwrap_or(read.since));
+    if since.is_some() || read.gone.is_none() {
+        read.on(log, since.unwrap_or(read.since));
+    }
+    read.gone = match since {
+        Some(_) => None,
+        None => read.gone.or_else(|| Some(crate::util::now_ms())),
+    };
     Some(read)
 }
 
@@ -126,7 +135,7 @@ impl Command {
         }
     }
 
-    fn shown(&self, id: &str, open: bool, redactor: &Redactor) -> TaskInfo {
+    fn shown(&self, id: &str, gone: Option<i64>, redactor: &Redactor) -> TaskInfo {
         let line = redactor.text(&self.line);
         let first = line.lines().next().unwrap_or_default();
         let title = match self.title.is_empty() {
@@ -136,12 +145,12 @@ impl Command {
         TaskInfo {
             id: id.to_owned(),
             kind: "shell".into(),
-            state: self.state(open).into(),
+            state: self.state(gone.is_none()).into(),
             by: Some("mac".into()),
             command: Some(truncate_chars(&line, COMMAND)).filter(|l| !l.is_empty() && *l != title),
             title,
             started_at: self.started_at,
-            ended_at: self.ended.map(|(_, _, at)| at),
+            ended_at: self.ended.map(|(_, _, at)| at).or(gone),
             exit: self.ended.and_then(|(_, exit, _)| exit),
             ..TaskInfo::default()
         }
@@ -211,7 +220,10 @@ impl Read {
             }
         }
         // A task's end is told in a prompt, or in one that waits beside the turn.
-        for text in [content, v.pointer("/attachment/prompt"), v.get("content")] {
+        // (Claude Code says which prompts are its own.)
+        let origin = v.pointer("/origin/kind").and_then(Value::as_str);
+        let prompt = content.filter(|_| origin == Some("task-notification"));
+        for text in [prompt, v.pointer("/attachment/prompt")] {
             if let Some(text) = text.and_then(Value::as_str) {
                 self.told(text, at);
             }
@@ -422,7 +434,17 @@ mod tests {
             3,
             "an id with a secret in it is left out: {closed:?}"
         );
-        assert!(closed.iter().any(|t| t.id == "b5" && t.state == "ended"));
+        let b5 = closed.iter().find(|t| t.id == "b5").unwrap();
+        assert!(b5.state == "ended" && b5.ended_at.is_some(), "{b5:?}");
+        // What another process does in the conversation from then on isn't the Mac's.
+        write(
+            &log,
+            &[
+                call("t7", "sleep 7", ""),
+                result("t7", json!({"backgroundTaskId": "b7"})),
+            ],
+        );
+        assert_eq!(all(&log, None, &redactor).len(), 3);
         // A link out of the conversation's files.
         std::fs::remove_file(file("b1")).unwrap();
         std::fs::write(root.join("b1.output"), "other").unwrap();

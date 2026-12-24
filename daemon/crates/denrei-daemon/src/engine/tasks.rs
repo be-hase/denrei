@@ -420,8 +420,9 @@ impl Engine {
     /// The watcher sees that the process at the Mac that has session `sid`'s conversation
     /// started at `since`, or that none has it: where to look for the subagents it runs.
     pub fn mac_agents_place(&mut self, sid: &str, since: Option<i64>) -> Option<(Place, Redactor)> {
-        self.sessions.get_mut(sid)?.mac_since = since;
-        since?;
+        let was = std::mem::replace(&mut self.sessions.get_mut(sid)?.mac_since, since);
+        // Just gone: what it did last is read once more.
+        since.or(was)?;
         Some((self.agents_place(sid)?, self.redactor.clone()))
     }
 
