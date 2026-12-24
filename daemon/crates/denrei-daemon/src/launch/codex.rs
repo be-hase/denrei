@@ -297,6 +297,13 @@ pub(crate) async fn start_local(bin: &Path, cwd: &str) -> Result<(), Text> {
     match super::run_command(start).await {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => {
+            // One too old has no such command, and says only how it is used.
+            if let Some(v) = version(bin).await
+                && !crate::owned::codex::version_ok(&v)
+            {
+                let minimum = crate::owned::codex::CODEX_MINIMUM;
+                return Err(Text::codex_too_old(&v, minimum));
+            }
             let why = super::last_line(&err)
                 .map(Text::plain)
                 .unwrap_or_else(Text::it_failed);
@@ -304,6 +311,16 @@ pub(crate) async fn start_local(bin: &Path, cwd: &str) -> Result<(), Text> {
         }
         Err(e) => Err(Text::app_server_failed(&Text::plain(e.to_string()))),
     }
+}
+
+/// The version `bin` says it is (`codex-cli 0.180.0`).
+async fn version(bin: &Path) -> Option<String> {
+    let mut asked = tokio::process::Command::new(bin);
+    asked.arg("--version");
+    let (_, out, _) = super::run_command(asked).await.ok()?;
+    let v = out.split_whitespace().last()?;
+    v.starts_with(|c: char| c.is_ascii_digit())
+        .then(|| v.to_owned())
 }
 
 #[cfg(test)]

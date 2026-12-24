@@ -107,3 +107,29 @@ fn a_profile_that_cant_be_told_isnt_taken_for_none() {
     assert_eq!(read(flags), Err(()));
     assert!(read(p(json!({"filesystem": {":root": "read"}}))).is_ok_and(|p| p.is_some()));
 }
+
+/// A Codex from before `app-server daemon`: what to do is told, not how the command is used.
+#[tokio::test]
+async fn a_codex_too_old_to_have_a_resident_app_server_is_told_as_such() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("codex");
+    let start = |version: &str| {
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli {version}' && exit\n\
+             echo 'no such command' >&2; echo \"try '--help'.\" >&2; exit 2\n"
+        );
+        std::fs::write(&bin, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        start_local(&bin, "/")
+    };
+    let minimum = crate::owned::codex::CODEX_MINIMUM;
+    assert_eq!(
+        start("0.150.0").await,
+        Err(Text::codex_too_old("0.150.0", minimum))
+    );
+    for other in ["0.180.0", "unknown"] {
+        let why = Text::plain("try '--help'.");
+        assert_eq!(start(other).await, Err(Text::app_server_failed(&why)));
+    }
+}
