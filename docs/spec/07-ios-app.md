@@ -120,7 +120,7 @@ The composer's Stop is for the turn shown as it is tapped (`turn_gen`), and isn'
 
 What runs in the session besides its turn, and what did ([05-protocol](05-protocol.md#background-tasks)): a sheet, half the screen at first, opened from the session's menu, always there, and from the status line. An ended session's shows what has ended.
 
-- **Running**: the commands and subagents, each with an icon, what it does, what it is and for how long it runs ("Subagent (Explore) · 40 s"), and "Started at the Mac" or "May have been started at the Mac" on a Codex thread. With more than one of the session's own, **Stop All** under them asks first ("Stop 2 tasks?"), since the work in all of them is lost, and leaves the Mac's.
+- **Running**: the commands and subagents, each with an icon, what it does, what it is and for how long it runs ("Subagent (Explore) · 40 s"), and "Started at the Mac" or "May have been started at the Mac" on a Codex thread. With more than one of the session's own, **Stop All** under them asks first ("Stop 2 tasks?"), since the work in all of them is lost, and leaves the Mac's. It stops those that ran as it was tapped, each by its id (`task.stop` with `task`), so one begun while the question was open goes on.
 - **Scheduled**: each prompt, when it comes next, and "Repeats".
 - **Finished**: with "Done", "Failed (exit code 1)", "Stopped" or "Ended", how long it took, and when it ended.
 - With none of these: "Nothing in the Background".

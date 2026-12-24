@@ -6,8 +6,9 @@ import SwiftUI
 struct BackgroundTasksSheet: View {
     let session: SessionModel
     @State private var tasks: BackgroundTasks
-    /// Stop All, while it is confirmed.
+    /// Stop All, while it is confirmed, and what it stops: what there was as it was tapped.
     @State private var stoppingAll = false
+    @State private var asked: [SessionTask] = []
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -70,11 +71,14 @@ struct BackgroundTasksSheet: View {
         Section("Running") {
             rows(tasks.running)
             if tasks.stoppable.count > 1 {
-                Button("Stop All", role: .destructive) { stoppingAll = true }
+                Button("Stop All", role: .destructive) {
+                    asked = tasks.stoppable
+                    stoppingAll = true
+                }
                     .disabled(tasks.host.state != .online || !tasks.ending.isEmpty)
-                    .confirmationDialog("Stop \(tasks.stoppable.count) tasks?", isPresented: $stoppingAll, titleVisibility: .visible) {
+                    .confirmationDialog("Stop \(asked.count) tasks?", isPresented: $stoppingAll, titleVisibility: .visible) {
                         Button("Stop All", role: .destructive) {
-                            Task { problem = await tasks.stopAll() }
+                            Task { problem = await tasks.stop(asked) }
                         }
                     } message: {
                         Text("The work under way in them is lost. The session goes on.")

@@ -51,8 +51,32 @@ struct BackgroundTasksTests {
         // What goes wrong is said, and nothing stays marked as ending.
         #expect(await tasks.stop(tasks.running[0]) != nil)
         #expect(await tasks.stop(tasks.running[1]) == nil)
-        #expect(await tasks.stopAll() == nil)
-        #expect(asked == ["b1 false", "m1 true", "all false"] && tasks.ending.isEmpty)
+        #expect(asked == ["b1 false", "m1 true"] && tasks.ending.isEmpty)
+    }
+
+    /// Stop All stops what it asked about: not a task the agent began while the question was open.
+    @Test func stopAllStopsOnlyWhatItAskedAbout() async throws {
+        var running = ["b1", "b2"]
+        var asked: [String?] = []
+        let (host, model) = try host(session) { op in
+            switch op {
+            case .tasksList:
+                let tasks = running.map { #"{"id":"\#($0)","kind":"shell","state":"running","title":"Serve","can_stop":true}"# }
+                return #"{"t":"result","ok":true,"data":{"tasks":[\#(tasks.joined(separator: ","))]}}"#
+            case let .taskStop(_, task, _):
+                asked.append(task)
+                running.removeAll { task == nil || $0 == task }
+                return #"{"t":"result","ok":true}"#
+            default: return "{}"
+            }
+        }
+        let tasks = BackgroundTasks(host: host, session: model)
+        await tasks.load()
+        let shown = tasks.stoppable
+        running.append("b3")
+        #expect(await tasks.stop(shown) == nil)
+        #expect(asked.compactMap(\.self).sorted() == ["b1", "b2"] && asked.count == 2)
+        #expect(tasks.running.map(\.id) == ["b3"] && tasks.ending.isEmpty)
     }
 
     @Test func anOlderMacOnlyNamesWhatRuns() async throws {
