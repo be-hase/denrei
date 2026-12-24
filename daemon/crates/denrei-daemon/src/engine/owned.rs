@@ -655,7 +655,7 @@ impl Engine {
                 l.catch_up_start = false;
             }
         }
-        let (rest, exchanges, left_out, cut, end, mark, ended, open) = match read {
+        let (rest, exchanges, left_out, cut, end, mark, ended, open, tools) = match read {
             Some(transcript::CaughtUp::Read {
                 rest,
                 exchanges,
@@ -666,6 +666,7 @@ impl Engine {
                 end,
                 mark,
                 open,
+                tools,
             }) => {
                 // An offset past the file reads it from its end, as meant.
                 let from_the_end = want
@@ -678,7 +679,9 @@ impl Engine {
                         "the transcript isn't as it was where mirroring stopped; going on from its end"
                     );
                 }
-                (rest, exchanges, left_out, cut, end, mark, ended, open)
+                (
+                    rest, exchanges, left_out, cut, end, mark, ended, open, tools,
+                )
             }
             Some(transcript::CaughtUp::Refused) => {
                 tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
@@ -692,7 +695,16 @@ impl Engine {
                 return Vec::new();
             }
         };
+        let latest = exchanges.last().cloned();
         let exchanges = self.drop_echoes(sid, exchanges);
+        // The tools are the last one's, if it is shown here.
+        let tools = match exchanges.last() == latest.as_ref() {
+            true => tools,
+            false => Vec::new(),
+        };
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.mac_echo = false;
+        }
         if let Some(l) = self
             .owned_launch_mut(sid)
             .filter(|_| !want.follow && !want.at_mac)
@@ -743,7 +755,7 @@ impl Engine {
         let shown = exchanges
             .into_iter()
             .map(|x| (Some(x.prompt).filter(|p| !p.is_empty()), x.texts));
-        self.mirror_exchanges(sid, rest.into_iter().chain(shown), open);
+        self.mirror_exchanges(sid, rest.into_iter().chain(shown), open, tools);
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
             s.rec.transcript_offset = end;
@@ -763,21 +775,29 @@ impl Engine {
 
     /// Shows exchanges had elsewhere in session `sid`: each prompt as the PC's, then its text, the
     /// last as the reply. `open`: how many of the last ones are of a turn that goes on, whose
-    /// texts aren't its reply.
+    /// texts aren't its reply. `tools`: what the last one called, each with how many of its texts
+    /// come before it.
     pub(super) fn mirror_exchanges(
         &mut self,
         sid: &str,
         exchanges: impl Iterator<Item = (Option<String>, Vec<String>)>,
         open: usize,
+        tools: Vec<(usize, transcript::MacItem)>,
     ) {
         let exchanges: Vec<_> = exchanges.collect();
+        let latest = exchanges.len();
+        let mut tools = tools.into_iter().peekable();
         let over = exchanges.len().saturating_sub(open);
         for (at, (prompt, texts)) in exchanges.into_iter().enumerate() {
             if let Some(p) = prompt {
                 self.mirror_pc_prompt(sid, &p);
             }
             let n = texts.len();
+            let last = at + 1 == latest;
             for (i, t) in texts.into_iter().enumerate() {
+                while let Some((_, item)) = tools.next_if(|(before, _)| last && *before <= i) {
+                    self.mirror_mac_items(sid, vec![item], false);
+                }
                 let is_final = at < over && i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
                 self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
@@ -785,6 +805,12 @@ impl Engine {
                     s.last_final = Some(t);
                 }
             }
+        }
+        for (_, item) in tools {
+            self.mirror_mac_items(sid, vec![item], false);
+        }
+        if open == 0 {
+            self.mac_calls_over(sid);
         }
     }
 
@@ -1515,6 +1541,7 @@ impl Engine {
                 self.mac_handoff_seen_open(sid);
             }
             (Held::Mac, false) => {
+                self.mac_calls_over(sid);
                 // What was written at the Mac and not followed there is caught up when the
                 // daemon opens the conversation again (`catch_up_wanted`), which instructions
                 // queued meanwhile do now.

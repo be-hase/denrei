@@ -913,6 +913,7 @@
           "hold": "q3ZkX0pXb1mY2tq0b1cJ5g",
           "place": "terminal",
           "remote": true,
+          "since": 1765700000000,
           "state": "waiting",
           "take_over": true
         }
@@ -1083,6 +1084,7 @@
       "background": [
         {
           "agent_type": "Explore",
+          "by": "mac",
           "description": "Look for the config loader",
           "id": "a1e745a84c9b23f96",
           "kind": "subagent"
@@ -1112,6 +1114,7 @@
       "synced": true,
       "t": "event",
       "turn": "awaiting_approval",
+      "turn_at_mac": true,
       "turn_gen": 42
     },
     "session_take_over": {

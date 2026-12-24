@@ -1068,21 +1068,45 @@ async fn a_conversation_open_at_the_mac_is_followed_there_and_takes_what_waited_
         e.session(SID).unwrap().launch.unwrap().held.as_deref() == Some("mac")
     })
     .await;
-    // What is said there is shown as it is said, a turn of the PC.
+    // What is said there is shown as it is said, a turn of the PC, with the tools it calls.
     let mut events = lock(&rig.engine).subscribe();
+    let mut all = lock(&rig.engine).subscribe();
     rig.append_transcript(&[
         json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
         json!({"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "On it."}, {"type": "tool_use", "id": "t1", "name": "Bash"}],
+            {"type": "text", "text": "On it."}, {"type": "tool_use", "id": "t1", "name": "Edit",
+                "input": {"file_path": "/r/a", "old_string": "a", "new_string": "b"}}],
             "stop_reason": "tool_use"}}),
         json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}}],
+            "stop_reason": "tool_use"}}),
         json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Here."}],
             "stop_reason": "end_turn"}}),
     ]);
     assert_eq!(
         heard(&mut events, "final: Here.").await,
         ["pc: at the Mac", "text: On it.", "final: Here."]
+    );
+    let tools: Vec<_> = std::iter::from_fn(|| all.try_recv().ok())
+        .filter_map(|e| match e.body {
+            EventBody::ToolStarted { summary, diff, .. } => Some((summary, diff.is_some(), None)),
+            EventBody::ToolFinished { ok, excerpt, .. } => {
+                Some((excerpt.unwrap_or_default(), false, Some(ok)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("Edit /r/a".to_owned(), true, None),
+            ("ok".to_owned(), false, Some(true)),
+            ("Bash: ls".to_owned(), false, None),
+            // The turn ended without its result.
+            (String::new(), false, Some(false)),
+        ]
     );
     assert_eq!(
         lock(&rig.engine).session(SID).unwrap().turn,

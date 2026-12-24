@@ -380,6 +380,9 @@ pub struct SessionSummary {
     /// there is none to stop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aside: bool,
+    /// The turn that runs was started at the Mac.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_at_mac: bool,
     pub synced: bool,
     /// Instructions waiting for delivery.
     pub queue: usize,
@@ -413,6 +416,10 @@ pub struct BackgroundTask {
     /// A subagent's type, such as `Explore`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
+    /// `mac` for one started at the Mac, `unsure` for one that may have been: the end of the
+    /// session leaves it. Absent for the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// A running subagent (`session.updated` `subagents`).
@@ -471,6 +478,9 @@ pub struct AtMac {
     /// (something it started runs, or is scheduled), `suspended` (Ctrl-Z in a terminal) or
     /// `unknown`.
     pub state: String,
+    /// Since when it is in that state (ms since the Unix epoch), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
     /// The daemon can close it there, for a device to go on (`session.take_over`,
     /// `launch.start` with `take_over`), and names the process in `hold`.
     #[serde(default, skip_serializing_if = "is_false")]

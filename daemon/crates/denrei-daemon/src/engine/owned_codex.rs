@@ -298,7 +298,7 @@ impl Engine {
                 EventBody::notice(NoticeLevel::Info, "session.caught_up", text, None),
             );
         }
-        self.mirror_exchanges(sid, c.exchanges.into_iter(), 0);
+        self.mirror_exchanges(sid, c.exchanges.into_iter(), 0, Vec::new());
         if c.before_turn {
             let text = Text::copied_before_turn();
             self.emit(

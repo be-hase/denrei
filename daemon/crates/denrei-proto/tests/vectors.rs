@@ -938,6 +938,7 @@ fn message_vectors() -> Value {
                 turn: TurnState::Idle,
                 turn_gen: 41,
                 aside: false,
+                turn_at_mac: false,
                 synced: true,
                 queue: 1,
                 last_seq: 12,
@@ -1286,6 +1287,7 @@ fn message_vectors() -> Value {
             mac: Some(Box::new(AtMac {
                 place: "terminal".into(),
                 state: "waiting".into(),
+                since: Some(1_765_700_000_000),
                 take_over: true,
                 hold: Some("q3ZkX0pXb1mY2tq0b1cJ5g".into()),
                 remote: true,
@@ -1321,6 +1323,7 @@ fn message_vectors() -> Value {
                 turn: TurnState::AwaitingApproval,
                 turn_gen: 42,
                 aside: true,
+                turn_at_mac: true,
                 synced: true,
                 queue: 0,
                 last_seq: 13,
@@ -1331,12 +1334,14 @@ fn message_vectors() -> Value {
                         kind: "subagent".into(),
                         description: "Look for the config loader".into(),
                         agent_type: Some("Explore".into()),
+                        by: Some("mac".into()),
                     },
                     BackgroundTask {
                         id: "b5k2x9".into(),
                         kind: "shell".into(),
                         description: "npm run dev".into(),
                         agent_type: None,
+                        by: None,
                     },
                 ],
                 subagents: vec![Subagent {

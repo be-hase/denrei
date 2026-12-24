@@ -990,7 +990,6 @@ pub(super) fn entry_of(e: &Value) -> Option<Entry> {
             json!({"prompt": s("prompt")}),
             Value::Null,
         ),
-        "imageView" => tool("view_image", json!({"path": s("path")}), Value::Null),
         _ => {
             let (name, input) = super::tool_of(item)?;
             let given = super::tool_response(&name, item);

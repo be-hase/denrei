@@ -186,6 +186,8 @@ struct Record {
     turn_id: Option<String>,
     /// Claude Code: written by a process the daemon doesn't run, one at the Mac.
     from_mac: bool,
+    /// Claude Code: the tool calls in it, and the results.
+    tools: Vec<MacItem>,
 }
 
 /// Whether a record of a Claude Code transcript was written by a process at the Mac: each
@@ -230,8 +232,43 @@ impl Record {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             from_mac: from_mac(&v),
+            tools: tools_of(v),
         }
     }
+}
+
+/// The tool calls in a Claude Code record, or their results.
+fn tools_of(mut v: Value) -> Vec<MacItem> {
+    let Some(Value::Array(blocks)) = v.pointer_mut("/message/content").map(Value::take) else {
+        return Vec::new();
+    };
+    let tool = |mut b: Value| {
+        let s = |b: &Value, k: &str| b.get(k).and_then(Value::as_str).map(str::to_owned);
+        match s(&b, "type").as_deref() {
+            Some("tool_use") => Some(MacItem::Call {
+                id: s(&b, "id")?,
+                name: s(&b, "name")?,
+                input: b.get_mut("input").map(Value::take).unwrap_or(Value::Null),
+            }),
+            Some("tool_result") => {
+                let failed = b.get("is_error").and_then(Value::as_bool) == Some(true);
+                let id = s(&b, "tool_use_id")?;
+                let mut given = b.get_mut("content").map(Value::take).unwrap_or(Value::Null);
+                let image = crate::attach::image_block_data(&given).map(str::to_owned);
+                if let Value::Array(blocks) = &mut given {
+                    blocks.retain(|b| s(b, "type").as_deref() == Some("text"));
+                }
+                Some(MacItem::Result {
+                    id,
+                    ok: !failed,
+                    given,
+                    image,
+                })
+            }
+            _ => None,
+        }
+    };
+    blocks.into_iter().filter_map(tool).collect()
 }
 
 enum Records {
@@ -417,6 +454,20 @@ pub enum MacItem {
     Prompt(String),
     /// Assistant text; `last`: the turn ends with it.
     Text { text: String, last: bool },
+    /// A tool call.
+    Call {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    /// What call `id` gave: a string or content blocks. `image`: the first image in it, taken
+    /// out.
+    Result {
+        id: String,
+        ok: bool,
+        given: Value,
+        image: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,6 +542,7 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
             let last = r.ends_turn && i + 1 == n;
             items.push(MacItem::Text { text, last });
         }
+        items.extend(r.tools);
     }
     TailFound::Mac {
         items,
@@ -715,6 +767,9 @@ const CATCH_UP_WINDOW: u64 = 4 * 1024 * 1024;
 /// Most of a rollout read on at once while another Codex's turn is followed.
 const FOLLOW_WINDOW: u64 = 32 * 1024 * 1024;
 
+/// How many tool calls of the turn the Mac had last are shown.
+const AT_MAC_CALLS: usize = 100;
+
 /// Most of a transcript read, back from its end, as a conversation open at the Mac is opened to be
 /// read: a turn that works for long writes much more than it says.
 const AT_MAC_WINDOW: u64 = 16 * 1024 * 1024;
@@ -791,6 +846,9 @@ pub enum CaughtUp {
         /// With `follow`: how many of the last exchanges are of a turn still open, `rest` counted
         /// as the one before them.
         open: usize,
+        /// Read at the Mac: the tools called in the last exchange (or in `rest`, with none),
+        /// and what they gave, each with how many texts come before it.
+        tools: Vec<(usize, MacItem)>,
     },
 }
 
@@ -858,6 +916,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             want.continues
         };
     let mut rest: Vec<String> = Vec::new();
+    let mut tools: Vec<(usize, MacItem)> = Vec::new();
     // Codex: a turn that started and hasn't ended, from where (its start, and the place
     // and exchanges there). It is followed as it runs, not caught up.
     let mut open_turn: Option<(u64, String, usize)> = None;
@@ -916,6 +975,14 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             };
             last_text = Some((line_start, line_mark, before));
         }
+        let calls = if want.at_mac && r.shown {
+            r.tools
+        } else {
+            Vec::new()
+        };
+        if r.prompt.is_some() {
+            tools.clear();
+        }
         if let Some(prompt) = r.prompt {
             (in_rest, fresh) = (false, false);
             skipping = crate::launch::is_marked(prompt.trim_start());
@@ -929,6 +996,15 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             rest.extend(r.texts);
         } else if !skipping && let Some(x) = exchanges.last_mut() {
             x.texts.extend(r.texts);
+        }
+        if in_rest || !skipping {
+            let texts = match exchanges.last() {
+                Some(x) if !in_rest => x.texts.len(),
+                _ => rest.len(),
+            };
+            tools.extend(calls.into_iter().map(|c| (texts, c)));
+            let over = tools.len().saturating_sub(2 * AT_MAC_CALLS);
+            tools.drain(..over);
         }
     }
     let mut open = 0;
@@ -960,7 +1036,13 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     if want.at_mac && cut {
         // The end of a turn whose prompt wasn't read, unless enough was said after it.
         if exchanges.len() < CATCH_UP_EXCHANGES {
-            rest.drain(..rest.len().saturating_sub(AT_MAC_TEXTS));
+            let gone = rest.len().saturating_sub(AT_MAC_TEXTS);
+            rest.drain(..gone);
+            if exchanges.is_empty() {
+                for (at, _) in &mut tools {
+                    *at = at.saturating_sub(gone);
+                }
+            }
         } else {
             rest.clear();
         }
@@ -977,6 +1059,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
         end,
         mark,
         open,
+        tools,
     })
 }
 

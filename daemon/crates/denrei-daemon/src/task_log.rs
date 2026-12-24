@@ -129,7 +129,7 @@ pub fn page_of(all: &[Entry], more: bool, page: &Page, runs: bool, redactor: &Re
 }
 
 /// `e` as a device is shown it. Everything is masked whole, and cut after that.
-fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
+pub fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
     let item = LogItem {
         id: e.id.clone(),
         at: e.at,
@@ -237,7 +237,7 @@ fn diff_of(
 }
 
 /// The end of what a tool gave, masked.
-fn excerpt(tool: &str, response: &Value, redactor: &Redactor) -> Option<String> {
+pub fn excerpt(tool: &str, response: &Value, redactor: &Redactor) -> Option<String> {
     let mut texts = Vec::new();
     gather(response, &mut texts);
     let text = redactor.text(&texts.join("\n"));

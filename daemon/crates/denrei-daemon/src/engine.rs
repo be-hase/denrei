@@ -310,6 +310,9 @@ pub struct Session {
     /// the exchange read is one whose prompt was a device's, shown already, so its replies
     /// are too (in memory).
     mac_echo: bool,
+    /// ...the tool calls shown of it whose results are still to come (in memory).
+    /// By id and name.
+    mac_calls: Vec<(String, String)>,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -354,6 +357,7 @@ impl Session {
             aside: false,
             stop_denies: None,
             mac_echo: false,
+            mac_calls: Vec::new(),
         }
     }
 
@@ -382,6 +386,7 @@ impl Session {
             last_seq: self.rec.last_seq,
             launch: self.launch.clone(),
             background: self.all_background(),
+            turn_at_mac: self.turn_active() && self.rec.turn_origin == Some(Origin::Pc),
             turn_gen: self.rec.turn_gen,
             aside: self.aside,
             subagents: self.subagents.clone(),
@@ -545,6 +550,9 @@ pub struct Engine {
     hook_read: Option<crate::attach::ReadCheck>,
     /// The image of the `PostToolUse` being handled, read off the lock.
     hook_image: Option<attachments::ImageRead>,
+    /// The images in the results of tools called at the Mac, by the call: read before what was
+    /// written there is applied (`apply_tail`).
+    mac_images: HashMap<String, attachments::ImageRead>,
     /// The files tools were about to read, by session and tool use: an image a tool shows is
     /// taken from the file only if it is still the one checked then (`image_wanted`).
     pre_reads: std::collections::VecDeque<(String, String, crate::attach::FileStat)>,
@@ -784,6 +792,7 @@ impl Engine {
             attachments_dir_id: None,
             hook_read: None,
             hook_image: None,
+            mac_images: HashMap::new(),
             pre_reads: std::collections::VecDeque::new(),
             attach_token: 0,
             hook_transcript: None,
@@ -1770,7 +1779,17 @@ impl Engine {
                         continue;
                     }
                     open_reply = true;
+                    self.mac_calls_over(sid);
                     self.mirror_pc_prompt(sid, &p);
+                }
+                transcript::MacItem::Call { id, name, input } => {
+                    if self.sessions.get(sid).is_none_or(|s| s.mac_echo) {
+                        continue;
+                    }
+                    self.mac_calls(sid, id, name, input);
+                }
+                transcript::MacItem::Result { id, ok, given, .. } => {
+                    self.mac_called(sid, &id, ok, given);
                 }
                 transcript::MacItem::Text { text, last } => {
                     if self.sessions.get(sid).is_none_or(|s| s.mac_echo) {
@@ -1784,6 +1803,9 @@ impl Engine {
                             markdown,
                         },
                     );
+                    if last {
+                        self.mac_calls_over(sid);
+                    }
                     if last && let Some(s) = self.sessions.get_mut(sid) {
                         s.last_final = Some(text);
                     }
@@ -1792,6 +1814,105 @@ impl Engine {
             }
         }
         open_reply
+    }
+
+    /// Tool `name` is called at the Mac in session `sid`'s conversation: shown as any, its diff
+    /// by the input alone.
+    fn mac_calls(&mut self, sid: &str, id: String, name: String, input: Value) {
+        let call = crate::task_log::Entry {
+            id: String::new(),
+            at: None,
+            what: crate::task_log::What::Tool {
+                name,
+                input,
+                result: None,
+            },
+        };
+        let shown = crate::task_log::shown(&call, true, &self.redactor);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.mac_calls.len() == 64 {
+            s.mac_calls.remove(0);
+        }
+        let name = shown.name.unwrap_or_default();
+        s.mac_calls.push((id.clone(), name.clone()));
+        self.emit(
+            sid,
+            EventBody::ToolStarted {
+                tool_use_id: Some(id),
+                name,
+                summary: shown.summary.unwrap_or_default(),
+                input: shown.input.unwrap_or(Value::Null),
+                diff: shown.diff,
+                diff_detail: shown.diff_detail,
+                subagent: false,
+            },
+        );
+    }
+
+    /// Call `id` at the Mac, if it was shown, gave `given`.
+    fn mac_called(&mut self, sid: &str, id: &str, ok: bool, given: Value) {
+        let read = self.mac_images.remove(id);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(at) = s.mac_calls.iter().position(|(c, _)| c == id) else {
+            return;
+        };
+        let (_, name) = s.mac_calls.remove(at);
+        let image = read.and_then(|read| {
+            let was = self.hook_image.replace(read);
+            let image = self.hook_image_ref(sid);
+            // Not kept: its file goes with the rest that weren't (`take_unused_images`).
+            if let Some(read) = std::mem::replace(&mut self.hook_image, was) {
+                self.mac_images.insert(id.to_owned(), read);
+            }
+            image
+        });
+        let excerpt = crate::task_log::excerpt(&name, &given, &self.redactor);
+        self.emit(
+            sid,
+            EventBody::ToolFinished {
+                tool_use_id: Some(id.to_owned()),
+                ok,
+                excerpt,
+                image,
+            },
+        );
+    }
+
+    /// The turn at the Mac is over, or another begins: a call still without a result has none.
+    pub(super) fn mac_calls_over(&mut self, sid: &str) {
+        let left = self
+            .sessions
+            .get_mut(sid)
+            .map(|s| std::mem::take(&mut s.mac_calls));
+        for (id, _) in left.into_iter().flatten() {
+            self.emit(
+                sid,
+                EventBody::ToolFinished {
+                    tool_use_id: Some(id),
+                    ok: false,
+                    excerpt: None,
+                    image: None,
+                },
+            );
+        }
+    }
+
+    /// The images read for `apply_tail`, by the call that gave each.
+    pub fn set_mac_images(&mut self, images: HashMap<String, attachments::ImageRead>) {
+        self.mac_images = images;
+    }
+
+    /// The copies made of them that weren't kept: their files are to be removed.
+    pub fn take_unused_images(&mut self) -> Vec<String> {
+        let left = std::mem::take(&mut self.mac_images);
+        left.into_values()
+            .filter_map(|r| r.made)
+            .map(|(id, _, _)| format!("{id}.jpg"))
+            .collect()
     }
 
     /// Changes when a turn whose transcript is read between hooks starts while none was.
@@ -3150,6 +3271,7 @@ impl Engine {
                     agent_type: s_str(t, "agent_type")
                         .filter(|a| !a.is_empty())
                         .map(|a| self.clip(a, MAX_RUNNING_TEXT)),
+                    by: s_str(t, "by").map(str::to_owned),
                 })
             })
             // Subagents first, so that the cap never hides one (`on_stop` looks for them).

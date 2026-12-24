@@ -439,6 +439,7 @@ impl Engine {
                 kind: t.kind.clone(),
                 description: t.title.clone(),
                 agent_type: t.agent_type.clone(),
+                by: Some("mac".into()),
             })
             .collect();
         if s.mac_agents != agents {

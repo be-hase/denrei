@@ -75,6 +75,8 @@ impl Doing {
 pub struct MacHold {
     pub place: Place,
     pub doing: Doing,
+    /// Since when (ms since the Unix epoch), if its record says.
+    pub since: Option<i64>,
     /// It is also connected to the Claude app's Remote Control.
     pub remote: bool,
     /// The process, when the daemon may close it (`close_terminal`): Claude Code in a terminal,
@@ -121,6 +123,7 @@ impl MacHold {
     pub const TERMINAL: Self = Self {
         place: Place::Terminal,
         doing: Doing::Idle,
+        since: None,
         remote: false,
         process: None,
     };
@@ -128,6 +131,7 @@ impl MacHold {
     pub const APP: Self = Self {
         place: Place::ClaudeApp,
         doing: Doing::Busy,
+        since: None,
         remote: false,
         process: None,
     };
@@ -279,6 +283,7 @@ impl Live {
         Some(MacHold {
             place,
             doing,
+            since: (self.status_at > 0).then_some(self.status_at),
             remote: self.remote,
             process,
         })

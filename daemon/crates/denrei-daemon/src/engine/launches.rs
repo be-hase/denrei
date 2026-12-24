@@ -148,6 +148,7 @@ pub(super) fn at_mac(hold: Option<&MacHold>) -> Option<denrei_proto::AtMac> {
     Some(denrei_proto::AtMac {
         place: h.place.as_str().to_owned(),
         state: h.doing.as_str().to_owned(),
+        since: h.since,
         take_over: name.is_some(),
         hold: name,
         remote: h.remote,

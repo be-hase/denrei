@@ -102,6 +102,7 @@ fn who_has_a_conversation_is_told_from_the_entrypoint_and_the_status() {
             Some((place, doing)) => Seen::Held(MacHold {
                 place,
                 doing,
+                since: Some(1_798_036_503_000),
                 remote: false,
                 process: None,
             }),
@@ -169,6 +170,7 @@ fn an_idle_desktop_process_holds_while_a_command_of_its_runs() {
     let holds = Seen::Held(MacHold {
         place: Place::ClaudeApp,
         doing: Doing::Background,
+        since: Some(1_798_036_503_000),
         remote: false,
         process: None,
     });

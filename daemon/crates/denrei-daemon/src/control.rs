@@ -922,7 +922,7 @@ pub async fn follow_transcripts(engine: SharedEngine) {
             let key = format!("transcript:{}", want.path);
             let mac = want.mac;
             if let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await {
-                lock(&engine).apply_tail(&sid, tail, std::time::Instant::now());
+                apply_read(&engine, &sid, tail).await;
             }
             if mac {
                 // Whether what is said there knows of what the daemon's process said.
@@ -930,6 +930,55 @@ pub async fn follow_transcripts(engine: SharedEngine) {
             }
         }
         tokio::time::sleep(TAIL_EVERY).await;
+    }
+}
+
+/// The most images taken from one read of what a conversation at the Mac wrote.
+const MAC_IMAGES: usize = 8;
+
+/// Applies a read of a transcript, with the images in it read first.
+async fn apply_read(engine: &SharedEngine, sid: &str, tail: crate::transcript::Tail) {
+    let images = mac_images(engine, &tail).await;
+    let unused = {
+        let mut e = lock(engine);
+        e.set_mac_images(images);
+        e.apply_tail(sid, tail, std::time::Instant::now());
+        e.take_unused_images()
+    };
+    remove_images(engine, unused).await;
+}
+
+/// Copies of the images in the results of tools called at the Mac, by the call.
+async fn mac_images(
+    engine: &SharedEngine,
+    tail: &crate::transcript::Tail,
+) -> std::collections::HashMap<String, crate::engine::ImageRead> {
+    use crate::transcript::{MacItem, TailFound};
+    let mut out = std::collections::HashMap::new();
+    let TailFound::Mac { items, .. } = &tail.found else {
+        return out;
+    };
+    let images = items.iter().filter_map(|i| match i {
+        MacItem::Result {
+            id, image: Some(i), ..
+        } => Some((id.clone(), i.clone())),
+        _ => None,
+    });
+    for (id, data) in images.take(MAC_IMAGES) {
+        let Some((dir, dir_id)) = lock(engine).read_check_dir() else {
+            break;
+        };
+        let source = crate::engine::ImageSource::Inline(data);
+        out.insert(id, agent_image(source, dir, dir_id).await);
+    }
+    out
+}
+
+async fn remove_images(engine: &SharedEngine, files: Vec<String>) {
+    let dir = lock(engine).attachments_dir();
+    if let Some(dir) = dir.filter(|_| !files.is_empty()) {
+        let _ =
+            tokio::task::spawn_blocking(move || crate::attach::remove_files(&dir, &files)).await;
     }
 }
 
@@ -956,7 +1005,15 @@ async fn drain(engine: &SharedEngine, sid: &str) {
         let Some(tail) = bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await else {
             return;
         };
-        if !apply_drained(&mut lock(engine), sid, tail) {
+        let images = mac_images(engine, &tail).await;
+        let (more, unused) = {
+            let mut e = lock(engine);
+            e.set_mac_images(images);
+            let more = apply_drained(&mut e, sid, tail);
+            (more, e.take_unused_images())
+        };
+        remove_images(engine, unused).await;
+        if !more {
             return;
         }
     }

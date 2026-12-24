@@ -4971,6 +4971,7 @@ fn tool_of(item: &Value) -> Option<(String, Value)> {
             format!("mcp__{}__{}", s("server"), s("tool")),
             item.get("arguments").cloned().unwrap_or(json!({})),
         )),
+        "imageView" => Some(("view_image".to_owned(), json!({"path": s("path")}))),
         "webSearch" => Some(("web_search".to_owned(), json!({"query": s("query")}))),
         _ => None,
     }
