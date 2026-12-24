@@ -1491,7 +1491,6 @@ async fn installed_plugins(engine: &SharedEngine, cmd: &str) -> Vec<crate::plugi
 /// doesn't run, for the ChatGPT app to be opened on it
 /// (docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too).
 async fn codex_resident(engine: &SharedEngine) -> LocalReply {
-    use std::os::unix::fs::FileTypeExt;
     let (loc, bins) = {
         let e = lock(engine);
         (e.launch_locations(), e.launch_bins())
@@ -1506,8 +1505,8 @@ async fn codex_resident(engine: &SharedEngine) -> LocalReply {
         .codex
         .join("app-server-control")
         .join("app-server-control.sock");
-    if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
-        return failed(format!("no socket at {}", socket.display()));
+    if let Err(e) = UnixStream::connect(&socket).await {
+        return failed(format!("no app-server on {}: {e}", socket.display()));
     }
     LocalReply::Result {
         output: Some(json!({"socket": socket.to_string_lossy()})),
@@ -3252,20 +3251,19 @@ mod tests {
         let bin = dir.path().join("bin");
         std::fs::write(&bin, "#!/bin/sh\necho \"$*\" > \"$0.args\"\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bins = |codex| crate::launch::Bins {
-            claude: None,
-            codex,
-            home: loc.home.clone(),
-            claude_config: loc.claude.clone(),
-        };
         let error = |reply: LocalReply| match reply {
             LocalReply::Result { output, .. } => output.unwrap()["error"].clone(),
             _ => panic!("a result"),
         };
         fx.engine.lock().unwrap().set_launch_locations(loc.clone());
-        fx.engine.lock().unwrap().set_launch_bins(bins(None));
-        assert!(error(codex_resident(&fx.engine).await).is_string());
-        fx.engine.lock().unwrap().set_launch_bins(bins(Some(bin)));
+        // (its own fake one: without one named, the user's is looked for)
+        let bins = crate::launch::Bins {
+            claude: None,
+            codex: Some(bin),
+            home: loc.home.clone(),
+            claude_config: loc.claude.clone(),
+        };
+        fx.engine.lock().unwrap().set_launch_bins(bins);
         assert!(error(codex_resident(&fx.engine).await).is_string());
         let args = std::fs::read_to_string(dir.path().join("bin.args")).unwrap();
         assert_eq!(args.trim(), "app-server daemon start");

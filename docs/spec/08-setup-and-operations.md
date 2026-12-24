@@ -85,7 +85,7 @@ So a conversation open in the app can only be read or copied on a device, and th
 
 The app can be started so that it uses the resident app-server instead. Then there is one Codex, and the app, the terminal and devices have the same conversations open at the same time, with nothing to hand over or copy.
 
-**Settings > Share Codex Conversations with ChatGPT…** in denrei for Mac's menu does it, where the ChatGPT app is installed. It asks first, since the app has to quit and what Codex does in it stops. Then it starts the resident app-server if it doesn't run, quits the app, and opens it again on that. By hand:
+**Settings > Same Codex Conversations in the ChatGPT App…** in denrei for Mac's menu does it, where the ChatGPT app is installed. It asks first, since the app has to quit and what Codex does in it stops. Then it starts the resident app-server if it doesn't run, quits the app, and opens it again on that. By hand:
 
 ```sh
 codex app-server daemon start     # unless it runs already
@@ -93,7 +93,7 @@ codex app-server daemon start     # unless it runs already
 open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT
 ```
 
-- **What it does.** `CODEX_APP_SERVER_WS_URL` tells the app which app-server to connect to, in place of starting one. The address is the resident app-server's control socket, a file, and `/rpc` on it. No port is opened and nothing else is installed. With `CODEX_HOME` set, the socket is in that directory.
+- **What it does.** `CODEX_APP_SERVER_WS_URL` tells the app which app-server to connect to, in place of starting one. The address is the resident app-server's control socket, a file, and `/rpc` on it. No port is opened and nothing else is installed. With `CODEX_HOME` set, the socket is in that directory; the menu refuses a path with a space or another character that an address can't have as it is.
 - **The host is `localhost`.** The app sends any other host, an empty one too, through a proxy for remote machines. It then stops with "ChatGPT failed to start".
 - **For one start.** `open --env` sets it for that start alone. Started as usual, the app has its own app-server again, which also undoes this.
 - **It isn't official.** OpenAI doesn't document the setting, and an update of the app may drop it. What only the app has, such as controlling its browser, may not work this way.
