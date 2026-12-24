@@ -779,7 +779,9 @@ async fn close_at_mac(
     let Some(dir) = dir else { return };
     let pids = engine.clone();
     let ours = move || lock(&pids).owned_pids();
-    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours).await;
+    let (asked, lid) = (engine.clone(), launch.clone());
+    let stands = move || lock(&asked).take_over_stands(&lid);
+    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours, stands).await;
     if matches!(how, mac::Closing::Closed | mac::Closing::Free) {
         crate::control::drain_mac_tail(&engine, &sid).await;
     }

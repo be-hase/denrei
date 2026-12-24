@@ -84,8 +84,11 @@ pub(super) struct Launch {
     pub closing: bool,
     /// ...or is to be once it is idle: its name (`MacHold::name`).
     pub close_when_idle: Option<String>,
-    /// The device that asked for either.
+    /// The device that asked for either, by its name.
     pub close_for: String,
+    /// ...and by who it is (`Engine::owner_of`), while it may still have it closed: `None` once
+    /// it was revoked (`Engine::withdraw_take_overs_of`).
+    pub close_by: Option<String>,
     /// The one closed last, by its name, and when: opened there again right after, devices are
     /// told.
     pub closed: Option<(String, Instant)>,
@@ -325,6 +328,7 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         closing: false,
         close_when_idle: None,
         close_for: String::new(),
+        close_by: None,
         closed: None,
         knew: None,
         opens_once_free: false,

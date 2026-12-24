@@ -325,7 +325,7 @@ Claude Code in a terminal never reads what others wrote to the conversation, so 
 
 Anything else is the user's to close at the Mac, and the device says so.
 
-**When.** At once when it is idle, or with `interrupt`, whatever runs in it: a turn, an approval that waits, a command in the background end with it. With `when_idle`, once the watcher sees it idle, unless the device takes that back before it is being closed, the conversation is closed at the Mac meanwhile, or another process has it. That wait is kept in memory: a restart of the daemon forgets it.
+**When.** At once when it is idle, or with `interrupt`, whatever runs in it: a turn, an approval that waits, a command in the background end with it. With `when_idle`, once the watcher sees it idle, unless the device takes that back before it is being closed, the conversation is closed at the Mac meanwhile, or another process has it. That wait is kept in memory: a restart of the daemon forgets it. Nothing is closed for a device whose access ended meanwhile: revoking it, or the device unpairing itself, takes back what it asked for, and whether it still stands is checked once more right before the signal ([06-security](06-security.md#revocation)).
 
 **How.** The records are read, and right after that the process's own record and the process once more, in one step with the signal: `SIGTERM`, to that process alone, never its group. The daemon then looks for up to 5 seconds, every 50 ms, whether it is gone. One that isn't is left as it is, never killed. Then the session records are read again:
 

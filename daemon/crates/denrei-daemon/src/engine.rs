@@ -5399,7 +5399,8 @@ impl Engine {
                     interrupt: *interrupt,
                     when_idle: *when_idle == Some(true),
                 };
-                self.session_take_over(id, sid, device, &t, *when_idle == Some(false), cmd.sent_at)
+                let by = (device.to_owned(), Self::owner_of(device, device_id));
+                self.session_take_over(id, sid, by, &t, *when_idle == Some(false), cmd.sent_at)
             }
         }
     }

@@ -246,8 +246,8 @@ impl Engine {
         self.queue_launch_prompt(lid);
         match take {
             Some((_, t)) => {
-                let device = rec.device_name.clone();
-                self.take_over(&sid, t, device);
+                let by = (rec.device_name.clone(), rec.device_id.clone());
+                self.take_over(&sid, t, by);
             }
             None => self.owned_open(&sid),
         }
@@ -1459,12 +1459,12 @@ impl Engine {
     /// at the Mac has open: the terminal's Claude Code is closed, if it is still the one the
     /// device saw (`t.hold`), at once when it is idle or with `interrupt`, or once it is idle
     /// (`when_idle`; `cancel` takes that back). What is queued then goes to the daemon's process,
-    /// as when the user closes it there.
+    /// as when the user closes it there. `by`: the device, by its name and as `owner_of` has it.
     pub(super) fn session_take_over(
         &mut self,
         id: &str,
         sid: &str,
-        device: &str,
+        by: (String, String),
         t: &denrei_proto::TakeOver,
         cancel: bool,
         sent_at: i64,
@@ -1503,7 +1503,7 @@ impl Engine {
             }
             None => return CommandResult::err(id, "not_allowed", Text::mac_not_closable()),
         }
-        let now = self.take_over(sid, t, device.to_owned());
+        let now = self.take_over(sid, t, by);
         CommandResult::ok(
             id,
             Some(if now {
@@ -1514,13 +1514,19 @@ impl Engine {
         )
     }
 
-    /// Closes the terminal at the Mac that has session `sid`'s conversation, for `device`: now
-    /// (whether it does), or once it is idle.
-    fn take_over(&mut self, sid: &str, t: &denrei_proto::TakeOver, device: String) -> bool {
+    /// Closes the terminal at the Mac that has session `sid`'s conversation, for device `by`:
+    /// now (whether it does), or once it is idle.
+    fn take_over(
+        &mut self,
+        sid: &str,
+        t: &denrei_proto::TakeOver,
+        (device, owner): (String, String),
+    ) -> bool {
         let Some(l) = self.owned_launch_mut(sid) else {
             return false;
         };
         l.close_for = device;
+        l.close_by = Some(owner);
         let idle = l.mac.as_ref().is_some_and(|h| h.doing == Doing::Idle);
         let now = idle || t.interrupt;
         if now {
@@ -1535,6 +1541,37 @@ impl Engine {
             self.launch_changed(&lid);
         }
         now
+    }
+
+    /// Device `owner` was revoked: no terminal at the Mac is closed for it any more. One whose
+    /// close is on its way isn't signalled either, unless it was already
+    /// (`take_over_stands`).
+    pub(super) fn withdraw_take_overs_of(&mut self, owner: &str) {
+        let ids: Vec<String> = self
+            .launches
+            .values_mut()
+            .filter(|l| l.close_by.as_deref() == Some(owner))
+            .map(|l| {
+                l.close_by = None;
+                l.close_when_idle = None;
+                // A launch that was to go on from the terminal doesn't open by itself.
+                l.opens_once_free = false;
+                l.rec.id.clone()
+            })
+            .collect();
+        for id in &ids {
+            self.launch_changed(id);
+        }
+    }
+
+    /// Whether the terminal that has the conversation of launch `lid` is still to be closed,
+    /// asked right before it is signalled: the device that asked for it is still paired.
+    pub fn take_over_stands(&self, lid: &str) -> bool {
+        !self.stopped
+            && self
+                .launches
+                .get(lid)
+                .is_some_and(|l| l.closing && l.close_by.is_some())
     }
 
     fn close_now(&mut self, sid: &str, hold: String, interrupt: bool) {
@@ -1614,6 +1651,8 @@ impl Engine {
             }
             // The watcher takes it up once it can read the records.
             Closing::ClosedUnread => None,
+            // Nobody is left to tell.
+            Closing::Withdrawn => None,
             // (the watcher saw it closed first, and the daemon's process has it since: whatever
             // the Mac has open now is the watcher's to see)
             Closing::Reopened(h) => {

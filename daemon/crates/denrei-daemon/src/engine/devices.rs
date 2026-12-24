@@ -484,11 +484,12 @@ impl Engine {
         OsRng.fill_bytes(&mut key);
         let epoch = next_discovery_epoch(self.stored_discovery_epoch()?).to_string();
         // What it asked for and that hasn't run yet doesn't run: its queued instructions,
-        // its launches still starting, and the first prompt of one bound but not yet
-        // confirmed. Sessions it launched are the user's now. Its sealed results go too. All of
+        // its launches still starting, the first prompt of one bound but not yet confirmed, and
+        // the terminals at the Mac it asked to have closed. Sessions it launched are the user's now. Its sealed results go too. All of
         // it is stored with the revocation, in one transaction.
         self.discard_queued_from(&d.id, Text::sender_revoked());
         self.cancel_launches_of(&d.id, Text::sender_revoked());
+        self.withdraw_take_overs_of(&d.id);
         self.ops.push(StoreOp::RevokeDevice {
             device: Box::new(d.clone()),
             meta: vec![

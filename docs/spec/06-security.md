@@ -356,6 +356,7 @@ What it does:
 - replaces the discovery key (with the next epoch), so the revoked device can't recognize the host on the local network; the other devices get the new key at once on their channels, and in their next `welcome`;
 - discards its instructions still queued (`prompt.state` `discarded`, saying the device was revoked; one being handed over isn't delivered);
 - cancels its `starting` launches and stops what they started; a bound launch of its whose first prompt isn't queued yet loses that prompt;
+- closes no terminal at the Mac for it any more: one it asked to have closed, now or once it is idle (`session.take_over`, or `launch.start` with `take_over`), stays open unless it was signalled already;
 - deletes the results of its sealed messages kept for its next channel.
 
 What it leaves:
