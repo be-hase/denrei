@@ -1107,7 +1107,7 @@ async fn a_conversation_open_at_the_mac_is_followed_there_and_takes_what_waited_
             ("Edit /r/a".to_owned(), true, None),
             ("ok".to_owned(), false, Some(true)),
             ("Bash: ls".to_owned(), false, None),
-            // The turn ended without its result.
+            // The turn was interrupted, with no result of it.
             (String::new(), false, Some(false)),
         ]
     );

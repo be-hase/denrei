@@ -31,6 +31,8 @@ pub const STOP_REASON: &str =
 /// What the list of an instruction's images starts with, after its text.
 pub const ATTACHED: &str = "\n\n[denrei] Attached images";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
+/// How many tool calls at the Mac may wait for their results.
+const MAX_MAC_CALLS: usize = 256;
 /// The most background tasks and subagents a session summary lists.
 const MAX_RUNNING: usize = 16;
 /// The longest description of a background task in a summary, in characters.
@@ -311,8 +313,8 @@ pub struct Session {
     /// are too (in memory).
     mac_echo: bool,
     /// ...the tool calls shown of it whose results are still to come (in memory).
-    /// By id and name.
-    mac_calls: Vec<(String, String)>,
+    /// By id, with the name, and the id devices know it by.
+    mac_calls: Vec<(String, String, String)>,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -1788,6 +1790,7 @@ impl Engine {
                     }
                     self.mac_calls(sid, id, name, input);
                 }
+                transcript::MacItem::Interrupted => self.mac_calls_over(sid),
                 transcript::MacItem::Result { id, ok, given, .. } => {
                     self.mac_called(sid, &id, ok, given);
                 }
@@ -1829,18 +1832,27 @@ impl Engine {
             },
         };
         let shown = crate::task_log::shown(&call, true, &self.redactor);
+        // From a file: only an id as Claude Code makes them is told as it is.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        let fits = id.len() <= 128 && id.chars().all(plain) && self.redactor.text(&id) == id;
+        let told = match fits {
+            true => id.clone(),
+            false => crate::attach::sha256_hex(id.as_bytes()),
+        };
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        if s.mac_calls.len() == 64 {
-            s.mac_calls.remove(0);
-        }
         let name = shown.name.unwrap_or_default();
-        s.mac_calls.push((id.clone(), name.clone()));
+        let most = s.mac_calls.len() >= MAX_MAC_CALLS;
+        let oldest = most.then(|| s.mac_calls.remove(0));
+        s.mac_calls.push((id, name.clone(), told.clone()));
+        if let Some((_, _, told)) = oldest {
+            self.mac_call_lost(sid, told);
+        }
         self.emit(
             sid,
             EventBody::ToolStarted {
-                tool_use_id: Some(id),
+                tool_use_id: Some(told),
                 name,
                 summary: shown.summary.unwrap_or_default(),
                 input: shown.input.unwrap_or(Value::Null),
@@ -1857,10 +1869,10 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        let Some(at) = s.mac_calls.iter().position(|(c, _)| c == id) else {
+        let Some(at) = s.mac_calls.iter().position(|(c, ..)| c == id) else {
             return;
         };
-        let (_, name) = s.mac_calls.remove(at);
+        let (_, name, told) = s.mac_calls.remove(at);
         let image = read.and_then(|read| {
             let was = self.hook_image.replace(read);
             let image = self.hook_image_ref(sid);
@@ -1874,7 +1886,7 @@ impl Engine {
         self.emit(
             sid,
             EventBody::ToolFinished {
-                tool_use_id: Some(id.to_owned()),
+                tool_use_id: Some(told),
                 ok,
                 excerpt,
                 image,
@@ -1888,17 +1900,22 @@ impl Engine {
             .sessions
             .get_mut(sid)
             .map(|s| std::mem::take(&mut s.mac_calls));
-        for (id, _) in left.into_iter().flatten() {
-            self.emit(
-                sid,
-                EventBody::ToolFinished {
-                    tool_use_id: Some(id),
-                    ok: false,
-                    excerpt: None,
-                    image: None,
-                },
-            );
+        for (_, _, told) in left.into_iter().flatten() {
+            self.mac_call_lost(sid, told);
         }
+    }
+
+    /// What the call devices know as `told` gave isn't known, nor will be.
+    fn mac_call_lost(&mut self, sid: &str, told: String) {
+        self.emit(
+            sid,
+            EventBody::ToolFinished {
+                tool_use_id: Some(told),
+                ok: false,
+                excerpt: None,
+                image: None,
+            },
+        );
     }
 
     /// The images read for `apply_tail`, by the call that gave each.

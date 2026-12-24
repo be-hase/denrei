@@ -209,14 +209,22 @@ pub async fn watch(engine: crate::control::SharedEngine) {
     let codex = locations.codex.clone();
     // The sessions followed: the rollout of each, and what it was when it was last read.
     let mut followed: HashMap<String, (String, Version)> = HashMap::new();
-    // The threads the resident app-server has, for a terminal say, and the daemon let go of:
-    // what the rollout of each was when it was first seen so.
+    // What the rollout of each thread was when last seen while the daemon had it open: written
+    // to since it let go of one, a terminal goes on with it.
     let mut quiet: HashMap<String, Version> = HashMap::new();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
-        let watched = lock().codex_watch_list();
+        let (watched, open) = {
+            let e = lock();
+            (e.codex_watch_list(), e.codex_open_rollouts())
+        };
         followed.retain(|sid, _| watched.iter().any(|(s, ..)| s == sid));
         quiet.retain(|sid, _| watched.iter().any(|(s, ..)| s == sid));
+        for (sid, path) in open {
+            if let Some(now) = version(Path::new(&path)) {
+                quiet.insert(sid, now);
+            }
+        }
         if watched.is_empty() {
             continue;
         }

@@ -392,6 +392,23 @@ impl Engine {
             .collect()
     }
 
+    /// The bound Codex sessions whose thread the daemon has open, each with its rollout.
+    pub fn codex_open_rollouts(&self) -> Vec<(String, String)> {
+        self.launches
+            .values()
+            .filter(|l| l.rec.owned && l.rec.state == LaunchState::Bound && l.held == Held::Daemon)
+            .filter_map(|l| {
+                let sid = l
+                    .rec
+                    .session_id
+                    .clone()
+                    .filter(|s| s.starts_with("codex:"))?;
+                let path = self.sessions.get(&sid)?.rec.transcript_path.clone()?;
+                Some((sid, path))
+            })
+            .collect()
+    }
+
     /// Another Codex has the thread of owned session `sid` (`seen`), or none has any more.
     /// `run`: the run that was refused for it; else it was looked for while the daemon hadn't
     /// the thread open.

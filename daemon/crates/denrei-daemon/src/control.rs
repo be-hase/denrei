@@ -965,6 +965,9 @@ async fn mac_images(
         _ => None,
     });
     for (id, data) in images.take(MAC_IMAGES) {
+        if out.contains_key(&id) {
+            continue;
+        }
         let Some((dir, dir_id)) = lock(engine).read_check_dir() else {
             break;
         };

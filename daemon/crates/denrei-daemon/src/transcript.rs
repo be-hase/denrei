@@ -277,6 +277,9 @@ fn tools_of(mut v: Value) -> Vec<MacItem> {
                     image,
                 })
             }
+            Some("text") if s(&b, "text")?.starts_with("[Request interrupted") => {
+                Some(MacItem::Interrupted)
+            }
             _ => None,
         }
     };
@@ -480,6 +483,8 @@ pub enum MacItem {
         given: Value,
         image: Option<String>,
     },
+    /// The user interrupted the turn.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1015,8 +1020,6 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
                 _ => rest.len(),
             };
             tools.extend(calls.into_iter().map(|c| (texts, c)));
-            let over = tools.len().saturating_sub(2 * AT_MAC_CALLS);
-            tools.drain(..over);
         }
     }
     let mut open = 0;
@@ -1059,6 +1062,19 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             rest.clear();
         }
     }
+    // The latest calls, with what they gave.
+    let calls = |t: &(usize, MacItem)| match &t.1 {
+        MacItem::Call { id, .. } => Some(id.clone()),
+        _ => None,
+    };
+    let all: Vec<String> = tools.iter().filter_map(calls).collect();
+    let left: std::collections::HashSet<&String> = all[..all.len().saturating_sub(AT_MAC_CALLS)]
+        .iter()
+        .collect();
+    tools.retain(|(_, t)| match t {
+        MacItem::Call { id, .. } | MacItem::Result { id, .. } => !left.contains(id),
+        _ => true,
+    });
     let left_out = exchanges.len().saturating_sub(CATCH_UP_EXCHANGES);
     exchanges.drain(..left_out);
     Some(CaughtUp::Read {
