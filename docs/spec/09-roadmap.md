@@ -22,9 +22,9 @@ The order puts the riskiest parts first: hook behavior (M1), then the crypto (M2
 
 ## Where things stand
 
-As of 2026-12-23, M0 to M11 are built and M12 is in progress. denrei for Mac 0.1.3 is released, signed with Developer ID and notarized, and the production gateway with the relay is deployed. The iOS app isn't on the App Store.
+As of 2026-12-24, M0 to M11 are built and M12 is in progress. denrei for Mac 0.2.0 is released, signed with Developer ID and notarized, and the production gateway with the relay is deployed. The iOS app isn't on the App Store.
 
-Most end-to-end checks run on one machine: the scripts in `scripts/` play the devices or the agents where needed, and run the gateway Worker locally ([End-to-end checks](08-setup-and-operations.md#end-to-end-checks)). On real hardware so far, development builds of the iOS app and denrei for Mac, signed with a real Apple Developer team, run on a real iPhone and Mac, and the two paired and connected over the internet path through the relay of a deployed sandbox gateway, directly and through a hub. denrei for Mac 0.1.3 is the Developer ID build.
+Most end-to-end checks run on one machine: the scripts in `scripts/` play the devices or the agents where needed, and run the gateway Worker locally ([End-to-end checks](08-setup-and-operations.md#end-to-end-checks)). On real hardware so far, development builds of the iOS app and denrei for Mac, signed with a real Apple Developer team, run on a real iPhone and Mac, and the two paired and connected over the internet path through the relay of a deployed sandbox gateway, directly and through a hub. denrei for Mac 0.2.0 is the Developer ID build.
 
 | # | Status | Checked | Still to check |
 | --- | --- | --- | --- |
@@ -40,4 +40,4 @@ Most end-to-end checks run on one machine: the scripts in `scripts/` play the de
 | M9 | Built | Launches with fake agents (`scripts/launch-e2e.py`), and the launch behavior of real `claude -p` (stream-json) and a real Codex app-server | |
 | M10 | Built | Uploads, reads and the agent's images with a fake `claude` (`scripts/attach-e2e.py`) | Reads without a prompt in real agent builds ([Q4](../open-questions.md#q4-reading-attachments-without-a-prompt)); speech quality ([Q10](../open-questions.md#q10-speech-recognition-of-code-terms)) |
 | M11 | Built | | |
-| M12 | In progress | Done: the formal models and the Kani proofs, the crypto review, channel resumption, port mapping, fuzzing, the release scripts and their checks that need no account, development builds signed with a real team, the production gateway, the notarized Mac app (0.1.3, with updates through Sparkle and a Homebrew cask), and the relay deployed and tried on real devices | The App Store build, and testing on more devices and networks |
+| M12 | In progress | Done: the formal models and the Kani proofs, the crypto review, channel resumption, port mapping, fuzzing, the release scripts and their checks that need no account, development builds signed with a real team, the production gateway, the notarized Mac app (0.2.0, with updates through Sparkle and a Homebrew cask), and the relay deployed and tried on real devices | The App Store build, and testing on more devices and networks |
