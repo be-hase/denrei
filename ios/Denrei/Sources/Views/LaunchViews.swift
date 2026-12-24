@@ -1282,14 +1282,7 @@ struct LaunchSettingsSheet: View {
                 }
             }
             .onChange(of: session.summary.launchSettings) { before, now in
-                // Changed meanwhile (from another device, say): an untouched draft shows the
-                // new settings; an edited one keeps its choices, compared with the new ones.
-                if draft.settings == before {
-                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now, catalog: draft.catalog,
-                                          modes: draft.listedModes)
-                } else {
-                    draft.current = now
-                }
+                draft.follow(now, from: before)
             }
             // The agent's models, from its catalog on the Mac.
             .task(id: host.state == .online) { await host.loadModels(session.summary.agent) }
