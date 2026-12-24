@@ -130,6 +130,16 @@
       <p>denrei has it open for your iPhone. Choose <strong>Try Again</strong> in the ChatGPT app after a few seconds: denrei notices that you want it there and lets go of it. While Codex works on it for your iPhone, or something it started still runs, wait until that is over or stop it in the app.</p>
     </dd>
 
+    <dt id="shared-codex">Can the ChatGPT app and my iPhone have the same Codex conversation open?</dt>
+    <dd>
+      <p>Not as the app starts by itself: it runs a Codex of its own, and only one Codex at a time can have a conversation open. Terminals and denrei already share one. The ChatGPT app can be told to use that one too, and then the same conversations are open everywhere at once, with nothing to close, copy or try again.</p>
+      <p>Quit the ChatGPT app, then run this in a terminal:</p>
+      <pre><code>codex app-server daemon start
+open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT</code></pre>
+      <p>The setting tells the app to connect to the Codex that already runs, through a file on your Mac. It opens no port and installs nothing. It holds for that one start: quit the app and open it as usual to go back.</p>
+      <p>This isn’t an official setting of the ChatGPT app. It worked with version 26.1218 in December 2026, and an update may end it. Things only the app has, such as controlling its browser, may not work this way. When the shared Codex restarts, for an update say, the app, your terminals and denrei all lose their connection to it. denrei doesn’t need it. <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too">How it works</a></p>
+    </dd>
+
     <dt>A Codex conversation says “Archived”.</dt>
     <dd><p>It was archived in the ChatGPT app or with <code>codex archive</code>. Tap <strong>Unarchive</strong> to go on. It is then back in the list at the Mac too.</p></dd>
   </dl>

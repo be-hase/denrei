@@ -127,7 +127,17 @@
 
     <dt>ChatGPTアプリに、会話が別のアプリで開いていると表示されます。</dt>
     <dd>
-      <p>denreiが、iPhoneのためにその会話を開いています。数秒待ってから、ChatGPTアプリで再試行してください。denreiは、ChatGPTアプリで開こうとしたことに気づいて会話を手放します。iPhoneからの指示でCodexが作業している間や、始めた作業が残っている間は、終わるまで待つか、アプリで停止してください。</p>
+      <p>denreiが、iPhoneのためにその会話を開いています。数秒待ってから、ChatGPTアプリで再試行してください。denreiは、ChatGPTアプリで開こうとしたことに気づいて会話を空けます。iPhoneからの指示でCodexが作業している間や、始めた作業が残っている間は、終わるまで待つか、アプリで停止してください。</p>
+    </dd>
+
+    <dt id="shared-codex">ChatGPTアプリとiPhoneで、同じCodexの会話を同時に開けますか？</dt>
+    <dd>
+      <p>ChatGPTアプリを普通に開いた場合はできません。アプリは専用のCodexを動かしていて、1つの会話を開けるCodexは一度に1つだけだからです。ターミナルとdenreiは、もともと1つのCodexを共有しています。ChatGPTアプリもそのCodexを使うように起動すると、同じ会話をどこでも同時に開けます。閉じたり、分岐したり、再試行したりする必要はありません。</p>
+      <p>ChatGPTアプリを終了してから、ターミナルで次を実行してください。</p>
+      <pre><code>codex app-server daemon start
+open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT</code></pre>
+      <p>アプリに「すでに動いているCodexにつなぐ」と伝える設定です。Macの中のファイルを通してつながるので、ポートは開かず、追加でインストールするものもありません。効くのはその起動1回だけです。元に戻すには、アプリを終了して普通に開いてください。</p>
+      <p>ChatGPTアプリの公式の設定ではありません。2026年12月のバージョン26.1218で動作を確認しましたが、アップデートで使えなくなる可能性があります。ブラウザの操作など、アプリ独自の機能が動かないこともあります。共有しているCodexがアップデートなどで再起動すると、アプリ、ターミナル、denreiの接続がすべて一度切れます。denreiを使うのに、この設定は必要ありません。<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too">しくみ（英語）</a></p>
     </dd>
 
     <dt>Codexの会話に「アーカイブされています」と表示されます。</dt>
