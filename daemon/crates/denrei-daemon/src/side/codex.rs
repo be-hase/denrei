@@ -88,7 +88,13 @@ const ITEMS: &[&str] = &[
 
 /// The configuration that leaves a fork nothing but commands in its sandbox, with `servers`
 /// (its MCP servers) off. What a plugin or a connector adds goes with its feature.
-fn limits(servers: &BTreeSet<String>) -> Value {
+/// `profile`: the user's own permission profile, made to read only.
+fn limits(servers: &BTreeSet<String>, profile: Option<&Value>) -> Value {
+    let mut files = profile
+        .and_then(|p| p.get("filesystem"))
+        .cloned()
+        .unwrap_or_else(|| json!({":root": "read"}));
+    files[DENIED] = json!("deny");
     let mut c = json!({
         "agents": {"enabled": false},
         "default_permissions": PROFILE,
@@ -100,7 +106,7 @@ fn limits(servers: &BTreeSet<String>) -> Value {
         "notify": [],
         "permissions": {
             PROFILE: {
-                "filesystem": {":root": "read", DENIED: "deny"},
+                "filesystem": files,
                 "network": {"enabled": false},
             }
         },
@@ -428,12 +434,13 @@ impl Fork {
             .cloned()
             .unwrap_or_default();
         // The MCP servers configured where it runs, turned off by name.
-        let of = json!({"cwd": ask.cwd, "excludeOrigins": true});
+        let of = json!({"cwd": ask.cwd, "excludeOrigins": true, "includeLayers": true});
         let config = f.call("config/read", of).await?;
-        if !config.get("config").is_some_and(confirmed) {
+        let profile = crate::launch::codex::reading_profile(&config, PROFILE);
+        let (true, Ok(profile)) = (config.get("config").is_some_and(confirmed), profile) else {
             tracing::warn!(sid = %ask.sid, "Codex doesn't confirm a side chat's limits");
             return Err(Text::side_not_limited());
-        }
+        };
         let mut servers: BTreeSet<String> = config
             .pointer("/config/mcp_servers")
             .and_then(Value::as_object)
@@ -441,7 +448,8 @@ impl Fork {
             .flat_map(|m| m.keys().cloned())
             .collect();
         for last in [false, true] {
-            f.fork(ask, model.as_ref(), &servers).await?;
+            f.fork(ask, model.as_ref(), &servers, profile.as_ref())
+                .await?;
             let on = f.limited(&servers).await?;
             if on.is_empty() {
                 let ms = began.elapsed().as_millis() as u64;
@@ -469,9 +477,10 @@ impl Fork {
         ask: &Ask,
         model: Option<&Value>,
         servers: &BTreeSet<String>,
+        profile: Option<&Value>,
     ) -> Result<(), Text> {
         let mut p = json!({"cwd": ask.cwd, "ephemeral": true, "approvalPolicy": "never",
-            "config": limits(servers)});
+            "config": limits(servers, profile)});
         if let Some(m) = model.filter(|m| m.is_string()) {
             p["model"] = m.clone();
         }

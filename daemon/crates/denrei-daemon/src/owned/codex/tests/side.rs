@@ -234,6 +234,40 @@ fn limited_fork() -> Value {
 }
 
 #[tokio::test]
+async fn a_side_chat_doesnt_read_what_the_users_own_profile_denies() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let _main = rig.running("build it", "t1").await;
+    let mut config = limits();
+    config["permissions"]["base"] = json!({"extends": ":workspace",
+        "filesystem": {"~/.aws": "deny", "~/out": "write"}});
+    config["permissions"]["mine"] = json!({"extends": "base", "network": {"enabled": true},
+        "filesystem": {"glob_scan_max_depth": 3, ":workspace_roots": {".": "write", "**/*.env": "deny"}}});
+    let layers = json!([
+        {"name": {"type": "sessionFlags"}, "config": {"default_permissions": "denrei-side"}},
+        {"name": {"type": "project"}, "config": {}},
+        {"name": {"type": "user"}, "config": {"default_permissions": "mine"}},
+    ]);
+    rig.ask("what now?");
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (id, _) = c.call("thread/read").await;
+    c.reply(&id, json!({"thread": {"id": THREAD, "model": "gpt-test"}}));
+    let (id, p) = c.call("config/read").await;
+    assert_eq!(p["includeLayers"], true);
+    c.reply(&id, json!({"config": config, "layers": layers}));
+    let p = c.fork_made().await;
+    let profile = &p["config"]["permissions"]["denrei-side"];
+    assert_eq!(profile["network"]["enabled"], false);
+    assert_eq!(
+        profile["filesystem"],
+        json!({":root": "read", "/private/var/empty/denrei-side": "deny", "~/.aws": "deny",
+            "~/out": "read", "glob_scan_max_depth": 3,
+            ":workspace_roots": {".": "read", "**/*.env": "deny"}})
+    );
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn a_side_question_is_answered_on_a_fork_as_it_is_written() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (main, _) = rig.running("build it", "t1").await;

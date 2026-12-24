@@ -15,6 +15,8 @@ async fn a_review_runs_on_a_thread_of_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let log = dir.join("log");
+    let config = dir.join("config");
+    std::fs::write(&config, "{\"id\":1,\"result\":{\"config\":{}}}\n").unwrap();
     let bin = dir.join("codex");
     std::fs::write(
         &bin,
@@ -25,16 +27,18 @@ while IFS= read -r line; do
   echo "$line" >> '{log}'
   case $line in
     *'"method":"initialize"'*) echo '{{"id":0,"result":{{}}}}' ;;
-    *'"method":"thread/start"'*) echo '{{"id":1,"result":{{"thread":{{"id":"r1"}}}}}}' ;;
+    *'"method":"config/read"'*) cat '{config}' ;;
+    *'"method":"thread/start"'*) echo '{{"id":2,"result":{{"thread":{{"id":"r1"}}}}}}' ;;
     *'"method":"review/start"'*)
-      echo '{{"id":2,"result":{{"turn":{{}},"reviewThreadId":"r1"}}}}'
+      echo '{{"id":3,"result":{{"turn":{{}},"reviewThreadId":"r1"}}}}'
       echo '{{"method":"item/completed","params":{{"threadId":"other","item":{{"type":"exitedReviewMode","review":"not this"}}}}}}'
       echo '{{"method":"item/completed","params":{{"threadId":"r1","item":{{"type":"exitedReviewMode","review":"- [P2] add subtracts"}}}}}}'
       ;;
   esac
 done
 "#,
-            log = log.display()
+            log = log.display(),
+            config = config.display()
         ),
     )
     .unwrap();
@@ -56,9 +60,50 @@ done
         logged.contains(r#""target":{"type":"uncommittedChanges"}"#),
         "{logged}"
     );
+    // What the user's own profile keeps from being read isn't read.
+    let own = json!({"config": {"default_permissions": "mine", "permissions": {
+        "mine": {"extends": ":workspace", "filesystem": {"~/.aws": "deny", "~/out": "write"}}}}});
+    std::fs::write(&config, format!("{}\n", json!({"id": 1, "result": own}))).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(review(&bin, cwd, "").await.unwrap(), "- [P2] add subtracts");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let start: Value = logged
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|m| m["method"] == "thread/start")
+        .unwrap();
+    assert!(start["params"].get("sandbox").is_none(), "{start}");
+    let c = &start["params"]["config"];
+    assert_eq!(
+        c["permissions"][c["default_permissions"].as_str().unwrap()],
+        json!({"filesystem": {":root": "read", "~/.aws": "deny", "~/out": "read"},
+            "network": {"enabled": false}})
+    );
     // Not where the directory isn't itself any more.
     assert_eq!(
         review(&bin, &format!("{cwd}/."), "").await,
         Err(Text::session_moved())
     );
+}
+
+#[test]
+fn a_profile_that_cant_be_told_isnt_taken_for_none() {
+    let read = |config: Value| reading_profile(&json!({"config": config}), "ours");
+    assert_eq!(read(json!({})), Ok(None));
+    assert_eq!(read(json!({"default_permissions": ":workspace"})), Ok(None));
+    let p = |v: Value| json!({"default_permissions": "mine", "permissions": {"mine": v}});
+    // Reads only some places, extends one there is no word of, or itself, or says what denrei
+    // doesn't know.
+    for v in [
+        json!({"filesystem": {":minimal": "read"}}),
+        json!({"extends": "gone"}),
+        json!({"extends": "mine"}),
+        json!({"extends": ":workspace", "filesystem": {"/a": "ask"}}),
+    ] {
+        assert_eq!(read(p(v.clone())), Err(()), "{v}");
+    }
+    // Codex didn't say which the user's is.
+    let flags = json!({"default_permissions": "ours", "permissions": {"ours": {}, "mine": {}}});
+    assert_eq!(read(flags), Err(()));
+    assert!(read(p(json!({"filesystem": {":root": "read"}}))).is_ok_and(|p| p.is_some()));
 }

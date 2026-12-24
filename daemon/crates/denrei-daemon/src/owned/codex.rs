@@ -210,6 +210,11 @@ enum Call {
     Init,
     Read,
     Start,
+    /// `config/read` before the thread is opened again: the permission profile the user's
+    /// configuration starts conversations with.
+    Config,
+    /// `thread/start` of a thread nothing keeps, for the sandbox that profile makes.
+    Own,
     /// A copy: `thread/read` of the original, for what it runs with and its name.
     Source,
     /// A copy: `thread/turns/list` of the original, for what was said in it and whether a turn
@@ -365,6 +370,15 @@ struct Answered {
     accepted: bool,
 }
 
+/// The permission profile the user's configuration starts conversations with, one of the user's
+/// own (`launch::codex::users_profile`).
+struct Own {
+    id: String,
+    /// The sandbox Codex says it makes: where it writes, and whether it has network, but not what
+    /// it denies.
+    sandbox: Value,
+}
+
 /// What a copy needs of the thread it is made of (`Call::Source` and after).
 struct Source {
     thread: String,
@@ -413,6 +427,10 @@ struct Thread {
     effort: Option<String>,
     approval: Value,
     sandbox: Value,
+    /// The user's own permission profile the thread runs with, as Codex said when it opened it.
+    active: Option<String>,
+    /// The one the user's configuration starts conversations with, read as the thread is opened.
+    own: Option<Own>,
     /// What the session's directory is (`launch::dir_identity`): as the launch keeps it from
     /// when it was bound, or for a new worktree as made. Each instruction is sent only while
     /// it is still that directory.
@@ -592,6 +610,8 @@ pub(super) async fn drive(
         effort: None,
         approval: Value::Null,
         sandbox: Value::Null,
+        active: None,
+        own: None,
         dir: None,
         tx: None,
         gone: false,
@@ -1133,15 +1153,28 @@ impl Thread {
         // A copy has the original's approval policy and sandbox unless it is given others:
         // another app may let its threads do anything. A thread of denrei's has the user's
         // configuration, which only a new thread tells in full.
+        self.start_unkept(Call::Defaults);
+    }
+
+    /// Starts a thread nothing keeps: it has what the user's configuration gives a new one.
+    fn start_unkept(&mut self, what: Call) {
         let p = json!({"cwd": self.cwd, "serviceName": "denrei", "ephemeral": true});
-        self.call("thread/start", p, Call::Defaults);
+        self.call("thread/start", p, what);
+    }
+
+    /// The thread nothing keeps was started (`r`): it is let go of, and says which permission
+    /// profile of the user's a new thread has, if one.
+    fn own_of(&mut self, r: &Value) -> Option<Own> {
+        if let Some(t) = r.pointer("/thread/id").and_then(Value::as_str) {
+            self.call("thread/unsubscribe", json!({"threadId": t}), Call::Other);
+        }
+        own_in(r)
     }
 
     /// Makes the copy, with the approval policy and sandbox of a new thread (`r`).
     fn copy(&mut self, r: &Value) {
-        if let Some(t) = r.pointer("/thread/id").and_then(Value::as_str) {
-            self.call("thread/unsubscribe", json!({"threadId": t}), Call::Other);
-        }
+        self.own = self.own_of(r);
+        self.active = self.own.as_ref().map(|o| o.id.clone());
         self.approval = r.get("approvalPolicy").cloned().unwrap_or(Value::Null);
         self.sandbox = r.get("sandbox").cloned().unwrap_or(Value::Null);
         if let Some(s) = self.source.as_mut() {
@@ -1167,7 +1200,11 @@ impl Thread {
                 _ => return None,
             })
         });
-        let Some(sandbox) = sandbox else {
+        let (key, named) = if let Some(id) = &policy.permissions {
+            ("permissions", id.as_str())
+        } else if let Some(sandbox) = sandbox {
+            ("sandbox", sandbox)
+        } else {
             // None, or one that can't be named: the copy would have the original's, also where
             // `attach.allow_unsafe_modes` lets a new thread go without.
             return self.fail(Text::launch_sandbox_unverified());
@@ -1178,8 +1215,8 @@ impl Thread {
             "excludeTurns": true,
             "approvalPolicy": policy.approval,
             "approvalsReviewer": policy.reviewer,
-            "sandbox": sandbox,
         });
+        p[key] = json!(named);
         // The model isn't the original's unless it is named.
         if let Some(m) = self.settings.model.as_ref().or(s.model.as_ref()) {
             p["model"] = json!(m);
@@ -1237,7 +1274,18 @@ impl Thread {
         .flatten()
     }
 
+    /// Opens the thread again, once it is known which permission profile the user's configuration
+    /// starts conversations with: one another client gave the thread isn't kept (`profile`).
     fn resume(&mut self) {
+        let p = json!({"cwd": self.cwd});
+        self.call("config/read", p, Call::Config);
+    }
+
+    fn reopen(&mut self) {
+        // Right before, as in `initialized`.
+        if let Some(why) = self.dir_moved() {
+            return self.fail(why);
+        }
         let p = json!({"threadId": self.thread, "excludeTurns": true});
         self.call("thread/resume", p, Call::Resume);
     }
@@ -1612,6 +1660,7 @@ impl Thread {
             .map(str::to_owned);
         self.approval = r.get("approvalPolicy").cloned().unwrap_or(Value::Null);
         self.sandbox = r.get("sandbox").cloned().unwrap_or(Value::Null);
+        self.active = own_in(r).map(|o| o.id);
         if let Some(p) = r.pointer("/thread/path").and_then(Value::as_str) {
             self.path = Some(p.to_owned());
         }
@@ -1702,6 +1751,22 @@ impl Thread {
                 Some("active") => self.fail(Text::resume_running()),
                 _ => self.fail(Text::history_unreadable()),
             },
+            (Call::Config | Call::Own, _) if self.closing => {}
+            (Call::Config, Ok(r)) => {
+                self.own = None;
+                let id = r.pointer("/config/default_permissions");
+                if crate::launch::codex::users_profile(id).is_some() {
+                    self.start_unkept(Call::Own);
+                } else {
+                    self.reopen();
+                }
+            }
+            (Call::Config, Err(why)) => self.fail(Text::plain(format!("config/read: {why}"))),
+            (Call::Own, Ok(r)) => {
+                self.own = self.own_of(&r);
+                self.reopen();
+            }
+            (Call::Own, Err(why)) => self.fail(Text::plain(format!("thread/start: {why}"))),
             (Call::Read, Err(why)) => self.fail(Text::plain(format!("thread/read: {why}"))),
             (Call::Resume, Ok(r)) => {
                 // Codex has a rollout of it.
@@ -1763,6 +1828,12 @@ impl Thread {
                     // What its turns are given is the configuration's in full: the fork took
                     // only the sandbox's kind.
                     (self.approval, self.sandbox) = s.defaults.clone();
+                    if self.active.as_ref() != self.own.as_ref().map(|o| &o.id) {
+                        return self.unmade(Text::launch_sandbox_unverified());
+                    }
+                } else {
+                    // Nothing was named: it has the configuration's.
+                    self.own = own_in(&r);
                 }
                 // The directory Codex names (or the one asked for) must still be the one
                 // checked, the same path or not.
@@ -2129,6 +2200,8 @@ impl Thread {
                 | Call::Read
                 | Call::Resume
                 | Call::Start
+                | Call::Config
+                | Call::Own
                 | Call::Source
                 | Call::SourceTurns
                 | Call::Defaults
@@ -2511,41 +2584,58 @@ impl Thread {
     /// sandbox, or a workspace one whose extra writable places are all inside the session's
     /// directory; anything else, absent or not known included, isn't one denrei sends
     /// instructions to, unless `attach.allow_unsafe_modes` allows it.
+    ///
+    /// Where the user's configuration starts conversations with a permission profile of their
+    /// own, the turn names that one in place of a sandbox, which would drop what the profile
+    /// denies (`profile`).
     fn policy(&self) -> Result<Policy, Text> {
-        let kind = self.sandbox.get("type").and_then(Value::as_str);
-        let network = self
-            .sandbox
-            .get("networkAccess")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let flag = |k: &str| {
-            self.sandbox
-                .get(k)
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+        let mut p = self.policy_of_mode()?;
+        p.permissions = self.profile()?;
+        if p.permissions.is_some() {
+            p.sandbox = None;
+        }
+        Ok(p)
+    }
+
+    /// The permission profile a turn names: the one the user's configuration starts conversations
+    /// with, if it is one of their own. Never another that a client gave the thread, whose
+    /// restrictions can't be told: such a thread is refused. So is, with no mode chosen, one that
+    /// a client gave a sandbox that lets it do less than the profile does.
+    fn profile(&self) -> Result<Option<String>, Text> {
+        let unkept = Text::launch_permissions_unkept;
+        let Some(own) = &self.own else {
+            return self.active.is_none().then_some(None).ok_or_else(unkept);
         };
-        let workspace = |roots: Vec<String>| {
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": roots,
-                "networkAccess": network,
-                "excludeTmpdirEnvVar": flag("excludeTmpdirEnvVar"),
-                "excludeSlashTmp": flag("excludeSlashTmp"),
-            })
-        };
-        let read_only = json!({"type": "readOnly", "networkAccess": network});
+        let chosen = self.settings.mode.is_some();
+        match &self.active {
+            Some(id) if *id != own.id => return Err(unkept()),
+            Some(_) => {}
+            None if chosen || no_wider(&own.sandbox, &self.sandbox) => {}
+            None if self.allow_unsafe => return Ok(None),
+            None => return Err(unkept()),
+        }
+        if chosen || !self.allow_unsafe {
+            self.sandbox_checked(&own.sandbox)?;
+        }
+        Ok(Some(own.id.clone()))
+    }
+
+    /// The approval policy, reviewer and sandbox of the mode chosen, or the thread's own.
+    fn policy_of_mode(&self) -> Result<Policy, Text> {
         match self.settings.mode.as_deref() {
             Some(mode) => {
                 let auto = mode == "auto";
+                let kind = self.sandbox.get("type").and_then(Value::as_str);
                 let sandbox = if !auto && kind == Some("readOnly") {
-                    read_only
+                    read_only(&self.sandbox)
                 } else {
-                    workspace(Vec::new())
+                    workspace(&self.sandbox, Vec::new())
                 };
                 Ok(Policy {
                     approval: json!("on-request"),
                     reviewer: if auto { "auto_review" } else { "user" },
                     sandbox: Some(sandbox),
+                    permissions: None,
                 })
             }
             None if self.allow_unsafe => Ok(Policy {
@@ -2556,6 +2646,7 @@ impl Thread {
                 },
                 reviewer: "user",
                 sandbox: (!self.sandbox.is_null()).then(|| self.sandbox.clone()),
+                permissions: None,
             }),
             None => {
                 let approval = match self.approval.as_str() {
@@ -2563,27 +2654,30 @@ impl Thread {
                     Some("never") => return Err(Text::launch_never_asks()),
                     _ => return Err(Text::launch_approval_unknown()),
                 };
-                let sandbox = match kind {
-                    Some("readOnly") => read_only,
-                    Some("workspaceWrite") => workspace(self.writable_roots()?),
-                    Some("dangerFullAccess") => {
-                        return Err(Text::session_unsafe(UnsafeMode::DangerFullAccess));
-                    }
-                    _ => return Err(Text::launch_sandbox_unverified()),
-                };
                 Ok(Policy {
                     approval: json!(approval),
                     reviewer: "user",
-                    sandbox: Some(sandbox),
+                    sandbox: Some(self.sandbox_checked(&self.sandbox)?),
+                    permissions: None,
                 })
             }
         }
     }
 
-    /// The thread's extra writable places, each checked to be inside the session's
+    /// Sandbox `sandbox` as a turn names it, if it is one denrei sends instructions to.
+    fn sandbox_checked(&self, sandbox: &Value) -> Result<Value, Text> {
+        match sandbox.get("type").and_then(Value::as_str) {
+            Some("readOnly") => Ok(read_only(sandbox)),
+            Some("workspaceWrite") => Ok(workspace(sandbox, self.writable_roots(sandbox)?)),
+            Some("dangerFullAccess") => Err(Text::session_unsafe(UnsafeMode::DangerFullAccess)),
+            _ => Err(Text::launch_sandbox_unverified()),
+        }
+    }
+
+    /// The extra writable places of `sandbox`, each checked to be inside the session's
     /// directory (`/`, the home directory and anything outside it aren't).
-    fn writable_roots(&self) -> Result<Vec<String>, Text> {
-        let Some(roots) = self.sandbox.get("writableRoots") else {
+    fn writable_roots(&self, sandbox: &Value) -> Result<Vec<String>, Text> {
+        let Some(roots) = sandbox.get("writableRoots") else {
             return Ok(Vec::new());
         };
         let roots = roots
@@ -2646,7 +2740,9 @@ impl Thread {
                     .is_some_and(|w| w.iter().all(|(k, v)| got.and_then(|g| g.get(k)) == Some(v)))
             })
         };
-        let sandbox = fields(p.get("sandboxPolicy"), now.get("sandboxPolicy"));
+        let sandbox = fields(p.get("sandboxPolicy"), now.get("sandboxPolicy"))
+            && p.get("permissions")
+                .is_none_or(|id| now.pointer("/activePermissionProfile/id") == Some(id));
         let mode = p.get("collaborationMode").is_none_or(|m| {
             let got = now.get("collaborationMode");
             got.and_then(|g| g.get("mode")) == m.get("mode")
@@ -4480,18 +4576,72 @@ pub fn version_ok(v: &str) -> bool {
 struct Policy {
     approval: Value,
     reviewer: &'static str,
-    /// `None`: the thread's own, with `attach.allow_unsafe_modes` and no sandbox reported.
+    /// `None`: `permissions`, or the thread's own, with `attach.allow_unsafe_modes` and no
+    /// sandbox reported.
     sandbox: Option<Value>,
+    /// The permission profile named in place of a sandbox: Codex takes one or the other.
+    permissions: Option<String>,
 }
 
 impl Policy {
     fn put(&self, p: &mut Value) {
         p["approvalPolicy"] = self.approval.clone();
         p["approvalsReviewer"] = json!(self.reviewer);
-        if let Some(sb) = &self.sandbox {
+        if let Some(id) = &self.permissions {
+            p["permissions"] = json!(id);
+        } else if let Some(sb) = &self.sandbox {
             p["sandboxPolicy"] = sb.clone();
         }
     }
+}
+
+/// What `sandbox`, as Codex names it, says of `k`.
+fn flag(sandbox: &Value, k: &str) -> bool {
+    sandbox.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// A read-only sandbox with the network `of` has.
+fn read_only(of: &Value) -> Value {
+    json!({"type": "readOnly", "networkAccess": flag(of, "networkAccess")})
+}
+
+/// A workspace sandbox that writes `roots` too, with the network and temporary directories `of`
+/// has.
+fn workspace(of: &Value, roots: Vec<String>) -> Value {
+    json!({
+        "type": "workspaceWrite",
+        "writableRoots": roots,
+        "networkAccess": flag(of, "networkAccess"),
+        "excludeTmpdirEnvVar": flag(of, "excludeTmpdirEnvVar"),
+        "excludeSlashTmp": flag(of, "excludeSlashTmp"),
+    })
+}
+
+/// Whether sandbox `a` lets a turn do nothing that `b` doesn't, but for the places inside the
+/// session's directory, which are checked apart (`Thread::writable_roots`).
+fn no_wider(a: &Value, b: &Value) -> bool {
+    let kind = |s: &Value| match s.get("type").and_then(Value::as_str) {
+        Some("readOnly") => Some(0),
+        Some("workspaceWrite") => Some(1),
+        _ => None,
+    };
+    let (Some(ka), Some(kb)) = (kind(a), kind(b)) else {
+        return false;
+    };
+    let left_out = |k: &str| ka == 0 || flag(a, k) || !flag(b, k);
+    ka <= kb
+        && (!flag(a, "networkAccess") || flag(b, "networkAccess"))
+        && left_out("excludeTmpdirEnvVar")
+        && left_out("excludeSlashTmp")
+}
+
+/// The user's own permission profile a thread runs with, by Codex's answer `r` that opened it.
+fn own_in(r: &Value) -> Option<Own> {
+    let id = r.pointer("/activePermissionProfile/id");
+    Some(Own {
+        id: crate::launch::codex::users_profile(id)?.to_owned(),
+        sandbox: r.get("sandbox").cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// Absolute path `p` with `.` and `..` resolved by its text (`None`: not absolute, or

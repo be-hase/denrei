@@ -2569,6 +2569,16 @@
         }
       }
     },
+    "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話には、denreiが維持できない権限がMacで設定されています。Macでいつもの権限に戻してください"
+          }
+        }
+      }
+    },
     "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later" : {
       "localizations" : {
         "ja" : {

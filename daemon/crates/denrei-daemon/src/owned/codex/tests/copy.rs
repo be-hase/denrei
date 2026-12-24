@@ -140,6 +140,53 @@ fn launch_of(r: CommandResult) -> String {
 }
 
 #[tokio::test]
+async fn a_copy_has_the_users_own_permission_profile() {
+    for kept in [true, false] {
+        let mut rig = Rig::with_original();
+        rig.refused_original().await;
+        let _app = rig.app_has_original();
+        let id = launch_of(rig.copy("now the changelog", None));
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        let (rid, _) = c.call("thread/read").await;
+        c.reply(
+            &rid,
+            json!({"thread": {"id": ORIGINAL, "cwd": rig.repo, "status": {"type": "notLoaded"}}}),
+        );
+        let (rid, _) = c.call("thread/turns/list").await;
+        c.reply(
+            &rid,
+            json!({"data": [said("t1", "fix the build", "Fixed.")], "nextCursor": null}),
+        );
+        let sandbox = json!({"type": "workspaceWrite", "writableRoots": []});
+        let (rid, _) = c.call("thread/start").await;
+        c.reply(
+            &rid,
+            json!({"thread": {"id": "eph"}, "approvalPolicy": "on-request", "sandbox": sandbox,
+                "activePermissionProfile": {"id": "mine", "extends": ":workspace"}}),
+        );
+        let (rid, p) = c.call("thread/fork").await;
+        assert_eq!(p["permissions"], "mine");
+        assert!(p.get("sandbox").is_none());
+        let mut made = thread_answer(&rig.repo, &rig.rollout, "idle");
+        if !kept {
+            c.reply(&rid, made);
+            let (_, p) = c.call("thread/delete").await;
+            assert_eq!(p["threadId"], THREAD);
+            drop(c);
+            assert!(rig.failed(&id).await.contains("sandbox"));
+            continue;
+        }
+        made["activePermissionProfile"] = json!({"id": "mine", "extends": ":workspace"});
+        c.reply(&rid, made);
+        let p = c.turn("t9").await;
+        assert_eq!(p["permissions"], "mine");
+        assert!(p.get("sandboxPolicy").is_none());
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
 async fn a_copy_has_what_was_said_and_takes_the_instruction() {
     let mut rig = Rig::with_original();
     rig.refused_original().await;

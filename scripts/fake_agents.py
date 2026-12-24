@@ -422,7 +422,7 @@ elif AGENT == "codex" and a[:2] == ["app-server", "-c"]:
         elif method == "thread/read":
             say({"id": mid, "result": {"thread": {"id": p["threadId"], "model": "gpt-test"}}})
         elif method == "config/read":
-            say({"id": mid, "result": {"config": config}})
+            say({"id": mid, "result": {"config": config, "layers": []}})
         elif method == "thread/fork":
             record(fork=p)
             assert p["ephemeral"] and p["excludeTurns"] and p["approvalPolicy"] == "never", p
@@ -492,6 +492,8 @@ elif AGENT == "codex" and a == ["app-server", "--disable", "hooks"]:
             rollout = json.load(open(os.path.join(STATE, t)))["rollout"]
             os.rename(os.path.join(os.environ["CODEX_HOME"], "archived_sessions", os.path.basename(rollout)), rollout)
             say({"id": m["id"], "result": {}})
+        elif m.get("method") == "config/read":
+            say({"id": m["id"], "result": {"config": {}, "layers": []}})
         elif m.get("method") == "thread/start":
             record(review_thread=m["params"])
             say({"id": m["id"], "result": {"thread": {"id": "review-thread"}}})
@@ -696,6 +698,8 @@ elif AGENT == "codex" and a == ["app-server", "proxy"]:
                 read["environments"] = [{"environmentId": "local", "cwd": cwd,
                                          "runtimeWorkspaceRoots": [cwd]}]
             send({"id": mid, "result": {"thread": read}})
+        elif method == "config/read":
+            send({"id": mid, "result": {"config": {"default_permissions": None}}})
         elif method == "thread/resume":
             t = p["threadId"]
             record(resume=p)

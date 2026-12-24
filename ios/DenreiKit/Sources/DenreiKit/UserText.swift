@@ -828,6 +828,10 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the session's approval policy isn't one denrei knows", bundle: kit)
         case "launch_writes_outside":
             LocalizedStringResource("the session's sandbox lets it write outside its directory", bundle: kit)
+        case "launch_permissions_unkept":
+            LocalizedStringResource(
+                "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there",
+                bundle: kit)
         case "compact_settings_changed":
             LocalizedStringResource("the thread's settings changed before /compact", bundle: kit)
         case "compact_settings_unverified":

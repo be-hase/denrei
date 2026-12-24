@@ -779,6 +779,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `launch_sandbox_unverified` | the session's sandbox can't be verified |
 | `launch_approval_unknown` | the session's approval policy isn't one denrei knows |
 | `launch_writes_outside` | the session's sandbox lets it write outside its directory |
+| `launch_permissions_unkept` | the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there |
 | `compact_settings_changed` | the thread's settings changed before /compact |
 | `compact_settings_unverified` | Codex didn't report the thread's settings before /compact |
 | `codex_thread_never_ran` | the Codex thread had no turn yet, and Codex can't open it again; launch a new session |

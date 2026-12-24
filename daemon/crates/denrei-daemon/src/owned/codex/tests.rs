@@ -242,6 +242,8 @@ struct Work {
     /// Whether reads of the thread and interrupts of its turn are answered here; else they
     /// are the test's to answer.
     answers: bool,
+    /// The permission profile the user's configuration starts conversations with.
+    profile: Option<String>,
     /// Nothing asked here is answered.
     mute: bool,
     /// Interrupts are answered, and end nothing.
@@ -280,6 +282,11 @@ impl Work {
         let method = m.get("method")?.as_str()?;
         m.get("id")?;
         let p = &m["params"];
+        if method == "config/read" && p.get("includeLayers").is_none() {
+            // The driver's, before it opens the thread again; a side chat's is the test's.
+            let config = json!({"default_permissions": self.profile, "model": "gpt-test"});
+            return Some(Ok(Ok(json!({"config": config}))));
+        }
         let thread = p["threadId"].as_str().unwrap_or("").to_owned();
         let ours = thread == THREAD;
         if [side_chats::FORK, side_chats::KID, copies::ORIGINAL].contains(&thread.as_str()) {
@@ -1490,6 +1497,12 @@ async fn discarded(
 
 /// The `ThreadSettings` Codex reports after `thread/settings/update` `p`.
 fn reported(p: &Value) -> Value {
+    if let Some(id) = p.get("permissions") {
+        let mut r = p.clone();
+        r["activePermissionProfile"] = json!({"id": id, "extends": null});
+        r.as_object_mut().unwrap().remove("permissions");
+        return r;
+    }
     json!({
         "cwd": p["cwd"], "approvalPolicy": p["approvalPolicy"],
         "approvalsReviewer": p["approvalsReviewer"], "sandboxPolicy": p["sandboxPolicy"],
@@ -2594,6 +2607,143 @@ async fn the_sandbox_is_computed_never_taken_from_the_thread() {
     assert_eq!(p["sandboxPolicy"]["writableRoots"], json!([]));
     assert_eq!(p["approvalsReviewer"], "user");
     rig.driver.abort();
+}
+
+/// Codex's answer that opened a thread, which runs with permission profile `id` and `sandbox`.
+fn with_profile(mut answer: Value, id: &str, sandbox: Value) -> Value {
+    answer["activePermissionProfile"] = json!({"id": id, "extends": ":workspace"});
+    answer["sandbox"] = sandbox;
+    answer
+}
+
+fn writes(roots: &[&str]) -> Value {
+    json!({"type": "workspaceWrite", "writableRoots": roots, "networkAccess": false})
+}
+
+#[tokio::test]
+async fn a_turn_keeps_the_permission_profile_the_user_starts_threads_with() {
+    for mode in [None, Some("manual"), Some("auto")] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch_with("go", mode, false);
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        let (sid, p) = c.call("thread/start").await;
+        assert!(p.get("permissions").is_none() && p.get("sandbox").is_none());
+        let a = thread_answer(&rig.repo, &rig.rollout, "idle");
+        c.reply(&sid, with_profile(a, "mine", writes(&[])));
+        let p = c.turn("t1").await;
+        // Codex takes one or the other, and a sandbox drops what the profile denies.
+        assert_eq!(p["permissions"], "mine", "{mode:?}");
+        assert!(p.get("sandboxPolicy").is_none(), "{mode:?}");
+        assert_eq!(p["approvalPolicy"], "on-request");
+        rig.driver.abort();
+    }
+    // One that writes outside the session's directory isn't kept, and isn't dropped for a
+    // sandbox either.
+    for mode in [None, Some("manual")] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let id = rig.launch_with("go", mode, false);
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        let (sid, _) = c.call("thread/start").await;
+        let a = thread_answer(&rig.repo, &rig.rollout, "idle");
+        c.reply(&sid, with_profile(a, "mine", writes(&["/Users"])));
+        rig.until("the launch fails", |e| {
+            e.launch_info(&id).unwrap().state == LaunchState::Failed
+        })
+        .await;
+        let reason = lock(&rig.engine).launch_info(&id).unwrap().reason.unwrap();
+        assert!(reason.contains("outside its directory"), "{reason}");
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_thread_opened_again_has_the_users_own_profile_or_no_turn() {
+    let full = json!({"type": "dangerFullAccess"});
+    let read = json!({"type": "readOnly", "networkAccess": false});
+    // What the configuration names, what the thread has, the mode chosen, and what the turn names.
+    let cases = [
+        (Some("mine"), Some("mine"), writes(&[]), None, Some("mine")),
+        // A sandbox another client gave it, or full access: as a new thread, never as it is.
+        (Some("mine"), None, writes(&[]), None, Some("mine")),
+        (
+            Some("mine"),
+            Some(":workspace"),
+            writes(&[]),
+            Some("manual"),
+            Some("mine"),
+        ),
+        (
+            Some("mine"),
+            Some(":danger-full-access"),
+            full.clone(),
+            Some("manual"),
+            Some("mine"),
+        ),
+        (Some("mine"), Some(":danger-full-access"), full, None, None),
+        // One that lets it do less than the profile does.
+        (Some("mine"), None, read, None, None),
+        // A profile that isn't the configuration's: what it denies would be lost.
+        (
+            Some("mine"),
+            Some("other"),
+            writes(&[]),
+            Some("manual"),
+            None,
+        ),
+        (None, Some("other"), writes(&[]), Some("manual"), None),
+        (None, Some("other"), writes(&[]), None, None),
+    ];
+    for (own, active, sandbox, mode, named) in cases {
+        let case = format!("{own:?} {active:?} {sandbox} {mode:?}");
+        let mut rig = Rig::new(Duration::from_secs(600));
+        let mut events = lock(&rig.engine).subscribe();
+        rig.work().profile = own.map(str::to_owned);
+        rig.launch_with("go", mode, true);
+        let mut c = rig.conn().await;
+        c.hello("0.180.0").await;
+        c.check("idle").await;
+        if let Some(own) = own {
+            // A thread nothing keeps says what the profile lets a new one do.
+            let (id, p) = c.call("thread/start").await;
+            assert_eq!(p["ephemeral"], true);
+            let mut a = thread_answer(&rig.repo, &rig.rollout, "idle");
+            a["thread"] = json!({"id": "eph"});
+            c.reply(&id, with_profile(a, own, writes(&[])));
+            let (_, p) = c.call("thread/unsubscribe").await;
+            assert_eq!(p["threadId"], "eph");
+        }
+        let (rid, p) = c.call("thread/resume").await;
+        assert_eq!(p["threadId"], THREAD);
+        let mut a = thread_answer(&rig.repo, &rig.rollout, "idle");
+        a["sandbox"] = sandbox;
+        if let Some(id) = active {
+            a["activePermissionProfile"] = json!({"id": id, "extends": null});
+        }
+        c.reply(&rid, a);
+        if let Some(named) = named {
+            let p = c.turn("t1").await;
+            assert_eq!(p["permissions"], named, "{case}");
+            assert!(p.get("sandboxPolicy").is_none(), "{case}");
+        } else {
+            let end = Instant::now() + WAIT;
+            let mut seen = Vec::new();
+            while !prompt_states(&seen).contains(&PromptState::Discarded) {
+                assert!(Instant::now() < end, "never dropped: {case}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                seen.extend(drain(&mut events));
+            }
+            assert!(!c.asked("turn/start"), "{case}");
+            if active == Some("other") {
+                assert!(
+                    format!("{seen:?}").contains("launch_permissions_unkept"),
+                    "{case}: {seen:?}"
+                );
+            }
+        }
+        rig.driver.abort();
+    }
 }
 
 #[tokio::test]

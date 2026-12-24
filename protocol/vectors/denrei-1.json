@@ -3063,6 +3063,12 @@
     },
     {
       "detail": {
+        "code": "launch_permissions_unkept"
+      },
+      "english": "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there"
+    },
+    {
+      "detail": {
         "code": "compact_settings_changed"
       },
       "english": "the thread's settings changed before /compact"
