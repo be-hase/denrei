@@ -995,17 +995,46 @@ impl Engine {
         if l.held != Held::Daemon || run.is_some_and(|r| r != l.run) {
             return true;
         }
-        if l.mac_open {
+        if l.mac_open && self.owned_still_at_mac(sid) {
             // What was queued meanwhile waits until it is closed at the Mac.
             self.owned_close(sid, Held::Mac, false);
             return true;
         }
-        if l.release_after_turn {
+        if self.owned_launch(sid).is_some_and(|l| l.release_after_turn) {
             self.discard_queue(sid, Text::busy_releasing());
             self.owned_close(sid, Held::Released, false);
             return true;
         }
         false
+    }
+
+    /// Whether the conversation of owned session `sid`, seen opened at the Mac during a turn, is
+    /// open there still: Claude Code's session records are read again, since what ends with the
+    /// daemon's process, a command it left in the background, say, doesn't come back, and the
+    /// watcher's look may be older than the turn at the Mac. Closed there since, the daemon keeps
+    /// it. Records that can't be read change nothing.
+    fn owned_still_at_mac(&mut self, sid: &str) -> bool {
+        let Some(conversation) = sid.strip_prefix("claude:") else {
+            return true;
+        };
+        let dir = self.locations.claude.join("sessions");
+        let seen = crate::owned::mac::held_elsewhere(&dir, conversation, &self.owned_pids());
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return true;
+        };
+        match seen {
+            Seen::Free => {
+                tracing::info!(sid, "closed at the Mac before the turn ended");
+                l.mac_open = false;
+                l.mac = None;
+                false
+            }
+            Seen::Held(hold) => {
+                l.mac = Some(hold);
+                true
+            }
+            Seen::Unreadable => true,
+        }
     }
 
     /// Run `run` of session `sid`'s process ended. `why`: it ended on its own (not let go),
