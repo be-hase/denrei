@@ -7,6 +7,25 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.2</title>
+      <pubDate>Thu, 24 Dec 2026 12:20:38 GMT</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.2</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **See what a subagent does.** Background Tasks on the iPhone opens a subagent as a conversation: the tools it uses and what it says, with Claude Code also what it was told, while it works and after it has ended. The list says how many tools it has called and which one runs. For Claude Code and Codex. The iPhone needs an app of the same version.
+- **Fixed: a conversation opened from the Mac could stay empty.** When denrei for Mac was updated or restarted before it had read a Claude Code conversation that is open at the Mac, the iPhone showed nothing of it. It is read now, and so are those that 0.2.0 and 0.2.1 left empty, unless you have typed something at the Mac since.
+- A conversation whose current turn has worked for long shows what was said last in it.
+- One that can't be read says so, instead of showing nothing.
+
+This version changes denrei's database: 0.2.1 and older don't start with it.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.2/denrei-mac-0.2.2.zip" length="18393121" type="application/octet-stream" sparkle:edSignature="jNpWQEpP49J/tIwtsRrfPe7aoL0WVLbhO6FW3OT2Sk8t6JKZXXL5KtzDz2vFgevOXjTLQWcS/de1rkRcnodOCw=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.1</title>
       <pubDate>Thu, 24 Dec 2026 09:16:23 GMT</pubDate>
       <sparkle:version>7</sparkle:version>
