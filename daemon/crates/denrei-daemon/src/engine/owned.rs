@@ -1909,6 +1909,41 @@ impl Engine {
         self.commit();
     }
 
+    /// The directory the conversation of owned session `sid` runs in, as it is known.
+    pub(super) fn owned_dir(&self, sid: &str) -> Option<crate::launch::DirMark> {
+        self.owned_launch(sid)?.rec.dir.clone()
+    }
+
+    /// `owned_dir` (tests).
+    #[cfg(test)]
+    pub fn runs_in(&self, sid: &str) -> Option<crate::launch::DirMark> {
+        self.owned_dir(sid)
+    }
+
+    /// As with a launch stored before its directory was kept (tests).
+    #[cfg(test)]
+    pub fn forget_dir(&mut self, sid: &str) {
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.rec.dir = None;
+        }
+    }
+
+    /// Run `run` of owned Claude Code session `sid` runs in directory `dir`: kept, so that a
+    /// later process or a fork starts in no other put at its path since. The one known at that
+    /// path stands: the process still runs in it if it was replaced meanwhile.
+    pub fn owned_runs_in(&mut self, sid: &str, run: u64, dir: crate::launch::DirMark) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.run == run) else {
+            return;
+        };
+        if l.rec.dir.as_ref().is_some_and(|d| d.path == dir.path) {
+            return;
+        }
+        l.rec.dir = Some(dir);
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
     /// Claude Code began a turn in owned session `sid` (`system/init`): where it runs, and
     /// its permission mode.
     pub fn owned_init(&mut self, sid: &str, run: u64, cwd: Option<&str>, mode: Option<&str>) {

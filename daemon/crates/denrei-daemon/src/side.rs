@@ -22,7 +22,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::control::SharedEngine;
-use crate::launch::{Bins, slash};
+use crate::launch::{Bins, DirMark, slash};
 use crate::owned::codex::Connector;
 
 /// How long a side question has, the start of what answers it included.
@@ -89,6 +89,8 @@ pub struct Ask {
     /// The agent's id of the conversation, and the directory it runs in.
     pub conversation: String,
     pub cwd: String,
+    /// What that directory is, if it is known: a fork runs in no other.
+    pub dir: Option<DirMark>,
     pub question: String,
     /// The earlier questions of the side chat that were answered, oldest first.
     pub history: Vec<Exchange>,
@@ -254,7 +256,14 @@ async fn ask_claude(
         return Err(Text::command_not_found("claude"));
     };
     let question = format!("{}{}", earlier(&ask.history), ask.question);
-    slash::claude_ask(&bin, &ask.conversation, &ask.cwd, &question).await
+    slash::claude_ask(
+        &bin,
+        &ask.conversation,
+        &ask.cwd,
+        ask.dir.as_ref(),
+        &question,
+    )
+    .await
 }
 
 /// The earlier questions of a side chat, for what answers the next one without having

@@ -213,6 +213,7 @@ impl Engine {
             _ => {
                 // `/context` reads the Claude session it is for.
                 let resume = (b.name == "context").then_some(uuid).flatten();
+                let dir = resume.as_ref().and_then(|_| self.owned_dir(sid));
                 self.act(Action::CommandReport {
                     sid: sid.to_owned(),
                     command_id: id.to_owned(),
@@ -220,6 +221,7 @@ impl Engine {
                     name: b.name.to_owned(),
                     resume,
                     cwd,
+                    dir,
                     args: question.to_owned(),
                 });
                 CommandResult::ok(id, Some(Text::command_running()))

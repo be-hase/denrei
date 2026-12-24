@@ -921,11 +921,9 @@ impl Engine {
             // A resumed Claude Code conversation has begun already. A Codex thread is opened
             // by the daemon only once it has been read idle (`owned_open`).
             owned_started: resume.is_some() && agent == Agent::Claude,
-            // Codex: the directory as read with the command (a worktree's is made of it), then
-            // the one the thread is bound in (`codex_bound`).
-            dir: (agent == Agent::Codex)
-                .then(|| reads.dir_of(&cwd))
-                .flatten(),
+            // The directory as read with the command (a worktree's is made of it), then the one
+            // the conversation runs in (`codex_bound`, `owned_runs_in`).
+            dir: reads.dir_of(&cwd),
             codex_turn: None,
             codex_sent: None,
             turn_ran: false,
