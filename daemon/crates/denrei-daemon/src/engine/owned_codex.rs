@@ -502,7 +502,6 @@ impl Engine {
                     s.tail_hold = None;
                 }
                 s.rec.transcript_path = Some(p.to_owned());
-                s.rollout = Some(p.to_owned());
             }
             self.dirty.insert(sid.to_owned());
         }

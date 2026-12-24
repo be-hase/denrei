@@ -19,7 +19,6 @@ use denrei_proto::{
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::codex;
 use crate::config::Config;
 use crate::diff;
 use crate::redact::Redactor;
@@ -58,8 +57,6 @@ pub struct HookCall {
     pub diff: Option<String>,
     /// What `diff_gate` returned before the diff was computed.
     pub diff_token: Option<DiffToken>,
-    /// Codex: the sandbox read from the rollout `sandbox_wanted` named, outside the lock.
-    pub sandbox: Option<SandboxReading>,
     /// The transcript read `transcript_wanted` asked for, outside the lock.
     pub transcript: Option<transcript::Reading>,
     /// The session's turn generation when the hook arrived, before those reads
@@ -149,17 +146,6 @@ impl BaseCheck {
     pub fn run(&mut self) {
         self.holds = self.base.holds();
     }
-}
-
-/// A rollout path and the sandbox read from it.
-pub type SandboxReading = (String, codex::Sandbox);
-
-/// Why a Codex session may not be controlled remotely.
-enum Unsafe {
-    /// It runs without a sandbox: why.
-    Unsandboxed(UnsafeMode),
-    /// Its sandbox can't be verified.
-    Unverified,
 }
 
 /// Session state a diff was computed for: rc epoch and turn generation.
@@ -265,33 +251,28 @@ struct Approval {
     digest: Option<String>,
     /// A file edit: its files when the request was shown.
     base: Option<FileBase>,
-    /// Codex: a subagent's request, the subagent's rollout, whose sandbox an allow is checked
-    /// against. A request of the session's own agent is checked against the session's.
-    rollout: Option<String>,
     /// A background subagent's: the turn's end leaves it open (`Engine::aside_turn`).
     aside: bool,
 }
 
-/// Codex: what becomes of a device's allow after its final check (`finish_allow`).
+/// Codex: what becomes of a device's allow after its final check (`owned_finish_allow`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AllowCheck {
-    /// It goes to the hook.
+    /// It goes to Codex.
     Allow,
-    /// The turn is stopping: the hook gets this denial instead.
+    /// The turn is stopping: Codex gets this denial instead.
     Deny(String),
-    /// The hook gets no decision, so the agent asks at the PC.
+    /// The request isn't the device's to answer any more.
     HandBack,
 }
 
-/// Codex: a device's allow on its way to the waiting hook. It counts (is recorded and
-/// shown as decided) only once the sandbox, read right before the hand-over, still holds.
+/// Codex: a device's allow on its way to the driver. It counts (is recorded and shown as
+/// decided) only once the driver has asked for it, right before it answers Codex.
 struct Allowing {
     key: u64,
     n: i64,
     rc_epoch: i64,
     turn_gen: i64,
-    /// The request's rollout (`Approval::rollout`).
-    rollout: Option<String>,
     rec: ApprovalRec,
     resolution: ApprovalResolution,
     by: String,
@@ -321,11 +302,7 @@ pub struct Session {
     /// Codex: an instruction handed to the `Stop` hook and the turn it continues, until a
     /// later hook shows whether Codex continued with it.
     sent: Option<(PromptRec, Option<String>)>,
-    /// Codex: the rollout the latest hook named (`None` when it named none).
-    rollout: Option<String>,
-    /// Codex: the sandbox last read from a rollout, off the engine lock.
-    sandbox: Option<SandboxReading>,
-    /// Codex: allows from devices awaiting the final sandbox check (`finish_allow`).
+    /// Codex: allows from devices awaiting their final check (`owned_finish_allow`).
     allowing: Vec<Allowing>,
     /// The seq of the event that started the latest turn at the PC: a reply to an earlier
     /// event is refused. After a restart, read from the log (`Store::pc_turn_start`).
@@ -394,7 +371,6 @@ struct TailHold {
 
 impl Session {
     fn new(rec: SessionRec) -> Self {
-        let rollout = rec.transcript_path.clone();
         let pc_turn_seq = rec.last_seq;
         Self {
             rec,
@@ -405,8 +381,6 @@ impl Session {
             last_final: None,
             sent_summary: None,
             sent: None,
-            rollout,
-            sandbox: None,
             allowing: Vec::new(),
             pc_turn_seq,
             bound: HashSet::new(),
@@ -537,8 +511,6 @@ pub struct Engine {
     ops: Vec<StoreOp>,
     dirty: HashSet<String>,
     next_id: u64,
-    /// Codex: the sandbox read for the hook being handled.
-    hook_sandbox: Option<SandboxReading>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
@@ -860,14 +832,6 @@ fn prompt_id(input: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Codex: the rollout a subagent's hook names (its own), or `None` for a hook of the
-/// session's own agent. A subagent's hook with no rollout names `""`, which no reading
-/// matches.
-fn subagent_rollout(agent: Agent, input: &Value) -> Option<&str> {
-    (agent == Agent::Codex && s_str(input, "agent_id").is_some_and(|a| !a.is_empty()))
-        .then(|| s_str(input, "transcript_path").unwrap_or(""))
-}
-
 /// JSON pointers the hook client left out because they were too large.
 fn omitted(input: &Value) -> Vec<String> {
     input
@@ -922,7 +886,6 @@ impl Engine {
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,
-            hook_sandbox: None,
             attachments: attachments::Attachments::default(),
             attachments_dir: None,
             attachments_dir_id: None,
@@ -2174,7 +2137,6 @@ impl Engine {
             input,
             mut diff,
             diff_token,
-            sandbox,
             transcript,
             turn_gen,
             base,
@@ -2203,8 +2165,8 @@ impl Engine {
         }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
-            // A late hook from an earlier turn reports an old mode and rollout. Input (a new
-            // turn's included) is always current.
+            // A late hook from an earlier turn reports an old mode. Input (a new turn's
+            // included) is always current.
             let prompt = event == "UserPromptSubmit";
             // Codex input of an older turn, handled late, reports an old mode too.
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
@@ -2221,36 +2183,10 @@ impl Engine {
                 }
             }
             if !stale {
-                // Codex: the sandbox is read from the rollout the latest hook of the session's
-                // own agent named. A subagent's hook names the subagent's rollout, and its
-                // sandbox is checked on its own.
-                let subagent = subagent_rollout(agent, &input);
-                if agent == Agent::Codex
-                    && subagent.is_none()
-                    && let Some(s) = self.sessions.get_mut(&sid)
-                {
-                    s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
-                    if sandbox.is_some() {
-                        s.sandbox = sandbox.clone();
-                    }
-                }
-                // Any current hook can be the first to report a switch to an unsafe mode, or
-                // (Codex) a sandbox that is off or can't be verified.
-                // A subagent's hook vouches for its own sandbox, not the session's (checked
-                // from the session's own hooks, and before each delivery).
-                if !self.check_unsafe(&sid, &input) {
-                    match subagent {
-                        Some(rollout) => {
-                            self.drop_unsafe_subagent(&sid, Some(rollout), sandbox.as_ref());
-                        }
-                        None => {
-                            self.drop_unsafe_codex(&sid);
-                        }
-                    }
-                }
+                // Any current report can be the first of a switch to an unsafe mode.
+                self.check_unsafe(&sid, &input);
             }
         }
-        self.hook_sandbox = sandbox;
         if agent == Agent::Codex
             && !(matches!(event.as_str(), "UserPromptSubmit")
                 && self.is_older_codex_turn(&sid, &input))
@@ -2326,63 +2262,16 @@ impl Engine {
 
     /// After rc on, an unsafe permission mode turns rc off. Returns true when it did.
     fn check_unsafe(&mut self, sid: &str, input: &Value) -> bool {
-        if self.rc_is_on(sid) && self.is_unsafe(input) {
-            let what = match self.sessions[sid].rec.agent {
-                Agent::Claude => UnsafeMode::SwitchedToBypass,
-                Agent::Codex => UnsafeMode::SwitchedToNeverAsk,
-            };
-            self.turn_off_unsafe(sid, what);
-            return true;
+        if !self.rc_is_on(sid) || !self.is_unsafe(input) {
+            return false;
         }
-        false
-    }
-
-    fn turn_off_unsafe(&mut self, sid: &str, what: UnsafeMode) {
+        let text = Text::unsafe_mode_off(UnsafeMode::SwitchedToBypass);
         self.emit(
             sid,
-            EventBody::notice(
-                NoticeLevel::Warn,
-                "session.unsafe_mode",
-                Text::unsafe_mode_off(what),
-                None,
-            ),
+            EventBody::notice(NoticeLevel::Warn, "session.unsafe_mode", text, None),
         );
         self.rc_off(sid, Origin::Pc, Text::unsafe_mode());
-    }
-
-    /// Codex: the rollout to read the sandbox from before acting for a session that is rc
-    /// on, for the caller to read off the lock and hand to `hook` (as `HookCall::sandbox`).
-    /// For other hooks, only `UserPromptSubmit` (it may be `$denrei:on`) needs one.
-    pub fn sandbox_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
-        if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
-            return None;
-        }
-        let sid = session_key(agent, input)?;
-        // A thread the daemon runs: each turn it starts names its sandbox (`crate::owned::codex`).
-        if self.is_owned(&sid) {
-            return None;
-        }
-        if !self.rc_is_on(&sid) && event != "UserPromptSubmit" {
-            return None;
-        }
-        s_str(input, "transcript_path").map(str::to_owned)
-    }
-
-    /// Codex: a subagent's hooks come in its parent's session, naming the subagent
-    /// (`agent_id`) and its own turn. As one arrives, it is made a hook of the session's turn
-    /// then, which waits for the subagent: a hook handled after that turn ended is a late
-    /// hook of it like any other. (Its `transcript_path` stays the subagent's rollout, whose
-    /// sandbox is the one its tools run in.) Called before anything else reads the input.
-    pub fn of_parent_turn(&self, agent: Agent, input: &mut Value) {
-        if agent != Agent::Codex || s_str(input, "agent_id").is_none_or(str::is_empty) {
-            return;
-        }
-        if let Some(turn) = session_key(agent, input)
-            .and_then(|sid| self.sessions.get(&sid))
-            .and_then(|s| s.rec.turn_prompt_id.clone())
-        {
-            input["turn_id"] = Value::String(turn);
-        }
+        true
     }
 
     /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
@@ -2407,196 +2296,11 @@ impl Engine {
         })
     }
 
-    /// Codex: the rollout to read again right before an instruction or an allow is handed
-    /// over (see `note_sandbox`).
-    pub fn sandbox_recheck(&self, sid: &str) -> Option<String> {
-        let s = self.sessions.get(sid)?;
-        if s.rec.agent != Agent::Codex
-            || self.cfg.allow_unsafe_modes
-            || !self.rc_is_on(sid)
-            || self.is_owned(sid)
-        {
-            return None;
-        }
-        s.rollout.clone()
-    }
-
-    /// Whether the `Stop` hook waiting as `waiter` still waits (a reading taken for it is of
-    /// the current turn).
-    pub fn waiter_current(&self, sid: &str, waiter: u64) -> bool {
-        self.sessions
-            .get(sid)
-            .and_then(|s| s.waiter.as_ref())
-            .is_some_and(|w| w.id == waiter)
-    }
-
-    /// Codex: records a sandbox read off the lock from the session's current rollout.
-    pub fn note_sandbox(&mut self, sid: &str, reading: SandboxReading) {
-        if let Some(s) = self.sessions.get_mut(sid)
-            && s.rollout.as_deref() == Some(reading.0.as_str())
-        {
-            s.sandbox = Some(reading);
-        }
-    }
-
-    /// Codex: whether the session at `rollout`, with the sandbox last read, may be controlled
-    /// remotely. Fails closed: no rollout (an `--ephemeral` session), one that can't be read,
-    /// or one with no sandbox settings counts like no sandbox.
-    fn codex_verdict(
-        &self,
-        agent: Agent,
-        sid: &str,
-        rollout: Option<&str>,
-        reading: Option<&SandboxReading>,
-    ) -> Result<(), Unsafe> {
-        // A thread the daemon runs: each turn it starts names its sandbox, never full access
-        // (`crate::owned::codex`), so the rollout's isn't read.
-        if agent != Agent::Codex || self.cfg.allow_unsafe_modes || self.is_owned(sid) {
-            return Ok(());
-        }
-        let unverified = |why: &str| {
-            tracing::warn!(
-                sid,
-                code = "codex.sandbox_unknown",
-                why,
-                "the sandbox can't be verified"
-            );
-            Err(Unsafe::Unverified)
-        };
-        let Some(path) = rollout else {
-            return unverified("the session has no rollout");
-        };
-        match reading.filter(|(p, _)| p == path).map(|(_, sb)| sb) {
-            None => unverified("the rollout wasn't read"),
-            Some(codex::Sandbox::Unknown(why)) => unverified(why),
-            Some(codex::Sandbox::Unsafe(why)) => Err(Unsafe::Unsandboxed(*why)),
-            Some(codex::Sandbox::Safe) => Ok(()),
-        }
-    }
-
-    /// Codex: turns rc off for a connected session whose sandbox is off or can't be
-    /// verified, from the sandbox last read. Returns true when it did.
-    fn drop_unsafe_codex(&mut self, sid: &str) -> bool {
-        let Some(s) = self.sessions.get(sid) else {
-            return false;
-        };
-        if !self.rc_is_on(sid) {
-            return false;
-        }
-        let verdict =
-            self.codex_verdict(s.rec.agent, sid, s.rollout.as_deref(), s.sandbox.as_ref());
-        match verdict {
-            Ok(()) => false,
-            Err(Unsafe::Unsandboxed(why)) => {
-                self.turn_off_unsafe(sid, why);
-                true
-            }
-            Err(Unsafe::Unverified) => {
-                self.turn_off_unsafe(sid, UnsafeMode::Unverifiable);
-                true
-            }
-        }
-    }
-
-    /// Codex: turns rc off when a subagent's sandbox, read from its own rollout, is off or
-    /// can't be verified. Returns true when it did.
-    fn drop_unsafe_subagent(
-        &mut self,
-        sid: &str,
-        rollout: Option<&str>,
-        reading: Option<&SandboxReading>,
-    ) -> bool {
-        let Some(s) = self.sessions.get(sid) else {
-            return false;
-        };
-        if !self.rc_is_on(sid) {
-            return false;
-        }
-        match self.codex_verdict(s.rec.agent, sid, rollout, reading) {
-            Ok(()) => false,
-            Err(Unsafe::Unsandboxed(why)) => {
-                self.turn_off_unsafe(sid, why);
-                true
-            }
-            Err(Unsafe::Unverified) => {
-                self.turn_off_unsafe(sid, UnsafeMode::Unverifiable);
-                true
-            }
-        }
-    }
-
-    /// Codex: the rollout to read right before a device's allow reaches the hook waiting
-    /// with `key` (the session's, or a subagent's own), or `None` when no allow awaits that
-    /// check (`finish_allow`).
-    pub fn allow_gate(&self, sid: &str, key: u64) -> Option<Option<String>> {
-        let s = self.sessions.get(sid)?;
-        s.allowing
-            .iter()
-            .find(|a| a.key == key)
-            .map(|a| a.rollout.clone().or_else(|| s.rollout.clone()))
-    }
-
-    /// Codex: the final check of a device's allow, with the sandbox just read from the
-    /// rollout `allow_gate` named. The allow goes to the hook only while rc is still on from
-    /// the same `rc on`, its turn is current and not stopping, the reading is of the
-    /// session's current rollout and shows a sandbox, and it is recorded; then it is shown
-    /// as decided. A stopping turn gets a denial. Otherwise the request is handed back to
-    /// the PC (and rc turned off if the sandbox is off or can't be verified).
-    pub fn finish_allow(
-        &mut self,
-        sid: &str,
-        key: u64,
-        reading: Option<SandboxReading>,
-        deadline: Instant,
-    ) -> AllowCheck {
-        let Some(s) = self.sessions.get_mut(sid) else {
-            return AllowCheck::HandBack;
-        };
-        let Some(pos) = s.allowing.iter().position(|a| a.key == key) else {
-            return AllowCheck::HandBack;
-        };
-        let a = s.allowing.remove(pos);
-        let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
-        // An interrupt ends the turn without a new generation.
-        let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
-        let fresh = reading
-            .as_ref()
-            .is_some_and(|(p, _)| a.rollout.as_ref().or(s.rollout.as_ref()) == Some(p));
-        let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
-        // A stop is of the current turn: a request of an earlier one goes back to the PC.
-        let check = if !current || !same_turn {
-            AllowCheck::HandBack
-        } else if stopping {
-            AllowCheck::Deny(STOP_REASON.into())
-        } else if Instant::now() >= deadline || !fresh {
-            // The hook's wait ended during the read (a stop above still denies), or the
-            // session moved on during it: what was read can't vouch for it.
-            AllowCheck::HandBack
-        } else {
-            let reading = reading.expect("fresh");
-            let unsafe_ = match &a.rollout {
-                // A subagent's request: its own sandbox.
-                Some(rollout) => self.drop_unsafe_subagent(sid, Some(rollout), Some(&reading)),
-                None => {
-                    self.note_sandbox(sid, reading);
-                    self.drop_unsafe_codex(sid)
-                }
-            };
-            if unsafe_ {
-                AllowCheck::HandBack
-            } else {
-                AllowCheck::Allow
-            }
-        };
-        self.settle_allow(sid, key, a, check)
-    }
-
-    /// Owned Codex: the final check of a device's allow of the request waiting with `key`,
-    /// right before the driver answers Codex. As `finish_allow`, without a reading: each
-    /// turn the daemon starts names its own sandbox. The allow goes to Codex only while rc
-    /// is still on from the same `rc on` and its turn is current and not stopping, and once
-    /// it is recorded; a stopping turn gets a denial; otherwise the request isn't the
-    /// device's to answer any more (`HandBack`).
+    /// Codex: the final check of a device's allow of the request waiting with `key`, right
+    /// before the driver answers Codex. The allow goes to Codex only while rc is still on in
+    /// the same epoch and its turn is current and not stopping, and once it is recorded; a
+    /// stopping turn gets a denial; otherwise the request isn't the device's to answer any
+    /// more (`HandBack`).
     pub fn owned_finish_allow(&mut self, sid: &str, key: u64) -> AllowCheck {
         let Some(s) = self.sessions.get_mut(sid) else {
             return AllowCheck::HandBack;
@@ -2606,6 +2310,7 @@ impl Engine {
         };
         let a = s.allowing.remove(pos);
         let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
+        // A turn that ended starts no new generation.
         let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
         let check = if !current || !same_turn {
@@ -2976,9 +2681,6 @@ impl Engine {
             s.rec.synced = true;
             self.dirty.insert(sid.to_owned());
         }
-        if !same_turn && self.drop_unsafe_codex(sid) {
-            return None;
-        }
         if !same_turn {
             // A new turn at the PC ends the previous one.
             self.release_waiter(sid);
@@ -3086,8 +2788,6 @@ impl Engine {
         // next read, until then.
         s.rec.transcript_offset = transcript::FROM_THE_END;
         s.rec.transcript_file = None;
-        s.rollout = transcript_path.clone();
-        s.sandbox = None;
         s.rec.transcript_path = transcript_path;
         s.tail_hold = None;
         s.tail_gone = false;
@@ -3247,18 +2947,6 @@ impl Engine {
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
         }
-        // A subagent's request runs in its own sandbox.
-        let unsafe_ = match subagent_rollout(self.sessions[sid].rec.agent, input) {
-            Some(rollout) => {
-                let reading = self.hook_sandbox.clone();
-                self.drop_unsafe_subagent(sid, Some(rollout), reading.as_ref())
-            }
-            None => self.drop_unsafe_codex(sid),
-        };
-        if unsafe_ {
-            // Codex asks at the PC.
-            return HookReply::Done(None);
-        }
         self.hook_seen(sid);
         self.resync_running(sid, input);
         if aside && self.sessions[sid].rec.turn == TurnState::Idle {
@@ -3376,7 +3064,6 @@ impl Engine {
                 tx: None,
                 digest: None,
                 base: None,
-                rollout: None,
                 aside,
             });
             let summary = self.clip(&summary, 400);
@@ -3427,7 +3114,6 @@ impl Engine {
             tx: Some(tx),
             digest: None,
             base,
-            rollout: subagent_rollout(agent, input).map(str::to_owned),
             aside,
         });
         self.show_next_approval(sid);
@@ -3644,10 +3330,6 @@ impl Engine {
         }
         self.set_turn(sid, TurnState::Idle, None);
 
-        if self.drop_unsafe_codex(sid) {
-            return HookReply::Done(None);
-        }
-
         // An owned process that goes now (a release asked for, or the conversation opened at
         // the Mac meanwhile) waits for nothing.
         let owned = self.is_owned(sid);
@@ -3710,10 +3392,6 @@ impl Engine {
         }
         // What a background subagent asks for is answered first.
         if self.sessions.get(sid).is_some_and(|s| s.aside) {
-            return None;
-        }
-        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
-        if queued && self.drop_unsafe_codex(sid) {
             return None;
         }
         // Its images are kept no more (past their time, or their session's gone): it isn't
@@ -3816,10 +3494,6 @@ impl Engine {
 
     fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
         let sid = d.sid.as_str();
-        // Checked again right before Codex continues: the offer may have waited.
-        if self.drop_unsafe_codex(sid) {
-            return None;
-        }
         let owned = self.is_owned(sid);
         // Checked again at the claim: a conversation opened at the Mac since the offer (the
         // offer made the process count as busy, so the watcher kept it for a turn that
@@ -4919,13 +4593,6 @@ impl Engine {
                 CommandResult::err(id, "handed_back", Text::wait_ended())
             };
         }
-        // Checked again right before an allow: the request may have waited for days. A
-        // subagent's request is checked against its own rollout, read again at the hand-over
-        // (`finish_allow`).
-        let subagents = self.sessions[sid].approvals[pos].rollout.is_some();
-        if decision != Decision::Deny && !subagents && self.drop_unsafe_codex(sid) {
-            return CommandResult::err(id, "handed_back", Text::unsandboxed_now());
-        }
         // An allow of a file edit holds only for the files as they were shown: the diff of
         // one changed since is not what the user saw. Checked outside the lock right before
         // this command (`base_to_check`), never under it: without that check (the request
@@ -5019,21 +4686,15 @@ impl Engine {
             Decision::AllowSession => ApprovalResolution::AllowSession,
             Decision::Deny => ApprovalResolution::Deny,
         };
-        // A thread the daemon runs gets the same final check, without a reading: its driver
-        // asks for it right before it answers Codex (`owned_finish_allow`).
-        let owned = self.is_owned(sid);
-        if agent == Agent::Codex
-            && (!self.cfg.allow_unsafe_modes || owned)
-            && applied != Decision::Deny
-        {
-            // Recorded once the sandbox is read again right before the hand-over.
+        // The driver of a Codex thread asks for its final check right before it answers Codex
+        // (`owned_finish_allow`): an allow is recorded then.
+        if agent == Agent::Codex && applied != Decision::Deny {
             let s = self.sessions.get_mut(sid).expect("checked");
             s.allowing.push(Allowing {
                 key: a.key,
                 n,
                 rc_epoch: s.rec.rc_epoch,
                 turn_gen: a.turn_gen,
-                rollout: a.rollout.clone(),
                 rec,
                 resolution,
                 by: device.to_owned(),

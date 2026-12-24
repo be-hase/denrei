@@ -40,7 +40,6 @@ fn call(event: &str, input: Value) -> HookCall {
         input,
         diff: None,
         diff_token: None,
-        sandbox: None,
         transcript: None,
         turn_gen: None,
         base: None,

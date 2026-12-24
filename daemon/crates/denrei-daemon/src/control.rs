@@ -787,7 +787,7 @@ async fn read_check(
 /// How long reading where a binding session runs may take.
 const BIND_DIR_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Blocking reads of rollouts and transcripts at once, overall.
+/// Blocking reads of transcripts and other files at once, overall.
 const MAX_READS: usize = 8;
 static READ_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_READS)));
@@ -1067,7 +1067,6 @@ pub(crate) async fn run_hook(
     let arrival = crate::engine::next_arrival();
     let turn_gen = {
         let e = lock(&engine);
-        e.of_parent_turn(agent, &mut input);
         e.hook_turn_gen(agent, &input)
     };
     // An image in a tool's result, for `image_wanted`, unless the driver found one.
@@ -1116,7 +1115,6 @@ pub(crate) async fn run_hook(
             input,
             diff,
             diff_token,
-            sandbox: None,
             transcript,
             turn_gen,
             base,

@@ -257,77 +257,14 @@ fn running_both() -> Engine {
     e
 }
 
-/// A `turn_context` payload with the sandbox settings the reader looks at, in their shapes
-/// or not, and arbitrary values among them.
-fn turn_context() -> impl Strategy<Value = Value> {
-    let kind = prop_oneof![
-        prop::sample::select(vec![
-            "danger-full-access",
-            "workspace-write",
-            "read-only",
-            "disabled",
-            "restricted",
-            "unrestricted",
-            "special",
-            "path",
-        ])
-        .prop_map(|t| json!(t)),
-        json(),
-    ];
-    let entry = (
-        prop::sample::select(vec!["write", "read", "none", "deny", "x"]),
-        prop::sample::select(vec![
-            "root",
-            "current_working_directory",
-            "project_roots",
-            "tmpdir",
-        ]),
-        prop::sample::select(vec!["special", "path"]),
-        text(),
-    )
-        .prop_map(|(access, special, kind, path)| {
-            if kind == "special" {
-                json!({"access": access, "path": {"type": "special", "value": {"kind": special}}})
-            } else {
-                json!({"access": access, "path": {"type": "path", "path": path}})
-            }
-        });
-    (
-        prop::option::of(kind.clone()),
-        prop::option::of(kind.clone()),
-        prop::option::of(kind),
-        prop::collection::vec(prop_oneof![entry, json()], 0..4),
-        prop::option::of(text()),
-    )
-        .prop_map(|(policy, profile, fs, entries, cwd)| {
-            let mut tc = json!({});
-            if let Some(p) = policy {
-                tc["sandbox_policy"] = json!({"type": p});
-            }
-            if let Some(p) = profile {
-                tc["permission_profile"] = json!({"type": p,
-                    "file_system": {"type": fs.clone().unwrap_or(json!("restricted")), "entries": entries.clone()}});
-            }
-            if let Some(f) = fs {
-                tc["file_system_sandbox_policy"] = json!({"kind": f, "entries": entries});
-            }
-            if let Some(c) = cwd {
-                tc["cwd"] = json!(c);
-            }
-            tc
-        })
-}
-
 /// A transcript or rollout record of a shape the readers look for, with arbitrary values.
 fn record() -> impl Strategy<Value = String> {
-    (0u8..6, json(), text(), turn_context()).prop_map(|(kind, v, t, tc)| {
+    (0u8..4, json(), text()).prop_map(|(kind, v, t)| {
         match kind {
             0 => json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}, v]}}),
             1 => json!({"type": "user", "message": {"content": v}}),
             2 => json!({"type": "response_item", "payload": {"type": "message", "role": "assistant",
                 "content": [{"type": "output_text", "text": t}, v]}}),
-            3 => json!({"type": "turn_context", "payload": v}),
-            4 => json!({"type": "turn_context", "payload": tc}),
             _ => json!({"type": "assistant", "message": v}),
         }
         .to_string()
@@ -371,8 +308,8 @@ proptest! {
     #![proptest_config(cases(256))]
 
     /// The transcript and rollout readers on files of any content, from any offset: records
-    /// of the shapes they look for (Claude's assistant and user messages, Codex's response
-    /// items and `turn_context`) with arbitrary values in them, and arbitrary lines. Offsets
+    /// of the shapes they look for \(Claude's assistant and user messages, Codex's response
+    /// items\) with arbitrary values in them, and arbitrary lines. Offsets
     /// fall at line boundaries and inside lines.
     #[test]
     fn transcripts_and_rollouts(
@@ -396,13 +333,12 @@ proptest! {
         let (_, end) = transcript::read_new_assistant_texts(p, offset);
         prop_assert!(end <= text.len() as u64 || end == offset);
         let _ = transcript::read_new_assistant_texts(p, starts[at_line % starts.len()]);
-        let _ = crate::codex::sandbox(p);
     }
 
     #[test]
-    fn prompts_and_turn_contexts(
+    fn prompts_and_local_requests(
         prompt in "\\PC{0,80}",
-        tc in prop_oneof![json(), turn_context()],
+        fields in json(),
         kind in prop::sample::select(vec![
             "hook", "cli", "app", "client", "ack", "pair", "pair_confirm", "x",
         ]),
@@ -410,12 +346,11 @@ proptest! {
     ) {
         let _ = crate::codex::skill_link(&prompt);
         let _ = crate::codex::skill_link(&format!("[$denrei:on]({prompt})"));
-        let _ = crate::codex::of_turn_context(&tc);
-        let _ = serde_json::from_value::<crate::control::LocalRequest>(tc.clone());
+        let _ = serde_json::from_value::<crate::control::LocalRequest>(fields.clone());
         // The request kinds the control socket takes, with arbitrary fields.
         let mut req = json!({"type": kind, "agent": agent, "event": "Stop", "input": {},
             "cmd": "status", "promptId": "p0", "ok": true});
-        if let (Some(obj), Some(extra)) = (req.as_object_mut(), tc.as_object()) {
+        if let (Some(obj), Some(extra)) = (req.as_object_mut(), fields.as_object()) {
             for (k, v) in extra {
                 obj.insert(k.clone(), v.clone());
             }
