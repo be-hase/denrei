@@ -268,6 +268,14 @@ extension SessionModel {
         return !endable(in: host)
     }
 
+    /// The settings the Resume sheet starts from: those it last ran with, Default for each it left
+    /// to the agent. Never another session's: one may allow more than this one did.
+    func resumeSettings(in host: HostConnection) -> SettingsDraft {
+        let agent = summary.agent
+        return SettingsDraft(agent: agent, settings: summary.launchSettings, catalog: host.models[agent] ?? [],
+                             modes: host.permissionModes[agent])
+    }
+
     /// What a resumption of it sends: its agent and directory, with `settings`.
     func resumeRequest(settings: LaunchSettings, takeOver: TakeOver? = nil, copy: Bool = false) -> LaunchRequest? {
         guard let conversation = conversationID else { return nil }

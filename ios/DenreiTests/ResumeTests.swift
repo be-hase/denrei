@@ -62,6 +62,21 @@ struct ResumeTests {
         #expect(!git.worktree)
     }
 
+    @Test func itStartsFromItsOwnSettingsNotTheLastLaunchs() throws {
+        let before = LaunchSettings.remembered(for: .claude)
+        defer { LaunchSettings.remember(before, for: .claude) }
+        LaunchSettings.remember(LaunchSettings(model: "opus", mode: "acceptEdits"), for: .claude)
+        let host = FakeHosts().connection
+        // All left to the agent: Default, not what another session was launched with.
+        let standard = try session(#""id":"claude:7a","agent":"claude","surface":"launched","rc":false,"status":"active","launch":{"id":"k","held":"released"}"#)
+        #expect(standard.resumeSettings(in: host).settings == LaunchSettings())
+        let own = try session(#""id":"claude:7b","agent":"claude","surface":"launched","rc":false,"status":"active","launch":{"id":"l","held":"released","settings":{"mode":"plan"}}"#)
+        #expect(own.resumeSettings(in: host).settings == LaunchSettings(mode: "plan"))
+        // One attached at the Mac: not known, so Default.
+        let attached = try session(#""id":"claude:7c","agent":"claude","surface":"terminal","rc":false,"status":"closed""#)
+        #expect(attached.resumeSettings(in: host).settings == LaunchSettings())
+    }
+
     @Test func aNameTheUserClearedDoesNotComeBackFromTheHistory() async throws {
         let host = FakeHosts().connection
         func list(_ title: String) async throws {
