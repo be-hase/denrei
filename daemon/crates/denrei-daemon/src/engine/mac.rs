@@ -374,7 +374,7 @@ impl Engine {
             ));
         };
         let mut out = self.mac_answer(&sid);
-        if out.agent == Agent::Codex {
+        if out.agent == Agent::Codex && !self.owned_unbegun(&sid) {
             out.state = "free";
             self.mac_free(&mut out);
             return Ok(out);

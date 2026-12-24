@@ -164,11 +164,15 @@ impl Engine {
         }
     }
 
-    /// Whether Claude Code hasn't begun the conversation of owned session `sid` yet: it has no
-    /// transcript, so nothing can resume it.
+    /// Whether the conversation of owned session `sid` hasn't begun yet: Claude Code has no
+    /// transcript of it, or no turn ran in the Codex thread, so nothing can resume it.
     pub(super) fn owned_unbegun(&self, sid: &str) -> bool {
         self.owned_launch(sid).is_some_and(|l| {
-            l.rec.agent == Agent::Claude && !l.rec.owned_started && l.rec.resume.is_none()
+            let begun = match l.rec.agent {
+                Agent::Codex => l.rec.turn_ran,
+                _ => l.rec.owned_started,
+            };
+            !begun && l.rec.resume.is_none()
         })
     }
 

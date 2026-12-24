@@ -577,8 +577,21 @@ pub fn resolve_dir(p: &str) -> Result<String, String> {
     }
 }
 
-/// What a directory is, beyond its path: its device and inode.
-pub type DirId = (u64, u64);
+/// What a directory is, beyond its path: its inode, and the device it was on.
+///
+/// The inode alone tells two apart: APFS never gives a number out again. A device's number is
+/// given as it is mounted, so it may be another after a restart of the Mac, for the same directory.
+#[derive(Debug, Clone, Copy, Eq)]
+pub struct DirId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl PartialEq for DirId {
+    fn eq(&self, other: &Self) -> bool {
+        self.ino == other.ino
+    }
+}
 
 /// The directory a launch runs in, as the launch keeps it: every later open of its
 /// conversation (after it was let go of, or a restart) runs only if the directory at `path` is
@@ -623,7 +636,10 @@ pub fn dir_identity(cwd: &str) -> Option<DirId> {
         return None;
     }
     let m = std::fs::metadata(cwd).ok()?;
-    Some((m.dev(), m.ino()))
+    Some(DirId {
+        dev: m.dev(),
+        ino: m.ino(),
+    })
 }
 
 /// Reads what `launch.candidates` or `launch.start` (for `path`) needs. Blocking.
@@ -1447,6 +1463,12 @@ mod tests {
         let path = dir.to_str().unwrap();
         let first = dir_identity(path).unwrap();
         assert_eq!(dir_identity(path), Some(first));
+        // The disk has another number after a restart of the Mac.
+        let remounted = DirId {
+            dev: first.dev + 1,
+            ..first
+        };
+        assert_eq!(dir_identity(path), Some(remounted));
         std::fs::rename(&dir, dir.with_extension("old")).unwrap();
         assert_eq!(dir_identity(path), None);
         std::fs::create_dir(&dir).unwrap();

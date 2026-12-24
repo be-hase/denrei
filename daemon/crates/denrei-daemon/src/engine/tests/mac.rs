@@ -397,8 +397,14 @@ fn a_codex_thread_opens_at_any_time() {
     let rollout = lab_rollout(&lab);
     resident_codex(&lab, &mut e, &rollout);
     e.take_owned_actions();
+    // But for one no turn ran in: Codex has nothing of it to open.
+    assert!(listed(&mut e, CSID).empty);
+    let r = release(&mut e, THREAD, None, None).unwrap();
+    assert_eq!((r.state, r.command), ("empty", None));
+    e.codex_ran(CSID);
     let c = listed(&mut e, CSID);
     assert_eq!((c.held, c.id.as_str()), ("shared", THREAD));
+    assert!(!c.empty);
     let r = release(&mut e, THREAD, None, None).unwrap();
     assert_eq!(r.state, "free");
     assert_eq!(r.command, Some(format!("codex resume {THREAD}")));

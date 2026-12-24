@@ -560,8 +560,8 @@ impl Store {
                             l.owned,
                             l.owned_started,
                             // SQLite's integers are signed: the bits are kept.
-                            l.dir.as_ref().map(|d| d.id.0 as i64),
-                            l.dir.as_ref().map(|d| d.id.1 as i64),
+                            l.dir.as_ref().map(|d| d.id.dev as i64),
+                            l.dir.as_ref().map(|d| d.id.ino as i64),
                             l.dir.as_ref().map(|d| d.path.as_str()),
                             l.codex_turn.as_ref().map(|t| t.0.as_str()),
                             l.codex_turn.as_ref().map(|t| t.1),
@@ -804,7 +804,10 @@ impl Store {
                     r.get::<_, Option<String>>(40)?,
                 ) {
                     (Some(dev), Some(ino), Some(path)) => Some(crate::launch::DirMark {
-                        id: (dev as u64, ino as u64),
+                        id: crate::launch::DirId {
+                            dev: dev as u64,
+                            ino: ino as u64,
+                        },
                         path,
                     }),
                     _ => None,

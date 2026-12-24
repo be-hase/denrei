@@ -199,7 +199,14 @@ fn a_launch_is_titled_after_its_first_instruction() {
     let spawn = opened(&mut e);
     assert_eq!(spawn.name.as_deref(), Some("Write the release notes"));
     let sid = e
-        .codex_bound(&id, spawn.run, THREAD, &lab.repo, (1, 2), spawn.name)
+        .codex_bound(
+            &id,
+            spawn.run,
+            THREAD,
+            &lab.repo,
+            crate::launch::DirId { dev: 1, ino: 2 },
+            spawn.name,
+        )
         .expect("bound");
     assert_eq!(
         e.session(&sid).unwrap().title.as_deref(),
@@ -216,7 +223,14 @@ fn a_launch_without_an_instruction_is_titled_after_the_first_it_gets() {
     let spawn = opened(&mut e);
     assert_eq!(spawn.name, None);
     let codex = e
-        .codex_bound(&id, spawn.run, THREAD, &lab.repo, (1, 2), None)
+        .codex_bound(
+            &id,
+            spawn.run,
+            THREAD,
+            &lab.repo,
+            crate::launch::DirId { dev: 1, ino: 2 },
+            None,
+        )
         .expect("bound");
     assert_eq!(e.session(&codex).unwrap().title, None);
     // Claude Code: no `--name`.
