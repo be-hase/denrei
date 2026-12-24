@@ -124,12 +124,6 @@ fn settings_are_checked_and_change_only_for_launched_sessions() {
     assert_eq!(r.message.as_deref(), Some("unchanged"));
     assert!(e.take_launch_actions().is_empty());
     assert!(e.take_owned_actions().is_empty());
-    // A session turned on at the PC has no launch.
-    let _w = on_and_wait(&mut e);
-    assert_eq!(
-        change(&mut e, SID, &new).code.as_deref(),
-        Some("not_launched")
-    );
     // rc off: the daemon lets the conversation go.
     assert!(
         e.command("phone", &cmd(CommandOp::SessionRcOff { s: LSID.into() }))

@@ -1,7 +1,7 @@
 //! Resuming past conversations from a device (`launch.start` `resume`), the list of them
 //! (`launch.history`), and the titles sessions are shown with.
 
-use super::launching::{LSID, Lab, THREAD, UUID, claude_hook, launch_id, opened};
+use super::launching::{LSID, Lab, THREAD, UUID, bound_claude, launch_id, opened};
 use super::*;
 
 /// A transcript of Claude Code session `UUID` in the lab's repository, with a title.
@@ -38,26 +38,16 @@ fn resume(lab: &Lab, e: &mut Engine, agents: &[u8], command_id: &str) -> Command
     lab.command_seeing(e, &c, agents)
 }
 
-/// A session at a terminal, turned on.
-fn terminal_session(e: &mut Engine) {
-    let on = json!({"command_name": "denrei:on", "prompt": "/denrei:on"});
-    claude_hook(e, UUID, "UserPromptExpansion", on);
-    claude_hook(e, UUID, "UserPromptSubmit", json!({"prompt": "/denrei:on"}));
-    let _ = claude_hook(e, UUID, "Stop", json!({"last_assistant_message": "on"}));
-    assert!(e.session(LSID).unwrap().rc);
-}
-
-/// A session at a terminal that the user turned off and ended there.
-fn closed_terminal_session(e: &mut Engine) {
-    terminal_session(e);
-    claude_hook(
-        e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:off", "prompt_id": "p9"}),
-    );
-    claude_hook(e, UUID, "SessionEnd", json!({"prompt_id": "p9"}));
-    assert_eq!(e.session(LSID).unwrap().status, SessionStatus::Closed);
+/// A session of the conversation, ended from the device.
+fn ended_session(lab: &Lab, e: &mut Engine) {
+    bound_claude(lab, e, "");
+    let end = CommandOp::SessionEnd {
+        s: Some(LSID.into()),
+        launch: None,
+    };
+    assert!(e.command("phone", &cmd(end)).ok);
+    let run = e.launches.values().next().unwrap().run;
+    e.owned_exited(LSID, run, None);
 }
 
 #[test]
@@ -109,7 +99,7 @@ fn history_lists_conversations_with_titles() {
     let lab = Lab::new();
     transcript(&lab);
     let mut e = lab.engine(Config::default());
-    closed_terminal_session(&mut e);
+    ended_session(&lab, &mut e);
     let history = |cursor: Option<&str>| {
         cmd(CommandOp::LaunchHistory {
             agent: Agent::Claude,
@@ -167,20 +157,10 @@ fn r_updated(lab: &Lab) -> i64 {
 fn sessions_carry_the_agents_title() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
-    terminal_session(&mut e);
-    claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": "hello", "session_title": "  Login\tbug  ", "prompt_id": "p2"}),
-    );
+    bound_claude(&lab, &mut e, "");
+    e.owned_title(LSID, "  Login\tbug  ");
     assert_eq!(e.session(LSID).unwrap().title.as_deref(), Some("Login bug"));
-    claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": "more", "session_title": "Auth work", "prompt_id": "p3"}),
-    );
+    e.owned_title(LSID, "Auth work");
     assert_eq!(e.session(LSID).unwrap().title.as_deref(), Some("Auth work"));
 }
 
@@ -368,7 +348,7 @@ fn a_conversation_denrei_has_a_turn_of_is_listed_and_one_never_used_isnt() {
 fn the_directorys_name_is_no_title_in_the_history() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
-    closed_terminal_session(&mut e);
+    ended_session(&lab, &mut e);
     let path = lab.root.join(format!("claude/projects/p0/{UUID}.jsonl"));
     let history = || {
         cmd(CommandOp::LaunchHistory {

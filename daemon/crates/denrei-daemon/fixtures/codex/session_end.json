@@ -1,9 +1,0 @@
-{
-  "session_id": "01a27876-ba84-7133-bdc9-e83b6569ac35",
-  "transcript_path": "/Users/u/.codex/sessions/2026/12/15/rollout-2026-12-15T15-49-41-01a27876-ba84-7133-bdc9-e83b6569ac35.jsonl",
-  "cwd": "/Users/u/work",
-  "hook_event_name": "SessionEnd",
-  "model": "gpt-6.3-astra",
-  "permission_mode": "default",
-  "reason": "other"
-}

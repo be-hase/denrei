@@ -1503,6 +1503,7 @@ fn too_large(r: &denrei_proto::CommandResult) -> denrei_proto::CommandResult {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::engine::tests::launched_as;
     use crate::engine::{HookCall, HookReply};
     use crate::relay::tests::{Device, Fixture};
     use denrei_proto::Agent;
@@ -1660,8 +1661,7 @@ pub(crate) mod tests {
     }
 
     fn hook(fx: &Fixture, event: &str, extra: Value) {
-        let mut input = json!({"session_id": "s1", "cwd": "/tmp", "prompt_id": "p0",
-            "permission_mode": "default"});
+        let mut input = json!({"session_id": "s1", "cwd": "/tmp", "permission_mode": "default"});
         for (k, v) in extra.as_object().unwrap() {
             input[k] = v.clone();
         }
@@ -1676,7 +1676,7 @@ pub(crate) mod tests {
             turn_gen: None,
             base: None,
             arrival: None,
-            owned: false,
+            owned: true,
         });
     }
 
@@ -1696,12 +1696,7 @@ pub(crate) mod tests {
     }
 
     async fn rc_on(fx: &Fixture, phone: &mut Phone) -> i64 {
-        hook(
-            fx,
-            "UserPromptExpansion",
-            json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-        );
-        hook(fx, "UserPromptSubmit", json!({"prompt": "/denrei:on"}));
+        launched_as(&mut lock(&fx.engine), "s1");
         tool_use(fx, 0);
         let last = lock(&fx.engine).last_seq("claude:s1");
         let seqs = phone
@@ -2252,23 +2247,13 @@ pub(crate) mod tests {
         session: &str,
     ) -> (HookReply, Value) {
         let sid = format!("claude:{session}");
-        for (event, extra) in [
-            (
-                "UserPromptExpansion",
-                json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-            ),
-            ("UserPromptSubmit", json!({"prompt": "/denrei:on"})),
-        ] {
-            let mut extra = extra;
-            extra["session_id"] = json!(session);
-            hook(fx, event, extra);
-        }
+        launched_as(&mut lock(&fx.engine), session);
         let tool_input = json!({"file_path": dir.join("new.txt"), "content": "x"});
         let reply = lock(&fx.engine).hook(HookCall {
             agent: Agent::Claude,
             event: "PermissionRequest".into(),
             base: Some(crate::diff::edit_base("Write", &tool_input, None)),
-            input: json!({"session_id": session, "cwd": dir, "prompt_id": "p0",
+            input: json!({"session_id": session, "cwd": dir,
                 "permission_mode": "default", "tool_name": "Write", "tool_input": tool_input}),
             diff: None,
             diff_token: None,
@@ -2276,7 +2261,7 @@ pub(crate) mod tests {
             transcript: None,
             turn_gen: None,
             arrival: None,
-            owned: false,
+            owned: true,
         });
         assert!(matches!(reply, HookReply::PermWait(_)));
         let asked = lock(&fx.engine)

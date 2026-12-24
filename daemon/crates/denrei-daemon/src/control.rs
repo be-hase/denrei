@@ -3139,23 +3139,8 @@ mod tests {
             crate::store::Store::open_in_memory().unwrap(),
         )
         .unwrap();
-        let open = |e: &mut Engine, id: &str| {
-            e.hook(HookCall {
-                agent: Agent::Claude,
-                event: "UserPromptSubmit".into(),
-                input: json!({"session_id": id, "prompt": "/denrei:on"}),
-                diff: None,
-                diff_token: None,
-                sandbox: None,
-                transcript: None,
-                turn_gen: None,
-                base: None,
-                arrival: None,
-                owned: false,
-            });
-        };
         for id in ["a", "b", "c"] {
-            open(&mut e, id);
+            crate::engine::tests::launched_as(&mut e, id);
         }
         let engine: SharedEngine = Arc::new(Mutex::new(e));
         let off = |args: Value| {

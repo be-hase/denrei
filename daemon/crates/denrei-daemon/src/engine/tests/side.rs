@@ -43,7 +43,7 @@ fn a_question_needs_a_session_that_is_open_a_side_chat_and_a_text() {
     let mut e = engine();
     let code = |r: CommandResult| r.code.unwrap_or_default();
     assert_eq!(code(ask(&mut e, SID, SIDE, "why?")), "no_session");
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     assert_eq!(code(ask(&mut e, SID, "", "why?")), "bad_request");
     assert_eq!(code(ask(&mut e, SID, "a side", "why?")), "bad_request");
     assert_eq!(code(ask(&mut e, SID, SIDE, " ")), "bad_request");
@@ -94,7 +94,7 @@ fn a_restart_keeps_the_side_chats_and_ends_what_was_asked() {
     let open = || Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     {
         let mut e = open();
-        let _w = on_and_wait(&mut e);
+        let _w = launched(&mut e);
         assert!(ask(&mut e, SID, SIDE, "where?").ok);
         let id = asked(&mut e).command_id;
         e.side_done(&id, Ok("in ghp_abcdefghijklmnopqrstuvwxyz0123".into()));
@@ -131,9 +131,9 @@ fn a_restart_keeps_the_side_chats_and_ends_what_was_asked() {
 /// However a session ends, its side chats do with it, once.
 #[test]
 fn a_session_that_ends_in_any_way_ends_its_side_chats() {
-    for how in ["rc off", "session end", "device"] {
+    for how in ["rc off", "the Mac"] {
         let mut e = engine();
-        let _w = on_and_wait(&mut e);
+        let _w = launched(&mut e);
         assert!(ask(&mut e, SID, SIDE, "why?").ok);
         let first = asked(&mut e).command_id;
         e.side_done(&first, Ok("so".into()));
@@ -142,9 +142,6 @@ fn a_session_that_ends_in_any_way_ends_its_side_chats() {
         match how {
             "rc off" => {
                 e.command("phone", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
-            }
-            "session end" => {
-                let _ = hook(&mut e, "SessionEnd", json!({}));
             }
             _ => {
                 e.cli_end(Some(SID));
@@ -171,7 +168,7 @@ fn a_session_that_ends_in_any_way_ends_its_side_chats() {
 #[test]
 fn side_chats_dont_take_the_place_of_the_conversation_in_a_replay() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     for i in 0..40 {
         e.owned_text(SID, &format!("text {i}"));
         assert!(ask(&mut e, SID, SIDE, "why?").ok);
@@ -198,7 +195,7 @@ fn side_chats_dont_take_the_place_of_the_conversation_in_a_replay() {
 #[test]
 fn a_replay_has_the_last_side_questions_from_before_it() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     let one = |e: &mut Engine, side: &str, text: &str| {
         assert!(ask(e, SID, side, text).ok);
         let id = asked(e).command_id;

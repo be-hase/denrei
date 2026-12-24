@@ -1,11 +1,11 @@
-//! Property tests of hook input handling (docs/spec/06-security.md#fuzzing): sequences of
-//! hooks from both agents, made from the recorded Codex inputs and Claude-shaped ones with
-//! keys removed, replaced or added, and from arbitrary JSON. Whatever the input, the
-//! engine never panics, and the readers of transcripts, rollouts and prompts don't either.
+//! Property tests of what the engine makes of the agents' reports
+//! (docs/spec/06-security.md#fuzzing): sequences of them for the sessions the daemon runs, in
+//! the shapes their drivers give them with keys removed, replaced or added, and arbitrary JSON.
+//! Whatever the input, the engine never panics, and the readers of transcripts and prompts
+//! don't either.
 //!
 //! The engine doesn't read files here: the transcript reads it asks for are left out (as
-//! when they don't finish in time), a Codex sandbox it asks for reads as safe (so Codex
-//! sessions get turned on), and the parsers of the files' contents are run apart, on
+//! when they don't finish in time), and the parsers of the files' contents are run apart, on
 //! temporary files. `PROPTEST_CASES` runs more cases.
 
 use super::*;
@@ -24,62 +24,32 @@ fn cases(n: u32) -> Runner {
     }
 }
 
-const EVENTS: [&str; 12] = [
-    "SessionStart",
+const EVENTS: [&str; 8] = [
     "UserPromptSubmit",
-    "UserPromptExpansion",
     "PreToolUse",
     "PostToolUse",
     "PermissionRequest",
-    "Notification",
     "Stop",
+    "SubagentStart",
     "SubagentStop",
-    "SessionEnd",
-    "PreCompact",
-    "Interrupt",
+    "Other",
 ];
 
-const CODEX: [&str; 10] = [
-    "interrupt",
-    "permission_request",
-    "post_tool_use_apply_patch",
-    "post_tool_use_bash",
-    "pre_tool_use_apply_patch",
-    "pre_tool_use_bash",
-    "session_end",
-    "stop_done",
-    "stop_on",
-    "user_prompt_submit_on",
-];
+/// The sessions of the inputs: one of each agent that the daemon runs, and one it doesn't know.
+const SESSIONS: [&str; 3] = ["s1", launching::THREAD, "s3"];
 
-fn codex_fixture(name: &str) -> Value {
-    let path = format!("{}/fixtures/codex/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-/// Claude-shaped inputs, one per kind of hook.
-fn claude_shapes() -> Vec<Value> {
+/// Inputs in the shapes the drivers give them.
+fn shapes() -> Vec<Value> {
     let base = |event: &str, extra: Value| {
-        let mut v = json!({"session_id": "s1", "cwd": "/tmp/p", "hook_event_name": event,
-            "transcript_path": "/nonexistent/t.jsonl", "permission_mode": "default"});
+        let mut v = json!({"cwd": "/tmp/p", "hook_event_name": event, "denrei_run": 1,
+            "permission_mode": "default"});
         for (k, x) in extra.as_object().unwrap() {
             v[k] = x.clone();
         }
         v
     };
     vec![
-        base(
-            "UserPromptExpansion",
-            json!({"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"}),
-        ),
-        base(
-            "UserPromptSubmit",
-            json!({"prompt": "/denrei:on", "prompt_id": "p0"}),
-        ),
-        base(
-            "UserPromptSubmit",
-            json!({"prompt": "fix the tests", "prompt_id": "p1"}),
-        ),
+        base("UserPromptSubmit", json!({"prompt": "fix the tests"})),
         base(
             "PreToolUse",
             json!({"tool_name": "Edit", "tool_use_id": "t1",
@@ -91,9 +61,19 @@ fn claude_shapes() -> Vec<Value> {
             "tool_input": {"file_path": "/tmp/p/x.png"}}),
         ),
         base(
+            "PreToolUse",
+            json!({"tool_name": "apply_patch", "tool_use_id": "t5",
+            "tool_input": {"command": "*** Begin Patch\n*** Add File: a\n+a\n*** End Patch\n"}}),
+        ),
+        base(
             "PermissionRequest",
-            json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t3",
             "permission_suggestions": [{"type": "addRules", "rules": []}]}),
+        ),
+        base(
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t6",
+            "agent_id": "a1"}),
         ),
         base(
             "PostToolUse",
@@ -106,15 +86,16 @@ fn claude_shapes() -> Vec<Value> {
             "tool_input": {"file_path": "x.png"}, "tool_response": {"type": "image"}}),
         ),
         base(
-            "Notification",
-            json!({"message": "needs you", "notification_type": "idle_prompt"}),
+            "SubagentStart",
+            json!({"agent_id": "a1", "agent_type": "Explore"}),
         ),
+        base("SubagentStop", json!({"agent_id": "a1"})),
+        base("Stop", json!({"last_assistant_message": "done"})),
         base(
             "Stop",
-            json!({"stop_hook_active": false, "last_assistant_message": "done"}),
+            json!({"last_assistant_message": "done", "background_tasks": [
+            {"id": "a1", "type": "subagent", "status": "running", "description": "Look"}]}),
         ),
-        base("SessionEnd", json!({"reason": "exit"})),
-        base("SessionStart", json!({"source": "startup"})),
     ]
 }
 
@@ -124,22 +105,15 @@ fn key() -> impl Strategy<Value = String> {
             "session_id",
             "cwd",
             "prompt",
-            "prompt_id",
-            "command_name",
             "tool_name",
             "tool_input",
             "tool_response",
             "tool_use_id",
             "permission_mode",
-            "turn_id",
             "transcript_path",
             "hook_event_name",
-            "model",
-            "source",
-            "reason",
             "message",
-            "notification_type",
-            "stop_hook_active",
+            "background_tasks",
             "last_assistant_message",
             "permission_suggestions",
             "file_path",
@@ -150,8 +124,9 @@ fn key() -> impl Strategy<Value = String> {
             "content",
             "type",
             "denrei_image",
-            "denrei_omitted",
+            "denrei_run",
             "agent_id",
+            "agent_type",
         ])
         .prop_map(str::to_owned),
         "[a-z_]{1,10}",
@@ -161,13 +136,9 @@ fn key() -> impl Strategy<Value = String> {
 fn text() -> impl Strategy<Value = String> {
     prop_oneof![
         prop::sample::select(vec![
-            "/denrei:on",
-            "/denrei:off",
-            "denrei:on",
-            "denrei:off",
-            "$denrei:on",
             "s1",
-            "s2",
+            "a1",
+            "subagent",
             "Bash",
             "Edit",
             "Read",
@@ -182,8 +153,8 @@ fn text() -> impl Strategy<Value = String> {
             "../../etc/x",
             "",
             "image",
-            "exit",
-            "[denrei:on](/x/skills/on/SKILL.md)",
+            "[denrei abcdefgh] go",
+            "<task-notification><task-id>a1</task-id><summary>x</summary>",
         ])
         .prop_map(str::to_owned),
         "\\PC{0,40}",
@@ -236,15 +207,14 @@ fn step() -> impl Strategy<Value = Step> {
         })
 }
 
-fn input_of(s: &Step, claude: &[Value]) -> (Agent, String, Value) {
+fn input_of(s: &Step, shapes: &[Value]) -> (Agent, String, Value) {
     let agent = if s.codex { Agent::Codex } else { Agent::Claude };
     let mut input = match s.shape {
-        Some(i) if s.codex => codex_fixture(CODEX[i % CODEX.len()]),
-        Some(i) => claude[i % claude.len()].clone(),
+        Some(i) => shapes[i % shapes.len()].clone(),
         None => json!({}),
     };
     if let Some(obj) = input.as_object_mut() {
-        obj.insert("session_id".into(), json!(["s1", "s2", "s3"][s.session]));
+        obj.insert("session_id".into(), json!(SESSIONS[s.session]));
     }
     for (nested, k, v) in &s.changes {
         let target = if *nested {
@@ -266,15 +236,6 @@ fn input_of(s: &Step, claude: &[Value]) -> (Agent, String, Value) {
             }
         }
     }
-    // The transcript and rollout paths are never read here.
-    if let Some(obj) = input.as_object_mut()
-        && obj.contains_key("transcript_path")
-    {
-        obj.insert(
-            "transcript_path".into(),
-            json!("/nonexistent/rollout.jsonl"),
-        );
-    }
     let event = match s.event {
         Some(i) => EVENTS[i].to_owned(),
         None => input["hook_event_name"]
@@ -283,6 +244,17 @@ fn input_of(s: &Step, claude: &[Value]) -> (Agent, String, Value) {
             .to_owned(),
     };
     (agent, event, input)
+}
+
+/// An engine that runs a session of each agent, with an instruction queued for each.
+fn running_both() -> Engine {
+    let mut e = engine();
+    launched(&mut e);
+    LAB.with(|lab| launching::codex_launch(lab, &mut e, &launching::lab_rollout(lab), "go"));
+    for sid in [SID, launching::CSID] {
+        assert!(launching::lab_send(&mut e, sid, "next").ok);
+    }
+    e
 }
 
 /// A `turn_context` payload with the sandbox settings the reader looks at, in their shapes
@@ -367,29 +339,14 @@ proptest! {
 
     #[test]
     fn any_hook_sequence(steps in prop::collection::vec(step(), 1..10)) {
-        let claude = claude_shapes();
-        let mut e = engine();
+        let shapes = shapes();
+        let mut e = running_both();
         for s in &steps {
-            let (agent, event, input) = input_of(s, &claude);
+            let (agent, event, input) = input_of(s, &shapes);
             let _ = e.transcript_wanted(agent, &event, &input);
-            let sandbox = e
-                .sandbox_wanted(agent, &event, &input)
-                .map(|path| (path, crate::codex::Sandbox::Safe));
             let _ = e.base_wanted(agent, &event, &input);
             let _ = Engine::read_check_wanted(&event, &input);
-            let _ = e.hook(HookCall {
-                agent,
-                event,
-                input,
-                diff: None,
-                diff_token: None,
-                sandbox,
-                transcript: None,
-                turn_gen: None,
-                base: None,
-                arrival: None,
-                owned: false,
-            });
+            let _ = e.hook(HookCall { agent, ..call(&event, input) });
         }
     }
 
@@ -398,27 +355,15 @@ proptest! {
         codex in any::<bool>(),
         event in 0usize..EVENTS.len(),
         mut input in json(),
-        session in prop::option::of(prop::sample::select(vec!["s1", "s2"])),
+        session in prop::option::of(prop::sample::select(SESSIONS.to_vec())),
     ) {
         let agent = if codex { Agent::Codex } else { Agent::Claude };
         // Mostly with a valid session id, so the input gets past it.
         if let (Some(sid), Some(obj)) = (session, input.as_object_mut()) {
             obj.insert("session_id".into(), json!(sid));
         }
-        let mut e = engine();
-        let _ = e.hook(HookCall {
-            agent,
-            event: EVENTS[event].into(),
-            input,
-            diff: None,
-            diff_token: None,
-            sandbox: None,
-            transcript: None,
-            turn_gen: None,
-            base: None,
-            arrival: None,
-            owned: false,
-        });
+        let mut e = running_both();
+        let _ = e.hook(HookCall { agent, ..call(EVENTS[event], input) });
     }
 }
 
@@ -479,43 +424,4 @@ proptest! {
         let _ = serde_json::from_value::<crate::control::LocalRequest>(req);
         let _ = crate::launch::is_marked(&prompt);
     }
-}
-
-/// The sequences reach a Codex session that is on: its `denrei:on` prompt, with the sandbox
-/// read as safe, turns it on.
-#[test]
-fn a_codex_session_gets_turned_on() {
-    let claude = claude_shapes();
-    let mut e = engine();
-    let on = Step {
-        codex: true,
-        shape: Some(
-            CODEX
-                .iter()
-                .position(|n| *n == "user_prompt_submit_on")
-                .unwrap(),
-        ),
-        event: None,
-        session: 0,
-        changes: Vec::new(),
-    };
-    let (agent, event, input) = input_of(&on, &claude);
-    let sandbox = e
-        .sandbox_wanted(agent, &event, &input)
-        .map(|path| (path, crate::codex::Sandbox::Safe));
-    assert!(sandbox.is_some());
-    let _ = e.hook(HookCall {
-        agent,
-        event,
-        input,
-        diff: None,
-        diff_token: None,
-        sandbox,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
-    });
-    assert!(e.session("codex:s1").is_some_and(|s| s.rc));
 }

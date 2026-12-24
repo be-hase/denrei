@@ -71,13 +71,14 @@ fn notices(evs: &[EventBody], code: &str) -> Vec<String> {
 #[test]
 fn a_command_goes_to_the_agent_by_its_name_and_arguments() {
     let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = launched(&mut e);
+    let cwd = e.session(SID).unwrap().cwd;
     e.set_command_lists(Arc::new(Lists::with_items(vec![(
         Agent::Claude,
-        "/tmp",
+        cwd.as_str(),
         listed(),
     )])));
-    let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
     // The text the device sent isn't what is delivered: the daemon writes it.
     let r = e.command(
         "phone",
@@ -98,10 +99,8 @@ fn a_command_goes_to_the_agent_by_its_name_and_arguments() {
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
     };
-    assert_eq!(
-        e.confirm_delivery(&d).unwrap(),
-        json!({"decision": "block", "reason": "[denrei] /hello Carol"})
-    );
+    assert_eq!(d.text, "/hello Carol");
+    assert!(e.confirm_delivery(&d).is_some());
     let mirrored = drain(&mut events).into_iter().find_map(|b| match b {
         EventBody::MessageUser { text, command, .. } => Some((text, command)),
         _ => None,
@@ -159,7 +158,7 @@ fn a_command_goes_to_the_agent_by_its_name_and_arguments() {
 #[test]
 fn a_command_needs_a_list_read_recently() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     // Without a list to check it against, it isn't sent.
     let r = run(&mut e, SID, "anything", "x");
     assert_eq!(r.code.as_deref(), Some("unavailable"), "{r:?}");
@@ -186,7 +185,7 @@ fn a_command_needs_a_list_read_recently() {
     let now = now_ms();
     assert_eq!(
         e.command_list_wanted(&send(now), now, Some(0), ("phone", None)),
-        Some((Agent::Claude, "/tmp".to_owned()))
+        Some((Agent::Claude, e.session(SID).unwrap().cwd))
     );
     // One that won't be taken reads nothing: stale, on a channel or sealed.
     assert_eq!(
@@ -261,10 +260,11 @@ fn a_command_needs_a_list_read_recently() {
 }
 
 #[test]
-fn context_and_usage_are_read_for_any_session() {
+fn context_and_usage_are_read_for_a_session() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
+    let dir = e.session(SID).unwrap().cwd;
     let r = builtin(&mut e, SID, "context", None);
     assert!(r.ok, "{r:?}");
     assert_eq!(
@@ -280,7 +280,7 @@ fn context_and_usage_are_read_for_any_session() {
                 name,
                 resume,
                 cwd,
-                dir: None,
+                dir: Some(_),
                 args,
             },
         ] => {
@@ -292,7 +292,7 @@ fn context_and_usage_are_read_for_any_session() {
                     cwd.as_str(),
                     args.as_str()
                 ),
-                (SID, "context", Some("s1"), "/tmp", "")
+                (SID, "context", Some("s1"), dir.as_str(), "")
             );
             command_id.clone()
         }
@@ -321,16 +321,11 @@ fn context_and_usage_are_read_for_any_session() {
         notices(&evs, "command.failed"),
         ["/usage failed (it didn't finish in time)."]
     );
-    // Only the daemon's built-ins, of this agent, for sessions launched from a device where
-    // they need one.
-    for (name, code) in [
-        ("compact", "not_launched"),
-        ("model", "bad_command"),
-        ("hello", "bad_command"),
-    ] {
+    // Only the daemon's built-ins, of this agent.
+    for name in ["model", "hello"] {
         assert_eq!(
             builtin(&mut e, SID, name, None).code.as_deref(),
-            Some(code),
+            Some("bad_command"),
             "{name}"
         );
     }
@@ -350,10 +345,10 @@ fn context_and_usage_are_read_for_any_session() {
 }
 
 #[test]
-fn diff_and_btw_run_for_any_session() {
+fn diff_and_btw_run_for_a_session() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     // `/diff`: in the session's directory, read by the daemon.
     assert!(builtin(&mut e, SID, "diff", None).ok);
     let Action::CommandReport {
@@ -365,7 +360,7 @@ fn diff_and_btw_run_for_any_session() {
     } = e.take_launch_actions().remove(0);
     assert_eq!(
         (name.as_str(), resume, cwd.as_str()),
-        ("diff", None, "/tmp")
+        ("diff", None, e.session(SID).unwrap().cwd.as_str())
     );
     e.command_output(
         SID,
@@ -374,7 +369,7 @@ fn diff_and_btw_run_for_any_session() {
         "",
         Ok(Output::diff("diff --git a/x b/x\n")),
     );
-    // `/btw`: its question, on a fork of the session; none is refused.
+    // `/btw`: its question, on a process of the session; none is refused.
     assert_eq!(
         builtin(&mut e, SID, "btw", Some("  ")).code.as_deref(),
         Some("bad_request")
@@ -385,7 +380,7 @@ fn diff_and_btw_run_for_any_session() {
     };
     assert_eq!(
         (ask.conversation.as_str(), ask.question.as_str(), ask.run),
-        ("s1", "which file?", None)
+        ("s1", "which file?", Some(1))
     );
     e.side_done(&ask.command_id, Ok("`config.rs`".into()));
     let evs = drain(&mut events);

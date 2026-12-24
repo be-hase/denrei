@@ -135,27 +135,13 @@ pub(super) fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
         .collect()
 }
 
-/// A Claude hook of session `uuid`: for a session the daemon runs, one its driver makes of
-/// the process's output.
+/// What the driver reports of the process of Claude Code session `uuid`.
 pub(super) fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookReply {
-    let mut input =
-        json!({"session_id": uuid, "cwd": "/tmp", "prompt_id": "b1", "permission_mode": "auto"});
+    let mut input = json!({"session_id": uuid, "cwd": "/tmp", "permission_mode": "auto"});
     for (k, x) in extra.as_object().unwrap() {
         input[k] = x.clone();
     }
-    e.hook(HookCall {
-        agent: Agent::Claude,
-        event: event.into(),
-        input,
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: e.is_owned(&format!("claude:{uuid}")),
-    })
+    e.hook(call(event, input))
 }
 
 pub(super) const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
@@ -399,38 +385,21 @@ fn end_of_a_thread_never_looked_at_asks_codex() {
     assert!(rec.state == LaunchState::Ended && !rec.codex_check);
 }
 
-/// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one): for a
-/// thread the daemon runs, one its driver makes of what Codex reports.
+/// What the driver reports of thread `THREAD`, with its rollout `rollout`.
 pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
-    let mut input = json!({"session_id": THREAD, "turn_id": "01a27876-ce8e-7e90-9f2d-c0beee775766",
-        "transcript_path": rollout, "cwd": "/tmp", "hook_event_name": event, "permission_mode": "default"});
+    let run = e.owned_launch(CSID).map(|l| l.run).unwrap_or_default();
+    let mut input = json!({"session_id": THREAD, "transcript_path": rollout, "cwd": "/tmp",
+        "hook_event_name": event, "denrei_run": run});
     for (k, x) in extra.as_object().unwrap() {
         input[k] = x.clone();
     }
-    let owned = e.is_owned(CSID);
-    if owned {
-        let run = e.owned_launch(CSID).map(|l| l.run).unwrap_or_default();
-        input["denrei_run"] = json!(run);
-        if let Some(o) = input.as_object_mut() {
-            o.remove("turn_id");
-            o.remove("permission_mode");
-        }
-    }
-    let sandbox = e
-        .sandbox_wanted(Agent::Codex, event, &input)
-        .map(|p| (p.clone(), crate::codex::sandbox(&p)));
+    let transcript = e
+        .transcript_wanted(Agent::Codex, event, &input)
+        .map(transcript::Want::read);
     e.hook(HookCall {
         agent: Agent::Codex,
-        event: event.into(),
-        input,
-        diff: None,
-        diff_token: None,
-        sandbox,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned,
+        transcript,
+        ..call(event, input)
     })
 }
 
@@ -647,7 +616,7 @@ fn ending_a_launch_whose_session_is_gone_leaves_other_sessions() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
     let id = bound_claude(&lab, &mut e, "x");
-    // The session now belongs to no launch (as after a purge and a new rc on at the PC).
+    // The session now belongs to no launch.
     e.sessions.get_mut(LSID).unwrap().launch = None;
     e.take_launch_actions();
     let end = cmd(CommandOp::SessionEnd {

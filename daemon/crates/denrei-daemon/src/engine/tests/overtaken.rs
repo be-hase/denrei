@@ -38,7 +38,7 @@ fn stop(e: &Engine, sent_at: i64) -> Command {
 fn running(e: &mut Engine) -> (Device, StopWait) {
     let d = Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
-    let mut w = on_and_wait(e);
+    let mut w = launched(e);
     deliver(e, &mut w, "go");
     assert_eq!(turn(e), TurnState::Running);
     (d, w)
@@ -104,9 +104,6 @@ fn an_overtaking_stop_is_kept_across_a_restart() {
         (d, late)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    // Synced again by the stopped turn's `Stop`.
-    let _ = hook(&mut e, "Stop", json!({"last_assistant_message": "stopped"}));
-    assert!(e.session(SID).unwrap().synced);
     let late = Command {
         op: match late.op {
             CommandOp::PromptSend { s, text, .. } => CommandOp::PromptSend {
@@ -197,7 +194,7 @@ fn an_instruction_being_handed_over_from_a_revoked_device_isnt_delivered() {
     let mut e = engine();
     let d = Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     let r = e.device_command(
         &d.rec.name,
         &d.rec.id,

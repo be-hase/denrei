@@ -36,7 +36,7 @@ fn thought(t: &str) -> Value {
     json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": t, "signature": "x"}]}})
 }
 
-/// A Claude session rc on with a transcript, its Stop waiting for the device.
+/// The transcript of a conversation a device resumed, mirrored up to what it has already.
 struct Lab {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
@@ -48,7 +48,7 @@ impl Lab {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         let mut file = std::fs::File::create(&path).unwrap();
-        writeln!(file, "{}", said("from before rc on")).unwrap();
+        writeln!(file, "{}", said("from before")).unwrap();
         Lab {
             _dir: dir,
             path,
@@ -64,31 +64,18 @@ impl Lab {
         writeln!(self.file, "{v}").unwrap();
     }
 
-    fn on_and_wait(&self, e: &mut Engine) -> StopWait {
-        let at = self.at();
-        hook(
-            e,
-            "UserPromptExpansion",
-            json!({"command_name": "denrei:on", "prompt": "/denrei:on", "transcript_path": at}),
-        );
-        hook(
-            e,
-            "UserPromptSubmit",
-            json!({"prompt": "/denrei:on", "transcript_path": at}),
-        );
-        match hook(
-            e,
-            "Stop",
-            json!({"last_assistant_message": "Remote control is on.", "transcript_path": at}),
-        ) {
-            HookReply::StopWait(w) => w,
-            _ => panic!("expected a wait"),
-        }
+    /// The conversation's process waits for an instruction.
+    fn waiting(&self, e: &mut Engine) -> StopWait {
+        let w = launched(e);
+        let rec = &mut e.sessions.get_mut(SID).unwrap().rec;
+        rec.transcript_path = Some(self.at());
+        rec.transcript_offset = std::fs::metadata(&self.path).unwrap().len();
+        w
     }
 
-    /// rc on, and an instruction from the device starts a turn.
+    /// An instruction from the device starts a turn.
     fn running(&self, e: &mut Engine) -> StopWait {
-        let mut w = self.on_and_wait(e);
+        let mut w = self.waiting(e);
         deliver(e, &mut w, "fix the tests");
         assert_eq!(turn(e), TurnState::Running);
         w
@@ -102,7 +89,7 @@ fn text_between_hooks_reaches_devices() {
     let mut events = e.subscribe();
     let mut changes = e.watch_tails();
     // Nothing to read while no turn runs.
-    let mut w = lab.on_and_wait(&mut e);
+    let mut w = lab.waiting(&mut e);
     assert!(e.tails_wanted().is_empty());
     changes.borrow_and_update();
     deliver(&mut e, &mut w, "fix the tests");
@@ -263,17 +250,8 @@ fn reads_and_hooks_never_mirror_twice() {
     let input = super::input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
     let tool_hook = |e: &mut Engine, reading| {
         e.hook(HookCall {
-            agent: Agent::Claude,
-            event: "PostToolUse".into(),
-            input: input.clone(),
-            diff: None,
-            diff_token: None,
-            sandbox: None,
             transcript: reading,
-            turn_gen: None,
-            base: None,
-            arrival: None,
-            owned: false,
+            ..call("PostToolUse", input.clone())
         });
     };
     let hook_wants = |e: &Engine| {
@@ -334,19 +312,8 @@ fn reading_stops_with_the_turn() {
     let lab = Lab::new();
     let mut e = engine();
     let _w = lab.running(&mut e);
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:off", "prompt_id": "p9"}),
-    );
+    e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
     assert!(!e.session(SID).unwrap().rc);
-    assert!(e.tails_wanted().is_empty());
-
-    // The session ends.
-    let lab = Lab::new();
-    let mut e = engine();
-    let _w = lab.running(&mut e);
-    hook(&mut e, "SessionEnd", json!({"reason": "exit"}));
     assert!(e.tails_wanted().is_empty());
 
     // The transcript goes away: not read again until a new turn.
@@ -358,13 +325,9 @@ fn reading_stops_with_the_turn() {
     assert_eq!(turn(&e), TurnState::Running);
     assert!(e.tails_wanted().is_empty());
     lab.file = std::fs::File::create(&lab.path).unwrap();
-    let _stop = hook(&mut e, "Stop", json!({"last_assistant_message": "done"}));
+    let mut w = turn_ends(&mut e);
     lab.line(said("hello"));
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "next", "prompt_id": "p9"}),
-    );
+    deliver(&mut e, &mut w, "next");
     assert_eq!(turn(&e), TurnState::Running);
     assert_eq!(e.tails_wanted().len(), 1);
 }
@@ -374,7 +337,7 @@ fn a_read_for_another_turn_is_dropped() {
     let mut lab = Lab::new();
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = lab.on_and_wait(&mut e);
+    let mut w = lab.waiting(&mut e);
     deliver(&mut e, &mut w, "first");
     lab.line(said("from the first turn"));
     lab.line(tool_use());
@@ -382,19 +345,10 @@ fn a_read_for_another_turn_is_dropped() {
     let stale = want.read();
     // The turn ends without its Stop reading the transcript, and the next one starts at
     // the same offset.
-    let HookReply::StopWait(mut w) = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "Stop".into(),
-        input: super::input(json!({"last_assistant_message": "done"})),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
-    }) else {
+    let HookReply::StopWait(mut w) = e.hook(call(
+        "Stop",
+        super::input(json!({"last_assistant_message": "done"})),
+    )) else {
         panic!("expected a wait")
     };
     deliver(&mut e, &mut w, "second");
@@ -405,56 +359,22 @@ fn a_read_for_another_turn_is_dropped() {
 
 #[test]
 fn more_sessions_than_are_read_at_once_take_turns() {
-    let mut e = engine();
-    let dir = tempfile::tempdir().unwrap();
-    let mut waits = Vec::new();
+    let lab = launching::Lab::new();
+    let mut e = lab.engine(Config {
+        max_launched: 50,
+        ..Config::default()
+    });
     for i in 0..(MAX_TAILS + 3) {
-        let at = dir.path().join(format!("t{i}.jsonl"));
+        let sid = format!("claude:s{i}");
+        let w = launched_in(&lab, &mut e, &sid);
+        let at = lab.root.join(format!("t{i}.jsonl"));
         std::fs::write(&at, "").unwrap();
-        let at = at.to_str().unwrap().to_owned();
-        let id = format!("s{i}");
-        let on = |extra: Value| {
-            let mut v = json!({"session_id": id, "transcript_path": at});
-            for (k, x) in extra.as_object().unwrap() {
-                v[k] = x.clone();
-            }
-            v
-        };
-        hook(
-            &mut e,
-            "UserPromptExpansion",
-            on(json!({"command_name": "denrei:on", "prompt": "/denrei:on"})),
-        );
-        hook(
-            &mut e,
-            "UserPromptSubmit",
-            on(json!({"prompt": "/denrei:on"})),
-        );
-        let HookReply::StopWait(mut w) =
-            hook(&mut e, "Stop", on(json!({"last_assistant_message": "on"})))
-        else {
-            panic!("expected a wait")
-        };
-        assert!(
-            e.command(
-                "dev",
-                &cmd(CommandOp::PromptSend {
-                    s: format!("claude:{id}"),
-                    text: "go".into(),
-                    attachments: vec![],
-                    epoch: None,
-                    after_seq: None,
-                    command: None,
-                }),
-            )
-            .ok
-        );
-        assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+        e.sessions.get_mut(&sid).unwrap().rec.transcript_path = at.to_str().map(str::to_owned);
+        assert!(launching::lab_send(&mut e, &sid, "go").ok);
         let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
             panic!("expected a delivery")
         };
-        e.confirm_delivery(&d).unwrap();
-        waits.push(w);
+        assert!(e.confirm_delivery(&d).is_some());
     }
     let mut seen = HashSet::new();
     for _ in 0..2 {
@@ -475,13 +395,7 @@ fn a_turn_from_before_a_restart_isnt_read() {
         let _w = lab.running(&mut e);
         assert_eq!(e.tails_wanted().len(), 1);
     }
-    // It may have ended meanwhile: not read until a hook shows it runs.
+    // It ended with its process.
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     assert!(e.tails_wanted().is_empty());
-    hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": lab.at()}),
-    );
-    assert_eq!(e.tails_wanted().len(), 1);
 }

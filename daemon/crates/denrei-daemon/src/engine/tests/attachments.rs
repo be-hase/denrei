@@ -128,7 +128,7 @@ fn decision(out: &Option<Value>) -> Option<&str> {
 #[test]
 fn an_upload_is_resumed_checked_and_sent() {
     let (mut e, _tmp, dir) = with_dir();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     let data = png(64, 48, false);
     let begin = cmd(CommandOp::AttachBegin {
         mime: "image/png".into(),
@@ -243,7 +243,7 @@ fn images_are_not_masked() {
     let dir = attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
     let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
     e.set_attachments_dir(dir);
-    let w = on_and_wait(&mut e);
+    let w = launched(&mut e);
     let aid = upload(&mut e, "dev1", &png(64, 48, false)).unwrap();
     let obj = end(&mut e, "dev1", &aid).unwrap();
     assert!(obj.thumb.is_some());
@@ -278,7 +278,7 @@ fn a_long_message_keeps_its_images() {
     let dir = attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
     let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
     e.set_attachments_dir(dir);
-    let w = on_and_wait(&mut e);
+    let w = launched(&mut e);
     let aid = upload(&mut e, "dev1", &png(64, 48, false)).unwrap();
     let mut events = e.subscribe();
     let text = "x".repeat(100_000);
@@ -307,7 +307,7 @@ fn a_long_message_keeps_its_images() {
 #[test]
 fn only_a_device_s_own_unused_uploads_are_sent() {
     let (mut e, _tmp, _dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let a = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     let r = send_with(&mut e, "dev2", "x", std::slice::from_ref(&a));
     assert_eq!(r.code.as_deref(), Some("bad_attachment"));
@@ -408,7 +408,7 @@ fn a_bad_upload_is_dropped() {
 #[test]
 fn reads_of_attachments_are_their_session_s_alone() {
     let (mut e, _tmp, dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let aid = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     let file = dir.join(format!("{aid}.png"));
     // Not used yet: no session's.
@@ -462,7 +462,7 @@ fn reads_of_attachments_are_their_session_s_alone() {
 #[test]
 fn reads_are_told_apart_by_file_not_by_path() {
     let (mut e, tmp, dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let aid = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     assert!(send_with(&mut e, "dev1", "look", std::slice::from_ref(&aid)).ok);
     let file = dir.join(format!("{aid}.png"));
@@ -555,7 +555,7 @@ fn reads_are_told_apart_by_file_not_by_path() {
 #[test]
 fn an_instruction_whose_images_are_gone_is_rejected() {
     let (mut e, _tmp, _dir) = with_dir();
-    let w = on_and_wait(&mut e);
+    let w = launched(&mut e);
     let gone = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     assert!(send_with(&mut e, "dev1", "first", std::slice::from_ref(&gone)).ok);
     assert!(send(&mut e, "second").ok);
@@ -586,7 +586,7 @@ fn an_instruction_whose_images_are_gone_is_rejected() {
 #[test]
 fn retained_bytes_are_limited() {
     let (mut e, _tmp, _dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let a = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     // A session that holds nearly all it may.
     let mut big = e.attachments[&a].rec.clone();
@@ -715,7 +715,7 @@ fn a_revoked_device_s_upload_is_not_finished() {
 #[test]
 fn an_unused_upload_can_be_discarded() {
     let (mut e, _tmp, dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let discard = |e: &mut Engine, owner: &str, aid: &str| {
         let c = cmd(CommandOp::AttachDiscard {
             attachment_id: aid.into(),
@@ -794,7 +794,7 @@ fn a_command_id_is_its_sender_s_alone() {
 #[test]
 fn the_agent_s_images_are_stored_and_shown() {
     let (mut e, _tmp, dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     assert!(send(&mut e, "go").ok);
     let shot = _tmp.path().join("shot.png");
     std::fs::write(&shot, png(1500, 300, true)).unwrap();
@@ -886,7 +886,7 @@ fn the_agent_s_images_are_stored_and_shown() {
 #[test]
 fn attachments_go_with_their_time() {
     let (mut e, _tmp, _dir) = with_dir();
-    on_and_wait(&mut e);
+    launched(&mut e);
     let unused = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
     let used = upload(&mut e, "dev1", &png(9, 9, false)).unwrap();
     assert!(send_with(&mut e, "dev1", "x", std::slice::from_ref(&used)).ok);

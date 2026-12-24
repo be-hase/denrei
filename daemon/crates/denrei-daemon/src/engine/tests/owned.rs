@@ -110,45 +110,6 @@ fn a_launch_binds_at_once_and_its_process_takes_the_instruction() {
 }
 
 #[test]
-fn hooks_of_the_plugin_leave_a_session_the_daemon_runs_alone() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (_, _w) = idle_owned(&lab, &mut e);
-    let seq = e.session(LSID).unwrap().last_seq;
-    // The process's own plugin hooks, or a terminal's with the conversation: not driven.
-    for (event, extra) in [
-        ("UserPromptSubmit", json!({"prompt": "hi"})),
-        ("Stop", json!({})),
-        ("SessionEnd", json!({})),
-    ] {
-        let reply = e.hook(HookCall {
-            agent: Agent::Claude,
-            event: event.into(),
-            input: {
-                let mut i = json!({"session_id": UUID, "cwd": lab.repo});
-                for (k, v) in extra.as_object().unwrap() {
-                    i[k] = v.clone();
-                }
-                i
-            },
-            diff: None,
-            diff_token: None,
-            sandbox: None,
-            transcript: None,
-            turn_gen: None,
-            base: None,
-            arrival: None,
-            owned: false,
-        });
-        assert!(matches!(reply, HookReply::Done(None)), "{event}");
-    }
-    let s = e.session(LSID).unwrap();
-    assert_eq!(s.last_seq, seq);
-    assert!(s.rc);
-    assert_eq!(held(&e).as_deref(), Some("daemon"));
-}
-
-#[test]
 fn an_idle_process_is_let_go_and_the_next_instruction_starts_it_again() {
     let lab = Lab::new();
     let mut e = lab.engine(Config::default());
@@ -1651,38 +1612,6 @@ fn a_bound_launch_waits_for_a_leftover_of_an_ended_launch_of_its_conversation() 
 }
 
 #[test]
-fn a_terminals_hooks_of_a_conversation_the_daemon_runs_still_keep_attachments_apart() {
-    let lab = Lab::new();
-    let mut e = lab.engine(Config::default());
-    let (_, _w) = idle_owned(&lab, &mut e);
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = crate::attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
-    e.set_attachments_dir(dir.clone());
-    let other = dir.join("x.png");
-    std::fs::write(&other, b"x").unwrap();
-    // A terminal at the Mac with the conversation open (after a release), through the
-    // plugin: its read of a file there that isn't this session's is denied.
-    let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "PreToolUse".into(),
-        input: json!({"session_id": UUID, "cwd": lab.repo, "tool_name": "Read",
-            "tool_input": {"file_path": other.to_str().unwrap()}, "tool_use_id": "t1"}),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
-    });
-    let HookReply::Done(Some(out)) = reply else {
-        panic!("expected a denial")
-    };
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-}
-
-#[test]
 fn a_refusal_of_a_setting_never_undoes_a_later_change_of_it() {
     use crate::owned::Setting;
     let lab = Lab::new();
@@ -2015,21 +1944,12 @@ fn a_read_the_daemons_process_asks_about_fails_closed_once_its_launch_ended() {
     let mut check = crate::attach::ReadCheck::by_name("/elsewhere/alias.png", None, &d);
     check.late = true;
     e.set_hook_read(Some(check));
-    let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "PreToolUse".into(),
-        input: json!({"session_id": UUID, "cwd": lab.repo, "tool_name": "Read",
+    let reply = e.hook(call(
+        "PreToolUse",
+        json!({"session_id": UUID, "cwd": lab.repo, "tool_name": "Read",
             "tool_input": {"file_path": "/elsewhere/alias.png"}, "tool_use_id": "t1",
             "denrei_run": e.launches[&id].run}),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: true,
-    });
+    ));
     let HookReply::Done(Some(out)) = reply else {
         panic!("expected a denial")
     };

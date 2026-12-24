@@ -6,9 +6,9 @@ fn engine() -> Engine {
     Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap()
 }
 
+/// What the driver says of the process in each input it makes, with `extra`.
 fn input(extra: Value) -> Value {
-    let mut v =
-        json!({"session_id": "s1", "cwd": "/tmp", "prompt_id": "p0", "permission_mode": "default"});
+    let mut v = json!({"session_id": "s1", "cwd": "/tmp", "permission_mode": "default"});
     if let (Some(base), Some(extra)) = (v.as_object_mut(), extra.as_object()) {
         for (k, x) in extra {
             base.insert(k.clone(), x.clone());
@@ -17,8 +17,8 @@ fn input(extra: Value) -> Value {
     v
 }
 
-/// Runs a hook as the control socket does, reading the transcript and the files a
-/// permission request would edit first if the engine wants them.
+/// Runs what the driver reports of the process as `control::run_hook` does, reading the
+/// transcript and the files a permission request would edit first if the engine wants them.
 fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
     let input = input(extra);
     let transcript = e
@@ -26,18 +26,27 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         .map(transcript::Want::read);
     let base = read_base(e, Agent::Claude, event, &input);
     e.hook(HookCall {
+        transcript,
+        base,
+        ..call(event, input)
+    })
+}
+
+/// A call of `event` with nothing read for it.
+fn call(event: &str, input: Value) -> HookCall {
+    HookCall {
         agent: Agent::Claude,
         event: event.into(),
         input,
         diff: None,
         diff_token: None,
         sandbox: None,
-        transcript,
+        transcript: None,
         turn_gen: None,
-        base,
+        base: None,
         arrival: None,
-        owned: false,
-    })
+        owned: true,
+    }
 }
 
 /// The state of the files a permission request would edit, read as the control socket
@@ -104,66 +113,64 @@ fn turn(e: &Engine) -> TurnState {
     e.session(SID).unwrap().turn
 }
 
-/// rc on, then the one-line turn ends and the Stop hook waits.
-fn on_and_wait(e: &mut Engine) -> StopWait {
-    let out = done(hook(
-        e,
-        "UserPromptExpansion",
-        json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-    ))
-    .unwrap();
-    assert!(
-        out["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("remote control is now ON")
-    );
-    assert_eq!(
-        done(hook(e, "UserPromptSubmit", json!({"prompt": "/denrei:on"}))),
-        None
-    );
-    match hook(
-        e,
-        "Stop",
-        json!({"last_assistant_message": "Remote control is on."}),
-    ) {
+thread_local! {
+    /// The directories and histories of the launches a test makes with `launched`.
+    static LAB: launching::Lab = launching::Lab::new();
+}
+
+/// Session `SID`, launched from a device without an instruction: its process waits for one.
+fn launched(e: &mut Engine) -> StopWait {
+    launched_as(e, "s1")
+}
+
+/// `launched`, of Claude Code conversation `id`.
+pub(crate) fn launched_as(e: &mut Engine, id: &str) -> StopWait {
+    LAB.with(|lab| launched_in(lab, e, &format!("claude:{id}")))
+}
+
+/// `launched`, of session `sid` in `lab`.
+fn launched_in(lab: &launching::Lab, e: &mut Engine, sid: &str) -> StopWait {
+    e.set_launch_locations(lab.locations());
+    set_next_conversation(sid.strip_prefix("claude:").unwrap());
+    launching::launch_id(&lab.start(e, Agent::Claude, &lab.repo, ""));
+    let run = launching::opened(e).run;
+    match launching::started(e, sid, run) {
         HookReply::StopWait(w) => w,
         _ => panic!("expected a wait"),
     }
 }
 
-/// Delivers `text` to a waiting Stop hook and returns the hook output.
-fn deliver(e: &mut Engine, w: &mut StopWait, text: &str) -> Value {
+/// Delivers `text` to the waiting process.
+fn deliver(e: &mut Engine, w: &mut StopWait, text: &str) {
     assert!(send(e, text).ok);
     assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
     };
-    e.confirm_delivery(&d).unwrap()
+    assert!(e.confirm_delivery(&d).is_some());
+}
+
+/// The turn that runs ends: the process waits for the next instruction.
+fn turn_ends(e: &mut Engine) -> StopWait {
+    match hook(e, "Stop", json!({"last_assistant_message": "ok"})) {
+        HookReply::StopWait(w) => w,
+        _ => panic!("expected a wait"),
+    }
 }
 
 #[test]
-fn on_wait_deliver() {
+fn an_instruction_is_given_to_the_waiting_process() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     let evs = drain(&mut events);
     assert!(
         evs.iter()
             .any(|b| matches!(b, EventBody::SessionConnected { .. }))
     );
-    // Neither the command nor the one-line reply is mirrored.
-    assert!(!evs.iter().any(|b| matches!(
-        b,
-        EventBody::MessageUser { .. } | EventBody::MessageAssistant { .. }
-    )));
     assert_eq!(turn(&e), TurnState::Idle);
 
-    let out = deliver(&mut e, &mut w, "run the tests");
-    assert_eq!(
-        out,
-        json!({"decision": "block", "reason": "[denrei] run the tests"})
-    );
+    deliver(&mut e, &mut w, "run the tests");
     assert_eq!(turn(&e), TurnState::Running);
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(b, EventBody::MessageUser { origin: Origin::Device, text, .. } if text == "run the tests")));
@@ -176,7 +183,7 @@ fn on_wait_deliver() {
         }
     )));
 
-    // The next hook confirms the delivery; the final reply is mirrored.
+    // What the process reports next confirms the delivery; the final reply is mirrored.
     assert_eq!(
         done(hook(
             &mut e,
@@ -200,74 +207,18 @@ fn on_wait_deliver() {
 #[test]
 fn queued_instruction_is_delivered_at_stop() {
     let mut e = engine();
-    let w = on_and_wait(&mut e);
-    // PC input takes over: the wait ends.
-    assert_eq!(
-        done(hook(
-            &mut e,
-            "UserPromptSubmit",
-            json!({"prompt": "local work", "prompt_id": "p1"})
-        )),
-        None
-    );
-    let mut rx = w.rx;
-    assert_eq!(rx.try_recv().unwrap(), WaitSignal::Release);
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "first");
     let r = send(&mut e, "next");
     assert!(r.message.unwrap().contains("when the current turn ends"));
-    // A late Stop from the earlier turn is ignored.
-    assert_eq!(done(hook(&mut e, "Stop", json!({"prompt_id": "p0"}))), None);
     assert_eq!(e.session(SID).unwrap().queue, 1);
-    match hook(
-        &mut e,
-        "Stop",
-        json!({"last_assistant_message": "done", "prompt_id": "p1"}),
-    ) {
+    match hook(&mut e, "Stop", json!({"last_assistant_message": "done"})) {
         HookReply::Deliver(d) => {
-            assert_eq!(d.text, "[denrei] next");
+            assert_eq!(d.text, "next");
             assert!(e.confirm_delivery(&d).is_some());
         }
         _ => panic!("expected a delivery"),
     }
-}
-
-#[test]
-fn delivery_failure_keeps_the_instruction() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    assert!(send(&mut e, "hello").ok);
-    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
-        panic!()
-    };
-    let _ = w.rx.try_recv();
-    e.delivery_failed(&d);
-    assert_eq!(e.session(SID).unwrap().queue, 1);
-    let HookReply::Deliver(d2) = hook(&mut e, "Stop", json!({})) else {
-        panic!("redelivered at the next Stop")
-    };
-    assert_eq!(d2.command_id, d.command_id);
-}
-
-#[test]
-fn unknown_delivery_is_reported() {
-    let mut e = engine();
-    let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "do it");
-    drain(&mut events);
-    // No hook confirmed it before the next PC input.
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "hm", "prompt_id": "p2"}),
-    );
-    let evs = drain(&mut events);
-    assert!(evs.iter().any(|b| matches!(
-        b,
-        EventBody::PromptState {
-            state: PromptState::Unknown,
-            ..
-        }
-    )));
 }
 
 fn permission(e: &mut Engine, tool_use_id: &str, command: &str) -> PermWait {
@@ -292,7 +243,7 @@ fn permission(e: &mut Engine, tool_use_id: &str, command: &str) -> PermWait {
 fn approval_allow_session() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut p = permission(&mut e, "t1", "rm -rf build");
     assert_eq!(turn(&e), TurnState::AwaitingApproval);
@@ -338,7 +289,7 @@ fn approval_allow_session() {
 #[test]
 fn parallel_approvals_are_held() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut p1 = permission(&mut e, "t1", "a");
     let mut p2 = permission(&mut e, "t2", "b");
@@ -381,49 +332,10 @@ fn parallel_approvals_are_held() {
 }
 
 #[test]
-fn timeout_hands_back_and_pc_allow_is_observed() {
-    let mut e = engine();
-    let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let mut p = permission(&mut e, "t1", "make");
-    e.approval_wait_ended(SID, p.key, CloseReason::Timeout);
-    assert!(p.rx.try_recv().is_err());
-    let r = e.command(
-        "dev",
-        &cmd(CommandOp::ApprovalDecide {
-            s: SID.into(),
-            n: 1,
-            decision: Decision::Allow,
-            reason: None,
-            digest: None,
-        }),
-    );
-    assert_eq!(r.code.as_deref(), Some("handed_back"));
-    assert_eq!(turn(&e), TurnState::AwaitingApproval);
-    drain(&mut events);
-    hook(
-        &mut e,
-        "PostToolUse",
-        json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {"stdout": "ok", "stderr": ""}}),
-    );
-    let evs = drain(&mut events);
-    assert!(evs.iter().any(|b| matches!(
-        b,
-        EventBody::ApprovalResolved {
-            n: 1,
-            decision: ApprovalResolution::Pc,
-            ..
-        }
-    )));
-    assert_eq!(turn(&e), TurnState::Running);
-}
-
-#[test]
 fn stop_denies_tools_until_confirmed() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut p = permission(&mut e, "t1", "sleep 100");
     assert!(send(&mut e, "queued one").ok);
@@ -471,59 +383,23 @@ fn stop_denies_tools_until_confirmed() {
 }
 
 #[test]
-fn stop_with_handed_back_approval_waits_for_the_pc() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let p = permission(&mut e, "t1", "make");
-    e.approval_wait_ended(SID, p.key, CloseReason::HookLost);
-    let r = e.command(
-        "dev",
-        &cmd(CommandOp::TurnStop {
-            s: SID.into(),
-            generation: None,
-        }),
-    );
-    assert!(r.message.unwrap().contains("at the PC"));
-    assert!(e.sessions[SID].rec.stop_requested);
-    hook(
-        &mut e,
-        "PostToolUse",
-        json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}),
-    );
-    let out = done(hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "x"}, "tool_use_id": "t2"}),
-    ))
-    .unwrap();
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(turn(&e), TurnState::Stopping);
-}
-
-#[test]
 fn rc_off_releases_waits() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut p = permission(&mut e, "t1", "make");
-    let out = done(hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:off", "prompt_id": "p9"}),
-    ))
-    .unwrap();
-    assert_eq!(out["decision"], "block");
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+    assert!(r.ok, "{r:?}");
     assert!(
         p.rx.try_recv().is_err(),
-        "no decision: Claude asks in the terminal"
+        "no decision: the driver denies it"
     );
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(
         b,
         EventBody::ApprovalResolved {
-            decision: ApprovalResolution::HandedBack,
+            decision: ApprovalResolution::Expired,
             ..
         }
     )));
@@ -533,7 +409,7 @@ fn rc_off_releases_waits() {
     );
     let r = send(&mut e, "more");
     assert_eq!(r.code.as_deref(), Some("rc_off"));
-    // Hooks of a session that is off do nothing.
+    // What its process still reports starts and waits for nothing.
     assert!(matches!(
         hook(&mut e, "Stop", json!({})),
         HookReply::Done(None)
@@ -543,7 +419,7 @@ fn rc_off_releases_waits() {
 #[test]
 fn duplicate_command_has_one_effect() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     let c = cmd(CommandOp::PromptSend {
         s: SID.into(),
         text: "once".into(),
@@ -561,7 +437,7 @@ fn duplicate_command_has_one_effect() {
 #[test]
 fn rejects_stale_and_old_epoch_commands() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     let mut c = cmd(CommandOp::PromptSend {
         s: SID.into(),
         text: "x".into(),
@@ -587,12 +463,8 @@ fn rejects_stale_and_old_epoch_commands() {
 #[test]
 fn queue_limit() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "busy", "prompt_id": "p1"}),
-    );
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "busy");
     for i in 0..5 {
         assert!(send(&mut e, &format!("{i}")).ok);
     }
@@ -619,12 +491,8 @@ fn a_masked_text_loses_its_detail() {
         ..Config::default()
     };
     let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
-    let _w = on_and_wait(&mut e);
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "busy", "prompt_id": "p1"}),
-    );
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "busy");
     assert!(send(&mut e, "a").ok);
     let mut events = e.subscribe();
     assert!(
@@ -658,12 +526,8 @@ fn a_masked_text_loses_its_detail() {
 #[test]
 fn results_and_events_carry_their_codes() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "busy", "prompt_id": "p1"}),
-    );
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "busy");
     let queued = send(&mut e, "a");
     assert!(queued.ok);
     assert_eq!(
@@ -719,47 +583,38 @@ fn results_and_events_carry_their_codes() {
 }
 
 #[test]
-fn unsafe_mode_is_refused() {
+fn what_is_reported_of_an_unknown_session_makes_none() {
     let mut e = engine();
-    let out = done(hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:on", "permission_mode": "bypassPermissions"}),
-    ))
-    .unwrap();
-    assert_eq!(out["decision"], "block");
+    for event in ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop"] {
+        assert!(matches!(
+            hook(&mut e, event, json!({"tool_name": "Bash"})),
+            HookReply::Done(None)
+        ));
+    }
     assert!(e.session(SID).is_none());
 }
 
+/// A process that reports a mode the daemon doesn't allow has its session ended (its driver
+/// ends it as well).
 #[test]
-fn status_and_unknown_session() {
+fn an_unsafe_mode_ends_the_session() {
     let mut e = engine();
-    let out = done(hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:status"}),
-    ))
-    .unwrap();
-    assert!(out["reason"].as_str().unwrap().starts_with("denrei: off"));
-    // Hooks for sessions that were never connected are free.
-    assert!(matches!(
-        hook(&mut e, "PreToolUse", json!({"tool_name": "Bash"})),
-        HookReply::Done(None)
-    ));
-    assert!(e.session(SID).is_none());
-}
-
-#[test]
-fn session_end_closes() {
-    let mut e = engine();
-    let _w = on_and_wait(&mut e);
-    assert!(send(&mut e, "pending").ok);
-    hook(&mut e, "SessionEnd", json!({"reason": "exit"}));
-    let s = e.session(SID).unwrap();
-    assert_eq!(s.status, SessionStatus::Closed);
-    assert!(!s.rc);
-    assert_eq!(s.queue, 0);
-    assert!(e.summaries().is_empty());
+    let mut events = e.subscribe();
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let bypass = json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
+        "tool_use_id": "t1", "permission_mode": "bypassPermissions"});
+    assert_eq!(done(hook(&mut e, "PreToolUse", bypass)), None);
+    assert!(!e.session(SID).unwrap().rc);
+    let evs = drain(&mut events);
+    assert!(
+        evs.iter()
+            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "session.unsafe_mode"))
+    );
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::ToolStarted { .. }))
+    );
 }
 
 #[test]
@@ -773,7 +628,7 @@ fn a_device_closes_a_disconnected_session() {
         }),
     );
     assert_eq!(r.code.as_deref(), Some("no_session"));
-    let _w = on_and_wait(&mut e);
+    let _w = launched(&mut e);
     assert_eq!(close(&mut e).code.as_deref(), Some("rc_on"));
     assert!(
         e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
@@ -793,27 +648,17 @@ fn a_device_closes_a_disconnected_session() {
     assert_eq!(s.turn, TurnState::Idle);
     assert!(!s.rc);
     assert!(e.summaries().is_empty());
-    // Devices learn it as for a `SessionEnd`: the session, now closed.
+    // Devices learn it by the session, now closed.
     assert!(drain(&mut events).iter().any(|b| matches!(b,
         EventBody::SessionUpdated(session) if session.status == SessionStatus::Closed)));
     assert_eq!(
         close(&mut e).message.as_deref(),
         Some(Text::already_closed().english())
     );
-    // The agent's later hooks leave it closed; an rc on opens it again.
-    hook(&mut e, "SessionStart", json!({"source": "resume"}));
-    assert_eq!(
-        done(hook(
-            &mut e,
-            "UserPromptSubmit",
-            json!({"prompt": "hi", "prompt_id": "p9"})
-        )),
-        None
-    );
+    // What its process still reports leaves it closed; a launch of it opens it again.
     assert_eq!(done(hook(&mut e, "Stop", json!({}))), None);
     assert_eq!(e.session(SID).unwrap().status, SessionStatus::Closed);
-    let on = json!({"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p10"});
-    assert!(done(hook(&mut e, "UserPromptExpansion", on)).is_some());
+    launched(&mut e);
     let s = e.session(SID).unwrap();
     assert_eq!(s.status, SessionStatus::Active);
     assert!(s.rc);
@@ -836,15 +681,16 @@ fn restart_recovery() {
     let db = dir.path().join("denrei.db");
     {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        let mut w = on_and_wait(&mut e);
+        let mut w = launched(&mut e);
         deliver(&mut e, &mut w, "go");
         let _p = permission(&mut e, "t1", "make");
         assert!(send(&mut e, "queued").ok);
     }
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    // No process runs it, so what it does is known: nothing.
     let s = e.session(SID).unwrap();
-    assert!(s.rc);
-    assert!(!s.synced);
+    assert!(s.rc && s.synced);
+    assert_eq!(s.turn, TurnState::Idle);
     assert_eq!(s.queue, 0);
     let last = s.last_seq;
     let events = e.events_page(SID, 0);
@@ -857,19 +703,11 @@ fn restart_recovery() {
         }
     )));
     assert!(events.iter().any(|ev| matches!(&ev.body, EventBody::PromptState { state: PromptState::Discarded, reason: Some(r), .. } if r.contains("restarted"))));
-    // Unsynced: instructions are refused until a hook arrives.
-    assert_eq!(send(&mut e, "x").code.as_deref(), Some("unsynced"));
-    hook(
-        &mut e,
-        "PostToolUse",
-        json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}),
-    );
-    assert!(e.session(SID).unwrap().synced);
-    assert_eq!(turn(&e), TurnState::Running);
+    assert!(send(&mut e, "x").ok);
 }
 
 #[test]
-fn a_decision_the_hook_never_took_before_a_restart_is_no_longer_waiting() {
+fn a_decision_the_agent_never_took_before_a_restart_is_no_longer_waiting() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");
     let decide = |e: &mut Engine, n| {
@@ -887,13 +725,13 @@ fn a_decision_the_hook_never_took_before_a_restart_is_no_longer_waiting() {
     };
     {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        let mut w = on_and_wait(&mut e);
+        let mut w = launched(&mut e);
         deliver(&mut e, &mut w, "go");
-        // Taken by its hook.
+        // Taken by the agent.
         let p = permission(&mut e, "t1", "make");
         assert!(decide(&mut e, 1).ok);
         e.decision_delivered(p.key);
-        // Decided and recorded, then the daemon stopped before the hook took it.
+        // Decided and recorded, then the daemon stopped before the agent took it.
         let _p = permission(&mut e, "t2", "make test");
         assert!(decide(&mut e, 2).ok);
     }
@@ -918,38 +756,10 @@ fn a_decision_the_hook_never_took_before_a_restart_is_no_longer_waiting() {
 }
 
 #[test]
-fn the_first_stop_after_a_restart_ends_a_new_turn_its_reply_belongs_to() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("denrei.db");
-    {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        let mut w = on_and_wait(&mut e);
-        deliver(&mut e, &mut w, "go");
-    }
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let before = e.sessions[SID].rec.turn_gen;
-    let mut events = e.subscribe();
-    hook(
-        &mut e,
-        "Stop",
-        json!({"last_assistant_message": "Shall I go on?"}),
-    );
-    let evs = drain(&mut events);
-    let started = evs.iter().position(|b| {
-        matches!(b, EventBody::TurnUpdated { state: TurnState::Running, generation, .. } if *generation == before + 1)
-    });
-    let reply = evs
-        .iter()
-        .position(|b| matches!(b, EventBody::MessageAssistant { is_final: true, .. }));
-    assert!(started.unwrap() < reply.unwrap(), "{evs:?}");
-    assert_eq!(turn(&e), TurnState::Idle);
-    assert_eq!(e.sessions[SID].rec.turn_gen, before + 1);
-}
-
-#[test]
 fn welcome_resumes_from_cursor() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "go");
     let last = e.session(SID).unwrap().last_seq;
     let mut hello = Hello {
         app: Default::default(),
@@ -987,7 +797,7 @@ fn welcome_resumes_from_cursor() {
 fn masks_secrets_in_events() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(
         &mut e,
         &mut w,
@@ -1009,7 +819,7 @@ fn masked_session_rules_are_marked_partial() {
     let partial = |command: &str| {
         let mut e = engine();
         let mut events = e.subscribe();
-        let mut w = on_and_wait(&mut e);
+        let mut w = launched(&mut e);
         deliver(&mut e, &mut w, "go");
         let _p = permission(&mut e, "t1", command);
         drain(&mut events)
@@ -1033,31 +843,28 @@ fn masked_session_rules_are_marked_partial() {
 }
 
 #[test]
-fn oversized_approval_is_left_to_the_pc() {
+fn an_oversized_approval_is_denied_unshown() {
     let mut e = engine();
-    let _w = on_and_wait(&mut e);
-    assert!(send(&mut e, "go").ok);
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "go");
     let mut events = e.subscribe();
-    for extra in [
-        json!({"tool_name": "Bash", "tool_input": {"command": "x".repeat(MAX_APPROVAL_INPUT + 1)}}),
-        json!({"tool_name": "Write", "tool_input": {"file_path": "/tmp/a", "content": null}, "denrei_omitted": ["/tool_input/content"]}),
-    ] {
-        // No answer: Claude Code shows its own prompt at the PC.
-        assert_eq!(done(hook(&mut e, "PermissionRequest", extra)), None);
-    }
+    let large = json!({"tool_name": "Write", "tool_input":
+        {"file_path": "/tmp/a", "content": "x".repeat(MAX_APPROVAL_INPUT + 1)}});
+    let out = done(hook(&mut e, "PermissionRequest", large)).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
     let evs = drain(&mut events);
     let notices: Vec<_> = evs
         .iter()
         .filter_map(|b| match b {
-            EventBody::Notice { code, detail, .. } if code == "approval.at_pc" => detail.clone(),
+            EventBody::Notice { code, detail, .. } if code == "approval.denied" => detail.clone(),
             _ => None,
         })
         .collect();
-    assert_eq!(notices.len(), 2);
+    assert_eq!(notices.len(), 1);
     // Why, by code, and the tool's summary.
-    assert_eq!(notices[1]["code"], "approval_at_pc");
-    assert_eq!(notices[1]["why"], "too_large");
-    assert_eq!(notices[1]["summary"], "Write /tmp/a");
+    assert_eq!(notices[0]["code"], "approval_unshown");
+    assert_eq!(notices[0]["why"], "too_large");
+    assert_eq!(notices[0]["summary"], "Write /tmp/a");
     assert!(
         !evs.iter()
             .any(|b| matches!(b, EventBody::ApprovalRequested { .. }))
@@ -1065,59 +872,9 @@ fn oversized_approval_is_left_to_the_pc() {
 }
 
 #[test]
-fn stop_waits_for_an_approval_shown_only_at_the_pc() {
-    let mut e = engine();
-    let _w = on_and_wait(&mut e);
-    assert!(send(&mut e, "go").ok);
-    let tool_input = json!({"command": "x".repeat(MAX_APPROVAL_INPUT + 1)});
-    hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": "t1"}),
-    );
-    assert_eq!(
-        done(hook(
-            &mut e,
-            "PermissionRequest",
-            json!({"tool_name": "Bash", "tool_input": tool_input})
-        )),
-        None
-    );
-    let r = e.command(
-        "dev",
-        &cmd(CommandOp::TurnStop {
-            s: SID.into(),
-            generation: None,
-        }),
-    );
-    assert!(r.message.unwrap().contains("waiting at the PC"), "deferred");
-    // A parallel request meanwhile is denied, not offered to devices.
-    let out = done(hook(
-        &mut e,
-        "PermissionRequest",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-    ))
-    .unwrap();
-    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
-    // Allowed at the PC: the tool ran; the next tool is denied by the deferred stop.
-    hook(
-        &mut e,
-        "PostToolUse",
-        json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}),
-    );
-    let out = done(hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t2"}),
-    ))
-    .unwrap();
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-}
-
-#[test]
 fn a_stop_naming_its_turn_stops_only_that_turn() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let current = e.sessions[SID].rec.turn_gen;
     let stop = |g| {
@@ -1135,10 +892,14 @@ fn a_stop_naming_its_turn_stops_only_that_turn() {
 }
 
 fn bound_reply(e: &mut Engine, epoch: i64, after_seq: i64) -> CommandResult {
+    bound_reply_to(e, SID, epoch, after_seq)
+}
+
+fn bound_reply_to(e: &mut Engine, sid: &str, epoch: i64, after_seq: i64) -> CommandResult {
     e.command(
         "dev",
         &cmd(CommandOp::PromptSend {
-            s: SID.into(),
+            s: sid.into(),
             text: "next".into(),
             attachments: vec![],
             epoch: Some(epoch),
@@ -1148,45 +909,54 @@ fn bound_reply(e: &mut Engine, epoch: i64, after_seq: i64) -> CommandResult {
     )
 }
 
+/// In a Codex thread a terminal at the Mac shares, where turns start at the PC too.
 #[test]
 fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let epoch = e.sessions[SID].rec.rc_epoch;
-    let seen = e.sessions[SID].rec.last_seq;
-    let r = bound_reply(&mut e, epoch + 1, seen);
+    use launching::{CSID, codex_hook, codex_launch, lab_rollout};
+    let lab = launching::Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    codex_launch(&lab, &mut e, &rollout, "go");
+    let typed = |e: &mut Engine, prompt: &str| {
+        codex_hook(e, &rollout, "UserPromptSubmit", json!({"prompt": prompt}));
+        assert_eq!(e.session(CSID).unwrap().turn, TurnState::Running);
+    };
+    let stop =
+        |e: &mut Engine| codex_hook(e, &rollout, "Stop", json!({"last_assistant_message": "ok"}));
+    let queue = |e: &Engine| e.session(CSID).unwrap().queue;
+    let last = |e: &Engine| e.sessions[CSID].rec.last_seq;
+    let epoch = e.sessions[CSID].rec.rc_epoch;
+    let seen = last(&e);
+    let r = bound_reply_to(&mut e, CSID, epoch + 1, seen);
     assert_eq!(r.code.as_deref(), Some("old_epoch"));
-    assert_eq!(e.session(SID).unwrap().queue, 0);
+    assert_eq!(queue(&e), 0);
     // A turn started from a device doesn't make a reply late.
-    let r = bound_reply(&mut e, epoch, seen);
+    let r = bound_reply_to(&mut e, CSID, epoch, seen);
     assert!(r.ok, "{r:?}");
-    assert_eq!(e.session(SID).unwrap().queue, 1);
+    assert_eq!(queue(&e), 1);
     // A turn started at the PC after the event the reply answers does.
-    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
-    let before = e.sessions[SID].rec.last_seq;
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "at the pc", "prompt_id": "p9"}),
-    );
-    assert_eq!(turn(&e), TurnState::Running);
-    let r = bound_reply(&mut e, epoch, before);
+    let before = last(&e);
+    let HookReply::Deliver(d) = stop(&mut e) else {
+        panic!("expected a delivery")
+    };
+    e.codex_offer_withdrawn(CSID, d.waiter);
+    typed(&mut e, "at the pc");
+    let r = bound_reply_to(&mut e, CSID, epoch, before);
     assert_eq!(r.code.as_deref(), Some("newer_turn"));
-    let after = e.sessions[SID].rec.last_seq;
-    let r = bound_reply(&mut e, epoch, after + 1);
+    let after = last(&e);
+    let r = bound_reply_to(&mut e, CSID, epoch, after + 1);
     assert_eq!(r.code.as_deref(), Some("bad_request"), "no such event yet");
-    assert!(bound_reply(&mut e, epoch, after).ok);
-    assert_eq!(e.session(SID).unwrap().queue, 1);
+    assert_eq!(queue(&e), 0, "the one offered answered an earlier turn");
+    assert!(bound_reply_to(&mut e, CSID, epoch, after).ok);
+    assert_eq!(queue(&e), 1);
     // Still queued when another turn starts at the PC: it no longer answers anything.
     let mut events = e.subscribe();
-    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "more at the pc", "prompt_id": "p10"}),
-    );
-    assert_eq!(e.session(SID).unwrap().queue, 0);
+    let HookReply::Deliver(d) = stop(&mut e) else {
+        panic!("expected a delivery")
+    };
+    e.codex_offer_withdrawn(CSID, d.waiter);
+    typed(&mut e, "more at the pc");
+    assert_eq!(queue(&e), 0);
     assert!(drain(&mut events).iter().any(|b| matches!(
         b,
         EventBody::PromptState {
@@ -1198,7 +968,7 @@ fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
     let r = e.command(
         "dev",
         &cmd(CommandOp::PromptSend {
-            s: SID.into(),
+            s: CSID.into(),
             text: "x".into(),
             attachments: vec![],
             epoch: Some(epoch),
@@ -1212,11 +982,14 @@ fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
 #[test]
 fn a_session_made_again_after_a_purge_starts_above_the_old_one() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let old = (e.sessions[SID].rec.rc_epoch, e.sessions[SID].rec.turn_gen);
-    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
-    hook(&mut e, "SessionEnd", json!({}));
+    turn_ends(&mut e);
+    assert!(
+        e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
+            .ok
+    );
     {
         let s = e.sessions.get_mut(SID).unwrap();
         s.rec.status = SessionStatus::Closed;
@@ -1226,7 +999,8 @@ fn a_session_made_again_after_a_purge_starts_above_the_old_one() {
     e.commit();
     e.maintenance();
     assert!(e.session(SID).is_none(), "purged");
-    on_and_wait(&mut e);
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "again");
     let s = &e.sessions[SID].rec;
     assert!(s.rc_epoch > old.0 && s.turn_gen > old.1, "{s:?}");
     assert!(bound_reply(&mut e, old.0, 1).code.as_deref() == Some("old_epoch"));
@@ -1235,19 +1009,16 @@ fn a_session_made_again_after_a_purge_starts_above_the_old_one() {
 #[test]
 fn a_turn_seen_first_in_a_tool_hook_ends_the_offer_of_a_bound_reply() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
-    let HookReply::StopWait(w) = hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}))
-    else {
-        panic!()
-    };
+    let w = turn_ends(&mut e);
     let epoch = e.sessions[SID].rec.rc_epoch;
     let seen = e.sessions[SID].rec.last_seq;
     assert!(bound_reply(&mut e, epoch, seen).ok);
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected an offer")
     };
-    // Input typed at the PC during the wait: its first hook is a tool's.
+    // A turn no instruction began shows first by a tool it runs.
     done(hook(
         &mut e,
         "PreToolUse",
@@ -1263,71 +1034,17 @@ fn a_turn_seen_first_in_a_tool_hook_ends_the_offer_of_a_bound_reply() {
 }
 
 #[test]
-fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let mut events = e.subscribe();
-    let idle =
-        json!({"notification_type": "idle_prompt", "message": "Claude is waiting for your input"});
-    hook(&mut e, "Notification", idle.clone());
-    assert_eq!(turn(&e), TurnState::Running);
-    let idle_notice = |evs: &[EventBody]| {
-        evs.iter()
-            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "agent.idle_prompt"))
-    };
-    assert!(!idle_notice(&drain(&mut events)));
-    // Arrived before that turn and the next started and ended: about an earlier one.
-    let arrived = e.sessions[SID].rec.turn_gen - 1;
-    let HookReply::StopWait(w) = hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}))
-    else {
-        panic!()
-    };
-    e.stop_wait_ended(&w.sid, w.waiter);
-    assert!(e.sessions[SID].waiter.is_none());
-    drain(&mut events);
-    let call = |turn_gen| HookCall {
-        agent: Agent::Claude,
-        event: "Notification".into(),
-        input: input(idle.clone()),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen,
-        base: None,
-        arrival: None,
-        owned: false,
-    };
-    e.hook(call(Some(arrived)));
-    assert!(!idle_notice(&drain(&mut events)));
-    e.hook(call(Some(e.sessions[SID].rec.turn_gen)));
-    assert!(idle_notice(&drain(&mut events)));
-}
-
-#[test]
 fn a_claude_turn_first_seen_at_its_stop_drops_replies_to_the_one_before() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
-    let HookReply::StopWait(w) = hook(
-        &mut e,
-        "Stop",
-        json!({"last_assistant_message": "Shall I go on?"}),
-    ) else {
-        panic!()
-    };
+    turn_ends(&mut e);
     let epoch = e.sessions[SID].rec.rc_epoch;
     let asked = e.sessions[SID].rec.last_seq;
-    // Typed at the PC during the wait: the wait ends, no prompt hook comes.
-    e.stop_wait_ended(&w.sid, w.waiter);
+    // A turn no instruction began, and nothing showed before its end.
     assert!(bound_reply(&mut e, epoch, asked).ok);
     let gen_ = e.sessions[SID].rec.turn_gen;
-    let reply = hook(
-        &mut e,
-        "Stop",
-        json!({"last_assistant_message": "Done at the PC."}),
-    );
+    let reply = hook(&mut e, "Stop", json!({"last_assistant_message": "Done."}));
     assert!(
         matches!(reply, HookReply::StopWait(_)),
         "waits, with nothing to deliver"
@@ -1342,63 +1059,51 @@ fn a_claude_turn_first_seen_at_its_stop_drops_replies_to_the_one_before() {
 
 #[test]
 fn after_a_restart_replies_are_bound_to_the_pc_turn_in_the_log() {
+    use launching::{CSID, codex_hook, lab_rollout, resident_codex};
+    let lab = launching::Lab::new();
+    let rollout = lab_rollout(&lab);
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("denrei.db");
-    let (epoch, asked) = {
+    let (epoch, before, asked) = {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        let mut w = on_and_wait(&mut e);
-        hook(
+        e.set_launch_locations(lab.locations());
+        resident_codex(&lab, &mut e, &rollout);
+        let before = e.sessions[CSID].rec.last_seq;
+        codex_hook(
             &mut e,
+            &rollout,
             "UserPromptSubmit",
-            json!({"prompt": "at the pc", "prompt_id": "p1"}),
+            json!({"prompt": "at the pc"}),
         );
-        hook(
+        codex_hook(
             &mut e,
+            &rollout,
             "Stop",
             json!({"last_assistant_message": "Shall I?"}),
         );
-        let asked = e.sessions[SID].rec.last_seq;
-        let _ = &mut w;
-        (e.sessions[SID].rec.rc_epoch, asked)
+        let rec = &e.sessions[CSID].rec;
+        (rec.rc_epoch, before, rec.last_seq)
     };
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    assert!(e.sessions[SID].pc_turn_seq < asked);
-    hook(
-        &mut e,
-        "Stop",
-        json!({"last_assistant_message": "Shall I?"}),
-    );
-    // The Stop after the gap started a newer turn: the reply is late now.
-    assert_eq!(
-        bound_reply(&mut e, epoch, asked).code.as_deref(),
-        Some("newer_turn")
-    );
+    // A reply to what came before that turn is late; one to its question isn't.
+    let r = bound_reply_to(&mut e, CSID, epoch, before);
+    assert_eq!(r.code.as_deref(), Some("newer_turn"));
+    let r = bound_reply_to(&mut e, CSID, epoch, asked);
+    assert!(r.ok, "{r:?}");
 }
 
 #[test]
 fn a_stop_from_before_a_newer_turn_is_ignored() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let arrived = e.sessions[SID].rec.turn_gen;
-    // Handled only after a newer turn began at the PC.
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "at the pc", "prompt_id": "p5"}),
-    );
+    // Handled only after a newer turn began.
+    let mut w = turn_ends(&mut e);
+    deliver(&mut e, &mut w, "more");
     let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "Stop".into(),
-        input: input(json!({"last_assistant_message": "old"})),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
         turn_gen: Some(arrived),
-        base: None,
-        arrival: None,
-        owned: false,
+        ..call("Stop", input(json!({"last_assistant_message": "old"})))
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Running);
@@ -1407,14 +1112,11 @@ fn a_stop_from_before_a_newer_turn_is_ignored() {
 #[test]
 fn a_stop_from_before_a_newer_turn_leaves_its_stop_after_rc_off() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let arrived = e.sessions[SID].rec.turn_gen;
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "at the pc", "prompt_id": "p5"}),
-    );
+    let mut w = turn_ends(&mut e);
+    deliver(&mut e, &mut w, "more");
     let r = e.command(
         "dev",
         &cmd(CommandOp::TurnStop {
@@ -1428,27 +1130,23 @@ fn a_stop_from_before_a_newer_turn_leaves_its_stop_after_rc_off() {
     assert!(r.ok, "{r:?}");
     assert_eq!(turn(&e), TurnState::Stopping, "still to be confirmed");
     // The earlier turn's Stop doesn't end the newer turn's stop.
-    let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "Stop".into(),
-        input: input(json!({"last_assistant_message": "old"})),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: Some(arrived),
-        base: None,
-        arrival: None,
-        owned: false,
-    });
+    let stop = |turn_gen| HookCall {
+        turn_gen,
+        ..call("Stop", input(json!({"last_assistant_message": "old"})))
+    };
+    let reply = e.hook(stop(Some(arrived)));
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Stopping);
+    // Its own does.
+    let reply = e.hook(stop(None));
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert_eq!(turn(&e), TurnState::Idle);
 }
 
 #[test]
 fn a_stop_bound_to_a_turn_that_ended_leaves_the_queue() {
     let mut e = engine();
-    let w = on_and_wait(&mut e);
+    let w = launched(&mut e);
     let gen_ = e.sessions[SID].rec.turn_gen;
     assert!(send(&mut e, "next").ok);
     assert_eq!(e.session(SID).unwrap().queue, 1);
@@ -1469,33 +1167,20 @@ fn a_stop_bound_to_a_turn_that_ended_leaves_the_queue() {
 }
 
 #[test]
-fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
+fn a_permission_request_read_while_a_newer_turn_began_opens_nothing() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let arrived = e.sessions[SID].rec.turn_gen;
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "at the pc", "prompt_id": "p5"}),
-    );
+    let mut w = turn_ends(&mut e);
+    deliver(&mut e, &mut w, "more");
     // Read in its own turn, in a mode that turns rc off: not current, so rc stays on.
-    let mut old = input(
+    let old = input(
         json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "bypassPermissions"}),
     );
-    old.as_object_mut().unwrap().remove("prompt_id");
     let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "PermissionRequest".into(),
-        input: old,
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
         turn_gen: Some(arrived),
-        base: None,
-        arrival: None,
-        owned: false,
+        ..call("PermissionRequest", old)
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert!(e.sessions[SID].approvals.is_empty());
@@ -1505,7 +1190,7 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
 #[test]
 fn a_write_without_its_diff_is_shown_as_not_available() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut events = e.subscribe();
     let reply = hook(
@@ -1534,16 +1219,13 @@ fn a_write_without_its_diff_is_shown_as_not_available() {
 }
 
 #[test]
-fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
+fn a_stop_denies_a_tool_call_whose_turn_is_unclear() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let arrived = e.sessions[SID].rec.turn_gen;
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "at the pc", "prompt_id": "p5"}),
-    );
+    let mut w = turn_ends(&mut e);
+    deliver(&mut e, &mut w, "more");
     let r = e.command(
         "dev",
         &cmd(CommandOp::TurnStop {
@@ -1554,17 +1236,11 @@ fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
     assert!(r.ok, "{r:?}");
     for event in ["PreToolUse", "PermissionRequest"] {
         let reply = e.hook(HookCall {
-            agent: Agent::Claude,
-            event: event.into(),
-            input: input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}})),
-            diff: None,
-            diff_token: None,
-            sandbox: None,
-            transcript: None,
             turn_gen: Some(arrived),
-            base: None,
-            arrival: None,
-            owned: false,
+            ..call(
+                event,
+                input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}})),
+            )
         });
         let out = done(reply).expect("denied");
         assert!(out.to_string().contains("deny"), "{event}: {out}");
@@ -1575,7 +1251,7 @@ fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
 #[test]
 fn an_edit_without_its_diff_is_shown_as_not_available() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut events = e.subscribe();
     let reply = hook(
@@ -1594,31 +1270,9 @@ fn an_edit_without_its_diff_is_shown_as_not_available() {
 }
 
 #[test]
-fn requests_left_to_the_pc_are_kept_within_a_bound() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    for i in 0..(MAX_HANDED_BACK + 5) {
-        let _p = permission(&mut e, &format!("t{i}"), "ls");
-        e.sessions
-            .get_mut(SID)
-            .unwrap()
-            .approvals
-            .iter_mut()
-            .for_each(|a| {
-                a.device_open = false;
-                a.tx = None;
-            });
-    }
-    assert!(e.sessions[SID].approvals.len() <= MAX_HANDED_BACK);
-    // Those forgotten are closed in the store too, so a restart doesn't load them all.
-    assert!(e.store.pending_approvals().unwrap().len() <= MAX_HANDED_BACK);
-}
-
-#[test]
 fn a_second_stop_keeps_what_was_queued_after_the_first() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let stop = || {
         cmd(CommandOp::TurnStop {
@@ -1635,39 +1289,9 @@ fn a_second_stop_keeps_what_was_queued_after_the_first() {
 }
 
 #[test]
-fn a_second_stop_keeps_what_was_queued_after_a_deferred_one() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let _p = permission(&mut e, "t1", "ls");
-    // Handed back to the PC: a stop now waits for its answer.
-    e.sessions
-        .get_mut(SID)
-        .unwrap()
-        .approvals
-        .iter_mut()
-        .for_each(|a| {
-            a.device_open = false;
-            a.tx = None;
-        });
-    let stop = || {
-        cmd(CommandOp::TurnStop {
-            s: SID.into(),
-            generation: None,
-        })
-    };
-    assert!(e.command("dev", &stop()).ok);
-    assert!(e.sessions[SID].rec.stop_requested);
-    assert!(send(&mut e, "next").ok);
-    let r = e.command("dev", &stop());
-    assert_eq!(r.message.as_deref(), Some("already stopping"));
-    assert_eq!(e.session(SID).unwrap().queue, 1);
-}
-
-#[test]
 fn a_notebook_edit_is_shown_as_partial() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut events = e.subscribe();
     let reply = hook(
@@ -1688,41 +1312,27 @@ fn a_notebook_edit_is_shown_as_partial() {
 #[test]
 fn requests_waiting_on_devices_are_bounded() {
     let mut e = engine();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let mut waits = Vec::new();
     for i in 0..MAX_WAITING {
         waits.push(permission(&mut e, &format!("t{i}"), "ls"));
     }
-    let reply = hook(
+    let out = done(hook(
         &mut e,
         "PermissionRequest",
         json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-    );
-    assert!(matches!(reply, HookReply::Done(None)), "left to the PC");
-    // Kept, so a stop waits for the PC's answer to it.
-    assert!(e.sessions[SID].approvals.iter().any(|a| !a.device_open));
-}
-
-#[test]
-fn a_held_request_handed_back_is_still_followed_for_a_stop() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let _a = permission(&mut e, "t1", "ls");
-    let _b = permission(&mut e, "t2", "pwd");
-    assert_eq!(e.sessions[SID].approvals.len(), 2);
-    e.hand_back_approvals(SID);
-    let s = &e.sessions[SID];
-    assert_eq!(s.approvals.len(), 2, "the held one too");
-    assert!(s.approvals.iter().all(|a| !a.device_open));
+    ))
+    .unwrap();
+    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
+    assert_eq!(e.sessions[SID].approvals.len(), MAX_WAITING);
 }
 
 #[test]
 fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let _p = permission(&mut e, "t1", "make");
     let digest = drain(&mut events)
@@ -1816,7 +1426,7 @@ fn an_allow_of_an_edit_holds_only_for_the_file_as_it_was_shown() {
     std::fs::write(&path, "a\n").unwrap();
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
 
     // Unchanged: the allow goes through.
@@ -1825,7 +1435,7 @@ fn an_allow_of_an_edit_holds_only_for_the_file_as_it_was_shown() {
     e.commit();
     assert!(matches!(p.rx.try_recv(), Ok(PermOutcome::Allow { .. })));
 
-    // Changed after it was shown: refused, and handed to the PC.
+    // Changed after it was shown: refused, and closed.
     let (mut p, digest) = edit_request(&mut e, &mut events, file);
     std::fs::write(&path, "a\nc\n").unwrap();
     let r = allow(&mut e, 2, &digest);
@@ -1834,12 +1444,15 @@ fn an_allow_of_an_edit_holds_only_for_the_file_as_it_was_shown() {
         b,
         EventBody::ApprovalResolved {
             n: 2,
-            decision: ApprovalResolution::HandedBack,
+            decision: ApprovalResolution::Expired,
             ..
         }
     )));
     e.commit();
-    assert!(p.rx.try_recv().is_err(), "no decision reaches the hook");
+    assert!(
+        p.rx.try_recv().is_err(),
+        "no decision: the driver denies it"
+    );
     // A deny still applies to a request open on devices.
     let (mut p, _) = edit_request(&mut e, &mut events, file);
     std::fs::remove_file(&path).unwrap();
@@ -1865,10 +1478,10 @@ fn an_allow_of_an_edit_holds_only_for_the_file_as_it_was_shown() {
 }
 
 #[test]
-fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
+fn a_decision_that_never_reached_the_agent_is_shown_as_no_longer_waiting() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let p = permission(&mut e, "t1", "make");
     let decide = |e: &mut Engine, n| {
@@ -1886,8 +1499,8 @@ fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
     };
     assert!(decide(&mut e, 1).ok);
     drain(&mut events);
-    // The hook's end handled after the decision.
-    e.approval_wait_ended(SID, p.key, CloseReason::HookLost);
+    // Taken back before the decision was written.
+    e.decision_undelivered(SID, p.key);
     let evs = drain(&mut events);
     assert!(
         evs.iter().any(|b| matches!(
@@ -1903,7 +1516,7 @@ fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
     // Once only.
     e.decision_undelivered(SID, p.key);
     assert!(drain(&mut events).is_empty());
-    // One the hook took stays as decided.
+    // One the agent took stays as decided.
     let p = permission(&mut e, "t2", "make test");
     assert!(decide(&mut e, 2).ok);
     e.decision_delivered(p.key);
@@ -1913,40 +1526,13 @@ fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
 }
 
 #[test]
-fn a_first_rc_on_handled_after_a_later_rc_off_leaves_rc_off() {
-    let mut e = engine();
-    let typed = |name: &str, prompt_id: &str, arrival: u64| HookCall {
-        agent: Agent::Claude,
-        event: "UserPromptExpansion".into(),
-        input: input(
-            json!({"command_name": name, "prompt": format!("/{name}"), "prompt_id": prompt_id}),
-        ),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: Some(arrival),
-        owned: false,
-    };
-    let first = next_arrival();
-    let second = next_arrival();
-    // The session isn't known yet when the rc off is handled.
-    e.hook(typed("denrei:off", "p2", second));
-    let out = done(e.hook(typed("denrei:on", "p1", first))).unwrap();
-    assert_eq!(out["decision"], "block", "{out}");
-    assert!(e.sessions.get(SID).is_none_or(|s| !s.rec.rc));
-}
-
-#[test]
 fn an_allow_of_an_edit_of_a_file_too_large_to_read_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("big.bin");
     std::fs::write(&path, vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     let (_p, digest) = edit_request(&mut e, &mut events, path.to_str().unwrap());
     // Its metadata can't tell whether it changed.
@@ -1957,24 +1543,15 @@ fn an_allow_of_an_edit_of_a_file_too_large_to_read_fails() {
 fn an_allow_of_an_edit_whose_file_was_not_read_fails() {
     let mut e = engine();
     let mut events = e.subscribe();
-    let mut w = on_and_wait(&mut e);
+    let mut w = launched(&mut e);
     deliver(&mut e, &mut w, "go");
     // As when no read finished in time.
-    let reply = e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "PermissionRequest".into(),
-        input: input(
+    let reply = e.hook(call(
+        "PermissionRequest",
+        input(
             json!({"tool_name": "Write", "tool_input": {"file_path": "/w/a.txt", "content": "x"}}),
         ),
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
-    });
+    ));
     assert!(matches!(reply, HookReply::PermWait(_)));
     let digest = drain(&mut events)
         .into_iter()
@@ -2021,36 +1598,15 @@ mod tasks;
 #[test]
 fn the_transcript_is_read_outside_the_engine() {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.jsonl");
-    let at = path.to_str().unwrap().to_owned();
     let said = |t: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}});
-    let mut f = std::fs::File::create(&path).unwrap();
-    writeln!(
-        f,
-        "{}",
-        json!({"type": "user", "message": {"content": "earlier"}})
-    )
-    .unwrap();
-    writeln!(f, "{}", said("before rc on")).unwrap();
     let mut e = engine();
     let mut events = e.subscribe();
-    let on = input(json!({"prompt": "/denrei:on", "transcript_path": at}));
-    // rc on shows the last exchange from a read the caller did, and mirrors only what follows.
-    assert_eq!(
-        e.transcript_wanted(Agent::Claude, "UserPromptSubmit", &on),
-        Some(transcript::Want::Start { path: at.clone() })
-    );
-    hook(
-        &mut e,
-        "UserPromptSubmit",
-        json!({"prompt": "/denrei:on", "transcript_path": at}),
-    );
-    let evs = drain(&mut events);
-    assert!(evs.iter().any(|b| matches!(b,
-        EventBody::SessionConnected { last_prompt: Some(p), last_reply: Some(r), .. }
-            if p == "earlier" && r == "before rc on")));
-    hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
+    let mut w = launched(&mut e);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let mut f = std::fs::File::create(&path).unwrap();
+    e.sessions.get_mut(SID).unwrap().rec.transcript_path = path.to_str().map(str::to_owned);
+    deliver(&mut e, &mut w, "go");
     drain(&mut events);
 
     writeln!(f, "{}", said("working on it")).unwrap();
@@ -2073,51 +1629,12 @@ fn the_transcript_is_read_outside_the_engine() {
             .collect()
     };
     assert_eq!(texts(&drain(&mut events)), vec!["working on it"]);
-    // A read from before another hook's read is dropped, not mirrored twice.
+    // A read from before another call's read is dropped, not mirrored twice.
     e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "PostToolUse".into(),
-        input: tool,
-        diff: None,
-        diff_token: None,
-        sandbox: None,
         transcript: Some(stale),
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
+        ..call("PostToolUse", tool)
     });
     assert!(texts(&drain(&mut events)).is_empty());
-
-    // Without a read (it took too long), rc on mirrors from the end the next hook finds.
-    let mut e = engine();
-    let mut events = e.subscribe();
-    e.hook(HookCall {
-        agent: Agent::Claude,
-        event: "UserPromptSubmit".into(),
-        input: on,
-        diff: None,
-        diff_token: None,
-        sandbox: None,
-        transcript: None,
-        turn_gen: None,
-        base: None,
-        arrival: None,
-        owned: false,
-    });
-    hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
-    hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-    );
-    writeln!(f, "{}", said("after")).unwrap();
-    hook(
-        &mut e,
-        "PreToolUse",
-        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-    );
-    assert_eq!(texts(&drain(&mut events)), vec!["after"]);
 }
 
 #[test]
@@ -2156,25 +1673,4 @@ fn welcome_says_when_the_mac_is_a_hub() {
     assert_eq!(e.welcome(&hello).0.host.hub, None);
     e.set_hub(true);
     assert_eq!(e.welcome(&hello).0.host.hub, Some(true));
-}
-
-#[test]
-fn input_at_the_mac_seen_by_a_held_approval_hands_back_all_of_them() {
-    let mut e = engine();
-    let w = on_and_wait(&mut e);
-    drop(w);
-    hook(&mut e, "UserPromptSubmit", json!({"prompt": "build it"}));
-    let mut open = permission(&mut e, "t1", "make");
-    let mut held = permission(&mut e, "t2", "make test");
-    // The held one's wait saw the input first.
-    e.approval_wait_ended(SID, held.key, CloseReason::AtTheMac);
-    assert!(matches!(
-        open.rx.try_recv(),
-        Err(oneshot::error::TryRecvError::Closed)
-    ));
-    assert!(matches!(
-        held.rx.try_recv(),
-        Err(oneshot::error::TryRecvError::Closed)
-    ));
-    assert!(e.sessions[SID].approvals.iter().all(|a| !a.device_open));
 }

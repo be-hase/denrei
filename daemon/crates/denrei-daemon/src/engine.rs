@@ -6133,4 +6133,4 @@ fn tail_want(s: &Session) -> Option<transcript::TailWant> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
