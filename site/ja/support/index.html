@@ -137,7 +137,8 @@
     <dt>Macで進めた会話を、iPhoneで続けるには？</dt>
     <dd>
       <p>アプリでそのセッションを開きます。Macで始めた会話なら、<strong>「+」</strong>を押し、エージェントとディレクトリを選んでから、<strong>「会話」</strong>で選びます。</p>
-      <p>Claude Codeの会話は、一度に1か所でしか開けません。Macのターミナルで開いたままなら、そちらを閉じるか、iPhoneで<strong>「ここで続ける」</strong>を押してください。押すとターミナルのほうは閉じ、そこに書きかけていた文章は消えます。Claude Codeが作業中なら、止めるか、終わるまで待つかを選びます。それまでに送った指示は、順番を待ちます。</p>
+      <p>Macで開いたままの会話も、iPhoneで開いて見られます。Macで進んだ内容も、そのまま出てきます。Mac側は開いたままで、何も止まりません。</p>
+      <p>Claude Codeの会話をiPhoneで続けるには、Macのターミナルのほうを閉じるか、iPhoneで<strong>「ここで続ける」</strong>を押してください。押すとターミナルのほうは閉じ、そこに書きかけていた文章は消えます。Claude Codeが作業中なら、止めるか、終わるまで待つかを選びます。それまでに送った指示は、順番を待ちます。</p>
       <p>Codexの会話は、ターミナルとiPhoneの両方で開いたままにできます。</p>
     </dd>
 
@@ -165,7 +166,8 @@
     <dd>
       <p>ふつうに起動したChatGPTアプリではできません。ChatGPTアプリは、ターミナルやdenreiとは別に、自分専用のCodexを動かしているからです。</p>
       <p>ただし、ターミナルやdenreiと同じCodexを使うように起動すると、同時に開けます。</p>
-      <p>ChatGPTアプリを終了してから、ターミナルで次を実行してください。</p>
+      <p>denrei for Macのメニューで<strong>「設定」&gt;「ChatGPTアプリでも同じ会話を開く…」</strong>を選んでください。ChatGPTアプリが開き直ります。</p>
+      <p>手で起動する場合は、ChatGPTアプリを終了してから、ターミナルで次を実行します。</p>
       <pre><code>codex app-server daemon start
 open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT</code></pre>
       <p>効くのは、このとき起動した1回だけです。ChatGPTアプリを終了してふつうに開けば、元に戻ります。追加でインストールするものはなく、ポートも開きません。</p>
