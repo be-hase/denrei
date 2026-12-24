@@ -27,8 +27,8 @@ struct AttentionWidget: Widget {
 struct AttentionEntry: TimelineEntry {
     var date: Date
     var count: Int
-    /// The first session that needs you: its host, id and name.
-    var first: (host: String, session: String, name: String)?
+    /// The first session that needs you: its host, id and, on the Home Screen, name.
+    var first: SharedAttention.First?
     /// When the app last saw the sessions.
     var seen: Date?
     /// What the app last saw could be read (unlocked since the phone started, and written
@@ -42,27 +42,24 @@ struct AttentionProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (AttentionEntry) -> Void) {
-        completion(Self.entry())
+        completion(Self.entry(for: context.family))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AttentionEntry>) -> Void) {
         // The app reloads it when what it saw changes; one that couldn't be read is read
         // again later.
-        let entry = Self.entry()
+        let entry = Self.entry(for: context.family)
         completion(Timeline(entries: [entry], policy: entry.available ? .never : .after(.now.addingTimeInterval(15 * 60))))
     }
 
-    static func entry() -> AttentionEntry {
-        guard let shared = SharedFile<SharedSessions>(url: SharedPaths.attention).read() else {
+    static func entry(for family: WidgetFamily) -> AttentionEntry {
+        guard var shared = SharedFile<SharedAttention>(url: SharedPaths.attention).read() else {
             return AttentionEntry(date: .now, count: 0, first: nil, seen: nil, available: false)
         }
-        let first = shared.hosts.lazy.flatMap { host in host.sessions.lazy.map { (host, $0) } }
-            .first { $0.1.needsYou }
-            .map { host, s in
-                (host.id, s.id, s.label ?? "\(s.agent == "codex" ? "Codex" : "Claude") · \(s.dir)")
-            }
+        // Only the Home Screen's shows a name, which may be words of the conversation.
+        if family != .systemSmall { shared = shared.onLockScreen }
         return AttentionEntry(
-            date: .now, count: shared.needingYou, first: first,
+            date: .now, count: shared.count, first: shared.first,
             seen: Date(timeIntervalSince1970: TimeInterval(shared.updated) / 1000))
     }
 }
@@ -102,8 +99,9 @@ struct AttentionView: View {
                 Label(entry.count == 0 ? "All clear" : "Needs you", systemImage: entry.count == 0 ? "checkmark.circle" : "exclamationmark.circle.fill")
                     .font(.caption).foregroundStyle(entry.count == 0 ? .green : .orange)
                 Text("\(entry.count)").font(.system(size: 34, weight: .semibold)).monospacedDigit()
-                if let first = entry.first {
-                    Text(first.name).font(.caption).lineLimit(1)
+                if let name = entry.first?.name {
+                    // The system can hide it where a locked device shows this widget (Today View).
+                    Text(name).font(.caption).lineLimit(1).privacySensitive()
                 }
                 if let seen = entry.seen, family == .systemSmall {
                     Text(seen, style: .relative).font(.caption2).foregroundStyle(.secondary)

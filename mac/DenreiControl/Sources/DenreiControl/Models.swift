@@ -100,6 +100,13 @@ public struct DaemonStatus: Sendable, Equatable {
         self.continued = continued
     }
 
+    /// What the log says of it: all but the names of conversations, which may quote a prompt.
+    public var logged: String {
+        var s = self
+        for i in s.continued.indices { s.continued[i].title = nil }
+        return String(describing: s)
+    }
+
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
     /// object for the local path, a count or a list for the devices, a word or an object
     /// for the relay state.
@@ -292,10 +299,12 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
     public var busy: Bool
     /// Being opened in a terminal already (`denrei resume`).
     public var handoff: Bool
+    /// Nothing was said in it yet: there is no conversation for a terminal to open.
+    public var empty: Bool
 
     public init(
         id: String, agent: String, title: String?, cwd: String, device: String, place: Place, busy: Bool,
-        handoff: Bool = false
+        handoff: Bool = false, empty: Bool = false
     ) {
         self.id = id
         self.agent = agent
@@ -305,6 +314,7 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         self.place = place
         self.busy = busy
         self.handoff = handoff
+        self.empty = empty
     }
 
     public init?(_ v: JSONValue) {
@@ -317,14 +327,15 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         place = Place(v["held"]?.stringValue ?? "")
         busy = v["busy"]?.boolValue ?? false
         handoff = v["handoff"]?.boolValue ?? false
+        empty = v["empty"]?.boolValue ?? false
     }
 
     /// Whether `denrei resume` can open it: not while a terminal has it or is opening it, or
-    /// a process from before a restart may have it.
+    /// a process from before a restart may have it, nor before its first prompt.
     public var canOpen: Bool {
         switch place {
         case .mac, .leftover: false
-        default: !handoff
+        default: !handoff && !empty
         }
     }
 
@@ -333,6 +344,18 @@ public struct DeviceConversation: Sendable, Equatable, Identifiable {
         if let title, !title.trimmingCharacters(in: .whitespaces).isEmpty { return title }
         let last = cwd.split(separator: "/").last.map(String.init) ?? cwd
         return last.isEmpty ? id : last
+    }
+}
+
+/// Which terminal app opens a `.command` file.
+public enum TerminalChoice {
+    public static let terminal = "com.apple.Terminal"
+
+    /// By bundle identifiers: the app `chosen` in the menu; else the one macOS opens such files
+    /// with (`standard`); each only if it is among `installed`, those known to run the file and
+    /// not show its text, as an editor does. Else Terminal, which every Mac has.
+    public static func pick(chosen: String?, standard: String?, installed: [String]) -> String {
+        [chosen, standard].compactMap(\.self).first(where: installed.contains) ?? terminal
     }
 }
 
@@ -378,8 +401,9 @@ public enum ResumeScript {
         return url
     }
 
-    /// The command that does the same, to paste into a terminal: `denrei` is what runs it
-    /// there, by name or by path, and `socket` the control socket when it isn't the usual one.
+    /// The command that does the same, to paste into a terminal: `denrei` is the path of the
+    /// binary, since a name needs a link on the `PATH` of the shell it is pasted into, and
+    /// `socket` the control socket when it isn't the usual one.
     /// The directory needn't be said: `denrei resume` goes to the conversation's.
     public static func command(denrei: String, session: String, socket: String?) -> String {
         // The agent's own id of the conversation, as the iPhone shows it.

@@ -22,6 +22,7 @@ use crate::control::{SharedEngine, run_hook};
 use crate::engine::{
     CloseReason, Delivery, HookReply, PermOutcome, StopPoll, WaitSignal, permission_output,
 };
+use crate::launch::DirMark;
 use crate::owned::mac::{MacHold, Seen, held_elsewhere, held_in, live_records};
 use crate::side;
 use crate::transcript::Knows;
@@ -112,8 +113,9 @@ pub struct Spawn {
     pub allow_unsafe: bool,
     /// Codex: a thread `launch.start` resumes is opened only if it runs no turn.
     pub check_idle: bool,
-    /// Codex: the directory the launch runs in, as it keeps it (`LaunchRec::dir`); for the
-    /// first open of a launch in a new worktree, the directory it is made of.
+    /// The directory the launch runs in, as it keeps it (`LaunchRec::dir`); for the first start
+    /// of a launch in a new worktree, the directory it is made of. Nothing starts in another one
+    /// put at `cwd` since. `None`: it isn't known yet.
     pub dir: Option<crate::launch::DirMark>,
     /// Codex: a turn is known to have run in the thread (the launch stores one did, or it
     /// resumes a conversation), so Codex has a rollout of it: its refusal to open it for
@@ -185,7 +187,7 @@ impl Group {
                     tracing::warn!(
                         pgid = self.pgid,
                         left = n,
-                        "what a Claude Code process started outlived SIGKILL"
+                        "what a process of the daemon's started outlived SIGKILL"
                     );
                     break;
                 }
@@ -779,7 +781,9 @@ async fn close_at_mac(
     let Some(dir) = dir else { return };
     let pids = engine.clone();
     let ours = move || lock(&pids).owned_pids();
-    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours).await;
+    let (asked, lid) = (engine.clone(), launch.clone());
+    let stands = move || lock(&asked).take_over_stands(&lid);
+    let how = mac::close_terminal(dir, conversation, hold.clone(), interrupt, ours, stands).await;
     if matches!(how, mac::Closing::Closed | mac::Closing::Free) {
         crate::control::drain_mac_tail(&engine, &sid).await;
     }
@@ -1164,6 +1168,15 @@ async fn drive(
             }
         }
     }
+    // The directory last, right before the start: another checkout put at its path since the
+    // conversation last ran isn't the one it was about, and its settings and hooks aren't
+    // those the user knew.
+    let Some(dir) = DirMark::still(&spec.cwd, spec.dir.as_ref()) else {
+        let why = Text::dir_changed(&spec.cwd);
+        tracing::warn!(sid = %spec.sid, %why, "not starting Claude Code");
+        lock(&engine).owned_exited(&spec.sid, spec.run, Some(why));
+        return;
+    };
     let spawned = Instant::now();
     let proc = match spawner.spawn(&spec) {
         Ok(p) => p,
@@ -1182,7 +1195,14 @@ async fn drive(
         group,
         mut exit,
     } = proc;
-    lock(&engine).owned_spawned(&spec.sid, spec.run, pid, start);
+    {
+        let mut e = lock(&engine);
+        e.owned_spawned(&spec.sid, spec.run, pid, start);
+        // A new worktree is known once Claude Code runs in it (`Driver::init`).
+        if !spec.worktree {
+            e.owned_runs_in(&spec.sid, spec.run, dir);
+        }
+    }
     let (inner_tx, mut inner_rx) = mpsc::unbounded_channel();
     // Written apart, so that reading its output never waits on its input.
     let (input_tx, input_rx) = mpsc::unbounded_channel();
@@ -2213,7 +2233,12 @@ impl Driver {
         if let Some(m) = mode {
             self.mode = Some(m.to_owned());
         }
-        lock(&self.engine).owned_init(&self.sid, self.run, Some(&self.cwd), mode);
+        let dir = DirMark::of(&self.cwd);
+        let mut e = lock(&self.engine);
+        e.owned_init(&self.sid, self.run, Some(&self.cwd), mode);
+        if let Some(dir) = dir {
+            e.owned_runs_in(&self.sid, self.run, dir);
+        }
     }
 
     /// The subagent whose message `msg` is, if it is one's.

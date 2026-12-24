@@ -792,6 +792,18 @@ struct SettingsDraft: Equatable {
         return LaunchSettings(model: name, effort: effort, mode: mode)
     }
 
+    /// The running session's settings changed from `before` to `now` meanwhile, from another device,
+    /// say: an untouched draft shows the new ones. An edited one keeps its model and effort, and
+    /// takes the mode: Model and Effort doesn't show it, so it mustn't put back the one before.
+    mutating func follow(_ now: LaunchSettings, from before: LaunchSettings) {
+        if settings == before {
+            self = SettingsDraft(agent: agent, settings: now, current: now, catalog: catalog, modes: listedModes)
+        } else {
+            current = now
+            mode = now.mode
+        }
+    }
+
     /// Different from what the session has now (always for a launch).
     var changed: Bool {
         guard let settings else { return false }

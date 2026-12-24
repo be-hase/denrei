@@ -280,9 +280,9 @@ public enum DeviceBox {
 public enum SharedPaths {
     public static var hosts: URL { AppGroup.directory.appending(path: "hosts.json") }
     public static var outbox: URL { AppGroup.directory.appending(path: "outbox.json") }
-    /// The sessions that need you, for the attention widget (`SharedSessions`), in the
+    /// How many sessions need you, for the attention widget (`SharedAttention`), in the
     /// widgets' own group.
-    public static var attention: URL { AppGroup.widgetDirectory.appending(path: "attention.json") }
+    public static var attention: URL { AppGroup.widgetDirectory.appending(path: "needs-you.json") }
     /// The sessions the share extension offers (`SharedSessions`), in its own group.
     public static var destinations: URL { AppGroup.shareDirectory.appending(path: "sessions.json") }
     /// What was shared to a session, waiting for the app (`ShareQueue`), in the share
@@ -290,10 +290,12 @@ public enum SharedPaths {
     public static var shares: ShareQueue { ShareQueue(directory: AppGroup.shareDirectory) }
     /// Shares, and the sessions offered, once kept in the app's group, where the other
     /// extensions could read them: the shares move to the share extension's group, the
-    /// sessions go (the app writes them there anew). Run by the app.
+    /// sessions go (the app writes them there anew). So does the list the widget once had, with
+    /// the name of every session. Run by the app.
     public static func moveOutOfAppGroup() {
         shares.takeOver(ShareQueue(directory: AppGroup.directory))
         try? FileManager.default.removeItem(at: AppGroup.directory.appending(path: "sessions.json"))
+        try? FileManager.default.removeItem(at: AppGroup.widgetDirectory.appending(path: "attention.json"))
     }
 
     /// Settings the share extension reads (how images are prepared), in its own group's

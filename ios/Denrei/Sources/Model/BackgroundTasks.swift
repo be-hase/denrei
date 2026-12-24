@@ -89,26 +89,40 @@ final class BackgroundTasks {
     }
 
     /// Stops `task`; what went wrong, if something did.
-    func stop(_ task: SessionTask) async -> String? {
-        await end([task], .taskStop(session: session.id, task: task.id, mac: task.by != nil)).problem
-    }
+    func stop(_ task: SessionTask) async -> String? { await stop([task]) }
 
-    /// Stops all that runs and is the session's.
-    func stopAll() async -> String? {
-        await end(stoppable, .taskStop(session: session.id)).problem
+    /// Stops `tasks`, those the user was asked about, each by its id: one begun since goes on. What
+    /// went wrong, if something did.
+    func stop(_ tasks: [SessionTask]) async -> String? {
+        let ids = Set(tasks.map(\.id))
+        ending.formUnion(ids)
+        defer { ending.subtract(ids) }
+        // Side by side: the Mac answers each once it is over.
+        let stops = tasks.map { task in
+            Task { () -> String? in
+                do {
+                    try await host.send(.taskStop(session: session.id, task: task.id, mac: task.by != nil))
+                    return nil
+                } catch {
+                    return error.userText
+                }
+            }
+        }
+        var problem: String?
+        for stop in stops {
+            let said = await stop.value
+            problem = problem ?? said
+        }
+        await load()
+        return problem
     }
 
     /// Cancels schedule `task`: what the Mac says of it, or what went wrong.
     func cancel(_ task: SessionTask) async -> (said: MacText?, problem: String?) {
-        await end([task], .scheduleCancel(session: session.id, task: task.id))
-    }
-
-    private func end(_ tasks: [SessionTask], _ op: Command.Op) async -> (said: MacText?, problem: String?) {
-        let ids = Set(tasks.map(\.id))
-        ending.formUnion(ids)
-        defer { ending.subtract(ids) }
+        ending.insert(task.id)
+        defer { ending.remove(task.id) }
         do {
-            let result = try await host.send(op)
+            let result = try await host.send(.scheduleCancel(session: session.id, task: task.id))
             await load()
             return (result.message, nil)
         } catch {

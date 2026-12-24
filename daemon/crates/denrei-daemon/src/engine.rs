@@ -1261,6 +1261,16 @@ impl Engine {
                 continue;
             };
             let connected = s.rec.rc;
+            // A turn of Claude Code's under way was mirrored up to here, its prompt first: what
+            // it says from here on is the rest of its reply, which a catch-up shows as the
+            // conversation is resumed. (One that is over was mirrored to its end.)
+            if connected
+                && s.rec.agent == Agent::Claude
+                && s.rec.turn != TurnState::Idle
+                && s.rec.transcript_offset != transcript::FROM_THE_END
+            {
+                s.rec.transcript_reply_at = Some(s.rec.transcript_offset);
+            }
             // No hook brings what these wait for.
             s.rec.synced = true;
             s.rec.stop_requested = false;
@@ -5399,7 +5409,8 @@ impl Engine {
                     interrupt: *interrupt,
                     when_idle: *when_idle == Some(true),
                 };
-                self.session_take_over(id, sid, device, &t, *when_idle == Some(false), cmd.sent_at)
+                let by = (device.to_owned(), Self::owner_of(device, device_id));
+                self.session_take_over(id, sid, by, &t, *when_idle == Some(false), cmd.sent_at)
             }
         }
     }

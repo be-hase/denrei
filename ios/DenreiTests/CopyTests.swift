@@ -95,8 +95,8 @@ struct CopyTests {
         await host.continueInCopy(session)
         #expect(asked.ops.count == 2 && session.startingCopy)
         // New Session has a form to begin from, for one sent from there.
-        #expect(host.failedCopy("k3") == nil)
-        #expect(host.failedCopy("k2")?.prompt == "now the changelog")
+        #expect(host.failedRequest("k3") == nil)
+        #expect(host.failedRequest("k2")?.prompt == "now the changelog")
     }
 
     @Test func aRefusedCopyKeepsWhatIsWritten() async throws {
@@ -219,6 +219,58 @@ struct CopyTests {
         session.draft = ""
         host.giveDraft("and the docs", of: "k9")
         #expect(session.draft.isEmpty)
+    }
+
+    /// A launch that failed gives back what was written with it, images included.
+    @Test func whatWasWrittenForALaunchThatFailedCanBeSentAgain() async throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        _ = try await host.launch(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "a long one"))
+        #expect(host.failedRequest("k2") == nil, "it is still starting")
+        host.demo([launch("failed", #","reason":"no""#)], path: .local)
+        #expect(host.failedRequest("k2")?.prompt == "a long one")
+        host.change(failed: "k2")
+        #expect(host.changeRequest && host.settledLaunch?.request?.prompt == "a long one")
+        // Nothing was written: nothing to give back.
+        let bare = FakeHosts()
+        let (other, _) = connection(bare)
+        _ = try await other.launch(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: ""))
+        other.demo([launch("failed", #","reason":"no""#)], path: .local)
+        #expect(other.failedRequest("k2") == nil)
+        // To be read: its images never left the device.
+        let read = FakeHosts()
+        let (third, _) = connection(read)
+        let images = ImageDraft()
+        images.keep(["img1"], from: third.host.id)
+        _ = try await third.launch(
+            LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "", resume: "r", draft: "and this"), images: images)
+        third.demo([launch("failed", #","reason":"no""#)], path: .local)
+        third.change(failed: "k2")
+        #expect(third.settledLaunch?.request?.draft == "and this")
+        #expect(third.launchDraft?.images.chips.map(\.uploadedID) == ["img1"])
+    }
+
+    /// The composer it goes to has as many images as an instruction takes already: all are kept,
+    /// and nothing is sent until some are removed.
+    @Test func imagesHandedToAFullComposerAreKept() async throws {
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let session = try #require(host.sessions[original])
+        let most = AttachmentTransfer.maxPerMessage
+        session.images.keep((0..<most).map { "old\($0)" }, from: host.host.id)
+        #expect(session.images.sendable && !session.images.tooMany)
+        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
+        let images = ImageDraft()
+        images.keep(["new"], from: host.host.id)
+        _ = try await host.launch(
+            LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "", resume: "r", draft: "and this"), images: images)
+        host.demo([launch("bound", #","session":"\#(original)""#)], path: .local)
+        #expect(session.draft == "and this" && images.isEmpty)
+        #expect(session.images.chips.count == most + 1 && session.images.chips.last?.uploadedID == "new")
+        #expect(session.images.tooMany && !session.images.sendable)
+        session.images.remove(try #require(session.images.chips.first))
+        #expect(session.images.sendable)
     }
 
     @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {

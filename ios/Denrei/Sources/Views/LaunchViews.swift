@@ -213,7 +213,8 @@ struct NewSessionView: View {
                     if launching {
                         ProgressView()
                     } else if (selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
-                                || !images.sendable
+                                // Its words would miss the request.
+                                || !images.sendable || voice.active
                                 || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)) {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button(launchTitle) {}
@@ -864,7 +865,7 @@ struct LaunchView: View {
                     }
                 }
             } actions: {
-                if host.failedCopy(launch.id) != nil {
+                if host.failedRequest(launch.id) != nil {
                     Button("Change the Request") { host.change(failed: launch.id) }
                 }
                 // The Mac said it couldn't stop what this launch started: End tries again,
@@ -1282,14 +1283,7 @@ struct LaunchSettingsSheet: View {
                 }
             }
             .onChange(of: session.summary.launchSettings) { before, now in
-                // Changed meanwhile (from another device, say): an untouched draft shows the
-                // new settings; an edited one keeps its choices, compared with the new ones.
-                if draft.settings == before {
-                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now, catalog: draft.catalog,
-                                          modes: draft.listedModes)
-                } else {
-                    draft.current = now
-                }
+                draft.follow(now, from: before)
             }
             // The agent's models, from its catalog on the Mac.
             .task(id: host.state == .online) { await host.loadModels(session.summary.agent) }

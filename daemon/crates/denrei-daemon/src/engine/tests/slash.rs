@@ -280,6 +280,7 @@ fn context_and_usage_are_read_for_any_session() {
                 name,
                 resume,
                 cwd,
+                dir: None,
                 args,
             },
         ] => {

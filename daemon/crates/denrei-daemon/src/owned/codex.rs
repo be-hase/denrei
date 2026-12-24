@@ -11,12 +11,12 @@
 
 mod tasks;
 mod work;
+mod worktree;
 
 pub use work::Unsure;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -387,6 +387,8 @@ struct Source {
 
 struct Thread {
     engine: SharedEngine,
+    /// `$CODEX_HOME`.
+    codex: std::path::PathBuf,
     /// The session's key (`launch:<id>` until a new thread is bound).
     sid: String,
     launch: String,
@@ -561,6 +563,7 @@ pub(super) async fn drive(
     let (door, mut asks) = mpsc::unbounded_channel();
     let mut t = Thread {
         engine: engine.clone(),
+        codex: lock(&engine).launch_locations().codex,
         sid: spec.sid.clone(),
         launch: spec.launch.clone(),
         run: spec.run,
@@ -657,8 +660,13 @@ pub(super) async fn drive(
         failure: None,
     };
     if spec.worktree {
-        match make_worktree(&engine, &spec).await {
-            Ok(dir) => t.cwd = dir,
+        let home = lock(&engine).launch_locations().codex;
+        match worktree::make(&home, &spec, &mut rx, worktree::LIMIT).await {
+            Ok(worktree::Made::At(dir)) => t.cwd = dir,
+            Ok(worktree::Made::LetGo) => {
+                t.closing = true;
+                return t.end();
+            }
             Err(why) => {
                 t.failure = Some(why);
                 return t.end();
@@ -671,7 +679,7 @@ pub(super) async fn drive(
     }
     // The directory the launch was bound in, never one found at its path since: one put in
     // its place while no run had the thread (let go of when idle, or a restart) isn't it. A
-    // worktree just made is the one Git made, checked in `make_worktree`.
+    // worktree just made is the one Git made, checked in `worktree::make`.
     t.dir = if spec.worktree {
         crate::launch::dir_identity(&t.cwd)
     } else {
@@ -2579,7 +2587,8 @@ impl Thread {
     }
 
     /// The thread's extra writable places, each checked to be inside the session's
-    /// directory (`/`, the home directory and anything outside it aren't).
+    /// directory (`/`, the home directory and anything outside it aren't), or to be the folder the
+    /// ChatGPT app gives a thread for what it draws (`drawings`).
     fn writable_roots(&self) -> Result<Vec<String>, Text> {
         let Some(roots) = self.sandbox.get("writableRoots") else {
             return Ok(Vec::new());
@@ -2592,6 +2601,7 @@ impl Thread {
             let r = r.as_str().ok_or_else(Text::launch_sandbox_unverified)?;
             match inside(r, &self.cwd) {
                 Some(true) => out.push(r.to_owned()),
+                _ if drawings(r, &self.codex) => out.push(r.to_owned()),
                 Some(false) if normal(r).as_deref() == Some("/") => {
                     return Err(Text::session_unsafe(UnsafeMode::WritesAnywhere));
                 }
@@ -4526,6 +4536,34 @@ fn inside(p: &str, dir: &str) -> Option<bool> {
     Some(p == dir || p.starts_with(&format!("{dir}/")))
 }
 
+/// Whether path `p` is a folder of Codex's own for what a thread draws, which the ChatGPT app lets
+/// each of its threads write to: `visualizations/<year>/<month>/<day>/<thread id>` in `codex`
+/// (`$CODEX_HOME`), and no link out of there.
+fn drawings(p: &str, codex: &std::path::Path) -> bool {
+    let root = codex.join("visualizations");
+    let Some(rest) = normal(p).and_then(|p| {
+        let rest = std::path::Path::new(&p).strip_prefix(&root).ok()?;
+        Some(rest.to_str()?.to_owned())
+    }) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let [day @ .., thread] = parts.as_slice() else {
+        return false;
+    };
+    let named = day.len() == 3
+        && day
+            .iter()
+            .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        && crate::launch::is_uuid(thread);
+    // One that isn't made yet leads nowhere.
+    named
+        && match std::fs::canonicalize(p) {
+            Ok(real) => root.canonicalize().is_ok_and(|r| real == r.join(&rest)),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+}
+
 /// A JSON-RPC id as a key (a number or a string).
 fn request_key(id: &Value) -> String {
     id.to_string()
@@ -4770,52 +4808,6 @@ fn questions_text(p: &Value) -> String {
         text.push('\n');
     }
     text.trim_end().to_owned()
-}
-
-/// Makes the worktree a new Codex launch runs in, as `codex --worktree` does: a detached
-/// linked worktree of the directory's repository, under `$CODEX_HOME/worktrees/<launch>/`.
-async fn make_worktree(engine: &SharedEngine, spec: &super::Spawn) -> Result<String, Text> {
-    let home = lock(engine).launch_locations().codex;
-    // Made of the directory `launch.start` read, never of one put at its path since: checked
-    // right before Git runs, and the worktree must be of that directory's repository.
-    let changed = || Text::dir_changed(&spec.cwd);
-    if !spec.dir.as_ref().is_some_and(|m| m.holds(&spec.cwd)) {
-        return Err(changed());
-    }
-    let common =
-        crate::launch::common_git_dir(std::path::Path::new(&spec.cwd)).ok_or_else(changed)?;
-    let name = std::path::Path::new(&spec.cwd)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "worktree".to_owned());
-    let dir: PathBuf = home.join("worktrees").join(&spec.launch).join(name);
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Text::plain(e.to_string()))?;
-    }
-    let mut git = tokio::process::Command::new("git");
-    git.arg("-C")
-        .arg(&spec.cwd)
-        .args(["worktree", "add", "--detach"])
-        .arg(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let out = git
-        .output()
-        .await
-        .map_err(|e| Text::plain(format!("git worktree: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let why = crate::launch::last_line(&err).unwrap_or_else(|| "git worktree failed".into());
-        return Err(Text::plain(why));
-    }
-    let real = std::fs::canonicalize(&dir).map_err(|e| Text::plain(e.to_string()))?;
-    if crate::launch::common_git_dir(&real).as_ref() != Some(&common) {
-        return Err(changed());
-    }
-    real.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| Text::plain("the worktree's path isn't UTF-8"))
 }
 
 #[cfg(test)]

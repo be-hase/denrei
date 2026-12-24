@@ -747,6 +747,7 @@ async fn a_question_that_comes_as_the_task_ends_is_given_back() {
         conversation: THREAD.into(),
         // Not there: the first question fails at once, and the task ends after it.
         cwd: "/nowhere/at/all".into(),
+        dir: None,
         question: "q".into(),
         history: vec![],
         run: None,

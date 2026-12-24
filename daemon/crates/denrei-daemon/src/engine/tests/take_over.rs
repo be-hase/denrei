@@ -7,6 +7,7 @@ use super::owned::{held, idle_owned, notices, write_transcript};
 use super::*;
 use crate::owned::OwnedAction;
 use crate::owned::mac::{Closing, Doing, MacHold};
+use crate::relay::tests::Device;
 use denrei_proto::{AtMac, TakeOver};
 
 /// A session whose conversation a terminal at the Mac has (`hold`), with `queue` waiting.
@@ -412,4 +413,77 @@ fn a_close_that_ends_late_changes_nothing_of_a_later_launch() {
     assert_eq!(held(&e).as_deref(), Some("mac"));
     e.owned_mac(LSID, None);
     assert!(opened(&mut e).resume);
+}
+
+/// The take-over as paired device `d` asks for it.
+fn take_as(e: &mut Engine, d: &Device, hold: &MacHold, when_idle: Option<bool>) -> CommandResult {
+    e.device_command(
+        &d.rec.name,
+        &d.rec.id,
+        &cmd(CommandOp::SessionTakeOver {
+            s: LSID.into(),
+            hold: hold.name().unwrap(),
+            interrupt: false,
+            when_idle,
+        }),
+    )
+}
+
+#[test]
+fn a_terminal_isnt_closed_for_a_device_revoked_since() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (phone, pad) = (Device::new("phone"), Device::new("pad"));
+    e.add_device(phone.rec.clone()).unwrap();
+    e.add_device(pad.rec.clone()).unwrap();
+    let busy = MacHold::closable(77, Doing::Busy);
+    let idle = MacHold::closable(77, Doing::Idle);
+    let name = idle.name().unwrap();
+    at_mac(&lab, &mut e, &busy, &[]);
+    assert!(take_as(&mut e, &phone, &busy, Some(true)).ok);
+    // Another device's stands.
+    e.revoke_device("pad").unwrap();
+    assert!(mac(&e).when_idle);
+    e.revoke_device("phone").unwrap();
+    assert!(!mac(&e).when_idle);
+    e.owned_mac(LSID, Some(idle.clone()));
+    assert!(closes(&mut e).is_empty());
+    // Paired again: what it asked for before stays gone. It unpairs itself with a close on its
+    // way.
+    e.add_device(phone.rec.clone()).unwrap();
+    e.owned_mac(LSID, Some(busy));
+    e.owned_mac(LSID, Some(idle.clone()));
+    assert!(closes(&mut e).is_empty());
+    assert!(take_as(&mut e, &phone, &idle, None).ok);
+    assert_eq!(closes(&mut e), [(name.clone(), false)]);
+    let launch = e.session(LSID).unwrap().launch.unwrap().id;
+    assert!(e.take_over_stands(&launch));
+    let enrollment = e.active_device(&phone.rec.id).unwrap().added_at;
+    e.unpaired_by_device(&phone.rec.id, enrollment, false)
+        .unwrap();
+    assert!(!e.take_over_stands(&launch));
+    let mut events = e.subscribe();
+    closed(&mut e, &name, Closing::Withdrawn);
+    assert!(notices(&drain(&mut events), "session.take_over_failed").is_empty());
+    assert_eq!((held(&e).as_deref(), mac(&e).closing), (Some("mac"), false));
+    assert!(e.continued().is_empty() && e.take_owned_actions().is_empty());
+}
+
+#[test]
+fn a_conversation_resumed_from_a_terminal_doesnt_open_for_a_device_revoked_since() {
+    let lab = Lab::new();
+    super::resuming::transcript(&lab);
+    let mut e = lab.engine(Config::default());
+    let busy = MacHold::closable(77, Doing::Busy);
+    let r = resume(&lab, &mut e, &busy, None, asks(&busy, false, true));
+    assert!(r.ok, "{r:?}");
+    let owner = e.launches[&launch_id(&r)].rec.device_id.clone();
+    e.withdraw_take_overs_of(&owner);
+    assert!(!mac(&e).when_idle);
+    e.owned_mac(LSID, Some(MacHold::closable(77, Doing::Idle)));
+    assert!(closes(&mut e).is_empty());
+    // Closed there by its user: nothing opens it until somebody writes.
+    e.owned_mac(LSID, None);
+    assert_eq!(held(&e).as_deref(), Some("released"));
+    assert!(e.take_owned_actions().is_empty());
 }

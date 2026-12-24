@@ -21,12 +21,7 @@ struct ResumeSheet: View {
     init(host: HostConnection, session: SessionModel) {
         self.host = host
         self.session = session
-        let agent = session.summary.agent
-        // As it last ran when launched from a device; otherwise as the last launch had them.
-        let launched = session.summary.launchSettings
-        let settings = launched.isDefault ? LaunchSettings.remembered(for: agent) : launched
-        _draft = State(initialValue: SettingsDraft(agent: agent, settings: settings, catalog: host.models[agent] ?? [],
-                                                   modes: host.permissionModes[agent]))
+        _draft = State(initialValue: session.resumeSettings(in: host))
     }
 
     var body: some View {

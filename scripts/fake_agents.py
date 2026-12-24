@@ -347,7 +347,14 @@ elif AGENT == "claude" and a[:1] == ["-p"]:
     say = lambda v: (print(json.dumps(v)), sys.stdout.flush())
     result = lambda text: say({"type": "result", "subtype": "success", "is_error": False,
                                "result": text})
-    if "--input-format" in a:
+    if "--fork-session" in a and a[-1] == "--fork-session":
+        # A side question, on its input. It answers, and waits for more until that closes.
+        question = json.loads(sys.stdin.readline())["message"]["content"]
+        assert question.startswith("A side question"), question
+        record(argv=a, cwd=os.getcwd(), question=question)
+        result("It is in config.rs.")
+        sys.stdin.read()
+    elif "--input-format" in a:
         # The SDK's initialize: the commands and models, then the input stays open.
         req = json.loads(sys.stdin.readline())
         cmd = lambda name, description, **kw: dict(name=name, description=description,
@@ -385,8 +392,6 @@ elif AGENT == "claude" and a[:1] == ["-p"]:
                      "displayName": "Opus 4.8", "overflow": True},
                 ]}}})
         sys.stdin.read()
-    elif a[-1].startswith("A side question"):
-        result("It is in config.rs.")
     elif a[-1] == "/context":
         result("## Context Usage\n\n**Tokens:** 27.7k / 200k (14%)")
     elif a[-1] == "/usage":

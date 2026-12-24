@@ -2500,6 +2500,36 @@ async fn the_sandbox_is_computed_never_taken_from_the_thread() {
     assert_eq!(p["sandboxPolicy"]["networkAccess"], true);
     assert_eq!(p["approvalsReviewer"], "user");
     rig.driver.abort();
+    // The folder the ChatGPT app gives a thread for what it draws, made or not; not a link there, nor
+    // another place beside it.
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let codex = lock(&rig.engine).launch_locations().codex;
+    let day = codex.join("visualizations/2026/12/23");
+    std::fs::create_dir_all(day.join(THREAD)).unwrap();
+    let other = "01a2a503-5082-7712-a558-b4a1759c0622";
+    std::os::unix::fs::symlink("/", day.join("01a2a4de-1d74-7bf2-9530-ee08aa6b5569")).unwrap();
+    let at = |p: &str| day.join(p).to_str().unwrap().to_owned();
+    for (root, ok) in [
+        (at(THREAD), true),
+        (at(other), true),
+        (at("01a2a4de-1d74-7bf2-9530-ee08aa6b5569"), false),
+        (at(""), false),
+        (at("notes"), false),
+        (at(&format!("{THREAD}/../../../../..")), false),
+        (codex.to_str().unwrap().to_owned(), false),
+    ] {
+        assert_eq!(super::drawings(&root, &codex), ok, "{root}");
+    }
+    rig.launch("go");
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (sid, _) = c.call("thread/start").await;
+    let mut a = thread_answer(&rig.repo, &rig.rollout, "idle");
+    a["sandbox"]["writableRoots"] = json!([at(THREAD)]);
+    c.reply(&sid, a);
+    let p = c.turn("t1").await;
+    assert_eq!(p["sandboxPolicy"]["writableRoots"], json!([at(THREAD)]));
+    rig.driver.abort();
     // A mode the device chose: the workspace sandbox of the session's directory alone.
     let mut rig = Rig::new(Duration::from_secs(600));
     rig.launch_with("go", Some("manual"), false);
@@ -3466,6 +3496,38 @@ async fn a_worktree_isnt_made_of_another_directory_put_at_the_path() {
         std::fs::read_dir(&worktrees).map_or(true, |mut d| d.next().is_none()),
         "a worktree was made"
     );
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_launch_cancelled_as_its_worktree_is_made_ends_git() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    git_repo(&rig.repo);
+    let pid = format!("{}/.git/hook-pid", rig.repo);
+    let hook = format!("{}/.git/hooks/post-checkout", rig.repo);
+    std::fs::create_dir_all(format!("{}/.git/hooks", rig.repo)).unwrap();
+    let script = format!("#!/bin/sh\necho $$ > '{pid}.new'; mv '{pid}.new' '{pid}'; sleep 600\n");
+    std::fs::write(&hook, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = rig.launch_worktree("in a worktree", || {});
+    let read = || std::fs::read_to_string(&pid).ok();
+    rig.until("the hook runs", |_| read().is_some()).await;
+    let hook: u32 = read().unwrap().trim().parse().unwrap();
+    let r = rig.command(CommandOp::SessionEnd {
+        s: None,
+        launch: Some(id.clone()),
+    });
+    assert!(r.ok, "{r:?}");
+    let own = std::path::Path::new(&rig.repo)
+        .parent()
+        .unwrap()
+        .join(format!("codex/worktrees/{id}"));
+    rig.until("git and what it made are gone", |_| {
+        crate::launch::proc_start(hook).is_none() && !own.exists()
+    })
+    .await;
+    assert!(rig.conns.try_recv().is_err());
     rig.driver.abort();
 }
 

@@ -572,6 +572,62 @@ async fn claude_answers_initialize_and_is_ended() {
 }
 
 #[tokio::test]
+async fn a_side_question_goes_to_the_forks_input_and_only_in_its_own_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let dir = root.join("repo");
+    std::fs::create_dir(&dir).unwrap();
+    let cwd = dir.to_str().unwrap();
+    let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+    let known = DirMark::of(cwd).unwrap();
+    // It answers once it has the question, and waits for more, as Claude Code does.
+    let script = |answer: &str| {
+        format!(
+            "echo \"$@\" > '{a}'; read -r q; printf '%s\\n' \"$q\" > '{q}'\n\
+             printf '%s\\n' '{answer}'; cat > /dev/null",
+            a = root.join("args").display(),
+            q = root.join("input").display()
+        )
+    };
+    let bin = fake(
+        &root,
+        &script(r#"{"type":"result","is_error":false,"result":"here"}"#),
+    );
+    let ask = |bin: PathBuf, known: Option<DirMark>| async move {
+        claude_ask(&bin, uuid, cwd, known.as_ref(), "a secret plan?").await
+    };
+    for known in [Some(known.clone()), None] {
+        assert_eq!(ask(bin.clone(), known).await.unwrap(), "here");
+    }
+    let args = std::fs::read_to_string(root.join("args")).unwrap();
+    assert!(!args.contains("secret"), "{args}");
+    let input = std::fs::read_to_string(root.join("input")).unwrap();
+    let input: Value = serde_json::from_str(&input).unwrap();
+    let content = input["message"]["content"].as_str().unwrap();
+    assert!(content.starts_with("A side question") && content.ends_with("\n\na secret plan?"));
+    // Why it failed.
+    let failed = r#"{"type":"result","is_error":true,"errors":["No conversation found"]}"#;
+    let bin = fake(&root, &script(failed));
+    assert_eq!(
+        ask(bin.clone(), None).await,
+        Err(Text::plain("No conversation found"))
+    );
+    // Another checkout at its path.
+    std::fs::remove_file(root.join("args")).unwrap();
+    std::fs::rename(&dir, root.join("moved")).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(
+        ask(bin.clone(), Some(known.clone())).await,
+        Err(Text::session_moved())
+    );
+    assert_eq!(
+        claude_report(&bin, "context", Some(uuid), cwd, Some(&known)).await,
+        Err(Text::session_moved())
+    );
+    assert!(!root.join("args").exists());
+}
+
+#[tokio::test]
 async fn reports_and_their_failures() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
@@ -587,7 +643,7 @@ async fn reports_and_their_failures() {
         ),
     );
     assert_eq!(
-        claude_report(&bin, "context", Some(uuid), cwd)
+        claude_report(&bin, "context", Some(uuid), cwd, None)
             .await
             .unwrap(),
         "## Context Usage\n\n27.7k"
@@ -599,7 +655,7 @@ async fn reports_and_their_failures() {
              {{\"disableAllHooks\":true}} --resume {uuid} --fork-session /context\n{cwd}\n"
         )
     );
-    claude_report(&bin, "usage", None, cwd).await.unwrap();
+    claude_report(&bin, "usage", None, cwd, None).await.unwrap();
     assert_eq!(
         std::fs::read_to_string(&args).unwrap(),
         "-p --no-session-persistence --output-format json --strict-mcp-config --settings \
@@ -608,11 +664,11 @@ async fn reports_and_their_failures() {
     // Nothing is run for a session id that isn't a UUID, or a directory that moved.
     std::fs::remove_file(&args).unwrap();
     assert_eq!(
-        claude_report(&bin, "context", Some("--x"), cwd).await,
+        claude_report(&bin, "context", Some("--x"), cwd, None).await,
         Err(Text::session_not_uuid())
     );
     assert_eq!(
-        claude_report(&bin, "context", Some(uuid), &format!("{cwd}/gone")).await,
+        claude_report(&bin, "context", Some(uuid), &format!("{cwd}/gone"), None).await,
         Err(Text::session_moved())
     );
     assert!(!args.exists());
@@ -622,17 +678,17 @@ async fn reports_and_their_failures() {
         "printf '%s\\n' '{\"type\":\"result\",\"is_error\":true,\"result\":\"No conversation found\\nmore\"}'",
     );
     assert_eq!(
-        claude_report(&bin, "context", Some(uuid), cwd).await,
+        claude_report(&bin, "context", Some(uuid), cwd, None).await,
         Err(Text::plain("No conversation found"))
     );
     let bin = fake(&dir, "echo 'first' >&2; echo 'Not logged in' >&2; exit 1");
     assert_eq!(
-        claude_report(&bin, "usage", None, cwd).await,
+        claude_report(&bin, "usage", None, cwd, None).await,
         Err(Text::plain("Not logged in"))
     );
     let bin = fake(&dir, "echo '{\"type\":\"result\",\"result\":\" \"}'");
     assert_eq!(
-        claude_report(&bin, "usage", None, cwd).await,
+        claude_report(&bin, "usage", None, cwd, None).await,
         Err(Text::nothing_said())
     );
 }

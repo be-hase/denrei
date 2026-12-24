@@ -254,8 +254,9 @@ module lifecycle {
     // The world: a turn, or a command it started, runs in that terminal.
     terminalWorks: str -> bool,
     // A device asked to go on with the conversation once that terminal is idle
-    // (`session.take_over` `when_idle`). Kept in memory only.
-    closeWhenIdle: str -> bool,
+    // (`session.take_over` `when_idle`): that device, or none (""). Kept in
+    // memory only.
+    closeWhenIdle: str -> str,
     // ghost: each terminal closed for a device: (whether it worked then,
     // whether that device, or none, asked to stop what runs in it).
     closed: Set[(bool, bool)],
@@ -676,15 +677,24 @@ module lifecycle {
 
   // A turn of session s ended (Stop): a Claude process the daemon is to let
   // go of goes now, to the Mac (the conversation was opened there during the
-  // turn) or released (session.release during the turn), and what is queued
+  // turn, and is open there still) or released (session.release during the turn), and what is queued
   // is dropped. Otherwise it waits for the next instruction. The Stop of a
   // process the daemon is letting go of changes nothing more.
   pure def turnOver(st: State, s: str): State = {
     val l = ownedOf(st, s)
     if (l == 0 or not(daemonRuns(st, s))) st
-    else if (st.launches.get(l).macOpen) letGo(st, s, Mac, "macAfterTurn")
-    else if (st.launches.get(l).releaseAfterTurn) letGo(discardQueue(st, s), s, Released, "afterTurn")
-    else st
+    else {
+      val L = st.launches.get(l)
+      // The records are read again: closed at the Mac since, the daemon keeps it.
+      val kept = L.macOpen and not(st.unreadable.get(s)) and not(openElsewhere(st, s))
+      val st0 = if (kept) { ...setL(st, l, { ...L, macOpen: false }),
+                            seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true),
+                            events: st.events.union(Set("keptAfterMac")) }
+                else st
+      if (st0.launches.get(l).macOpen) letGo(st0, s, Mac, "macAfterTurn")
+      else if (L.releaseAfterTurn) letGo(discardQueue(st0, s), s, Released, "afterTurn")
+      else st0
+    }
   }
 
   // rcOff: discard queued instructions, close approvals on devices (they stay
@@ -1249,6 +1259,7 @@ module lifecycle {
       else acc
     })
     { ...st2, revoked: st.revoked.union(Set(d)),
+      closeWhenIdle: SESSIONS.mapBy(s => if (st.closeWhenIdle.get(s) == d) "" else st.closeWhenIdle.get(s)),
       channel: st.channel.set(d, List()), onChannel: st.onChannel.set(d, Set()) }
   }
 
@@ -1589,8 +1600,11 @@ module lifecycle {
       ss.rewaitRun > 0,
       st' =
         if (not(rewaitDue(st, s) and daemonRuns(st, s) and ss.turn == Idle and not(ss.stopWaiting))) st0
-        else if (L.macOpen or L.releaseAfterTurn) turnOver(st0, s)
-        else setS(st0, s, { ...sess(st0, s), stopWaiting: true }),
+        else {
+          // (closed at the Mac again since: it waits)
+          val st1 = turnOver(st0, s)
+          if (daemonRuns(st1, s)) setS(st1, s, { ...sess(st1, s), stopWaiting: true }) else st1
+        },
     }
   }
 
@@ -1741,7 +1755,7 @@ module lifecycle {
     // (closed, it may have said something the daemon's process missed)
     st' = { ...st, terminal: st.terminal.set(s, not(st.terminal.get(s))),
                    terminalWorks: st.terminalWorks.set(s, false),
-                   closeWhenIdle: st.closeWhenIdle.set(s, false),
+                   closeWhenIdle: st.closeWhenIdle.set(s, ""),
                    missed: st.missed.set(s, st.missed.get(s) or (st.terminal.get(s) and st.live.get(s) > 0)) },
   }
 
@@ -1764,7 +1778,7 @@ module lifecycle {
     val l = ownedOf(st, s)
     val st1 = { ...setL(st, l, { ...st.launches.get(l), held: Released }),
                 terminal: st.terminal.set(s, false), terminalWorks: st.terminalWorks.set(s, false),
-                closeWhenIdle: st.closeWhenIdle.set(s, false),
+                closeWhenIdle: st.closeWhenIdle.set(s, ""),
                 seenOpen: st.seenOpen.set(s, false), looked: st.looked.set(s, true),
                 closed: st.closed.union(Set((st.terminalWorks.get(s), interrupt))),
                 events: st.events.union(Set("tookOver")) }
@@ -1775,14 +1789,17 @@ module lifecycle {
     getOr(st.launches, ownedOf(st, s), UNUSED_LAUNCH).held == Mac,
     st.terminal.get(s), st.handTerm.get(s) != 3, not(leftoverStuck(st, s)), not(st.unreadable.get(s)),
   }
-  action takeOver(s: str, interrupt: bool, whenIdle: bool): bool = all {
-    closable(st, s), sess(st, s).rc,
-    PAIRED.exists(d => authorized(st, d)),
+  action takeOverBy(d: str, s: str, interrupt: bool, whenIdle: bool): bool = all {
+    closable(st, s), sess(st, s).rc, authorized(st, d),
     if (not(st.terminalWorks.get(s)) or interrupt) st' = terminalCloses(st, s, interrupt)
-    else all { whenIdle, st' = { ...st, closeWhenIdle: st.closeWhenIdle.set(s, true) } },
+    else all { whenIdle, st' = { ...st, closeWhenIdle: st.closeWhenIdle.set(s, d) } },
+  }
+  action takeOver(s: str, interrupt: bool, whenIdle: bool): bool = {
+    nondet d = PAIRED.oneOf()
+    takeOverBy(d, s, interrupt, whenIdle)
   }
   action takesOverWhenIdle(s: str): bool = all {
-    st.closeWhenIdle.get(s), closable(st, s), not(st.terminalWorks.get(s)),
+    st.closeWhenIdle.get(s) != "", closable(st, s), not(st.terminalWorks.get(s)),
     st' = terminalCloses(st, s, false),
   }
 
@@ -2275,7 +2292,7 @@ module lifecycle {
                  sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
                  live: SESSIONS.mapBy(s => 0),
                  missed: SESSIONS.mapBy(s => false),
-                 closeWhenIdle: SESSIONS.mapBy(s => false),
+                 closeWhenIdle: SESSIONS.mapBy(s => ""),
                  terminal: SESSIONS.mapBy(s => st2.terminal.get(s) or foreign.contains(s)),
                  looked: SESSIONS.mapBy(s => false),
                  reserved: SESSIONS.mapBy(s => 0),
@@ -2389,7 +2406,7 @@ module lifecycle {
     terminal: SESSIONS.mapBy(s => false),
     missed: SESSIONS.mapBy(s => false),
     terminalWorks: SESSIONS.mapBy(s => false),
-    closeWhenIdle: SESSIONS.mapBy(s => false),
+    closeWhenIdle: SESSIONS.mapBy(s => ""),
     closed: Set(),
     unreadable: SESSIONS.mapBy(s => false),
     reserved: SESSIONS.mapBy(s => 0),
@@ -2892,6 +2909,10 @@ module lifecycle {
   // that.
   val stopsAtMacOnlyWhenAsked: bool = st.closed.forall(c => c._1 implies c._2)
 
+  // A terminal at the Mac waits to be closed only for a device still paired.
+  val closesOnlyForPaired: bool =
+    SESSIONS.forall(s => st.closeWhenIdle.get(s) == "" or authorized(st, st.closeWhenIdle.get(s)))
+
   // Every invariant 03 lists, and those of launched sessions.
   // A Codex launch being ended is still bound, its session connected, with
   // nothing queued: it isn't shown as ended while its agent may run on.
@@ -2913,7 +2934,7 @@ module lifecycle {
     knownWriterNotReleased,
     releasingEnds,
     lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, knowsWhatTheMacSaid,
-    stopsAtMacOnlyWhenAsked, endingStaysBound,
+    stopsAtMacOnlyWhenAsked, closesOnlyForPaired, endingStaysBound,
   }
 
   // ---------------------------------------------------------------------------

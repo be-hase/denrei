@@ -135,7 +135,7 @@ struct ImagesTests {
         let twice = try await draft.upload(to: host)
         #expect(twice.ids == ["img0000000000002"] && draft.chips.count == 2)
         // One added while sending stays for the next instruction.
-        let later = try #require(draft.reserve())
+        let later = draft.reserve()
         draft.clear(twice)
         #expect(draft.chips.map(\.id) == [later.id] && !draft.sendable)
         // One that can't be loaded (from Photos, the camera) can't be sent.
