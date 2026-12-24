@@ -272,11 +272,9 @@ impl Engine {
                 },
                 format: out.format.map(str::to_owned),
             },
-            Err(why) => EventBody::notice(
-                NoticeLevel::Warn,
-                "command.failed",
+            Err(why) => EventBody::command_failed(
+                command_id,
                 Text::command_failed(name, &self.masked_text(&why)),
-                None,
             ),
         };
         self.emit(sid, body);

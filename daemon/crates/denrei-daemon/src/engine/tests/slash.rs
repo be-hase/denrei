@@ -321,6 +321,11 @@ fn context_and_usage_are_read_for_any_session() {
         notices(&evs, "command.failed"),
         ["/usage failed (it didn't finish in time)."]
     );
+    // It names its command: two devices may have run the same one.
+    assert!(evs.iter().any(|b| matches!(
+        b,
+        EventBody::Notice { code, command_id: Some(c), .. } if code == "command.failed" && c == "c2"
+    )));
     // Only the daemon's built-ins, of this agent, for sessions launched from a device where
     // they need one.
     for (name, code) in [

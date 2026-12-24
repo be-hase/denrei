@@ -82,39 +82,60 @@ struct LockedView: View {
 }
 
 /// Hides the app in the app switcher, which shows it as it was left: with the app lock on, a cover
-/// over everything, sheets included, whenever the app isn't in front.
+/// over each window, sheets included, whenever that window isn't in front.
 @MainActor
 final class SwitcherCover {
-    private var windows: [UIWindow] = []
+    private let lock: AppLock
+    private var covers: [ObjectIdentifier: UIWindow] = [:]
 
-    func scene(_ phase: ScenePhase) {
-        guard Self.covers(phase, lock: Settings.shared.appLock, authenticating: AppLock.authenticating) else {
-            return hide()
+    init(lock: AppLock) {
+        self.lock = lock
+        // Each window by itself: on an iPad, one can go while another stays.
+        for (name, front) in [
+            (UIScene.willDeactivateNotification, false), (UIScene.didEnterBackgroundNotification, false),
+            (UIScene.didActivateNotification, true),
+        ] {
+            let background = name == UIScene.didEnterBackgroundNotification
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                // UIKit posts these on the main thread.
+                nonisolated(unsafe) let object = note.object
+                MainActor.assumeIsolated {
+                    guard let scene = object as? UIWindowScene else { return }
+                    if front { self?.uncover(scene) } else { self?.left(scene, background: background) }
+                }
+            }
         }
-        guard windows.isEmpty else { return }
-        windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.map { scene in
-            let window = UIWindow(windowScene: scene)
-            // Over alerts and the keyboard too.
-            window.windowLevel = .alert + 1
-            window.rootViewController = UIHostingController(rootView: CoverView())
-            // Shown without becoming the key window: the keyboard stays with what had it.
-            window.isHidden = false
-            return window
+        NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: nil) { [weak self] note in
+            nonisolated(unsafe) let object = note.object
+            MainActor.assumeIsolated {
+                guard let scene = object as? UIScene else { return }
+                self?.covers[ObjectIdentifier(scene)] = nil
+            }
         }
     }
 
-    private func hide() {
-        for window in windows { window.isHidden = true }
-        windows = []
+    private func left(_ scene: UIWindowScene, background: Bool) {
+        guard Self.hides(background: background, lock: Settings.shared.appLock, authenticating: AppLock.authenticating),
+              covers[ObjectIdentifier(scene)] == nil else { return }
+        let window = UIWindow(windowScene: scene)
+        // Over alerts and the keyboard too.
+        window.windowLevel = .alert + 1
+        window.rootViewController = UIHostingController(rootView: CoverView())
+        // Shown without becoming the key window: the keyboard stays with what had it.
+        window.isHidden = false
+        covers[ObjectIdentifier(scene)] = window
+    }
+
+    private func uncover(_ scene: UIWindowScene) {
+        guard let window = covers.removeValue(forKey: ObjectIdentifier(scene)) else { return }
+        // Locked first, when it is time, and drawn so: nothing shows in between.
+        lock.willEnterForeground()
+        Task { window.isHidden = true }
     }
 
     /// Face ID's own prompt, asked for by the app, doesn't hide what it is about.
-    nonisolated static func covers(_ phase: ScenePhase, lock: Bool, authenticating: Bool) -> Bool {
-        switch phase {
-        case .active: false
-        case .inactive: lock && !authenticating
-        default: lock
-        }
+    nonisolated static func hides(background: Bool, lock: Bool, authenticating: Bool) -> Bool {
+        lock && (background || !authenticating)
     }
 }
 

@@ -652,20 +652,15 @@ struct SettingsDraft: Equatable {
         listedModes = modes
         self.current = current
         self.catalog = catalog
-        if let model = settings.model {
-            if catalog.contains(where: { $0.model == model }) {
-                self.model = .named(model)
-                otherModel = ""
-            } else {
-                self.model = .other
-                otherModel = model
-            }
-        } else {
-            self.model = .standard
-            otherModel = ""
-        }
+        (model, otherModel) = Self.picked(settings.model, in: catalog)
         effort = settings.effort
         mode = settings.mode
+    }
+
+    /// How `model` is picked: by its name when the catalog has it, otherwise typed in.
+    private static func picked(_ model: String?, in catalog: [AgentModel]) -> (Model, String) {
+        guard let model else { return (.standard, "") }
+        return catalog.contains { $0.model == model } ? (.named(model), "") : (.other, model)
     }
 
     /// Takes the catalog the Mac gave: a model the form began with (remembered, or the
@@ -793,15 +788,29 @@ struct SettingsDraft: Equatable {
     }
 
     /// The running session's settings changed from `before` to `now` meanwhile, from another device,
-    /// say: an untouched draft shows the new ones. An edited one keeps its model and effort, and
-    /// takes the mode: Model and Effort doesn't show it, so it mustn't put back the one before.
+    /// say: an untouched draft shows the new ones. An edited one keeps what was changed in it, and
+    /// takes the rest, as the Mac will (`kept`).
     mutating func follow(_ now: LaunchSettings, from before: LaunchSettings) {
         if settings == before {
             self = SettingsDraft(agent: agent, settings: now, current: now, catalog: catalog, modes: listedModes)
         } else {
+            let kept = kept
             current = now
             mode = now.mode
+            if kept.contains(.model) { (model, otherModel) = Self.picked(now.model, in: catalog) }
+            if kept.contains(.effort) { effort = now.effort }
         }
+    }
+
+    /// What isn't changed here, and is the session's to keep: another device may change it as this
+    /// is sent. The mode always: Model and Effort doesn't show it.
+    var kept: Set<LaunchSettings.Name> {
+        var kept: Set<LaunchSettings.Name> = [.mode]
+        guard let settings, let current else { return kept }
+        if settings.model == current.model { kept.insert(.model) }
+        // The level goes with the model it was picked for.
+        if settings.effort == current.effort, settings.model == current.model { kept.insert(.effort) }
+        return kept
     }
 
     /// Different from what the session has now (always for a launch).

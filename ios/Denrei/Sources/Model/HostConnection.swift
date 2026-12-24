@@ -959,7 +959,7 @@ final class HostConnection: Identifiable {
                 switch e.body {
                 case .launchUpdated(let launch):
                     applyLaunch(launch)
-                case let .notice(level, code, text, launch):
+                case let .notice(level, code, text, launch, _):
                     launchNotice(code, launch)
                     // About a launch not bound to a session (one that couldn't be stopped);
                     // replayed too, when recent. One that says a stop succeeded only takes
@@ -984,7 +984,7 @@ final class HostConnection: Identifiable {
                 sessions[e.s] = model
                 giveDrafts()
             }
-            if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
+            if case let .notice(_, code, _, launch, _) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             if case let .promptState(command, state, _, _) = e.body, state == .discarded || state == .rejected, let sent = sentPrompts.first(where: { $0.commandID == command }) {
                 // What a launch was sent with, not delivered: its row says so, with the words, or they
@@ -1415,6 +1415,10 @@ final class HostConnection: Identifiable {
     func keep(_ request: LaunchRequest, of id: String? = nil, commandID: String) {
         sentPrompts.removeAll { $0.commandID == commandID }
         sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
+        // The images of a launch that failed, and can't be asked for again any more, go too.
+        for id in openedDrafts.keys where launches[id]?.state == .failed && sentRequest(id) == nil {
+            openedDrafts[id] = nil
+        }
     }
 
     /// What was written before a conversation was opened to be read, by its launch, until its session

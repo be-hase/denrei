@@ -142,6 +142,8 @@ struct SessionCommandsTests {
         session.draft = "/compact keep the API"
         let first = session.sending(command: "compact", args: "keep the API", now: now)
         #expect(session.draft.isEmpty)
+        // Sent twice on purpose: two commands.
+        #expect(session.sending(command: "compact", args: "keep the API", now: now) != first)
         session.commandFailed(first, refused: false)
         #expect(session.draft == "/compact keep the API")
         #expect(session.sending(command: "compact", args: "keep the API", now: now + 30) == first)
@@ -173,6 +175,29 @@ struct SessionCommandsTests {
         try session.apply(event(3, #""kind":"command.output","command_id":"\#(diff)","name":"diff","text":"No changes.""#), live: true)
         session.commandFailed(diff, refused: false)
         #expect(session.draft.isEmpty)
+    }
+
+    /// `/compact` waits for its turn as an instruction does, and may be dropped without having run:
+    /// its words come back, and sent again it is another command.
+    @Test func aCompactionThatWasDroppedCanBeSentAgain() throws {
+        let session = try model()
+        for lost in [false, true] {
+            session.draft = "/compact"
+            let id = session.sending(command: "compact", args: "")
+            if lost { session.commandFailed(id, refused: false) } else { session.commandTaken(id) }
+            try session.apply(event(lost ? 3 : 2, #""kind":"prompt.state","command_id":"\#(id)","state":"discarded","reason":"no""#), live: true)
+            #expect(session.draft == "/compact" && session.sentCommands.isEmpty)
+        }
+    }
+
+    /// Another device's command of the same name failed: this one still runs.
+    @Test func anotherDevicesFailureLeavesTheCommandSentHere() throws {
+        let session = try model()
+        let id = session.sending(command: "review", args: "the parser")
+        session.commandTaken(id)
+        let failed = #""kind":"notice","level":"warn","code":"command.failed","command_id":"theirs","text":"/review failed (no).","detail":{"code":"command_failed","name":"review","reason":{"text":"no"}}"#
+        try session.apply(event(2, failed), live: true)
+        #expect(session.draft.isEmpty && session.sentCommands.map(\.id) == [id])
     }
 
     /// What a command was to do isn't lost when it fails later, or while something else is written.

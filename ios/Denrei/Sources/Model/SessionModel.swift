@@ -646,8 +646,16 @@ final class SessionModel: Identifiable {
         /// What the composer had for it.
         let written: String
         let at: Date
-        /// The Mac answered that it runs it.
-        var taken = false
+        var state = State.sent
+
+        enum State {
+            /// Waiting for the Mac's answer.
+            case sent
+            /// The Mac answered that it runs it.
+            case taken
+            /// The answer didn't come: the Mac may have it.
+            case lost
+        }
     }
     private(set) var sentCommands: [SentCommand] = []
 
@@ -657,9 +665,10 @@ final class SessionModel: Identifiable {
     func sending(command name: String, args: String, now: Date = .now) -> String {
         let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = ""
-        if let same = sentCommands.last(where: { $0.name == name && $0.args == args && !$0.taken }),
-           now.timeIntervalSince(same.at) < 10 * 60 {
-            return same.id
+        if let i = sentCommands.lastIndex(where: { $0.name == name && $0.args == args && $0.state == .lost }),
+           now.timeIntervalSince(sentCommands[i].at) < 10 * 60 {
+            sentCommands[i].state = .sent
+            return sentCommands[i].id
         }
         let command = SentCommand(id: UUIDv7.make(), name: name, args: args, written: written, at: now)
         sentCommands = Array((sentCommands + [command]).suffix(8))
@@ -668,7 +677,7 @@ final class SessionModel: Identifiable {
 
     /// The Mac runs command `id`.
     func commandTaken(_ id: String) {
-        if let i = sentCommands.firstIndex(where: { $0.id == id }) { sentCommands[i].taken = true }
+        if let i = sentCommands.firstIndex(where: { $0.id == id }) { sentCommands[i].state = .taken }
     }
 
     /// Command `id` didn't go through: its words are back in the composer. `refused`: the Mac
@@ -678,7 +687,7 @@ final class SessionModel: Identifiable {
         guard let i = sentCommands.firstIndex(where: { $0.id == id }) else { return }
         let command = sentCommands[i]
         items.removeAll { $0.id.hasPrefix("running-\(command.name)-") }
-        if refused { sentCommands.remove(at: i) }
+        if refused { sentCommands.remove(at: i) } else { sentCommands[i].state = .lost }
         giveBack(command)
     }
 
@@ -688,7 +697,7 @@ final class SessionModel: Identifiable {
         let now = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if now.isEmpty {
             draft = command.written
-        } else if !command.args.isEmpty, now != command.written {
+        } else if !command.args.isEmpty, !now.contains(command.written) {
             draft = draft.appending(dictation: command.written)
         }
     }
@@ -699,7 +708,7 @@ final class SessionModel: Identifiable {
     private func commandOver(id: String? = nil, name: String) -> SentCommand? {
         guard let i = sentCommands.firstIndex(where: { id == nil ? $0.name == name : $0.id == id }) else { return nil }
         let command = sentCommands.remove(at: i)
-        if !command.taken, draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written { draft = "" }
+        if command.state == .lost, draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written { draft = "" }
         return command
     }
 
@@ -826,6 +835,9 @@ final class SessionModel: Identifiable {
                 }
             }
         case let .promptState(commandID, state, reason, position):
+            // `/compact`, which waited for its turn like an instruction, and never ran.
+            if state == .discarded || state == .rejected,
+               let command = commandOver(id: commandID, name: "compact") { giveBack(command) }
             // Another device's, or one from before the app started, is only told.
             let back = comesBack(commandID, state, reason)
             if back, let i = handed.firstIndex(where: { $0.id == commandID }) {
@@ -871,14 +883,14 @@ final class SessionModel: Identifiable {
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, code, text, _):
+        case let .notice(level, code, text, _, command):
             if code == "turn.stopped" { turnStopped = true }
             // A command that failed says so itself.
             if code == "command.failed" {
                 items.removeAll { $0.id.hasPrefix("running-") }
                 // What it was to do is there to send again.
                 if case .object(let d)? = text.detail, case .string(let name)? = d["name"],
-                   let command = commandOver(name: name), !command.args.isEmpty { giveBack(command) }
+                   let command = commandOver(id: command, name: name) { giveBack(command) }
             }
             if code == "command.compacted" { commandOver(name: "compact") }
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).

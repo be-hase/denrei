@@ -1193,7 +1193,8 @@ public struct Event: Decodable, Sendable {
         case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
         case promptState(commandID: String, state: PromptState, reason: MacText?, position: Int?)
         /// `launch`: the launch a `launch.*` notice is about.
-        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil)
+        /// `command`: the `session.command` it is about (`command.failed`), from a Mac that says it.
+        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil, command: String? = nil)
         /// What a command the daemon ran said (`/context`, `/usage`).
         case commandOutput(CommandOutput)
         /// A question of a side chat was asked, answered or given up, or the side chat cleared.
@@ -1304,7 +1305,7 @@ public struct Event: Decodable, Sendable {
         case "notice":
             return .notice(
                 level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
-                launch: c.opt("launch"))
+                launch: c.opt("launch"), command: c.opt("command_id"))
         case "command.output":
             let args: String? = c.opt("args")
             return .commandOutput(CommandOutput(
