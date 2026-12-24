@@ -43,10 +43,11 @@ const MAX_ECHOES: usize = 32;
 /// Sessions whose transcripts are read between hooks at once (`tails_wanted`).
 const MAX_TAILS: usize = 8;
 const BACKLOG_PAGE: usize = 1000;
-/// Largest tool input (serialized) that devices may approve; larger ones go to the PC.
+/// Largest tool input (serialized) that devices may approve; larger ones aren't asked there.
 const MAX_APPROVAL_INPUT: usize = 128 * 1024;
 
-/// One hook call, as sent by `denrei hook`.
+/// One report of an agent the daemon runs, which its driver makes in the shape of the agent's
+/// hook of that name ("hook" below).
 #[derive(Debug, Clone)]
 pub struct HookCall {
     pub agent: Agent,
@@ -141,13 +142,13 @@ impl BaseCheck {
 /// Session state a diff was computed for: rc epoch and turn generation.
 pub type DiffToken = (i64, i64);
 
-/// What the control socket should do with a hook call.
+/// What the driver should do with its report.
 pub enum HookReply {
     /// Answer at once; `None` means no output.
     Done(Option<Value>),
-    /// A `Stop` hook waiting for an instruction.
+    /// A `Stop`: the driver waits for an instruction.
     StopWait(StopWait),
-    /// Hand an instruction to the hook (two-phase: deliver, ack, confirm).
+    /// Hand an instruction to the driver (two-phase: deliver, ack, confirm).
     Deliver(Delivery),
     /// A `PermissionRequest` waiting for a decision.
     PermWait(PermWait),
@@ -185,7 +186,7 @@ pub enum WaitSignal {
     Release,
 }
 
-/// Result of polling a waiting `Stop` hook.
+/// Result of polling a wait for an instruction.
 pub enum StopPoll {
     Deliver(Delivery),
     Wait,
@@ -423,7 +424,7 @@ pub struct Engine {
     /// Bumped when host details that open channels carry change (the discovery key).
     host_changes: tokio::sync::watch::Sender<u64>,
     pending_events: Vec<Event>,
-    /// Approval answers, released to the waiting hooks only once the decision is stored.
+    /// Approval answers, released to the waiting drivers only once the decision is stored.
     outbox: Vec<(oneshot::Sender<PermOutcome>, PermOutcome)>,
     ops: Vec<StoreOp>,
     dirty: HashSet<String>,
@@ -436,8 +437,8 @@ pub struct Engine {
     approval_base: Option<Value>,
     /// The current command's check of an approval's files (`set_base_check`).
     base_checked: Option<BaseCheck>,
-    /// Device decisions on their way to their hooks, by approval key: what was recorded,
-    /// until the hook took it (`decision_delivered`, `decision_undelivered`).
+    /// Device decisions on their way to their drivers, by approval key: what was recorded,
+    /// until the driver took it (`decision_delivered`, `decision_undelivered`).
     handed_over: VecDeque<(u64, i64, ApprovalRec)>,
     /// Events made while recovering from a restart, before anything could follow them.
     recovered: Vec<Event>,
@@ -900,7 +901,7 @@ impl Engine {
                 );
             }
         }
-        // Decided on a device, but the daemon stopped before the hook took it: the agent
+        // Decided on a device, but the daemon stopped before the driver took it: the agent
         // never had it.
         for a in self.store.undelivered_approvals()? {
             self.ops.push(StoreOp::Approval(a.clone()));
@@ -1184,7 +1185,7 @@ impl Engine {
         let ops = std::mem::take(&mut self.ops);
         if let Err(e) = self.store.apply(&ops) {
             // Sticky: memory and the database now disagree until the daemon restarts.
-            // Unstored events and decisions are dropped: waiting hooks fall back to the PC.
+            // Unstored events and decisions are dropped: the waiting drivers get none.
             tracing::error!(error = %e, "store write failed");
             self.store_failed = true;
             self.pending_events.clear();
@@ -1496,7 +1497,7 @@ impl Engine {
         // How long it stays listed counts from its end (`maintenance`), however long it was
         // idle before.
         s.rec.last_active_at = now_ms();
-        // Not followed without rc: what an rc on finds running is learnt from its hooks.
+        // Not followed without rc: what a new launch finds running is learnt from its reports.
         s.background.clear();
         s.subagents.clear();
         self.dirty.insert(sid.to_owned());
@@ -2581,7 +2582,7 @@ impl Engine {
         self.handed_over.push_back((key, n, rec));
     }
 
-    /// The hook waiting with `key` took the device's decision.
+    /// The driver waiting with `key` took the device's decision.
     pub fn decision_delivered(&mut self, key: u64) {
         let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
             return;
@@ -2595,9 +2596,8 @@ impl Engine {
         self.commit();
     }
 
-    /// The hook waiting with `key` went away as the device's decision was handed to it:
-    /// the agent asks at the PC, or has its answer from there. What was recorded and
-    /// shown as the device's decision is corrected.
+    /// The driver waiting with `key` went away as the device's decision was handed to it. What
+    /// was recorded and shown as the device's decision is corrected.
     pub fn decision_undelivered(&mut self, sid: &str, key: u64) {
         let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
             return;
@@ -2612,7 +2612,7 @@ impl Engine {
             self.commit();
             return;
         }
-        tracing::info!(sid, n, "a device's decision didn't reach its hook");
+        tracing::info!(sid, n, "a device's decision didn't reach the agent");
         let rec = ApprovalRec {
             status: "expired",
             device_open: false,
@@ -2786,7 +2786,7 @@ impl Engine {
         })
     }
 
-    /// A waiting `Stop` hook was woken.
+    /// A wait for an instruction was woken.
     pub fn stop_poll(&mut self, sid: &str, waiter: u64) -> StopPoll {
         let current = self
             .sessions
@@ -2927,9 +2927,9 @@ impl Engine {
     }
 
     /// Discards the instructions `owner` sent that are still queued, in every session: its
-    /// device was revoked (docs/spec/06-security.md#revocation). One being handed to a
-    /// `Stop` hook isn't delivered: the hook's take of it no longer matches, and the hook
-    /// ends with nothing (as when a stop discards the queue).
+    /// device was revoked (docs/spec/06-security.md#revocation). One being handed
+    /// to a driver isn't delivered: the driver's take of it no longer matches (as when a stop
+    /// discards the queue).
     pub(super) fn discard_queued_from(&mut self, owner: &str, reason: Text) {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in ids {

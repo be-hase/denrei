@@ -1293,7 +1293,7 @@ impl Engine {
         }
     }
 
-    // ------------------------------------------------------------ hooks
+    // ------------------------------------------------------------ prompts
 
     /// Queues the device's prompt of bound launch `id` in its session, once.
     pub(super) fn queue_launch_prompt(&mut self, id: &str) {

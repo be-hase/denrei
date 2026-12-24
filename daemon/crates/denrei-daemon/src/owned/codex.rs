@@ -3001,7 +3001,7 @@ impl Thread {
                         == Some("allow")
                 });
                 // An allow reaches Codex only after the same final check, and the same
-                // record, as a hook's (`owned_finish_allow`): a stop or rc off since the
+                // record (`owned_finish_allow`): a stop or rc off since the
                 // tap withholds it.
                 let sent = if allow {
                     match self.e().owned_finish_allow(&self.sid, key) {

@@ -379,7 +379,7 @@ pub enum StoreOp {
         owner: String,
         sent_at: i64,
     },
-    /// A device's decision of approval `seq` is on its way to its hook (`true`), or that
+    /// A device's decision of approval `seq` is on its way to its driver (`true`), or that
     /// is over (`false`): taken, or corrected.
     Handoff {
         session_id: String,
@@ -965,7 +965,7 @@ impl Store {
         rows.collect()
     }
 
-    /// Approvals decided on a device whose hook never took the decision (`Handoff`).
+    /// Approvals decided on a device whose driver never took the decision (`Handoff`).
     pub fn undelivered_approvals(&self) -> rusqlite::Result<Vec<ApprovalRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT a.session_id, a.seq, a.turn_gen, a.tool_use_id, a.tool_name, a.input_json,

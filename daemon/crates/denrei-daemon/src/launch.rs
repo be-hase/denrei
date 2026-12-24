@@ -56,8 +56,8 @@ pub fn new_id() -> String {
     random_chars(8)
 }
 
-/// Whether `id` is a UUID in its usual form (lowercase or not): a session id the agent
-/// gave its hooks, taken as a positional argument (or an option's value) only then, so it
+/// Whether `id` is a UUID in its usual form (lowercase or not): a session id of an
+/// agent's, taken as a positional argument (or an option's value) only then, so it
 /// can never read as a flag.
 pub fn is_uuid(id: &str) -> bool {
     id.len() == 36
