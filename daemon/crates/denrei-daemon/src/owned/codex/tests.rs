@@ -1277,6 +1277,53 @@ async fn a_call_of_the_apps_own_tool_is_the_apps_to_answer() {
     rig.driver.abort();
 }
 
+/// Once one call of the app's tools wasn't answered, the next don't wait as long: a turn that makes
+/// several isn't held up for each. One that is answered has them wait again.
+#[tokio::test]
+async fn calls_of_the_apps_tools_wait_less_once_nobody_answered() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, _) = rig.running("go", "t1").await;
+    let call = |c: &Server, id: i64, item: &str| {
+        c.ask(
+            id,
+            "item/tool/call",
+            json!({"threadId": THREAD, "turnId": "t1", "callId": item, "tool": "app_tool",
+                "arguments": {}}),
+        );
+        Instant::now()
+    };
+    let first = call(&c, 81, "c1");
+    c.error(81).await;
+    assert!(first.elapsed() >= TOOL_WAIT);
+    // (the fake answers the call as Codex does, once it is declined)
+    let done = |c: &Server, item: &str| {
+        c.note(
+            "item/completed",
+            json!({"threadId": THREAD, "turnId": "t1",
+                "item": {"type": "dynamicToolCall", "id": item, "status": "failed"}}),
+        );
+    };
+    done(&c, "c1");
+    // (the shortest of a few: a busy machine only makes one longer)
+    let mut waits = Vec::new();
+    for n in 0..5 {
+        let item = format!("again{n}");
+        let next = call(&c, 90 + n, &item);
+        c.error(90 + n).await;
+        waits.push(next.elapsed());
+        done(&c, &item);
+    }
+    assert!(waits.iter().min().unwrap() < &TOOL_WAIT, "{waits:?}");
+    // The app is there after all, and answers this one.
+    call(&c, 83, "c3");
+    done(&c, "c3");
+    tokio::time::sleep(TOOL_WAIT_AGAIN * 2).await;
+    let again = call(&c, 84, "c4");
+    c.error(84).await;
+    assert!(again.elapsed() >= TOOL_WAIT, "{:?}", again.elapsed());
+    rig.driver.abort();
+}
+
 #[tokio::test]
 async fn a_request_denrei_doesnt_show_is_declined_in_its_turn_and_left_to_the_mac_in_one_of_the_macs()
  {

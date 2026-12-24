@@ -136,6 +136,12 @@ const CALL_WAIT: Duration = Duration::from_millis(1500);
 const TOOL_WAIT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const TOOL_WAIT: Duration = Duration::from_millis(700);
+/// And once a call wasn't answered, or in a copy, which the app doesn't have: one after the other
+/// would hold a turn up for minutes.
+#[cfg(not(test))]
+const TOOL_WAIT_AGAIN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const TOOL_WAIT_AGAIN: Duration = Duration::from_millis(100);
 /// How long a thread has been idle when it is let go of for the ChatGPT app.
 const WANTED_AFTER: Duration = Duration::from_millis(300);
 /// How long Codex has to unload a thread it was told to free at once (after a second).
@@ -503,6 +509,9 @@ struct Thread {
     answered: HashMap<String, Answered>,
     /// Calls of another client's tools, until that one answers.
     tool_calls: Vec<ToolCall>,
+    /// Nobody seems to be there for them (`TOOL_WAIT_AGAIN`), until one is answered or the Mac
+    /// starts a turn.
+    tools_unanswered: bool,
     /// Requests of a turn whose owner isn't told yet: handled once it is.
     parked: Vec<(Value, String, Value)>,
     /// Requests left to the Mac in an unsure turn (its id, method and turn), until Codex
@@ -662,6 +671,7 @@ pub(super) async fn drive(
         asking: HashMap::new(),
         answered: HashMap::new(),
         tool_calls: Vec::new(),
+        tools_unanswered: false,
         parked: Vec::new(),
         left: Vec::new(),
         ended: std::collections::VecDeque::new(),
@@ -1937,6 +1947,7 @@ impl Thread {
                     // Codex has a rollout of it from the start.
                     self.ran = true;
                     self.ran_known = true;
+                    self.tools_unanswered = true;
                     // Asked anew: the app may have let the original go since it was last looked for,
                     // and its session then goes on.
                     let original = format!("codex:{}", s.thread);
@@ -3077,7 +3088,12 @@ impl Thread {
                 item: s("callId"),
                 thread: s("threadId"),
                 turn: s("turnId"),
-                due: Instant::now() + TOOL_WAIT,
+                due: Instant::now()
+                    + if self.tools_unanswered {
+                        TOOL_WAIT_AGAIN
+                    } else {
+                        TOOL_WAIT
+                    },
             });
             return;
         }
@@ -3188,6 +3204,12 @@ impl Thread {
             };
             if ours {
                 self.unshown(c.id, "item/tool/call", Owner::Ours, None);
+                self.tools_unanswered = true;
+            }
+        }
+        if self.tools_unanswered {
+            for c in &mut self.tool_calls {
+                c.due = c.due.min(now + TOOL_WAIT_AGAIN);
             }
         }
     }
@@ -3452,7 +3474,12 @@ impl Thread {
             "turn/completed" => p.pointer("/turn/id") == Some(&json!(c.turn)),
             _ => false,
         };
+        let waiting = self.tool_calls.len();
         self.tool_calls.retain(|c| !over(c));
+        // (one declined for it is no longer here)
+        if method == "item/completed" && self.tool_calls.len() < waiting {
+            self.tools_unanswered = false;
+        }
         let thread = p.get("threadId").and_then(Value::as_str);
         if thread.is_some_and(|t| t != self.thread) || (!self.open && method != "thread/closed") {
             if let Some(t) = thread
@@ -3713,6 +3740,10 @@ impl Thread {
     /// The turn not told yet is `owner`'s: one of the Mac's shows with its prompt, and
     /// its requests are handled.
     async fn turn_is(&mut self, owner: Owner) {
+        if owner == Owner::Mac {
+            // Who started it may be the app.
+            self.tools_unanswered = false;
+        }
         let Some(t) = self.turn.as_mut() else {
             return;
         };
