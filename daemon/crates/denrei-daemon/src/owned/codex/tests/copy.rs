@@ -447,8 +447,12 @@ async fn the_originals_session_goes_on_if_it_is_free_by_then() {
     c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "idle"));
     rig.until("the copy is open", |e| e.session(SID).is_some())
         .await;
-    let original = lock(&rig.engine).session(ORIGINAL_SID).unwrap();
-    assert!(original.rc && original.launch.unwrap().mac.is_none());
+    // It is looked for among all processes, which can take a moment longer.
+    rig.until("the original is free", |e| {
+        let original = e.session(ORIGINAL_SID).unwrap();
+        original.rc && original.launch.unwrap().mac.is_none()
+    })
+    .await;
     rig.driver.abort();
 }
 
