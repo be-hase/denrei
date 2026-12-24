@@ -1068,7 +1068,7 @@ pub(crate) async fn run_hook(
     let turn_gen = {
         let e = lock(&engine);
         e.of_parent_turn(agent, &mut input);
-        e.hook_turn_gen_for(agent, &event, &input)
+        e.hook_turn_gen(agent, &input)
     };
     // An image in a tool's result, for `image_wanted`, unless the driver found one.
     let image = (event == "PostToolUse" && input.get("denrei_image").is_none())

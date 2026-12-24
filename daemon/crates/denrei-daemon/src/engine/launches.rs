@@ -577,28 +577,6 @@ impl Engine {
         self.launch_of(sid).is_some_and(|l| l.rec.stop_pending)
     }
 
-    /// Session `sid` ended (its `SessionEnd`, or as one would close it): a launch still bound
-    /// to it is over, since its process ended with it. Nothing is stopped; a stop under way
-    /// stays to do. A Claude stop that failed (and isn't being tried again) has nothing
-    /// left to stop: the process it was for has ended, so it no longer keeps the session
-    /// busy. A resume of the conversation starts a launch of its own.
-    pub(super) fn launch_session_ended(&mut self, sid: &str) {
-        let Some(id) = self.launch_of(sid).map(|l| l.rec.id.clone()) else {
-            return;
-        };
-        let Some(l) = self.launches.get_mut(&id) else {
-            return;
-        };
-        if l.rec.state != LaunchState::Bound {
-            return;
-        }
-        self.owned_stop(&id);
-        let l = self.launches.get_mut(&id).expect("checked");
-        l.rec.state = LaunchState::Ended;
-        l.rec.reason = Some(Text::session_closed());
-        self.launch_changed(&id);
-    }
-
     /// docs/spec/03-session-lifecycle.md#daemon-restart, step 4.
     pub(super) fn recover_launches(&mut self) -> anyhow::Result<()> {
         for rec in self.store.load_launches()? {

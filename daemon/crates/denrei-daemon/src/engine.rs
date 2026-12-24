@@ -304,9 +304,6 @@ struct InflightTool {
     agent_id: Option<String>,
 }
 
-/// `HookCall::turn_gen` of a `SessionEnd` that arrived before its session was known.
-pub const NO_SESSION_GEN: i64 = i64::MIN;
-
 /// Requests left to the PC kept per session (`Session::make_room`).
 const MAX_HANDED_BACK: usize = 32;
 
@@ -338,8 +335,6 @@ pub struct Session {
     bound: HashSet<String>,
     /// The seq of the latest `session.connected` or `session.disconnected` (in memory).
     conn_seq: i64,
-    /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
-    interrupted: Option<String>,
     /// Launched sessions: the launch (`launches.rs`).
     launch: Option<denrei_proto::LaunchRef>,
     /// The stops each sender sent, by its own clock, and when each was taken (the
@@ -416,7 +411,6 @@ impl Session {
             pc_turn_seq,
             bound: HashSet::new(),
             conn_seq: 0,
-            interrupted: None,
             launch: None,
             stops: HashMap::new(),
             tail_hold: None,
@@ -2207,36 +2201,26 @@ impl Engine {
             }
             return HookReply::Done(None);
         }
-        // An end handled after the session moved on (resumed meanwhile) is of the earlier run.
-        if event == "SessionEnd" && self.stop_from_before(&sid) {
-            return HookReply::Done(None);
-        }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
-            // A late hook from an earlier turn reports an old mode and rollout, and an
-            // interrupt of an earlier turn is ignored before it changes anything.
-            // Input (a new turn's included) is always current.
+            // A late hook from an earlier turn reports an old mode and rollout. Input (a new
+            // turn's included) is always current.
             let prompt = event == "UserPromptSubmit";
             // Codex input of an older turn, handled late, reports an old mode too.
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (prompt && self.is_older_codex_turn(&sid, &input))
-                || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
                 || (event == "Stop"
                     && self.stop_from_before(&sid)
                     && !self.codex_newer_turn(&sid, &input))
-                || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
-            if !stale && !prompt && event != "SessionEnd" {
+                || (!prompt && self.stale_gen(&sid, &input));
+            if !stale && !prompt {
                 if self.is_unseen_turn(&sid, &input) {
                     self.unseen_turn(&sid, &input);
                 } else {
                     self.unseen_turn_rc_off(&sid, &input);
                 }
             }
-            if stale {
-                if event == "Interrupt" {
-                    return HookReply::Done(None);
-                }
-            } else {
+            if !stale {
                 // Codex: the sandbox is read from the rollout the latest hook of the session's
                 // own agent named. A subagent's hook names the subagent's rollout, and its
                 // sandbox is checked on its own.
@@ -2254,7 +2238,7 @@ impl Engine {
                 // (Codex) a sandbox that is off or can't be verified.
                 // A subagent's hook vouches for its own sandbox, not the session's (checked
                 // from the session's own hooks, and before each delivery).
-                if !self.check_unsafe(&sid, &input) && event != "SessionEnd" {
+                if !self.check_unsafe(&sid, &input) {
                     match subagent {
                         Some(rollout) => {
                             self.drop_unsafe_subagent(&sid, Some(rollout), sandbox.as_ref());
@@ -2293,18 +2277,6 @@ impl Engine {
             "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
             "PermissionRequest" => self.on_permission_request(&sid, &input, diff, base),
             "Stop" => self.on_stop(&sid, &input),
-            "Interrupt" => {
-                self.on_interrupt(&sid, &input);
-                HookReply::Done(None)
-            }
-            "Notification" => {
-                self.on_notification(&sid, &input);
-                HookReply::Done(None)
-            }
-            "SessionEnd" => {
-                self.on_session_end(&sid);
-                HookReply::Done(None)
-            }
             _ => HookReply::Done(None),
         }
     }
@@ -2396,14 +2368,6 @@ impl Engine {
         s_str(input, "transcript_path").map(str::to_owned)
     }
 
-    /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
-    /// The generation a hook arrived in. For a `SessionEnd` of a session not known then,
-    /// `NO_SESSION_GEN`: a session attached meanwhile is not the one it ends.
-    pub fn hook_turn_gen_for(&self, agent: Agent, event: &str, input: &Value) -> Option<i64> {
-        self.hook_turn_gen(agent, input)
-            .or_else(|| (event == "SessionEnd").then_some(NO_SESSION_GEN))
-    }
-
     /// Codex: a subagent's hooks come in its parent's session, naming the subagent
     /// (`agent_id`) and its own turn. As one arrives, it is made a hook of the session's turn
     /// then, which waits for the subagent: a hook handled after that turn ended is a late
@@ -2421,6 +2385,7 @@ impl Engine {
         }
     }
 
+    /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
     pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
         let sid = session_key(agent, input)?;
         self.sessions.get(&sid).map(|s| s.rec.turn_gen)
@@ -2803,21 +2768,19 @@ impl Engine {
             .prompts_before
             .as_ref()
             .is_some_and(|(g, list)| *g == s.rec.turn_gen && list.contains(&pid));
-        // A hook of a turn an interrupt already ended (handled late) ends or opens nothing.
-        let stale = s.interrupted.as_ref() == Some(&pid)
-            || s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
-                *cur != pid
-                    && !before
-                    && match turn_newer(cur, &pid) {
-                        // Codex turn ids tell which turn is older, after a restart too.
-                        Some(newer) => !newer,
-                        None => {
-                            s.rec.synced
-                                && s.rec.turn_origin == Some(Origin::Pc)
-                                && s.rec.turn != TurnState::Idle
-                        }
+        let stale = s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
+            *cur != pid
+                && !before
+                && match turn_newer(cur, &pid) {
+                    // Codex turn ids tell which turn is older, after a restart too.
+                    Some(newer) => !newer,
+                    None => {
+                        s.rec.synced
+                            && s.rec.turn_origin == Some(Origin::Pc)
+                            && s.rec.turn != TurnState::Idle
                     }
-            });
+                }
+        });
         if stale {
             tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
@@ -2886,11 +2849,10 @@ impl Engine {
             return false;
         };
         s.rec.agent == Agent::Codex
-            && (s.interrupted.as_ref() == Some(&pid)
-                || s.rec
-                    .turn_prompt_id
-                    .as_ref()
-                    .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false)))
+            && s.rec
+                .turn_prompt_id
+                .as_ref()
+                .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false))
     }
 
     /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
@@ -3671,8 +3633,7 @@ impl Engine {
         }
         let s = self.sessions.get_mut(sid).expect("rc on");
         if s.rec.agent == Agent::Codex {
-            // The turn whose Stop hook waits, also when it is the first hook seen after a
-            // gap: an interrupt of it ends the wait.
+            // The turn whose Stop hook waits, also when it is the first hook seen after a gap.
             s.rec.turn_prompt_id = prompt_id(input).or(s.rec.turn_prompt_id.take());
         }
         if was_stopping {
@@ -3974,7 +3935,7 @@ impl Engine {
     /// continued with it: delivered. Input that starts another turn, that turn's `Stop`
     /// without `stop_hook_active`, or the end of the session shows it didn't: discarded.
     /// Hooks of other turns (a late one from an earlier turn) and more input for the same
-    /// turn settle nothing, and an `Interrupt` leaves it unknown (`on_interrupt`).
+    /// turn settle nothing.
     fn settle_sent(&mut self, sid: &str, event: &str, input: &Value) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
@@ -3986,7 +3947,6 @@ impl Engine {
         let same_turn = turn.is_none() || pid.is_none() || pid == *turn;
         let continued = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
         let delivered = match event {
-            "SessionEnd" => false,
             "UserPromptSubmit" if !same_turn => false,
             _ if !same_turn => return,
             "PreToolUse" | "PostToolUse" | "PermissionRequest" => true,
@@ -4101,107 +4061,6 @@ impl Engine {
                 EventBody::prompt_state(command_id, PromptState::Queued, None, Some(position)),
             );
         }
-    }
-
-    /// Codex runs the `Interrupt` hook after the turn is detached, so a newer turn may
-    /// already be running: an interrupt applies only to its own turn.
-    fn is_stale_interrupt(&self, sid: &str, input: &Value) -> bool {
-        let Some(s) = self.sessions.get(sid) else {
-            return false;
-        };
-        // An interrupt naming a newer turn (Codex turn ids tell) is that turn's.
-        let stale = matches!(
-            (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
-            (Some(pid), Some(cur)) if pid != *cur && turn_newer(cur, &pid) != Some(true)
-        );
-        if stale {
-            tracing::debug!(sid, "ignored an interrupt of an earlier turn");
-        }
-        stale
-    }
-
-    fn on_interrupt(&mut self, sid: &str, input: &Value) {
-        let Some(s) = self.sessions.get(sid) else {
-            return;
-        };
-        if self.is_stale_interrupt(sid, input) {
-            return;
-        }
-        let was_stopping = s.rec.turn == TurnState::Stopping;
-        let ended = prompt_id(input).or_else(|| s.rec.turn_prompt_id.clone());
-        if let Some(s) = self.sessions.get_mut(sid) {
-            s.interrupted = ended;
-        }
-        if !self.rc_is_on(sid) {
-            // An instruction handed to the turn and not yet taken up may never have been.
-            self.report_unknown_delivery(sid);
-            // The turn ended: a pending or deferred stop is over, and so are its approvals.
-            let deferred = self.sessions[sid].rec.stop_requested;
-            if was_stopping || deferred {
-                self.close_approvals(sid, ApprovalResolution::Pc);
-                if let Some(s) = self.sessions.get_mut(sid) {
-                    s.rec.stop_requested = false;
-                }
-                self.set_turn(sid, TurnState::Idle, None);
-            }
-            return;
-        }
-        self.release_waiter(sid);
-        self.report_unknown_delivery(sid);
-        self.close_approvals(sid, ApprovalResolution::Expired);
-        if let Some(s) = self.sessions.get_mut(sid) {
-            s.inflight.clear();
-            s.rec.stop_requested = false;
-        }
-        if was_stopping {
-            self.emit(
-                sid,
-                EventBody::notice(NoticeLevel::Info, "turn.stopped", Text::stopped(), None),
-            );
-        }
-        self.set_turn(sid, TurnState::Idle, None);
-    }
-
-    fn on_notification(&mut self, sid: &str, input: &Value) {
-        if !self.rc_is_on(sid) {
-            return;
-        }
-        let kind = s_str(input, "notification_type").unwrap_or("");
-        let s = &self.sessions[sid];
-        if kind == "permission_prompt" && s.open_approval().is_some() {
-            return;
-        }
-        // Waiting for input only between turns: one handled after a newer turn started (its
-        // hook waited on the transcript meanwhile) is about an earlier turn. While a background
-        // subagent runs, the agent goes on by itself when it finishes.
-        if kind == "idle_prompt"
-            && (s.waiter.is_some()
-                || s.rec.turn != TurnState::Idle
-                || self.hook_turn_gen.is_some_and(|g| g != s.rec.turn_gen)
-                || s.background.iter().any(|t| t.kind == "subagent"))
-        {
-            return;
-        }
-        let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {
-            return;
-        };
-        let text = self.clip(message, 2000);
-        self.emit(
-            sid,
-            EventBody::notice(
-                NoticeLevel::Info,
-                &format!(
-                    "agent.{}",
-                    if kind.is_empty() {
-                        "notification"
-                    } else {
-                        kind
-                    }
-                ),
-                Text::plain(text),
-                None,
-            ),
-        );
     }
 
     /// `SubagentStart` and `SubagentStop`: the session's list of running subagents, while rc
@@ -4358,43 +4217,11 @@ impl Engine {
         tasks
     }
 
-    fn on_session_end(&mut self, sid: &str) {
-        let Some(s) = self.sessions.get(sid) else {
-            return;
-        };
-        if s.rec.status == SessionStatus::Closed {
-            // Closed before (idle and off for too long): its process ends only now.
-            self.launch_session_ended(sid);
-            return;
-        }
-        let was_on = s.rec.rc;
-        self.launch_session_ended(sid);
-        self.report_unknown_delivery(sid);
-        self.release_waiter(sid);
-        self.discard_queue(sid, Text::session_ended());
-        self.close_approvals(sid, ApprovalResolution::Expired);
-        let s = self.sessions.get_mut(sid).expect("checked");
-        s.inflight.clear();
-        s.background.clear();
-        s.subagents.clear();
-        s.rec.rc = false;
-        s.rec.stop_requested = false;
-        s.rec.status = SessionStatus::Closed;
-        s.rec.closed_at = Some(now_ms());
-        self.dirty.insert(sid.to_owned());
-        if was_on {
-            self.emit(
-                sid,
-                EventBody::disconnected(Origin::Pc, Text::session_ended()),
-            );
-        }
-        self.set_turn(sid, TurnState::Idle, None);
-    }
-
-    /// `session.close`: a session that is rc off, with no launch of it still running and
-    /// no stop of denrei's under way (of its turn, or of its launch's process), is closed as its `SessionEnd` would close it: a turn
-    /// it still shows counts as ended, and its approvals expire. Nothing is stopped: the
-    /// agent's conversation stays, and an rc on in it opens it again.
+    /// `session.close`: a session that is rc off, with no launch of it still running and no
+    /// stop of denrei's under way (of its turn, or of its launch's process), is closed: a turn
+    /// it still shows counts as ended. (With rc off it has nothing queued, and no approval
+    /// open.) Nothing is stopped: the agent's conversation stays, and a launch that resumes it
+    /// opens it again.
     fn close_from_device(&mut self, sid: &str, id: &str, sent_at: i64) -> CommandResult {
         let Some(s) = self.sessions.get(sid) else {
             return CommandResult::err(id, "no_session", Text::unknown_session());
@@ -4421,7 +4248,13 @@ impl Engine {
             return CommandResult::err(id, "busy", Text::close_busy());
         }
         tracing::info!(sid, "closed from a device");
-        self.on_session_end(sid);
+        self.report_unknown_delivery(sid);
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.inflight.clear();
+        s.rec.status = SessionStatus::Closed;
+        s.rec.closed_at = Some(now_ms());
+        self.dirty.insert(sid.to_owned());
+        self.set_turn(sid, TurnState::Idle, None);
         CommandResult::ok(id, Some(Text::closed()))
     }
 
