@@ -7,6 +7,45 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.0</title>
+      <pubDate>Thu, 24 Dec 2026 03:07:38 GMT</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **No plugins, no `/denrei:on`.** denrei runs the sessions itself. In the iPhone app, start a session in a directory where you have used the agent on the Mac, or resume a past conversation there, one you began at the Mac included. Nothing is installed in Claude Code or Codex.
+- **Back at the Mac.** `denrei resume` in a terminal, or **Conversations from your iPhone** in the menu, opens the same conversation in a terminal. **Settings > Open Conversations In** chooses which terminal app.
+- **Continue Here.** A Claude Code conversation that is open in a terminal at the Mac can be taken over from the iPhone: it is closed in that terminal, at once or when its work is done. One the Claude desktop app only shows can be used from the iPhone as it is.
+- **Codex and the ChatGPT app.** Codex lets only one app at a time have a conversation. One the ChatGPT app has open can be read on the iPhone, or continued in a copy. When the iPhone has it, **Try Again** in the ChatGPT app takes it back once nothing runs in it. A Codex conversation can be open in a terminal and on the iPhone at the same time.
+- **Side chat.** Ask about a conversation without adding to it, also while the agent works.
+- **Background tasks.** See the commands and subagents that run beside a turn, what they wrote and what is scheduled, and stop them. Stop ends the turn and leaves them running.
+- **Live dictation.** The words show in the composer as you say them.
+- **Unarchive.** A Codex conversation archived at the Mac can be unarchived from the iPhone.
+
+## Updating from 0.1.4
+
+- **Versions.** denrei needs Claude Code 2.1.354 or later, and Codex 0.179.0 or later.
+- **Remove the plugins.** They do nothing any more. Run the line for each agent you installed one in, then restart the Claude Code and Codex sessions that are open:
+
+  ```sh
+  claude plugin uninstall denrei@denrei
+  codex plugin remove denrei@denrei
+  ```
+
+- **Sessions end at the update.** Those connected with `/denrei:on` or `$denrei:on` end in denrei, and their agents at the Mac aren't touched. Resume them in the iPhone app. Sessions you had started from the iPhone end too; a Claude Code one may still run in the background (`claude agents` lists it, `claude stop <id>` stops it).
+- **`denrei off` needs a session.** It is another name of `denrei end`: `denrei end <session>` ends one, `denrei end --all` ends all of them.
+- **No way back to 0.1.4.** This version changes denrei's database, and 0.1.4 doesn't start with it.
+
+## The iPhone app
+
+What is new in the iPhone app needs one built from the same source.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.0/denrei-mac-0.2.0.zip" length="18313391" type="application/octet-stream" sparkle:edSignature="oXy3VIxcTDL415/Ft85iUuWLixD/uszCZiYSo7IvtIqzrnuW9WZWmJ+MMJ6JoQQBgfEJGy73uiKCFgdwD5tJDg=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.1.4</title>
       <pubDate>Mon, 21 Dec 2026 23:37:12 GMT</pubDate>
       <sparkle:version>5</sparkle:version>
