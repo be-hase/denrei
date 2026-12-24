@@ -1325,8 +1325,15 @@ async fn an_image_in_a_tools_result_is_shown() {
         ),
         ("t4", json!([block(43)]), json!([block(43)]), Some(43)),
         ("t5", json!("taken"), json!({"title": "Home"}), None),
-        // As a list, too, when the model is given a text in its place.
+        // From a list, when the model is given a text in its place.
         ("t6", json!("saved"), json!([taken, block(44)]), Some(44)),
+        // With an image in both, it is the one the model is given.
+        (
+            "t7",
+            json!([taken, block(45)]),
+            json!([block(46)]),
+            Some(45),
+        ),
     ] {
         p.write(
             json!({"type": "assistant", "message": {"role": "assistant", "content": [

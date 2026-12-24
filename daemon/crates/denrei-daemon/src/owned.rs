@@ -2317,11 +2317,14 @@ impl Driver {
             input["tool_name"] = json!(name);
             input["tool_input"] = tool_input;
             input["tool_use_id"] = json!(id);
-            // An image may be in either: what the tool reports beside its result, an object or
-            // a list, and the result that the model is given can each leave it out.
+            // An image may be in either: what the tool reports beside its result, and the result
+            // that the model is given, can each leave it out. A list beside it is content blocks
+            // as the result's own are, and is looked in only when those have none.
             let image = structured
+                .filter(|v| v.is_object())
                 .and_then(image_block_data)
-                .or_else(|| block.get("content").and_then(image_block_data));
+                .or_else(|| block.get("content").and_then(image_block_data))
+                .or_else(|| structured.and_then(image_block_data));
             if let Some(data) = image {
                 input["denrei_image"] = json!(data);
             }
