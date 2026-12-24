@@ -2594,3 +2594,38 @@ fn a_process_goes_at_the_turns_end_when_the_records_cant_be_read() {
     assert!(matches!(turn_ends(&mut e), HookReply::Done(None)));
     assert_eq!(e.launches[&id].releasing_to, Held::Mac);
 }
+
+#[test]
+fn a_delivered_instruction_stays_delivered_after_a_restart() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let unknown = |written: bool| {
+        let _ = std::fs::remove_file(&db);
+        {
+            let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+            e.set_launch_locations(lab.locations());
+            let (_, w) = idle_owned(&lab, &mut e);
+            assert!(lab_send(&mut e, LSID, "one").ok);
+            let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+                panic!("expected the instruction")
+            };
+            assert!(e.confirm_delivery(&d).is_some());
+            if written {
+                e.owned_written(LSID, &d.command_id);
+            }
+        }
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.events_page(LSID, 0).iter().any(|ev| {
+            matches!(
+                &ev.body,
+                EventBody::PromptState {
+                    state: PromptState::Unknown,
+                    ..
+                }
+            )
+        })
+    };
+    assert!(!unknown(true));
+    assert!(unknown(false));
+}

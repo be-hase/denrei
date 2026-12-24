@@ -883,9 +883,9 @@ impl Engine {
             .owned_place_mut(sid)
             .is_some_and(|l| l.unacked.remove(command_id).is_some());
         if current {
-            // Codex reports no hook that settles it later: delivered is what it stays.
+            // Delivered is what it stays: after a restart too, which would report one still
+            // marked as maybe not arrived.
             if let Some(s) = self.sessions.get_mut(sid)
-                && s.rec.agent == Agent::Codex
                 && s.rec.delivery_command_id.as_deref() == Some(command_id)
             {
                 s.rec.delivery_command_id = None;
