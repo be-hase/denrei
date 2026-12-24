@@ -47,6 +47,22 @@ struct SubagentLogTests {
         #expect(log.items == said(50...60))
     }
 
+    /// The latest, asked for anew, has what came in before the last item known.
+    @Test func theLatestAskedForAnewKeepsEarlierPages() {
+        var log = SubagentLog()
+        log.take(.init(items: said(5...6) + said(8...8), earlier: true), asked: .latest(after: nil))
+        log.take(.init(items: said(1...4)), asked: .before("5"))
+        log.take(.init(items: said(6...9), earlier: true), asked: .latest(after: nil))
+        #expect(log.items == said(1...9) && !log.earlier)
+    }
+
+    @Test func onlySoMuchIsKeptAsItGrows() {
+        var log = SubagentLog()
+        log.take(.init(items: said(1...900)), asked: .latest(after: nil))
+        log.take(.init(items: said(901...1100)), asked: .latest(after: "900"))
+        #expect(log.items == said(101...1100) && log.earlier)
+    }
+
     @Test func anItemOfAnUnknownKindIsLeftOut() {
         let page = SubagentLog.Page(data: .object(["state": .string("paused"), "items": .array([
             .object(["id": .string("1"), "kind": .string("dream")]), .object(["kind": .string("text")]),

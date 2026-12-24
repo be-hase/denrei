@@ -188,7 +188,7 @@ The values of `gaps`:
 
 **Clock offset.** The daemon computes the offset between the device's clock and its own from `clock` and the time it receives the `hello` (its clock minus the device's). A `clock` of 0 or less gives no correction. The offset corrects the `sent_at` of later commands on that channel, for two checks:
 
-- the staleness check, against the time each command was received. "Received" means when the daemon takes the command up: commands on a channel run one at a time, in order, and events wait while one runs. `task.output` and `task.stop`, which wait for the agent, are the exception: they run beside the others, up to 8 at a time, so that a stop never waits behind one, and their results may come after those of later commands;
+- the staleness check, against the time each command was received. "Received" means when the daemon takes the command up: commands on a channel run one at a time, in order, and events wait while one runs. `task.output`, `task.log` and `task.stop`, which wait for the agent, are the exception: they run beside the others, up to 8 at a time, so that a stop never waits behind one, and their results may come after those of later commands;
 - the epoch checks ([03-session-lifecycle](03-session-lifecycle.md)).
 
 **Host updates.** While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 1765700000000}` carries host details that changed; absent fields are unchanged. The daemon sends it when the discovery key is replaced, at a revocation. The device keeps the key with the highest epoch.
@@ -434,7 +434,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `launch.models`, `commands.list`, `tasks.list`, `task.output`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
@@ -455,6 +455,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `side.clear` | `s`, `side` | Forgets the side chat |
 | `tasks.list` | `s` | What runs in the background of the session, what is scheduled, and what has ended. Returns `data.tasks` ([Background tasks](#background-tasks)) |
 | `task.output` | `s`, `task` | The end of what a task wrote ([Background tasks](#background-tasks)) |
+| `task.log` | `s`, `task`, `after?`, `before?` | What a subagent was told, did and said, page by page ([Background tasks](#background-tasks)) |
 | `task.stop` | `s`, `task?`, `mac?` | Ends a task, or all of the session's ([Background tasks](#background-tasks)) |
 | `schedule.cancel` | `s`, `task` | Cancels a schedule ([Background tasks](#background-tasks)) |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
@@ -1228,8 +1229,9 @@ What an agent runs beside its turn ([02-agent-adapters](02-agent-adapters.md#bac
 | `open?` | It still runs, and the item changes once more |
 
 - A device that follows a log asks with the `id` of the last item before the first `open` one, or of the last item when none is, and puts the answer in place of all it has after that item. When that is before every item it has, it asks without `after`.
+- Once in a while, and when the subagent has ended, it asks for the latest page whole, and puts it in place of what it has from the page's first item on: Codex may list a call late, before others that are over already.
 - `gap` says that the items don't follow `after`: more came than fits, or the daemon doesn't find the item. They replace all the device has. Without a `gap`, an answer to `after` says nothing of `earlier`.
-- Refused: `not_found` for what isn't a subagent of the session, `unavailable` when the log can't be read. The device then shows `task.output`, as it does with a daemon that doesn't know `task.log` (`unsupported`).
+- Refused: `not_found` for what isn't a subagent of the session, `unavailable` when the log can't be read. A device that has nothing of the log then shows `task.output`, as it does with a daemon that doesn't know `task.log` (`unsupported`).
 
 **Stopping.** `task.stop` ends `task`, or without it all that run and are the session's. It is answered once they are over: ok, also when they were already (`task_over`), or after 3 seconds `still_runs`. A repeat of a stop of all ends nothing more, and says how the first went by then. One started at the Mac, or that may have been, is refused (`of_mac`) unless `mac` is true, with which the device says that the user knows.
 
@@ -1507,7 +1509,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `tasks.list` and `task.output` with their results, `task.stop` of one and of all, `schedule.cancel`; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings and one with background tasks and subagents, and a `launch.updated` with settings; `tasks.list`, `task.output` and `task.log` with their results, `task.stop` of one and of all, `schedule.cancel`; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |
 | `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |

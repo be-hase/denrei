@@ -78,6 +78,9 @@ public struct SubagentLog: Sendable, Equatable {
     /// There is more before the first item.
     public private(set) var earlier = false
 
+    /// The most that is kept as it grows.
+    static let most = 1000
+
     public init() {}
 
     /// What to ask for to go on: from the first item that may still change.
@@ -95,12 +98,22 @@ public struct SubagentLog: Sendable, Equatable {
             guard let known = items.firstIndex(where: { $0.id == after }) else { return }
             items.replaceSubrange((known + 1)..., with: page.items)
         case .latest:
-            items = page.items
-            earlier = page.earlier
+            // Earlier pages stay where the latest one goes on from them.
+            if !page.gap, let first = page.items.first, let known = items.firstIndex(where: { $0.id == first.id }) {
+                items.replaceSubrange(known..., with: page.items)
+            } else {
+                items = page.items
+                earlier = page.earlier
+            }
         case .before(let first):
             guard items.first?.id == first else { return }
             items.insert(contentsOf: page.items, at: 0)
             earlier = page.earlier
+            return
+        }
+        if items.count > Self.most {
+            items.removeFirst(items.count - Self.most)
+            earlier = true
         }
     }
 }

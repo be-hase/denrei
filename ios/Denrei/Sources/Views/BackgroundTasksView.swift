@@ -64,7 +64,7 @@ struct BackgroundTasksSheet: View {
             guard scenePhase == .active else { return }
             await tasks.load()
             // How far the subagents are, which no summary says.
-            while tasks.running.contains(where: { $0.calls != nil }) {
+            while !tasks.unsupported, tasks.running.contains(where: { $0.kind == .subagent }) {
                 try? await Task.sleep(for: Self.every)
                 if Task.isCancelled { return }
                 await tasks.load()
@@ -269,18 +269,27 @@ private struct TaskPage: View {
     }
 
     /// Reads what the subagent did since while it runs and the page is in front, and the last of
-    /// it once it has ended.
+    /// it once it has ended. While the Mac has no log of it, its output is read, and the log is
+    /// asked for again.
     private func followLog(_ task: SessionTask) async {
         let running = task.state == .running
+        var reads = 0
         while !Task.isCancelled {
-            switch await tasks.readLog(task) {
+            // All of the latest page first, now and then, and at the end: what Codex lists late may
+            // belong before what is known.
+            let now = await tasks.readLog(task, running && reads % 10 != 0 ? .new : .latest)
+            if Task.isCancelled { return }
+            switch now {
             case .read(let state):
+                noLog = false
+                reads += 1
                 if !running { return }
                 // Over by now, which the summary may not have said.
                 if state != .running { await tasks.load() }
             case .none:
                 noLog = true
-                if !showsLog(task) || !running { return }
+                if !running || tasks.logsUnsupported { return }
+                if case .output(let output) = await tasks.read(task) { read = .output(output) }
             case .failed:
                 break
             }
@@ -292,9 +301,9 @@ private struct TaskPage: View {
     /// Mac may still be reading the last of it: it is asked a few times.
     private func follow() async {
         guard let task, task.kind != .schedule, scenePhase == .active, tasks.host.state == .online else { return }
-        if showsLog(task) {
+        if task.kind == .subagent, !tasks.logsUnsupported {
             await followLog(task)
-            if showsLog(task) || Task.isCancelled { return }
+            if Task.isCancelled || showsLog(task) { return }
         }
         let running = task.state == .running
         var tries = 4
@@ -375,7 +384,7 @@ private struct TaskPage: View {
         let top = tasks.logs[task.id]?.parts.first?.id
         readingEarlier = true
         Task {
-            _ = await tasks.readLog(task, earlier: true)
+            _ = await tasks.readLog(task, .earlier)
             readingEarlier = false
             if let top { proxy.scrollTo(top, anchor: .top) }
         }

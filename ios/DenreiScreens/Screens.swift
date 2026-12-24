@@ -254,8 +254,9 @@ final class Screens: XCTestCase {
     @MainActor private func page(_ app: XCUIApplication, _ text: String) {
         // The list of the sheet, not the timeline behind it.
         let row = app.collectionViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-        XCTAssert(row.waitForExistence(timeout: 5), text)
-        for _ in 0..<4 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        // One below the end of the screen may not be there yet.
+        for _ in 0..<4 where !row.waitForExistence(timeout: 2) || !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        XCTAssert(row.exists, text)
         row.tap()
         sleep(1)
     }

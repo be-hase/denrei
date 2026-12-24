@@ -310,7 +310,7 @@ impl Engine {
 
     /// Subagent `agent` calls tool `name`.
     pub fn agent_calls(&mut self, sid: &str, agent: &str, call: &str, name: &str) {
-        let name = self.clip(name, MAX_RUNNING_TEXT);
+        let name = self.clip(&self.redactor.text(name), MAX_RUNNING_TEXT);
         if let Some(w) = self.agent_work(sid, agent)
             && !w.tools.iter().any(|(id, _)| id == call)
         {

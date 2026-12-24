@@ -99,7 +99,7 @@ struct BackgroundTasksTests {
         let subagent = SessionTask(id: "a1", kind: .subagent, state: .running)
         #expect(await tasks.readLog(subagent) == .read(.running))
         #expect(await tasks.readLog(subagent) == .read(.done))
-        #expect(await tasks.readLog(subagent, earlier: true) == .read(.done))
+        #expect(await tasks.readLog(subagent, .earlier) == .read(.done))
         #expect(asked == [.latest(after: nil), .latest(after: "1"), .before("1")])
         let parts = try #require(tasks.logs["a1"]).parts
         #expect(parts.map(\.id) == ["0", "1", "tools-2", "4"])

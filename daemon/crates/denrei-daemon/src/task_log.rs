@@ -26,7 +26,7 @@ const DIFF: usize = 24 * 1024;
 const READ: u64 = 512 * 1024;
 const READ_MOST: u64 = 32 * 1024 * 1024;
 /// How far past an earlier page the results of its last calls are looked for.
-const RESULTS: u64 = 512 * 1024;
+const RESULTS: u64 = 4 * 1024 * 1024;
 
 /// Which part is asked for.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -120,6 +120,8 @@ pub fn page_of(all: &[Entry], more: bool, page: &Page, runs: bool, redactor: &Re
             },
         },
         Page::Before(id) => match at(id) {
+            // As far back as it was looked for.
+            Some(0) => Log::default(),
             Some(n) => fitted(&all[..n], more, false, redactor),
             None => Log::default(),
         },
@@ -150,14 +152,18 @@ fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
             redactor.value(&mut masked);
             let (diff, diff_detail) = diff_of(name, input, &masked, redactor);
             let most = if diff.is_some() { INPUT_SHORT } else { INPUT };
-            let mut short = shortened(&masked, most);
+            let mut short = shortened(&masked, most, redactor);
             if short.to_string().len() > 4 * INPUT {
-                short = shortened(&masked, INPUT_SHORT);
+                short = shortened(&masked, INPUT_SHORT, redactor);
+            }
+            // Many fields: what it is made of doesn't matter then.
+            if short.to_string().len() > 4 * INPUT {
+                short = Value::String(truncate_chars(&short.to_string(), INPUT));
             }
             LogItem {
                 kind: "tool".into(),
-                name: Some(name.clone()),
-                summary: Some(crate::diff::tool_summary(name, &masked)),
+                name: Some(truncate_chars(&redactor.text(name), 200)),
+                summary: Some(redactor.text(&crate::diff::tool_summary(name, &masked))),
                 input: Some(short),
                 diff,
                 diff_detail,
@@ -172,13 +178,18 @@ fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
     }
 }
 
-/// `v` with its strings cut to `most` characters, and its lists to 20 entries.
-fn shortened(v: &Value, most: usize) -> Value {
+/// `v`, masked, with its strings cut to `most` characters, its lists to 20 entries, and its
+/// fields' names masked too.
+fn shortened(v: &Value, most: usize, redactor: &Redactor) -> Value {
     match v {
         Value::String(s) => Value::String(truncate_chars(s, most)),
-        Value::Array(a) => a.iter().take(20).map(|v| shortened(v, most)).collect(),
+        Value::Array(a) => {
+            let some = a.iter().take(20);
+            some.map(|v| shortened(v, most, redactor)).collect()
+        }
         Value::Object(m) => {
-            let short = |(k, v): (&String, &Value)| (k.clone(), shortened(v, most));
+            let short =
+                |(k, v): (&String, &Value)| (redactor.text(k), shortened(v, most, redactor));
             Value::Object(m.iter().map(short).collect())
         }
         other => other.clone(),
@@ -259,22 +270,26 @@ fn gather<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
 /// An item is named by where its record is in the file, which only grows, so nothing has to be
 /// remembered between two reads.
 pub fn claude(path: &Path, page: &Page, runs: bool, redactor: &Redactor) -> Option<Log> {
-    let mut file = crate::util::open_regular(path.to_str()?)?;
+    let mut file = match crate::util::open_regular(path.to_str()?) {
+        Some(file) => file,
+        // It has only just started.
+        None if runs && !path.exists() => return Some(Log::default()),
+        None => return None,
+    };
     let len = file.metadata().ok()?.len();
     let place = |id: &str| {
-        id.split_once('.')?
-            .0
-            .parse::<u64>()
-            .ok()
-            .filter(|n| *n < len)
+        let (at, n) = id.split_once('.')?;
+        let at = at.parse::<u64>().ok().filter(|at| *at < len)?;
+        Some((at, n.parse::<usize>().ok()?))
     };
     let (from, to) = match page {
         Page::Last => (0, len),
         // The record it is in is read too, to find it.
-        Page::After(id) => (place(id).unwrap_or(0), len),
+        Page::After(id) => (place(id).map_or(0, |(at, _)| at), len),
         Page::Before(id) => match place(id) {
-            // Its own record may have items before it.
-            Some(at) => (0, at + 1),
+            Some((at, 0)) => (0, at),
+            // Its own record has items before it.
+            Some((at, _)) => (0, at + 1),
             None => return Some(Log::default()),
         },
     };
@@ -289,8 +304,14 @@ pub fn claude(path: &Path, page: &Page, runs: bool, redactor: &Redactor) -> Opti
         let mut buf = Vec::new();
         file.seek(SeekFrom::Start(start)).ok()?;
         (&mut file).take(end - start).read_to_end(&mut buf).ok()?;
-        let entries = records(&buf, start, to);
+        let mut entries = records(&buf, start, to);
         if start == from || entries.len() > ITEMS || size >= READ_MOST {
+            if let Page::Before(id) = page {
+                if let Some(n) = entries.iter().position(|e| e.id == *id) {
+                    entries.truncate(n);
+                }
+                return Some(fitted(&entries, start > 0, false, redactor));
+            }
             return Some(page_of(&entries, start > 0, page, runs, redactor));
         }
         size *= 4;
@@ -507,10 +528,11 @@ mod tests {
         // Over: nothing is still to come.
         let over = claude(&f.path(), &Page::Last, false, &redactor()).unwrap();
         assert!(!over.items[4].open);
-        assert_eq!(
-            claude(&f.0.path().join("none"), &Page::Last, true, &redactor()),
-            None
-        );
+        let none = f.0.path().join("none");
+        assert_eq!(claude(&none, &Page::Last, false, &redactor()), None);
+        // Just started: nothing yet.
+        let new = claude(&none, &Page::Last, true, &redactor());
+        assert_eq!(new, Some(Log::default()));
     }
 
     #[test]
@@ -618,5 +640,40 @@ mod tests {
             (log.items[0].kind.as_str(), texts(&log)[0].as_str()),
             ("text", "# Done")
         );
+    }
+
+    #[test]
+    fn an_earlier_page_is_read_before_a_huge_record() {
+        let huge = call(
+            "t2",
+            "Write",
+            json!({"file_path": "/r/a", "content": "x".repeat(6 << 20)}),
+        );
+        let f = File::new(&[
+            said("one"),
+            call("t1", "Bash", json!({"command": "ls"})),
+            huge,
+        ]);
+        let last = f.read(Page::Last);
+        assert_eq!(last.items.len(), 3);
+        let before = f.read(Page::Before(last.items[2].id.clone()));
+        assert_eq!(texts(&before), ["one", "Bash: ls"]);
+    }
+
+    #[test]
+    fn a_tools_name_and_fields_are_masked_and_its_input_is_bounded() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let fields: serde_json::Map<String, Value> = (0..1000)
+            .map(|i| (format!("k{i}"), json!("v".repeat(300))))
+            .collect();
+        let f = File::new(&[
+            call("t1", &format!("mcp__a__{token}"), json!({"a": 0})),
+            call("t2", "mcp__a__b", json!({token.clone(): 1})),
+            call("t3", "mcp__a__b", Value::Object(fields)),
+        ]);
+        let log = f.read(Page::Last);
+        let all = serde_json::to_string(&log.items).unwrap();
+        assert!(!all.contains("aaaaaaaa"), "{all}");
+        assert!(log.items.len() == 3 && all.len() < 40_000, "{}", all.len());
     }
 }

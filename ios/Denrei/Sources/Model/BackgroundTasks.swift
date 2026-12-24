@@ -91,14 +91,37 @@ final class BackgroundTasks {
         case failed
     }
 
-    /// Reads what is new in the log of subagent `task`, or with `earlier` what comes before what
-    /// there is.
-    func readLog(_ task: SessionTask, earlier: Bool = false) async -> LogRead {
-        var asked = (logs[task.id] ?? SubagentLog()).next
-        if earlier, let first = logs[task.id]?.items.first { asked = .before(first.id) }
+    /// Reads of a log's latest so far, and the last of them taken in, by subagent: one that
+    /// comes after a later one is past.
+    private var asks = 0
+    private var taken: [String: Int] = [:]
+
+    enum LogPart {
+        /// What came since.
+        case new
+        /// All of the latest page, whatever there is.
+        case latest
+        /// What comes before what there is.
+        case earlier
+    }
+
+    /// Reads `part` of the log of subagent `task`.
+    func readLog(_ task: SessionTask, _ part: LogPart = .new) async -> LogRead {
+        let log = logs[task.id] ?? SubagentLog()
+        let asked: SubagentLog.Asked = switch part {
+        case .new: log.next
+        case .latest: .latest(after: nil)
+        case .earlier: log.items.first.map { .before($0.id) } ?? .latest(after: nil)
+        }
+        asks += 1
+        let ask = asks
         do {
             let result = try await host.send(.taskLog(session: session.id, task: task.id, page: asked))
             guard let page = SubagentLog.Page(data: result.data) else { return .failed }
+            if part != .earlier {
+                guard ask > taken[task.id, default: 0] else { return .failed }
+                taken[task.id] = ask
+            }
             logs[task.id, default: SubagentLog()].take(page, asked: asked)
             return .read(page.state)
         } catch let failed as HostConnection.CommandFailed {

@@ -919,11 +919,16 @@ pub(super) async fn log(
     // From the latest back, as far as the page needs.
     let mut back: Vec<Entry> = Vec::new();
     let mut cursor = Value::Null;
+    // An earlier page is looked for from the end each time.
+    let limit = match page {
+        Page::Before(_) => 200,
+        _ => ITEMS + 1,
+    };
     for _ in 0..PAGES {
         let r = rpc
             .call(
                 "thread/items/list",
-                json!({"threadId": kid, "limit": ITEMS + 1, "sortDirection": "desc",
+                json!({"threadId": kid, "limit": limit, "sortDirection": "desc",
                        "cursor": cursor}),
             )
             .await
@@ -944,7 +949,7 @@ pub(super) async fn log(
     for e in doing {
         if !back.iter().any(|b| b.id == e.id) {
             // Where it began, so that it stays there once it is over.
-            let later = |b: &Entry| b.at.is_some() && b.at > e.at;
+            let later = |b: &Entry| e.at.is_some() && b.at > e.at;
             let at = back.iter().position(later).unwrap_or(back.len());
             back.insert(at, e);
         }
