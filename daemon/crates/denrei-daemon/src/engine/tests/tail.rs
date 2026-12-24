@@ -254,10 +254,7 @@ fn reads_and_hooks_never_mirror_twice() {
             ..call("PostToolUse", input.clone())
         });
     };
-    let hook_wants = |e: &Engine| {
-        e.transcript_wanted(Agent::Claude, "PostToolUse", &input)
-            .unwrap()
-    };
+    let hook_wants = |e: &Engine| e.transcript_wanted(Agent::Claude, &input).unwrap();
 
     // A read between hooks taken before a hook's read, applied after it: dropped.
     lab.line(said("one"));

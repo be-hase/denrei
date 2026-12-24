@@ -22,7 +22,7 @@ fn input(extra: Value) -> Value {
 fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
     let input = input(extra);
     let transcript = e
-        .transcript_wanted(Agent::Claude, event, &input)
+        .transcript_wanted(Agent::Claude, &input)
         .map(transcript::Want::read);
     let base = read_base(e, Agent::Claude, event, &input);
     e.hook(HookCall {
@@ -45,7 +45,6 @@ fn call(event: &str, input: Value) -> HookCall {
         turn_gen: None,
         base: None,
         arrival: None,
-        owned: true,
     }
 }
 
@@ -1611,10 +1610,7 @@ fn the_transcript_is_read_outside_the_engine() {
 
     writeln!(f, "{}", said("working on it")).unwrap();
     let tool = input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
-    let stale = e
-        .transcript_wanted(Agent::Claude, "PreToolUse", &tool)
-        .unwrap()
-        .read();
+    let stale = e.transcript_wanted(Agent::Claude, &tool).unwrap().read();
     hook(
         &mut e,
         "PreToolUse",

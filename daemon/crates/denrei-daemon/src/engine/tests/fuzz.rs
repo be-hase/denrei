@@ -343,7 +343,7 @@ proptest! {
         let mut e = running_both();
         for s in &steps {
             let (agent, event, input) = input_of(s, &shapes);
-            let _ = e.transcript_wanted(agent, &event, &input);
+            let _ = e.transcript_wanted(agent, &input);
             let _ = e.base_wanted(agent, &event, &input);
             let _ = Engine::read_check_wanted(&event, &input);
             let _ = e.hook(HookCall { agent, ..call(&event, input) });
@@ -396,7 +396,6 @@ proptest! {
         let (_, end) = transcript::read_new_assistant_texts(p, offset);
         prop_assert!(end <= text.len() as u64 || end == offset);
         let _ = transcript::read_new_assistant_texts(p, starts[at_line % starts.len()]);
-        let _ = transcript::last_exchange(p);
         let _ = crate::codex::sandbox(p);
     }
 

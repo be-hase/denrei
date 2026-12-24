@@ -1352,25 +1352,12 @@ fn an_ended_launchs_late_exit_leaves_the_session_opened_again_alone() {
         )
         .ok
     );
-    // Before the process exits, the conversation is opened at the Mac and connected there:
-    // a turn of the PC runs.
-    claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptExpansion",
-        json!({"command_name": "denrei:on", "prompt": "/denrei:on"}),
-    );
-    claude_hook(
-        &mut e,
-        UUID,
-        "UserPromptSubmit",
-        json!({"prompt": "at the Mac", "prompt_id": "p-mac"}),
-    );
-    let on = e.session(LSID).unwrap();
-    assert!(on.rc, "connected at the Mac");
-    let turn = turn_of(&e, LSID);
+    // Before the process exits, a launch of the conversation opens the session again, and a
+    // turn of it runs.
+    bound_claude(&lab, &mut e, "again");
+    assert!(e.session(LSID).unwrap().rc);
     e.owned_exited(LSID, run, None);
-    assert_eq!(turn_of(&e, LSID), turn);
+    assert_eq!(turn_of(&e, LSID), TurnState::Running);
     assert!(e.session(LSID).unwrap().rc);
 }
 

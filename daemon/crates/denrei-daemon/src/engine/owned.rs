@@ -202,26 +202,12 @@ impl Engine {
             None if rec.worktree => None,
             None => crate::launch::history::claude_transcript_path(&self.locations, &rec.cwd, &sid),
         };
-        let input = json!({
-            "session_id": conversation,
-            "cwd": rec.cwd,
-            "transcript_path": transcript,
-        });
         // Where the session's mirroring of the conversation stopped, if it has one.
         let mirrored = self.sessions.get(&sid).and_then(|s| {
             let path = s.rec.transcript_path.clone()?;
             Some((path, s.rec.transcript_offset, s.rec.transcript_file.clone()))
         });
-        self.hook_transcript = None;
-        self.connect_turn(
-            Agent::Claude,
-            &sid,
-            &input,
-            None,
-            Origin::Device,
-            Surface::Launched,
-            false,
-        );
+        self.connect(Agent::Claude, &sid, &rec.cwd, transcript.clone());
         // A resumed conversation is mirrored on from where the session's mirroring of it
         // stopped: what was written since is caught up as the process starts
         // (`catch_up_wanted`). One the session didn't mirror is caught up from its start, and

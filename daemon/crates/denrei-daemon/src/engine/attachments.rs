@@ -1046,15 +1046,12 @@ impl Engine {
     /// one of the session's attachments, intact: its stored path) or denied (another
     /// attachment, anything else in the attachments directory, or a path that may be one
     /// and can't be looked up). Files are told apart by identity (device and inode), not by
-    /// how the path spells them. `None`: not denrei's to decide. `strict`: the call has no
-    /// plugin hook to fall back on (it came from a process the daemon runs, whatever its
-    /// launch is now), so a file that couldn't be looked up in time isn't read.
+    /// how the path spells them. `None`: not denrei's to decide.
     pub(super) fn attachment_read(
         &mut self,
         agent: Agent,
         sid: &str,
         input: &Value,
-        strict: bool,
     ) -> Option<Result<PathBuf, &'static str>> {
         let (given, cwd) = Self::read_check_wanted("PreToolUse", input)?;
         let check = match self.hook_read.take() {
@@ -1062,10 +1059,10 @@ impl Engine {
             _ => self.check_read_here(&given, cwd.as_deref())?,
         };
         let dir = self.attachments_dir.clone()?;
-        // A session the daemon runs has no plugin hook of its own to fall back on, and its
-        // reads may be allowed by Claude Code without asking: a file that couldn't be looked
-        // up in time isn't read.
-        if check.late && (strict || self.owned_launch(sid).is_some()) {
+        // Its reads may be allowed by Claude Code without asking: a file that couldn't be
+        // looked up in time isn't read, whatever the session's launch is now (ended by rc off
+        // while the check ran, say).
+        if check.late {
             return Some(Err(READ_UNCHECKED));
         }
         if let (Some(t), Some(use_id)) = (check.target, s_str(input, "tool_use_id")) {

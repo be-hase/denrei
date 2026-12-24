@@ -394,7 +394,7 @@ pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Valu
         input[k] = x.clone();
     }
     let transcript = e
-        .transcript_wanted(Agent::Codex, event, &input)
+        .transcript_wanted(Agent::Codex, &input)
         .map(transcript::Want::read);
     e.hook(HookCall {
         agent: Agent::Codex,

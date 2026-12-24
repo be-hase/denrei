@@ -1318,14 +1318,6 @@ impl Engine {
 
     // ------------------------------------------------------------ hooks
 
-    /// A prompt that carries a launch's or a wake's marker (`launch::marker`): no launch
-    /// binds by one, and no wake runs one, so it is blocked, never run unattended (one a
-    /// version of denrei that used them queued at Codex, say).
-    pub(super) fn on_marked(&mut self, sid: &str) -> Option<Value> {
-        tracing::info!(sid, "blocked a marked prompt");
-        block("denrei: this launch confirmation isn't expected (expired or already used).")
-    }
-
     /// Queues the device's prompt of bound launch `id` in its session, once.
     pub(super) fn queue_launch_prompt(&mut self, id: &str) {
         let Some(l) = self.launches.get_mut(id) else {

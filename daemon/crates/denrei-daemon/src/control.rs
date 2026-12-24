@@ -876,17 +876,8 @@ async fn read_transcript(
     want: Option<crate::transcript::Want>,
 ) -> Option<crate::transcript::Reading> {
     let want = want?;
-    let path = match &want {
-        crate::transcript::Want::New { path, .. } | crate::transcript::Want::Start { path } => {
-            path.clone()
-        }
-    };
-    bounded_read(
-        format!("transcript:{path}"),
-        TRANSCRIPT_TIMEOUT,
-        move || want.read(),
-    )
-    .await
+    let key = format!("transcript:{}", want.path);
+    bounded_read(key, TRANSCRIPT_TIMEOUT, move || want.read()).await
 }
 
 /// How often the transcript of a turn that runs is read between its hooks.
@@ -1096,7 +1087,7 @@ pub(crate) async fn run_hook(
     let (want_transcript, want_image, attachments) = {
         let mut e = lock(&engine);
         (
-            e.transcript_wanted(agent, &event, &input),
+            e.transcript_wanted(agent, &input),
             e.image_wanted(agent, &event, &input),
             e.read_check_dir(),
         )
@@ -1130,7 +1121,6 @@ pub(crate) async fn run_hook(
             turn_gen,
             base,
             arrival: Some(arrival),
-            owned: true,
         });
         e.set_hook_read(None);
         let unused = e.take_unused_image().zip(e.attachments_dir());

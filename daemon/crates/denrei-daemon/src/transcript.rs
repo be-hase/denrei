@@ -8,8 +8,6 @@ use std::io::{Read, Seek, SeekFrom};
 
 use serde_json::Value;
 
-const TAIL_WINDOW: u64 = 2 * 1024 * 1024;
-
 /// An offset past any file: the next read starts from the file's end (see
 /// [`read_new_assistant_texts`]). Kept within `i64` for the store.
 pub const FROM_THE_END: u64 = i64::MAX as u64;
@@ -20,77 +18,50 @@ const MARK_BYTES: u64 = 64;
 /// Most of a file read at once after an offset.
 const READ_MAX: u64 = 16 * 1024 * 1024;
 
-/// A transcript read the engine wants for a hook, done outside its lock
+/// The assistant text appended to a transcript after `offset`, which `mark` names when known:
+/// what the engine wants read for a report, done outside its lock
 /// (docs/spec/02-agent-adapters.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Want {
-    /// Assistant text appended after `offset`, which `mark` names when known.
-    New {
-        path: String,
-        offset: u64,
-        mark: Option<String>,
-    },
-    /// What `denrei on` shows, and where mirroring starts.
-    Start { path: String },
+pub struct Want {
+    pub path: String,
+    pub offset: u64,
+    pub mark: Option<String>,
 }
 
-/// The result of a [`Want`], for `HookCall::transcript`.
+/// The result of a [`Want`], for `HookCall::transcript`: the complete lines after `offset`,
+/// where each ends, and its assistant texts. `mark`: the place `end` is, when a line was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reading {
-    /// The complete lines after `offset`: where each ends, and its assistant texts. `mark`:
-    /// the place `end` is, when a line was read.
-    New {
-        path: String,
-        offset: u64,
-        lines: Vec<(u64, Vec<String>)>,
-        end: u64,
-        mark: Option<String>,
-    },
-    Start {
-        path: String,
-        prompt: Option<String>,
-        reply: Option<String>,
-        len: u64,
-    },
+pub struct Reading {
+    pub path: String,
+    pub offset: u64,
+    pub lines: Vec<(u64, Vec<String>)>,
+    pub end: u64,
+    pub mark: Option<String>,
 }
 
 impl Want {
     /// Blocking file I/O: call it off the engine lock.
     pub fn read(self) -> Reading {
-        match self {
-            Want::New { path, offset, mark } => {
-                let (lines, end, mark) =
-                    match read_records(&path, offset, mark.as_deref(), None, None) {
-                        Records::Read(records, _, _) => {
-                            let end = records.last().map_or(offset, |r| r.end);
-                            let mark = records.last().map(|r| r.mark.clone());
-                            let lines = records
-                                .into_iter()
-                                .map(|r| (r.end, r.own_texts()))
-                                .collect();
-                            (lines, end, mark)
-                        }
-                        Records::Rewritten(len) => (Vec::new(), len, None),
-                        Records::Gone | Records::Unchanged => (Vec::new(), offset, None),
-                    };
-                Reading::New {
-                    path,
-                    offset,
-                    lines,
-                    end,
-                    mark,
-                }
+        let Want { path, offset, mark } = self;
+        let (lines, end, mark) = match read_records(&path, offset, mark.as_deref(), None, None) {
+            Records::Read(records, _, _) => {
+                let end = records.last().map_or(offset, |r| r.end);
+                let mark = records.last().map(|r| r.mark.clone());
+                let lines = records
+                    .into_iter()
+                    .map(|r| (r.end, r.own_texts()))
+                    .collect();
+                (lines, end, mark)
             }
-            Want::Start { path } => {
-                let len = len(&path);
-                let (prompt, reply) = last_exchange(&path);
-                Reading::Start {
-                    path,
-                    prompt,
-                    reply,
-                    len,
-                }
-            }
+            Records::Rewritten(len) => (Vec::new(), len, None),
+            Records::Gone | Records::Unchanged => (Vec::new(), offset, None),
+        };
+        Reading {
+            path,
+            offset,
+            lines,
+            end,
+            mark,
         }
     }
 }
@@ -1040,35 +1011,6 @@ fn prompt_of(v: &Value) -> Option<String> {
         .then_some(t)
 }
 
-/// The last user prompt and the last assistant reply, for the "connected" event.
-pub fn last_exchange(path: &str) -> (Option<String>, Option<String>) {
-    let Some(mut f) = open(path) else {
-        return (None, None);
-    };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(TAIL_WINDOW);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return (None, None);
-    }
-    let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return (None, None);
-    }
-    let (mut prompt, mut reply) = (None, None);
-    for line in String::from_utf8_lossy(&buf).lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if let Some(t) = user_text(&v) {
-            prompt = Some(t.trim().to_owned());
-        }
-        if let Some(t) = assistant_texts(&v).pop() {
-            reply = Some(t.trim().to_owned());
-        }
-    }
-    (prompt, reply)
-}
-
 fn content_of(v: &Value) -> Option<&Value> {
     v.get("message").and_then(|m| m.get("content"))
 }
@@ -1271,9 +1213,6 @@ mod tests {
         assert_eq!(texts, vec!["Looking."]);
         let (again, _) = read_new_assistant_texts(path, off);
         assert!(again.is_empty());
-        let (p_, r) = last_exchange(path);
-        assert_eq!(p_.as_deref(), Some("fix it"));
-        assert_eq!(r.as_deref(), Some("Looking."));
     }
 
     /// A record of something said, by the process `by` started, after `parent`.
@@ -1379,14 +1318,12 @@ mod tests {
             panic!("not new");
         };
         assert_eq!(held, ["mine"]);
-        let want = Want::New {
+        let want = Want {
             path: path.into(),
             offset: 0,
             mark: None,
         };
-        let Reading::New { lines, .. } = want.read() else {
-            panic!("not read");
-        };
+        let Reading { lines, .. } = want.read();
         let texts: Vec<String> = lines.into_iter().flat_map(|(_, t)| t).collect();
         assert_eq!(texts, ["mine"]);
     }
@@ -1402,14 +1339,12 @@ mod tests {
         write(&p, &[said("b", "end_turn")]);
         let end = len(path);
         // Read on from a place that is still there.
-        let want = |offset, mark: Option<String>| Want::New {
+        let want = |offset, mark: Option<String>| Want {
             path: path.to_owned(),
             offset,
             mark,
         };
-        let Reading::New { lines, end: e, .. } = want(at, Some(mark.clone())).read() else {
-            panic!()
-        };
+        let Reading { lines, end: e, .. } = want(at, Some(mark.clone())).read();
         assert_eq!((lines.len(), e), (1, end));
         // Rewritten in place, to the same length and more, a line ending where one did: the
         // bytes before the offset aren't those it followed.
@@ -1427,15 +1362,11 @@ mod tests {
             "{{\"type\":"
         )
         .unwrap();
-        let Reading::New { lines, end: e, .. } = want(at, Some(mark)).read() else {
-            panic!()
-        };
+        let Reading { lines, end: e, .. } = want(at, Some(mark)).read();
         assert!(lines.is_empty());
         assert_eq!(e, end, "the last complete line, not the line being written");
         // Read from the end: there, never inside the line being written.
-        let Reading::New { lines, end: e, .. } = want(FROM_THE_END, None).read() else {
-            panic!()
-        };
+        let Reading { lines, end: e, .. } = want(FROM_THE_END, None).read();
         assert_eq!((lines.len(), e), (0, end));
     }
 
@@ -1853,11 +1784,6 @@ mod tests {
                 "  <b>bold</b> is it?  ".to_owned(),
                 vec!["  yes  ".to_owned()]
             )]
-        );
-        let (prompt, reply) = last_exchange(path);
-        assert_eq!(
-            (prompt.as_deref(), reply.as_deref()),
-            (Some("<b>bold</b> is it?"), Some("yes"))
         );
     }
 

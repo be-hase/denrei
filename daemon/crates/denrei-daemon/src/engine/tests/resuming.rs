@@ -1241,10 +1241,15 @@ fn the_rest_of_a_reply_an_earlier_version_mirrored_in_part_is_caught_up() {
         text += &said("ok");
         std::fs::write(&path, text).unwrap();
         let mut e = lab.engine(Config::default());
-        let input = json!({"session_id": UUID, "cwd": lab.repo, "transcript_path": path});
-        let (pc, terminal) = (Origin::Pc, Surface::Terminal);
-        e.connect_turn(Agent::Claude, LSID, &input, None, pc, terminal, under_way);
-        e.sessions.get_mut(LSID).unwrap().rec.transcript_offset = mirrored;
+        // As its row in the database has it: rc on, with no launch.
+        let at = path.to_str().map(str::to_owned);
+        e.connect(Agent::Claude, LSID, &lab.repo, at);
+        if under_way {
+            e.set_turn(LSID, TurnState::Running, Some(Origin::Pc));
+        }
+        let rec = &mut e.sessions.get_mut(LSID).unwrap().rec;
+        rec.surface = Surface::Terminal;
+        rec.transcript_offset = mirrored;
         e.end_attached_sessions();
         let r = resume(&lab, &mut e, b"[]", "c1");
         assert!(r.ok, "{r:?}");

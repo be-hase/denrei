@@ -50,7 +50,6 @@ pub const TAIL_GRACE: Duration = Duration::from_secs(4);
 const MAX_ECHOES: usize = 32;
 /// Sessions whose transcripts are read between hooks at once (`tails_wanted`).
 const MAX_TAILS: usize = 8;
-const MAX_CONTEXT_TEXT: usize = 2000;
 const BACKLOG_PAGE: usize = 1000;
 /// Largest tool input (serialized) that devices may approve; larger ones go to the PC.
 const MAX_APPROVAL_INPUT: usize = 128 * 1024;
@@ -78,9 +77,6 @@ pub struct HookCall {
     /// When the hook arrived (`next_arrival`), before anything was read for it; `None`:
     /// as it is handled.
     pub arrival: Option<u64>,
-    /// Made by the daemon from the stream of a Claude Code process it runs (`owned.rs`),
-    /// not sent by a hook.
-    pub owned: bool,
 }
 
 /// A stamp in the order hooks arrive at the daemon.
@@ -89,23 +85,8 @@ pub fn next_arrival() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A denrei command's place: the turn it was typed in, and when its hook arrived.
-type CmdStamp = (Option<String>, u64);
-
 /// Ends what a revoked device has open (its connections, channels and internet attempts).
 pub type CutOff = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
-
-/// Whether denrei command `b` was typed after `a`: by Codex turn ids where both are known and
-/// differ, else in the order their hooks arrived.
-fn typed_after(a: &CmdStamp, b: &CmdStamp) -> bool {
-    if let (Some(x), Some(y)) = (&a.0, &b.0)
-        && x != y
-        && let Some(newer) = turn_newer(x, y)
-    {
-        return newer;
-    }
-    b.1 > a.1
-}
 
 /// The files an approved edit would change, as they were when the request was shown. An
 /// allow is refused if they no longer are.
@@ -575,8 +556,6 @@ pub struct Engine {
     ops: Vec<StoreOp>,
     dirty: HashSet<String>,
     next_id: u64,
-    /// `prompt_id` of the last denrei command handled per session, so its second copy is ignored.
-    handled_commands: HashMap<String, String>,
     /// Codex: the sandbox read for the hook being handled.
     hook_sandbox: Option<SandboxReading>,
     /// The last prompt of the transcript of the session whose Stop is being handled, read
@@ -594,16 +573,12 @@ pub struct Engine {
     approval_base: Option<Value>,
     /// The current command's check of an approval's files (`set_base_check`).
     base_checked: Option<BaseCheck>,
-    /// The latest rc off typed at the PC in each session, known or not yet (in memory):
-    /// an rc on typed before it, handled late, doesn't undo it.
-    rc_off_typed: HashMap<String, CmdStamp>,
     /// Device decisions on their way to their hooks, by approval key: what was recorded,
     /// until the hook took it (`decision_delivered`, `decision_undelivered`).
     handed_over: VecDeque<(u64, i64, ApprovalRec)>,
     /// Events made while recovering from a restart, before anything could follow them.
     recovered: Vec<Event>,
-    /// Open channels, of paired devices and local clients: counted in the agents' `on` and
-    /// `status` lines.
+    /// Open channels, of paired devices and local clients.
     channels: std::collections::HashSet<u64>,
     /// The id of the last channel opened.
     channel_next: u64,
@@ -830,58 +805,6 @@ pub fn permission_output(outcome: &PermOutcome) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
-/// The input field that names the denrei command a Codex desktop-app skill link stands for.
-pub const DENREI_SKILL: &str = "denrei_skill";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DenreiCommand {
-    On,
-    Off,
-    Status,
-}
-
-fn parse_denrei_command(agent: Agent, event: &str, input: &Value) -> Option<DenreiCommand> {
-    let name = if event == "UserPromptExpansion" {
-        s_str(input, "command_name")?.to_owned()
-    } else {
-        let prompt = s_str(input, "prompt")?.trim();
-        // The Codex desktop app sends a skill as a link to its SKILL.md, which `denrei_skill`
-        // names the command of.
-        let link = (agent == Agent::Codex)
-            .then(|| s_str(input, DENREI_SKILL))
-            .flatten()
-            .filter(|_| codex::skill_link(prompt).is_some());
-        match link {
-            Some(name) => name.to_owned(),
-            None => {
-                let word = prompt.split_whitespace().next()?;
-                let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
-                word.to_owned()
-            }
-        }
-    };
-    match name.as_str() {
-        "denrei:on" => Some(DenreiCommand::On),
-        "denrei:off" => Some(DenreiCommand::Off),
-        "denrei:status" => Some(DenreiCommand::Status),
-        _ => None,
-    }
-}
-
-/// Whether a hook input names one of denrei's commands. Nothing outside the engine asks.
-pub fn is_denrei_command(agent: Agent, event: &str, input: &Value) -> bool {
-    matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
-        && parse_denrei_command(agent, event, input).is_some()
-}
-
-/// How denrei's command `name` is typed in `agent`: `/denrei:on` or `$denrei:on`.
-fn spelled(agent: Agent, name: &str) -> String {
-    match agent {
-        Agent::Claude => format!("/denrei:{name}"),
-        Agent::Codex => format!("$denrei:{name}"),
-    }
-}
-
 /// Whether a Codex `PermissionRequest` input is the input of an earlier `PreToolUse`: Codex
 /// adds fields such as `description` (why it asks), so the request may carry more keys.
 fn same_tool_input(agent: Agent, requested: &Value, started: &Value) -> bool {
@@ -1021,7 +944,6 @@ impl Engine {
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,
-            handled_commands: HashMap::new(),
             hook_sandbox: None,
             hook_last_prompt: None,
             attachments: attachments::Attachments::default(),
@@ -1038,7 +960,6 @@ impl Engine {
             approval_base: None,
             base_checked: None,
             handed_over: VecDeque::new(),
-            rc_off_typed: HashMap::new(),
             recovered: Vec::new(),
             channels: std::collections::HashSet::new(),
             channel_next: 0,
@@ -1856,7 +1777,7 @@ impl Engine {
         // mirrored, when it falls between two lines of this read; otherwise the read is left
         // for the next hook.
         let read = match self.hook_transcript.take() {
-            Some(transcript::Reading::New {
+            Some(transcript::Reading {
                 path,
                 offset,
                 lines,
@@ -2235,14 +2156,7 @@ impl Engine {
         if self.stopped {
             return HookReply::Done(None);
         }
-        // Claude Code names the session in its hooks' input: one set with `/rename` or
-        // `--name`, or one it made.
-        let titled = session_key(call.agent, &call.input)
-            .zip(s_str(&call.input, "session_title").map(str::to_owned));
         let reply = self.hook_inner(call);
-        if let Some((sid, title)) = titled {
-            self.note_title(&sid, &title);
-        }
         self.commit();
         // A launch confirmed but not stored isn't confirmed.
         if self.store_failed
@@ -2301,7 +2215,6 @@ impl Engine {
             turn_gen,
             base,
             arrival,
-            owned,
         } = call;
         self.hook_arrival = arrival.unwrap_or_else(next_arrival);
         self.hook_transcript = transcript;
@@ -2310,25 +2223,6 @@ impl Engine {
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
-        // A conversation the daemon runs: the plugin's hooks, of its own process or of a
-        // process at the Mac with it open, aren't followed (the daemon follows its own
-        // process from the stream). What keeps sessions apart still applies to them: a read
-        // of another session's attachment is denied, whichever process makes it.
-        if !owned && self.is_owned(&sid) {
-            if is_denrei_command(agent, &event, &input) {
-                return HookReply::Done(block(
-                    "denrei: this conversation runs from a device; turn nothing on or off here.",
-                ));
-            }
-            if event == "PreToolUse" {
-                return HookReply::Done(match self.attachment_read(agent, &sid, &input, false) {
-                    Some(Err(why)) => deny_tool(why),
-                    Some(Ok(file)) => allow_read(READ_ALLOWED, &input, &file),
-                    None => None,
-                });
-            }
-            return HookReply::Done(None);
-        }
         // The hook itself is current (the agent waits on it), but a diff computed while the
         // session moved on may describe a file another turn has changed: drop it.
         if diff.is_some() && diff_token != self.diff_token(&sid) {
@@ -2352,7 +2246,7 @@ impl Engine {
             // A late hook from an earlier turn reports an old mode and rollout, and an
             // interrupt of an earlier turn is ignored before it changes anything.
             // Input (a new turn's included) is always current.
-            let prompt = matches!(event.as_str(), "UserPromptSubmit" | "UserPromptExpansion");
+            let prompt = event == "UserPromptSubmit";
             // Codex input of an older turn, handled late, reports an old mode too.
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (prompt && self.is_older_codex_turn(&sid, &input))
@@ -2413,14 +2307,12 @@ impl Engine {
             self.settle_sent(&sid, &event, &input);
         }
         match event.as_str() {
-            "UserPromptExpansion" | "UserPromptSubmit" => {
-                HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
-            }
+            "UserPromptSubmit" => HookReply::Done(self.on_prompt(&sid, &input)),
             "PreToolUse" => {
                 // Reads of denrei's attachment files: only a session's own. A call of the
                 // daemon's own process fails closed, whatever its launch is now (ended by rc
                 // off while the check ran, say).
-                match self.attachment_read(agent, &sid, &input, owned) {
+                match self.attachment_read(agent, &sid, &input) {
                     Some(Err(why)) => HookReply::Done(deny_tool(why)),
                     allowed => {
                         let out = self.on_pre_tool(&sid, &input, diff);
@@ -2537,9 +2429,6 @@ impl Engine {
         s_str(input, "transcript_path").map(str::to_owned)
     }
 
-    /// The transcript read a hook needs, for the caller to do off the lock and hand to
-    /// `hook` (as `HookCall::transcript`): what `denrei on` shows, or the text a connected
-    /// session appended since the last read.
     /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
     /// The generation a hook arrived in. For a `SessionEnd` of a session not known then,
     /// `NO_SESSION_GEN`: a session attached meanwhile is not the one it ends.
@@ -2610,22 +2499,16 @@ impl Engine {
         }
     }
 
-    pub fn transcript_wanted(
-        &self,
-        agent: Agent,
-        event: &str,
-        input: &Value,
-    ) -> Option<transcript::Want> {
-        if parse_denrei_command(agent, event, input) == Some(DenreiCommand::On) {
-            let path = s_str(input, "transcript_path")?.to_owned();
-            return Some(transcript::Want::Start { path });
-        }
+    /// The transcript read a report needs, for the caller to do off the lock and hand to
+    /// `hook` (as `HookCall::transcript`): the text a connected session appended since the
+    /// last read.
+    pub fn transcript_wanted(&self, agent: Agent, input: &Value) -> Option<transcript::Want> {
         let sid = session_key(agent, input)?;
         let s = self.sessions.get(&sid)?;
         if !self.rc_is_on(&sid) {
             return None;
         }
-        Some(transcript::Want::New {
+        Some(transcript::Want {
             path: s.rec.transcript_path.clone()?,
             offset: s.rec.transcript_offset,
             mark: s.rec.transcript_file.clone(),
@@ -3154,89 +3037,21 @@ impl Engine {
         }
     }
 
-    fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
-        // denrei's own prompts: a launch's first prompt, or a Codex wake.
-        if event == "UserPromptSubmit"
-            && crate::launch::marker(s_str(input, "prompt").unwrap_or("")).is_some()
-        {
-            return self.on_marked(sid);
+    fn on_prompt(&mut self, sid: &str, input: &Value) -> Option<Value> {
+        // One that a version of denrei with marked prompts left at Codex: it isn't the user's.
+        if crate::launch::is_marked(s_str(input, "prompt").unwrap_or("")) {
+            tracing::info!(sid, "ignored a marked prompt");
+            return None;
         }
         let pid = prompt_id(input);
-        // Claude sends a command twice (`UserPromptExpansion`, then `UserPromptSubmit`) with
-        // one `prompt_id`. Codex has one hook per input, and more input for a running turn
-        // keeps its `turn_id`.
-        let dedup = if agent == Agent::Claude {
-            pid.clone()
-        } else {
-            None
-        };
-        // Input of an older Codex turn handled late, a denrei command included: what came
-        // after it stands.
+        // Input of an older Codex turn handled late: what came after it stands.
         if self.is_older_codex_turn(sid, input) {
             tracing::debug!(sid, "ignored input of an earlier turn");
             return None;
         }
-        // The daemon's own report of a prompt typed at the Mac in a thread it runs: the plugin's
-        // hook there blocks a denrei command before it is a prompt.
-        let reported = input.get("denrei_run").is_some();
-        if !reported && let Some(cmd) = parse_denrei_command(agent, event, input) {
-            if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
-                return None;
-            }
-            if let Some(p) = &dedup {
-                self.handled_commands.insert(sid.to_owned(), p.clone());
-            }
-            // Hooks of commands typed one after the other can be handled out of order (an
-            // rc on reads the sandbox first): an rc on typed before the latest rc off, or
-            // that can't be told to be after it, leaves rc off.
-            // An rc off of a session not known yet counts too: its first rc on may still be
-            // under way.
-            let stamp = (pid.clone(), self.hook_arrival);
-            match cmd {
-                DenreiCommand::Off => {
-                    if self.rc_off_typed.len() >= 1024 {
-                        let known = &self.sessions;
-                        self.rc_off_typed.retain(|k, _| known.contains_key(k));
-                    }
-                    let newer = self
-                        .rc_off_typed
-                        .get(sid)
-                        .is_none_or(|o| typed_after(o, &stamp));
-                    if newer {
-                        self.rc_off_typed.insert(sid.to_owned(), stamp);
-                    }
-                }
-                DenreiCommand::On => {
-                    if self
-                        .rc_off_typed
-                        .get(sid)
-                        .is_some_and(|o| !typed_after(o, &stamp))
-                    {
-                        tracing::info!(sid, "ignored an rc on typed before an rc off");
-                        return block(format!(
-                            "denrei: still off: {} was typed after this.",
-                            spelled(agent, "off")
-                        ));
-                    }
-                }
-                DenreiCommand::Status => {}
-            }
-            return match cmd {
-                DenreiCommand::On => self.cmd_on(agent, sid, event, input),
-                DenreiCommand::Off => self.cmd_off(sid),
-                DenreiCommand::Status => block(self.status_line(agent, sid)),
-            };
-        }
-        if event == "UserPromptExpansion" {
-            return None;
-        }
-        if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
-            return None;
-        }
         let turn = self.sessions.get(sid)?.rec.turn;
         let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
-        let is_user = s_str(input, "source").is_none_or(|src| src == "user")
-            && !prompt.trim_start().starts_with("<task-notification>");
+        let is_user = !prompt.trim_start().starts_with("<task-notification>");
         if !self.rc_is_on(sid) {
             // New input at the PC confirms a stop that was still pending.
             if turn == TurnState::Stopping {
@@ -3262,11 +3077,8 @@ impl Engine {
             return None;
         }
         if !is_user {
-            // Background notifications are not the user taking over. A task notification
-            // wakes the session to go on with what finished.
-            if prompt.trim_start().starts_with("<task-notification>") {
-                self.on_task_notification(sid, pid, &prompt);
-            }
+            // Not the user taking over: the agent goes on with what finished.
+            self.on_task_notification(sid, pid, &prompt);
             return None;
         }
         let s = &self.sessions[sid];
@@ -3315,96 +3127,15 @@ impl Engine {
         None
     }
 
-    fn cmd_on(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
-        if self.is_unsafe(input) {
-            let what = match agent {
-                Agent::Claude => "bypasses permission prompts (bypassPermissions)",
-                Agent::Codex => "never asks for approval (approval_policy = \"never\")",
-            };
-            return block(format!(
-                "denrei: not turned on. This session {what}, so it can't be controlled remotely. \
-                 Set attach.allow_unsafe_modes = true to allow it."
-            ));
-        }
-        let reading = self.hook_sandbox.clone();
-        match self.codex_verdict(
-            agent,
-            sid,
-            s_str(input, "transcript_path"),
-            reading.as_ref(),
-        ) {
-            Ok(()) => {}
-            Err(Unsafe::Unsandboxed(why)) => {
-                return block(format!(
-                    "denrei: not turned on. This session {}, so it can't be controlled remotely. \
-                     Set attach.allow_unsafe_modes = true to allow it.",
-                    why.english()
-                ));
-            }
-            Err(Unsafe::Unverified) => {
-                return block(
-                    "denrei: denrei can't verify this Codex session's sandbox (for example an \
-                     --ephemeral session), so remote control stays off.",
-                );
-            }
-        }
-        let was_on = self.connect(agent, sid, input, reading, Origin::Pc, Surface::Terminal);
-        let devices = match self.channel_count() {
-            0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
-            1 => "1 device is connected.".to_owned(),
-            n => format!("{n} devices are connected."),
-        };
-        let again = if was_on {
-            " (it was already on; reconnected)"
-        } else {
-            ""
-        };
-        let off = spelled(agent, "off");
-        let context = format!(
-            "denrei: remote control is now ON for this session{again}. {devices} \
-             For this reply only: answer with exactly one short line confirming that remote control is on, \
-             followed by \"To disconnect, press Esc to leave the wait, then {off}.\" Do not use any tools. \
-             Do not mention remote control in later replies."
-        );
-        Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
-    }
-
-    /// Connects session `sid` from its current hook, as `on` at the PC (`by: Pc`) or a
-    /// launch's binding (`by: Device`): a new epoch, synced, a turn running from `by` that
-    /// isn't mirrored. Creates the session if it is new. Returns whether rc was already on.
-    fn connect(
-        &mut self,
-        agent: Agent,
-        sid: &str,
-        input: &Value,
-        reading: Option<SandboxReading>,
-        by: Origin,
-        surface: Surface,
-    ) -> bool {
-        self.connect_turn(agent, sid, input, reading, by, surface, true)
-    }
-
-    /// `connect`; `turn`: the hook that connects it is of a turn that runs (`on` typed in
-    /// one, a launch's first prompt). A conversation the daemon starts has none yet.
-    #[allow(clippy::too_many_arguments)]
-    fn connect_turn(
-        &mut self,
-        agent: Agent,
-        sid: &str,
-        input: &Value,
-        reading: Option<SandboxReading>,
-        by: Origin,
-        surface: Surface,
-        turn: bool,
-    ) -> bool {
+    /// Connects session `sid` of a conversation a device launches, in directory `cwd`: a new
+    /// epoch, synced, with no turn. Creates the session if it is new.
+    fn connect(&mut self, agent: Agent, sid: &str, cwd: &str, transcript_path: Option<String>) {
         let now = now_ms();
         if let Some(s) = self.sessions.get_mut(sid) {
-            // Learnt again from the next hooks of this epoch.
+            // Learnt again from what its process reports.
             s.background.clear();
             s.subagents.clear();
         }
-        let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
-        let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
         let first = !self.sessions.contains_key(sid);
         if first {
             // Above every epoch, generation and approval number a purged session had, so
@@ -3421,9 +3152,9 @@ impl Engine {
                 id: sid.to_owned(),
                 agent,
                 agent_session_id,
-                cwd: cwd.clone(),
+                cwd: cwd.to_owned(),
                 label: None,
-                surface,
+                surface: Surface::Launched,
                 status: SessionStatus::Active,
                 rc: false,
                 rc_epoch: floor,
@@ -3436,7 +3167,7 @@ impl Engine {
                 delivery_command_id: None,
                 stop_requested: false,
                 approval_seq: floor,
-                created_by: by,
+                created_by: Origin::Device,
                 created_at: now,
                 last_active_at: now,
                 closed_at: None,
@@ -3451,49 +3182,33 @@ impl Engine {
             };
             self.sessions.insert(sid.to_owned(), Session::new(rec));
         }
-        // rc on again: the previous turn is over, and so is the previous epoch's queue.
+        // Launched again: the previous turn is over, and so is the previous epoch's queue.
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
         self.discard_queue(sid, Text::reconnected());
         self.close_approvals(sid, ApprovalResolution::Expired);
         let s = self.sessions.get_mut(sid).expect("inserted");
-        let was_on = s.rec.rc;
         s.rec.status = SessionStatus::Active;
         s.rec.closed_at = None;
         if !cwd.is_empty() {
-            s.rec.cwd = cwd;
+            s.rec.cwd = cwd.to_owned();
         }
         s.rec.rc = true;
         s.rec.rc_epoch += 1;
         s.rec.rc_epoch_at = now;
         s.rec.synced = true;
         s.rec.stop_requested = false;
-        s.rec.turn_prompt_id = prompt_id(input);
+        s.rec.turn_prompt_id = None;
         s.rec.last_active_at = now;
         s.inflight.clear();
-        s.on_turn = turn;
+        s.on_turn = false;
         s.rec.check_turn = false;
-        // Read outside the lock before the hook. Without that read, mirroring starts from
-        // the end of the transcript as the next hook finds it.
-        let (last_prompt, last_reply, offset) = match self.hook_transcript.take() {
-            Some(transcript::Reading::Start {
-                path,
-                prompt,
-                reply,
-                len,
-            }) if transcript_path.as_ref() == Some(&path) => (prompt, reply, len),
-            _ => (None, None, transcript::FROM_THE_END),
-        };
-        // A launch's check isn't context to show.
-        let (last_prompt, last_reply) = match last_prompt {
-            Some(p) if crate::launch::is_marked(p.trim_start()) => (None, None),
-            p => (p, last_reply),
-        };
-        let s = self.sessions.get_mut(sid).expect("checked");
-        s.rec.transcript_offset = offset;
+        // Where mirroring starts is the caller's to say; the end of the transcript, as it is when
+        // next read, until then.
+        s.rec.transcript_offset = transcript::FROM_THE_END;
         s.rec.transcript_file = None;
         s.rollout = transcript_path.clone();
-        s.sandbox = reading;
+        s.sandbox = None;
         s.rec.transcript_path = transcript_path;
         s.tail_hold = None;
         s.tail_gone = false;
@@ -3501,43 +3216,12 @@ impl Engine {
         self.emit(
             sid,
             EventBody::SessionConnected {
-                by,
-                last_prompt: last_prompt.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
-                last_reply: last_reply.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
+                by: Origin::Device,
+                last_prompt: None,
+                last_reply: None,
             },
         );
-        if turn {
-            self.set_turn(sid, TurnState::Running, Some(by));
-        } else {
-            self.set_turn(sid, TurnState::Idle, None);
-        }
-        was_on
-    }
-
-    fn cmd_off(&mut self, sid: &str) -> Option<Value> {
-        if !self.rc_is_on(sid) {
-            return block("denrei: this session is not connected.");
-        }
-        self.rc_off(sid, Origin::Pc, Text::turned_off_at_pc());
-        block("denrei: off. This session is no longer connected to your devices.")
-    }
-
-    fn status_line(&self, agent: Agent, sid: &str) -> String {
-        match self.sessions.get(sid) {
-            Some(s) if s.rec.rc && s.rec.status == SessionStatus::Active => format!(
-                "denrei: on. Devices connected: {}. Queued instructions: {}.",
-                self.channel_count(),
-                s.queue.len()
-            ),
-            Some(s) => format!(
-                "denrei: off. Use {} to connect this session.",
-                spelled(s.rec.agent, "on")
-            ),
-            None => format!(
-                "denrei: off. Use {} to connect this session.",
-                spelled(agent, "on")
-            ),
-        }
+        self.set_turn(sid, TurnState::Idle, None);
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
@@ -5983,7 +5667,6 @@ impl Engine {
             }
             self.launch_session_purged(&sid);
             self.sessions.remove(&sid);
-            self.handled_commands.remove(&sid);
             self.side.purged(&sid);
         }
         // Launches ended with their sessions.

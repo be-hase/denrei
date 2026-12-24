@@ -87,23 +87,13 @@ impl Engine {
         let rec = self.launches[lid].rec.clone();
         if let Some(thread) = &rec.resume {
             let sid = format!("codex:{thread}");
-            let input = json!({"session_id": thread, "cwd": rec.cwd});
             // Where the session's mirroring of the thread stopped, if it has one: the
             // catch-up as the thread opens reads on from there (`catch_up_wanted`).
             let mirrored = self.sessions.get(&sid).and_then(|s| {
                 let path = s.rec.transcript_path.clone()?;
                 Some((path, s.rec.transcript_offset, s.rec.transcript_file.clone()))
             });
-            self.hook_transcript = None;
-            self.connect_turn(
-                Agent::Codex,
-                &sid,
-                &input,
-                None,
-                Origin::Device,
-                Surface::Launched,
-                false,
-            );
+            self.connect(Agent::Codex, &sid, &rec.cwd, None);
             if let Some((path, offset, file)) = mirrored
                 && let Some(s) = self.sessions.get_mut(&sid)
             {
@@ -223,17 +213,7 @@ impl Engine {
             self.codex_launch_failed(lid, run, Some(Text::it_failed()));
             return None;
         }
-        let input = json!({"session_id": thread, "cwd": cwd});
-        self.hook_transcript = None;
-        self.connect_turn(
-            Agent::Codex,
-            &sid,
-            &input,
-            None,
-            Origin::Device,
-            Surface::Launched,
-            false,
-        );
+        self.connect(Agent::Codex, &sid, cwd, None);
         self.launches.get_mut(lid).expect("wanted").rec.dir = Some(crate::launch::DirMark {
             id: dir,
             path: cwd.to_owned(),
