@@ -75,10 +75,12 @@ public struct SubagentLog: Sendable, Equatable {
     }
 
     public private(set) var items: [Item] = []
-    /// There is more before the first item.
-    public private(set) var earlier = false
+    /// There is more before the first item, as the Mac says.
+    private var more = false
+    /// There is more before the first item, and room for it.
+    public var earlier: Bool { more && items.count < Self.most }
 
-    /// The most that is kept as it grows.
+    /// The most that is kept: the latest.
     static let most = 1000
 
     public init() {}
@@ -92,29 +94,29 @@ public struct SubagentLog: Sendable, Equatable {
 
     /// Takes in the answer to `asked`.
     public mutating func take(_ page: Page, asked: Asked) {
+        let known: ArraySlice<Item>
         switch asked {
         case .latest(let after?) where !page.gap:
             // Asked for before the items were replaced: past.
-            guard let known = items.firstIndex(where: { $0.id == after }) else { return }
-            items.replaceSubrange((known + 1)..., with: page.items)
+            guard let last = items.firstIndex(where: { $0.id == after }) else { return }
+            known = items[...last]
         case .latest:
             // Earlier pages stay where the latest one goes on from them.
-            if !page.gap, let first = page.items.first, let known = items.firstIndex(where: { $0.id == first.id }) {
-                items.replaceSubrange(known..., with: page.items)
+            if !page.gap, let first = page.items.first, let same = items.firstIndex(where: { $0.id == first.id }) {
+                known = items[..<same]
             } else {
-                items = page.items
-                earlier = page.earlier
+                known = []
+                more = page.earlier
             }
         case .before(let first):
             guard items.first?.id == first else { return }
-            items.insert(contentsOf: page.items, at: 0)
-            earlier = page.earlier
+            items = (page.items + items).suffix(Self.most)
+            more = page.earlier
             return
         }
-        if items.count > Self.most {
-            items.removeFirst(items.count - Self.most)
-            earlier = true
-        }
+        // One that comes in another place by now is there once.
+        let new = Set(page.items.map(\.id))
+        items = (known.filter { !new.contains($0.id) } + page.items).suffix(Self.most)
     }
 }
 

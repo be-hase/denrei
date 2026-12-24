@@ -257,6 +257,7 @@ private struct TaskPage: View {
                           active: scenePhase == .active && tasks.host.state == .online, known: task != nil)) {
             await follow()
         }
+        .onDisappear { tasks.forgetLog(id) }
         .alert("Couldn't do that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: {

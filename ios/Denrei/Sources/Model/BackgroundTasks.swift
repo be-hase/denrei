@@ -105,6 +105,9 @@ final class BackgroundTasks {
         case earlier
     }
 
+    /// Its page is closed.
+    func forgetLog(_ id: String) { logs[id] = nil }
+
     /// Reads `part` of the log of subagent `task`.
     func readLog(_ task: SessionTask, _ part: LogPart = .new) async -> LogRead {
         let log = logs[task.id] ?? SubagentLog()

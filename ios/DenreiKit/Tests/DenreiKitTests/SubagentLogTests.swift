@@ -54,13 +54,16 @@ struct SubagentLogTests {
         log.take(.init(items: said(1...4)), asked: .before("5"))
         log.take(.init(items: said(6...9), earlier: true), asked: .latest(after: nil))
         #expect(log.items == said(1...9) && !log.earlier)
+        // One listed in another place once it is over.
+        log.take(.init(items: said(8...9) + said(3...3)), asked: .latest(after: nil))
+        #expect(log.items == said(1...2) + said(4...9) + said(3...3))
     }
 
     @Test func onlySoMuchIsKeptAsItGrows() {
         var log = SubagentLog()
         log.take(.init(items: said(1...900)), asked: .latest(after: nil))
         log.take(.init(items: said(901...1100)), asked: .latest(after: "900"))
-        #expect(log.items == said(101...1100) && log.earlier)
+        #expect(log.items == said(101...1100) && !log.earlier)
     }
 
     @Test func anItemOfAnUnknownKindIsLeftOut() {

@@ -148,6 +148,7 @@ fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
             input,
             result,
         } => {
+            let called = redactor.text(name);
             let mut masked = input.clone();
             redactor.value(&mut masked);
             let (diff, diff_detail) = diff_of(name, input, &masked, redactor);
@@ -162,8 +163,8 @@ fn shown(e: &Entry, runs: bool, redactor: &Redactor) -> LogItem {
             }
             LogItem {
                 kind: "tool".into(),
-                name: Some(truncate_chars(&redactor.text(name), 200)),
-                summary: Some(redactor.text(&crate::diff::tool_summary(name, &masked))),
+                summary: Some(crate::diff::tool_summary(&called, &masked)),
+                name: Some(truncate_chars(&called, 200)),
                 input: Some(short),
                 diff,
                 diff_detail,
@@ -229,9 +230,9 @@ fn diff_of(
             .count()
     };
     let path = masked.get("file_path").and_then(Value::as_str);
-    let path = path.unwrap_or("apply_patch");
+    let path = truncate_chars(path.unwrap_or("apply_patch"), 500);
     let (said, detail) =
-        Text::diff_too_large(path, count('+', "+++ "), count('-', "--- ")).into_parts();
+        Text::diff_too_large(&path, count('+', "+++ "), count('-', "--- ")).into_parts();
     (Some(said), detail)
 }
 
@@ -668,12 +669,19 @@ mod tests {
             .collect();
         let f = File::new(&[
             call("t1", &format!("mcp__a__{token}"), json!({"a": 0})),
+            // Cut within the secret.
+            call("t1", &format!("{}__{token}", "m".repeat(180)), json!({})),
+            call(
+                "t1",
+                "Write",
+                json!({"file_path": "p".repeat(140 << 10), "content": "x\n".repeat(20_000)}),
+            ),
             call("t2", "mcp__a__b", json!({token.clone(): 1})),
             call("t3", "mcp__a__b", Value::Object(fields)),
         ]);
         let log = f.read(Page::Last);
         let all = serde_json::to_string(&log.items).unwrap();
-        assert!(!all.contains("aaaaaaaa"), "{all}");
-        assert!(log.items.len() == 3 && all.len() < 40_000, "{}", all.len());
+        assert!(!all.contains("ghp_a"), "{all}");
+        assert!(log.items.len() == 5 && all.len() < 60_000, "{}", all.len());
     }
 }
