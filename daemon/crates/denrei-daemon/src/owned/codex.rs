@@ -1487,11 +1487,16 @@ impl Thread {
             .as_ref()
             .is_some_and(|t| t.get("status").and_then(Value::as_str) == Some("inProgress"))
             && !id.as_ref().is_some_and(|i| self.ended.contains(i));
-        if !running {
-            let end_held = held.iter().any(|v| {
-                v.get("method").and_then(Value::as_str) == Some("turn/completed")
-                    && turn_of(v) == id.as_deref()
-            });
+        let end_held = held.iter().any(|v| {
+            v.get("method").and_then(Value::as_str) == Some("turn/completed")
+                && turn_of(v) == id.as_deref()
+        });
+        // One joined as the thread was opened, which ended meanwhile: shown whole, by its prompt
+        // and then its end as it came.
+        let stood = self.turn.as_ref();
+        let just_ended =
+            end_held && self.sent.is_none() && stood.is_some_and(|t| t.id.is_none() && !t.shown);
+        if !running && !just_ended {
             if same && end_held {
                 // The turn followed is the latest, and its end, with its last output, came
                 // meanwhile: handled as it came.

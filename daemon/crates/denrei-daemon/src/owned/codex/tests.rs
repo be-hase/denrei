@@ -1854,7 +1854,7 @@ async fn a_resume_checks_the_thread_then_takes_the_instruction() {
 }
 
 #[tokio::test]
-async fn a_resume_of_a_thread_running_a_turn_is_refused() {
+async fn a_resume_of_a_thread_whose_state_cant_be_read_is_refused() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let mut events = lock(&rig.engine).subscribe();
     let id = rig.launch_with("go on", None, true);
@@ -1863,7 +1863,7 @@ async fn a_resume_of_a_thread_running_a_turn_is_refused() {
     let (rid, _) = c.call("thread/read").await;
     c.reply(
         &rid,
-        json!({"thread": {"id": THREAD, "status": {"type": "active"}}}),
+        json!({"thread": {"id": THREAD, "status": {"type": "unheard"}}}),
     );
     // The session stays, let go of; its instruction is dropped, with why.
     rig.until("the thread is let go of", |e| {
@@ -5784,6 +5784,38 @@ async fn a_resumed_thread_the_session_didnt_mirror_is_caught_up_from_its_start()
             "final: d",
             "device: go on"
         ]
+    );
+    rig.driver.abort();
+}
+
+/// One whose turn ends as the daemon joins it is shown with its prompt all the same.
+#[tokio::test]
+async fn a_turn_that_ends_as_it_is_joined_keeps_its_prompt() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut events = lock(&rig.engine).subscribe();
+    rig.launch_with("go on", None, true);
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (rid, _) = c.call("thread/read").await;
+    c.reply(
+        &rid,
+        json!({"thread": {"id": THREAD, "status": {"type": "active"}}}),
+    );
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    let (rid, _) = c.call("thread/turns/list").await;
+    c.reply_text("m1", "did it");
+    c.completed("m1");
+    c.reply(
+        &rid,
+        json!({"data": [{"id": "m1", "status": "completed", "items": [
+            {"type": "userMessage", "id": "u", "clientId": "tui",
+             "content": [{"type": "text", "text": "at the Mac"}]}]}], "nextCursor": null}),
+    );
+    c.turn("t1").await;
+    assert_eq!(
+        timeline(&mut events, "go on").await,
+        ["pc: at the Mac", "final: did it", "device: go on"]
     );
     rig.driver.abort();
 }
