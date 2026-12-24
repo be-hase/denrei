@@ -2319,9 +2319,10 @@ impl Driver {
             input["tool_name"] = json!(name);
             input["tool_input"] = tool_input;
             input["tool_use_id"] = json!(id);
-            // An image may be in either: what the tool reports beside its result can leave out
-            // the image that the model is given.
-            let image = image_block_data(&response)
+            // An image may be in either: what the tool reports beside its result, an object or
+            // a list, and the result that the model is given can each leave it out.
+            let image = structured
+                .and_then(image_block_data)
                 .or_else(|| block.get("content").and_then(image_block_data));
             if let Some(data) = image {
                 input["denrei_image"] = json!(data);
