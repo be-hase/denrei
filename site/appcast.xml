@@ -7,6 +7,29 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.1</title>
+      <pubDate>Thu, 24 Dec 2026 09:16:23 GMT</pubDate>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.1</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Look before you take over.** A past Claude Code conversation that is open at the Mac now opens on the iPhone as it is: you see what was said and what goes on there, and nothing is closed or stopped. **Continue Here** in the conversation takes it over when you want to. Before, picking one asked at once whether to stop what runs at the Mac.
+- **The same Codex conversations in the ChatGPT app.** **Settings > Same Codex Conversations in the ChatGPT App…** opens the ChatGPT app on the Codex that terminals and denrei use, so one conversation can be open in all of them. It lasts until you quit the app. It isn't an official setting of the ChatGPT app.
+- **Changing one setting leaves the others.** When you change the model or the permission mode on one device, a change made on another a moment before stays.
+- **Copies of ChatGPT app conversations don't stall.** A copy of a Codex conversation that uses the app's own tools waited a minute for each call of one.
+- **Fixed:** a session ended during a turn could stay "Stopping" for good after denrei restarted; an image a Claude Code tool reported in a list didn't show.
+- denrei's code for the plugins of 0.1.4 and older is gone. One that is still installed goes on doing nothing.
+
+## The iPhone app
+
+Looking before taking over, and keeping the other settings, need an iPhone app built from the same source. An older one works as before.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.1/denrei-mac-0.2.1.zip" length="18300499" type="application/octet-stream" sparkle:edSignature="Q30QN0t3RasTnn7E+dE3yRuKTGzkEek9sIX+FfcMm/ST9uFEL3rX09nl/j/aimIQhZkxAxNLL+JUEXt8r0ViDg=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.0</title>
       <pubDate>Thu, 24 Dec 2026 03:07:38 GMT</pubDate>
       <sparkle:version>6</sparkle:version>
