@@ -99,9 +99,11 @@ module lifecycle_test {
       .then(send("d1", Decide, true, { ...V, n: 1, digest: digestOf(1) }))
       .then(receiveSealedId(2))
       .expect(ok and st.approvals.get(1).state == Allowed and st.approvals.get(1).answer == "allow"
-              and sess(st, "s1").turn == Running)
-      .then(postToolUse("s1"))
-      .expect(ok and st.approvals.get(1).ran and st.approvals.get(1).by == "d1" and reachDeviceAllowRan)
+              and not(st.approvals.get(1).final) and sess(st, "s1").turn == Running)
+      .then(itemEnds("s1", true))
+      .expect(ok and st.approvals.get(1).ran and st.approvals.get(1).by == "d1" and reachDeviceAllowRan
+              and st.approvals.get(1).state == Allowed and st.approvals.get(1).final)
+  run deviceAllowOnceTest = deviceAllowTest.then(terminalAnswers("s1", false).fail())
 
   // A device allows, but the daemon's last check before applying it fails (the
   // files changed): the request closes, and the turn goes on.
@@ -120,7 +122,7 @@ module lifecycle_test {
       .expect(ok and st.approvals.get(1).state == Expired and sess(st, "s1").turn == Running)
       .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1) }))
       .then(receiveChannel("d1"))
-      .expect(ok and st.approvals.get(1).state == Expired and st.approvals.get(1).decisions == 0)
+      .expect(ok and st.approvals.get(1).state == Expired and st.approvals.get(1).by == "daemon")
 
   // A terminal that has the thread open answers first: allowed, the tool runs;
   // denied, it doesn't. A device's decision after it changes nothing.
@@ -129,17 +131,90 @@ module lifecycle_test {
       .then(permissionRequest("s1"))
       .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1), allow: false }))
       .then(terminalAnswers("s1", true))
-      .expect(ok and reachPcAllow and sess(st, "s1").turn == Running)
+      .expect(ok and st.approvals.get(1).state == AtPc and sess(st, "s1").turn == Running)
       .then(receiveChannel("d1"))
-      .expect(ok and st.approvals.get(1).state == Allowed and st.approvals.get(1).by == "pc"
-              and st.approvals.get(1).decisions == 1)
+      .expect(ok and st.approvals.get(1).state == AtPc and st.approvals.get(1).answers == 0)
+      .then(itemEnds("s1", true))
+      .expect(ok and reachPcAllow and st.approvals.get(1).state == AtPc)
 
   run terminalDeniesTest =
     initOn
       .then(permissionRequest("s1"))
       .then(terminalAnswers("s1", false))
       .expect(ok and reachPcDeny and sess(st, "s1").turn == Running)
-      .then(postToolUse("s1").fail())
+      .then(itemEnds("s1", true).fail())
+
+  // A turn begun at the Mac: what closes for devices unanswered stays the
+  // terminal's to answer, and nothing the daemon shows changes with it.
+  run macApprovalExpires =
+    onAndWaitingTest
+      .then(localTurnStart("s1"))
+      .then(permissionRequest("s1"))
+      .then(approvalDeviceClose("s1"))
+      .expect(ok and st.approvals.get(1).state == Expired and st.approvals.get(1).answer == ""
+              and sess(st, "s1").turn == Running)
+  run macApprovalStaysOpenTest = macApprovalExpires.then(itemEnds("s1", true).fail())
+  run terminalAllowsAfterExpiryTest =
+    macApprovalExpires
+      .then(terminalAnswers("s1", true))
+      .then(itemEnds("s1", true))
+      .expect(ok and reachPcAfterExpiry and st.approvals.get(1).state == Expired)
+  run terminalDeniesAfterExpiryTest =
+    macApprovalExpires
+      .then(terminalAnswers("s1", false))
+      .expect(ok and reachPcDeny and st.approvals.get(1).state == Expired)
+
+  // With the turn over, Codex has the request answered: nobody answers it.
+  run terminalAfterTurnTest =
+    macApprovalExpires
+      .then(finishTurn("s1"))
+      .then(terminalAnswers("s1", true).fail())
+
+  // A device decides, but a terminal answered first: the end of the request's
+  // item tells, and the decision becomes one made at the PC.
+  run terminalBeforeDeviceAllowTest =
+    initOn
+      .then(permissionRequest("s1"))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1) }))
+      .then(receiveChannel("d1"))
+      .then(terminalAnswers("s1", false))
+      .expect(ok and st.approvals.get(1).state == Allowed and not(st.approvals.get(1).final))
+      .then(itemEnds("s1", true))
+      .expect(ok and reachPcBeforeDevice and not(st.approvals.get(1).ran))
+  run terminalBeforeDeviceDenyTest =
+    initOn
+      .then(permissionRequest("s1"))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1), allow: false }))
+      .then(receiveChannel("d1"))
+      .then(terminalAnswers("s1", true))
+      .then(itemEnds("s1", true))
+      .expect(ok and reachPcBeforeDevice and st.approvals.get(1).ran)
+
+  // Which answer counted isn't told by the item's end, or the turn is over
+  // before it, or the daemon restarts: the decision expires.
+  run decisionUnknownTest =
+    initOn
+      .then(permissionRequest("s1"))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1), allow: false }))
+      .then(receiveChannel("d1"))
+      .then(itemEnds("s1", false))
+      .expect(ok and reachDecisionUnknown)
+  run decisionAtTurnEndTest =
+    initOn
+      .then(permissionRequest("s1"))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1) }))
+      .then(receiveChannel("d1"))
+      .then(finishTurn("s1"))
+      .expect(ok and reachDecisionUnknown and not(st.approvals.get(1).ran))
+  run decisionAcrossRestartTest =
+    initOn
+      .then(permissionRequest("s1"))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1) }))
+      .then(receiveChannel("d1"))
+      .then(restart)
+      .expect(ok and reachDecisionUnknown)
+      .then(itemEnds("s1", true))
+      .expect(ok and st.approvals.get(1).ran and st.approvals.get(1).state == Expired)
 
   // A turn that ends with a request still open (interrupted at the Mac)
   // closes it.
@@ -762,7 +837,7 @@ module lifecycle_test {
     claudeLaunchTest
       .then(permissionRequest("s2"))
       .then(approvalDeviceClose("s2"))
-      .expect(ok and st.approvals.get(1).state == Denied and sess(st, "s2").turn == Running)
+      .expect(ok and st.approvals.get(1).state == Expired and st.approvals.get(1).answer == "deny" and sess(st, "s2").turn == Running)
 
   // An allow whose last check fails (the files changed): nothing to hand it
   // back to, so it is denied, and the turn goes on.
@@ -771,7 +846,7 @@ module lifecycle_test {
       .then(permissionRequest("s2"))
       .then(send("d1", Decide, false, { ...C, n: 1, digest: digestOf(1) }))
       .then(receiveChannelWith("d1", false))
-      .expect(ok and st.approvals.get(1).state == Denied and sess(st, "s2").turn == Running)
+      .expect(ok and st.approvals.get(1).state == Expired and st.approvals.get(1).answer == "deny" and sess(st, "s2").turn == Running)
 
   // session.release while idle: what is queued is dropped, and the process
   // goes. `releasing` until it has exited: a release again answers
@@ -1645,6 +1720,43 @@ module lifecycle_test {
       .expect(ok and L1.state == Ended and L1.held == Releasing and L1.leftover)
       .then(leftoverDone(1, true))
       .expect(ok and L1.held == Released and not(L1.leftover))
+
+  // Ended during a turn, and the daemon restarted before the process exited:
+  // nothing reports the turn's end, so it is over once the leftover is dealt
+  // with, gone or not, and the session can be closed then.
+  run endedMidTurn =
+    claudeLaunchTest
+      .then(send("d1", End, false, { ...C, launch: 1 }))   // 2
+      .then(receiveChannel("d1"))
+      .then(confirm("d1"))
+  run killedAfterEndMidTurnTest =
+    endedMidTurn
+      .then(restartKilled(true))
+      .expect(ok and sess(st, "s2").turn == Stopping)
+      .then(send("d1", Close, false, C))   // 3: refused
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Active)
+      .then(confirm("d1"))
+      .then(leftoverDone(1, true))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
+      .then(send("d1", Close, false, C))   // 4
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s2").status == Closed)
+  run killedAfterEndMidTurnStaysTest =
+    endedMidTurn
+      .then(restartKilled(true))
+      .then(leftoverDone(1, false))
+      .expect(ok and L1.held == Leftover and sess(st, "s2").turn == Idle)
+
+  // With nothing of the process left to deal with, it is over at once.
+  run restartAfterEndMidTurnTest =
+    endedMidTurn
+      .then(restart)
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
+  run killedAfterEndMidTurnUnknownTest =
+    endedMidTurn
+      .then(restartKilled(false))
+      .expect(ok and L1.held == Released and sess(st, "s2").turn == Idle)
 
   // A resume is refused while the leftover isn't known to be gone, and binds
   // once it is.

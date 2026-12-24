@@ -584,6 +584,7 @@ impl Engine {
             self.launches.insert(id, new_launch(rec, true));
         }
         let ids: Vec<String> = self.launches.keys().cloned().collect();
+        let mut settled = Vec::new();
         for id in &ids {
             let l = self.launches.get_mut(id).expect("listed");
             // Where a Claude Code conversation is isn't known until the watcher has looked.
@@ -672,6 +673,10 @@ impl Engine {
                     {
                         s.launch = Some(self.launches[id].shown_ref());
                     }
+                    // One not known well enough to be ended is dealt with already.
+                    if let Some(sid) = &rec.session_id {
+                        settled.push(sid.clone());
+                    }
                 }
                 _ => {}
             }
@@ -679,6 +684,9 @@ impl Engine {
             self.ops.push(StoreOp::Launch(Box::new(rec)));
         }
         self.owned_hold_for_leftovers();
+        for sid in settled {
+            self.owned_ended_settled(&sid);
+        }
         Ok(())
     }
 

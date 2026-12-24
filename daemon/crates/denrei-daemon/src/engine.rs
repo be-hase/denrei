@@ -967,8 +967,8 @@ impl Engine {
             .sessions
             .iter()
             .filter(|(sid, s)| {
-                // One the daemon ran, ended before the restart, isn't touched: what is left of
-                // its process is dealt with by its launch.
+                // One the daemon ran, ended before the restart with a process it left, isn't
+                // touched: it is settled with that process (`owned_ended_settled`).
                 let ran_here = s
                     .launch
                     .as_ref()

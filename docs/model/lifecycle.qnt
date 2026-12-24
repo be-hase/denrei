@@ -10,7 +10,7 @@
 // names match the ones 03 uses (Active, Idle, Running, AwaitingApproval,
 // Stopping, handle(Prompt), launchBind, ...). Every invariant
 // listed in 03 under "Invariants (checked by the model)" is a named `val`
-// below; so are eleven of launched sessions (02, Where a Claude Code
+// below; so are those of launched sessions (02, Where a Claude Code
 // conversation is; Settings), and `allInvariants` is the conjunction of them
 // all.
 //
@@ -50,7 +50,9 @@ module lifecycle {
 
   type Status = NoSession | Active | Closed
   type Turn = Idle | Running | AwaitingApproval | Stopping
-  type ApprState = Pending | Allowed | Denied | Expired
+  // What the daemon records and devices are shown. Expired: closed for devices
+  // without a decision of theirs that counted. AtPc: answered at the PC.
+  type ApprState = Pending | Allowed | Denied | Expired | AtPc
   // Held: the prompt of a Codex launch, kept with it until it is bound.
   type InstrState = Held | Queued | Delivered | Discarded | Unknown
   type LaunchState = Unused | Starting | Bound | Failed | Cancelled | Ended
@@ -75,6 +77,7 @@ module lifecycle {
     appr: int,           // the latest approval of the session, 0 for none
     launch: int,         // the launch the session is bound to, 0 for none
     pcTurnAt: int,       // when the latest turn that no device started began
+    macTurn: bool,       // a terminal began the latest turn, on a Codex thread
     // A session the daemon runs: the driver of its process hands an
     // instruction to the process in two steps, an offer (the waiter is marked
     // as delivering it) and a claim (it is taken off the queue).
@@ -83,15 +86,26 @@ module lifecycle {
     rewaitRun: int,      // the run whose driver is to wait again (its claim failed), 0 for none
   }
 
+  // The agent's request has one answer: the first one it takes. A Claude
+  // process has the daemon as its only client. A Codex thread's request goes to
+  // each of its clients, a terminal that has the thread open included, and the
+  // daemon learns whose answer Codex took only as the request's item ends
+  // (`itemEnds`): until then a device's decision isn't final.
   type Approval = {
     session: str,
     gen: int,
+    launch: int,         // ghost: the launch the session was bound to
+    mac: bool,           // of a turn a terminal began: the daemon answers it only as a device decides
     state: ApprState,    // devices can answer it while it is pending
     digest: int,
-    by: str,             // a device, "pc", "stop" or "daemon"
+    by: str,             // who the daemon answered for: a device, "stop" or "daemon"; "pc": nobody, a terminal was first
     byAuthorized: bool,  // the device was paired and not revoked when it decided
-    answer: str,         // what the agent was answered: "", "allow", "deny"
-    decisions: int,      // ghost: how many times it was decided
+    answer: str,         // what the daemon answered the agent: "", "allow", "deny"
+    answers: int,        // ghost: how many times
+    final: bool,         // the state is settled
+    finals: int,         // ghost: how many times it was settled
+    took: str,           // the agent's side: whose answer it took: "" (none yet), "daemon", "pc"
+    tookAllow: bool,     // ... and which
     ran: bool,           // ghost: the tool ran
   }
 
@@ -318,7 +332,7 @@ module lifecycle {
   pure val NO_SESSION: Session = {
     status: NoSession, incarnation: 0, rc: false, epoch: 0, epochStart: 0,
     turn: Idle, gen: 0, stopWaiting: false,
-    queue: List(), appr: 0, launch: 0, pcTurnAt: 0,
+    queue: List(), appr: 0, launch: 0, pcTurnAt: 0, macTurn: false,
     offered: 0, offerRun: 0, rewaitRun: 0,
   }
 
@@ -376,9 +390,22 @@ module lifecycle {
         if (a.session == s) f(a) else a
       }) }
 
+  // The state of an approval is settled.
+  pure def settled(a: Approval, state: ApprState): Approval =
+    { ...a, state: state, final: true, finals: a.finals + 1 }
+
+  // The daemon answers the agent. A Claude process takes the answer; Codex
+  // may have taken a terminal's first.
+  pure def answered(st: State, a: Approval, answer: str, by: str): Approval = {
+    val codex = not(getOr(st.launches, a.launch, UNUSED_LAUNCH).claude)
+    { ...a, by: by, answer: answer, answers: a.answers + 1,
+      took: if (codex) a.took else "daemon", tookAllow: if (codex) a.tookAllow else answer == "allow" }
+  }
+
+  // The turn is over, or the daemon no longer follows it: what still waited
+  // expires, and so does a device's decision that isn't known to have counted.
   pure def expireApprovals(st: State, s: str): State =
-    mapApprovals(st, s, a =>
-      if (a.state == Pending) { ...a, state: Expired } else a)
+    mapApprovals(st, s, a => if (a.final) a else settled(a, Expired))
 
   pure def recordEffect(st: State, c: Cmd): State =
     { ...st,
@@ -558,18 +585,15 @@ module lifecycle {
   // ---------------------------------------------------------------------------
 
   // An approval that ends unanswered (its wait ran out, rc off) or whose allow
-  // failed the last check closes, and the turn goes on. In a Claude session it
-  // is denied: there is no terminal to hand it to. In a Codex thread it
-  // expires: the driver declines it in a turn of the daemon's, and leaves it
-  // to the terminal in one begun there, whose answer is then its own.
+  // failed the last check expires, and the turn goes on. The daemon denies it,
+  // but for one of a turn begun in a terminal on a Codex thread: that one stays
+  // the terminal's to answer (`terminalAnswers`).
   pure def closePending(st: State, s: str): State = {
     val ss = sess(st, s)
     if (not(pendingAppr(st, s))) st
     else {
       val a = st.approvals.get(ss.appr)
-      val a2 = if (isOwned(st, s)) { ...a, state: Denied, by: "daemon", byAuthorized: true,
-                                     answer: "deny", decisions: a.decisions + 1 }
-               else { ...a, state: Expired }
+      val a2 = settled(if (a.mac) a else answered(st, a, "deny", "daemon"), Expired)
       setS({ ...st, approvals: st.approvals.set(ss.appr, a2) }, s, { ...ss, turn: Running })
     }
   }
@@ -683,7 +707,7 @@ module lifecycle {
   // the watcher sees it closed there.
   pure def doRcOff(st: State, s: str): State = {
     val l = ownedOf(st, s)
-    val st1 = discardQueue(closePending(st, s), s)
+    val st1 = discardQueue(expireApprovals(closePending(st, s), s), s)
     val b = launchOf(st1, s)
     val L1 = getOr(st1.launches, b, UNUSED_LAUNCH)
     val st2 = if (l > 0)
@@ -706,16 +730,15 @@ module lifecycle {
   }
 
   // The device side of a stop: the turn becomes Stopping, an approval it waits
-  // for is denied, and queued instructions are discarded.
+  // for is denied, and queued instructions are discarded. The approval is shown
+  // as denied by the stop, also when a terminal was first.
   pure def applyStop(st: State, s: str): State = {
     val ss = sess(st, s)
     if (not(stopApplies(st, s))) st
     else {
       val a = st.approvals.get(ss.appr)
       val st1 = if (not(pendingAppr(st, s))) st
-        else { ...st, approvals: st.approvals.set(ss.appr,
-          { ...a, state: Denied, by: "stop", byAuthorized: true,
-            answer: "deny", decisions: a.decisions + 1 }) }
+        else { ...st, approvals: st.approvals.set(ss.appr, settled(answered(st, a, "deny", "stop"), Denied)) }
       discardQueue(setS(st1, s, { ...ss, turn: Stopping }), s)
     }
   }
@@ -820,7 +843,8 @@ module lifecycle {
   // A decision for the latest approval, while pending, with its digest. An
   // allow is applied only if the daemon's last check right before it (the
   // files of an edit, that the turn still runs) passes (`checkOk`); otherwise
-  // the request closes (`closePending`).
+  // the request closes (`closePending`). The decision is final at once for a
+  // Claude process, and as the request's item ends for Codex (`itemEnds`).
   pure def handleDecide(st: State, c: Cmd, checkOk: bool): State = {
     val ss = sess(st, c.session)
     val ok = ss.status == Active and ss.rc and inEpoch(ss, c)
@@ -831,10 +855,10 @@ module lifecycle {
     if (not(ok)) st
     else if (c.allow and not(checkOk)) recordEffect(closePending(st, c.session), c)
     else {
-      val a2 = { ...a,
-        state: if (c.allow) Allowed else Denied,
-        by: c.device, byAuthorized: authorized(st, c.device),
-        answer: if (c.allow) "allow" else "deny", decisions: a.decisions + 1 }
+      val a1 = { ...answered(st, a, if (c.allow) "allow" else "deny", c.device),
+                 byAuthorized: authorized(st, c.device) }
+      val shown = if (c.allow) Allowed else Denied
+      val a2 = if (a1.took == "") { ...a1, state: shown } else settled(a1, shown)
       val st1 = setS({ ...st, approvals: st.approvals.set(c.n, a2) }, c.session, { ...ss, turn: Running })
       recordEffect(ackTurn(st1, c.session), c)
     }
@@ -859,13 +883,13 @@ module lifecycle {
   // End of Codex launch l: its thread is on the resident app-server, where
   // what it runs outlives the daemon's connection, so the session ends only
   // once that is known to have ended (`codexEnds`). Until then the launch is
-  // `ending`: what is queued is dropped, approvals close, and a turn under way
+  // `ending`: what is queued is dropped, an open approval closes, and a turn under way
   // is stopping. Asked again meanwhile, it changes nothing.
   pure def codexEnd(st: State, l: int): State = {
     val s = st.launches.get(l).session
     if (st.launches.get(l).ending) st
     else {
-      val st1 = expireApprovals(discardQueue(setL(st, l, { ...st.launches.get(l), ending: true }), s), s)
+      val st1 = closePending(discardQueue(setL(st, l, { ...st.launches.get(l), ending: true }), s), s)
       val ss = sess(st1, s)
       setS(st1, s, { ...ss, turn: if (ss.turn == Idle) Idle else Stopping })
     }
@@ -1294,7 +1318,8 @@ module lifecycle {
       st.now < MAX_TIME,
       codexOf(st, s) > 0 or (daemonRuns(st, s) and ss.turn == Idle),
       st' = setS(st2, s, { ...ss,
-        turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: keep, pcTurnAt: t }),
+        turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: keep, pcTurnAt: t,
+        macTurn: codexOf(st, s) > 0 }),
     }
   }
 
@@ -1309,16 +1334,34 @@ module lifecycle {
     }
   }
 
-  // PostToolUse of a call a device allowed: the tool ran.
-  action postToolUse(s: str): bool = {
+  // The item of the latest approval ends, by the answer the agent took: the
+  // tool ran (PostToolUse), or was declined. Codex takes the daemon's answer now
+  // if no terminal was first. The end tells the daemon which answer counted, so
+  // a device's decision is final, or, if the end is the other way, the answer
+  // was given at the PC. `told` false: the end doesn't say (a declined call that
+  // shows as failed, say), and the decision isn't known to have counted. When
+  // both answered the same, the decision is shown as the one that counted.
+  action itemEnds(s: str, told: bool): bool = {
     val ss = sess(st, s)
     val a = st.approvals.get(ss.appr)
+    val b = if (a.took == "") { ...a, took: "daemon", tookAllow: a.answer == "allow" } else a
+    val c = { ...b, ran: b.tookAllow }
     all {
       ss.status == Active, ss.appr > 0, ss.turn == Running or ss.turn == Stopping,
       reports(st, s),
-      a.gen == ss.gen, a.answer == "allow", not(a.ran),
-      st' = ackTurn({ ...st, approvals: st.approvals.set(ss.appr, { ...a, ran: true }) }, s),
+      a.gen == ss.gen, a.took != "" or a.answer != "",
+      (b.tookAllow and not(a.ran)) or not(a.final),
+      st' = ackTurn({ ...st, approvals: st.approvals.set(ss.appr,
+        if (a.final) c
+        else settled(c, if (not(told)) Expired
+                        else if (c.tookAllow == (c.answer == "allow")) c.state else AtPc)) }, s),
     }
+  }
+
+  pure def asked(s: str, n: int, gen: int, launch: int, mac: bool): Approval = {
+    session: s, gen: gen, launch: launch, mac: mac, state: Pending, digest: digestOf(n),
+    by: "", byAuthorized: false, answer: "", answers: 0, final: false, finals: 0,
+    took: "", tookAllow: false, ran: false,
   }
 
   // PermissionRequest: approval #n while rc is on, open on devices. (One
@@ -1327,10 +1370,7 @@ module lifecycle {
   action permissionRequest(s: str): bool = {
     val ss = sess(st, s)
     val n = st.nextAppr
-    val a: Approval = {
-      session: s, gen: ss.gen, state: Pending, digest: digestOf(n),
-      by: "", byAuthorized: false, answer: "", decisions: 0, ran: false,
-    }
+    val a = asked(s, n, ss.gen, launchOf(st, s), ss.macTurn)
     all {
       ss.status == Active, ss.rc, ss.turn == Running,
       reports(st, s),
@@ -1339,24 +1379,29 @@ module lifecycle {
     }
   }
 
-  // approvalDeviceClose: the time devices had to answer ran out, or the
-  // request was taken back.
+  // approvalDeviceClose: the time devices had to answer ran out, the request was
+  // taken back, or the connection to Codex was lost.
   action approvalDeviceClose(s: str): bool = all {
     pendingAppr(st, s),
     st' = closePending(st, s),
   }
 
-  // terminalAnswers: a terminal that has the Codex thread open answered the
-  // approval first. Allowed, the tool runs.
+  // terminalAnswers: a terminal that has the Codex thread open answers the
+  // latest approval's request, and is the first: Codex has taken no answer yet.
+  // One pending on devices closes there, answered at the PC. One closed for
+  // devices before, or decided by one, is still Codex's to have answered: the
+  // daemon learns nothing of it until its item ends (`itemEnds`). (A device that
+  // decides before the daemon hears of the terminal's answer is this order too.)
   action terminalAnswers(s: str, allow: bool): bool = {
     val ss = sess(st, s)
     val a = st.approvals.get(ss.appr)
+    val b = { ...a, took: "pc", tookAllow: allow }
     all {
-      codexOf(st, s) > 0, ss.turn == AwaitingApproval, pendingAppr(st, s),
+      codexOf(st, s) > 0, ss.appr > 0, ss.turn != Idle,
+      a.gen == ss.gen, a.took == "",
       st' = setS({ ...st, approvals: st.approvals.set(ss.appr,
-                     { ...a, state: if (allow) Allowed else Denied, by: "pc", byAuthorized: true,
-                       answer: if (allow) "allow" else "deny", decisions: a.decisions + 1, ran: allow }) },
-                 s, { ...ss, turn: Running }),
+                     if (a.state == Pending) settled({ ...b, by: "pc" }, AtPc) else b) },
+                 s, { ...ss, turn: if (ss.turn == AwaitingApproval) Running else ss.turn }),
     }
   }
 
@@ -1376,13 +1421,14 @@ module lifecycle {
     }
   }
 
-  // stopConfirmed: the turn is over while Stopping.
+  // stopConfirmed: the turn is over while Stopping, and with it a decision not
+  // known to have counted.
   action stopConfirmed(s: str): bool = {
     val ss = sess(st, s)
     all {
       ss.status == Active, ss.turn == Stopping,
       reports(st, s),
-      st' = turnOver(setS(ackTurn(st, s), s, { ...ss, turn: Idle, stopWaiting: stopWaits(st, s) }), s),
+      st' = turnOver(setS(expireApprovals(ackTurn(st, s), s), s, { ...ss, turn: Idle, stopWaiting: stopWaits(st, s) }), s),
     }
   }
 
@@ -1408,7 +1454,8 @@ module lifecycle {
     val ev = (if (l > 0 and L.macOpen) Set("deliveredAtMac") else Set())
       .union(if (l > 0 and st.missed.get(s)) Set("deliveredMissing") else Set())
     setS({ ...st1, deliverCount: inc(st1.deliverCount, id), events: st1.events.union(ev) }, s, { ...ss,
-      turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail(), offered: 0, offerRun: 0 })
+      turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail(), offered: 0, offerRun: 0,
+      macTurn: false })
   }
 
   // The daemon would hand session s's first queued instruction to its waiter.
@@ -2026,7 +2073,7 @@ module lifecycle {
   // Daemon restart
   // ---------------------------------------------------------------------------
 
-  // Pending approvals expire; a stop in flight stays; queued instructions are
+  // Pending approvals expire, and so do decisions not known to have counted; a stop in flight stays; queued instructions are
   // discarded; delivered ones nothing has shown are reported; starting launches
   // fail. A turn the daemon last saw running stays so (the agent may still run
   // it), and one awaiting an approval is running, the approval expired.
@@ -2056,7 +2103,9 @@ module lifecycle {
   // has read the session records (`ownedScan`) or a process of it has
   // started; one open at the Mac is seen there then. It stays rc on.
   // A turn that was under way is over (its approvals expired
-  // above), and devices get `turn.stopped`. A bound Claude launch that ran
+  // above), and devices get `turn.stopped`. So is a stop of a session that had
+  // gone rc off, at once or, with a leftover of it, once that is dealt with
+  // (`leftoverDone`): nothing reports its end. A bound Claude launch that ran
   // as a background session of an earlier version (`owned` false) ends, and
   // its session goes rc off. Runs are numbered anew (from 0: none).
   // Channels drop; sealed commands in flight and the stored command results survive.
@@ -2115,7 +2164,11 @@ module lifecycle {
                      { ...L1, held: if (left.contains(l)) Releasing else Released, releasingTo: Released }
                    else L1
                  }),
-                 sessions: SESSIONS.mapBy(s => { ...st2.sessions.get(s), offered: 0, offerRun: 0, rewaitRun: 0 }),
+                 sessions: SESSIONS.mapBy(s => {
+                   val ss = st2.sessions.get(s)
+                   { ...ss, offered: 0, offerRun: 0, rewaitRun: 0,
+                     turn: if (ss.rc or leftIn.contains(s)) ss.turn else Idle }
+                 }),
                  live: SESSIONS.mapBy(s => 0),
                  missed: SESSIONS.mapBy(s => false),
                  closeWhenIdle: SESSIONS.mapBy(s => ""),
@@ -2158,7 +2211,9 @@ module lifecycle {
   // those `releasing` with no process asked for. An instruction queued
   // meanwhile (it asked for no process) then starts one if the conversation
   // is let go of, is dropped if the leftover holds it, and waits for the Mac
-  // while it is open there.
+  // while it is open there. A session that went rc off before the restart
+  // with a stop still to be confirmed is over with it, gone or not: nothing
+  // reports the end of its turn.
   action leftoverDone(l: int, gone: bool): bool = {
     val L = st.launches.get(l)
     val s = L.session
@@ -2175,22 +2230,25 @@ module lifecycle {
       else if (K.releasingTo == Released) readRecords(setL(acc, k, { ...K, held: Released }), k)
       else setL(acc, k, { ...K, held: K.releasingTo })
     })
+    val over = not(sess(st1, s).rc) and not(LAUNCHES.exists(k =>
+      st1.launches.get(k).session == s and st1.launches.get(k).owned and st1.launches.get(k).held == Releasing))
+    val st2 = if (over) setS(st1, s, { ...sess(st1, s), turn: Idle }) else st1
     // What was queued meanwhile: let go of, it starts a process (unless the
     // conversation is kept for a hand-off, whose end takes it up); held by
     // the leftover, it is dropped; at the Mac, it waits.
-    val b = ownedOf(st1, s)
-    val held = getOr(st1.launches, b, UNUSED_LAUNCH).held
-    val queued = b > 0 and sess(st1, s).queue.length() > 0
+    val b = ownedOf(st2, s)
+    val held = getOr(st2.launches, b, UNUSED_LAUNCH).held
+    val queued = b > 0 and sess(st2, s).queue.length() > 0
     all {
       L.leftover,
       L.leftoverDue or gone,
-      st' = if (not(queued) or (held == Released and st1.reserved.get(s) > 0)) st1
+      st' = if (not(queued) or (held == Released and st2.reserved.get(s) > 0)) st2
             else if (held == Released) {
-              val st2 = startProcess(st1, s)
-              { ...st2, events: st2.events.union(Set("startAfterLeftover")) }
+              val st3 = startProcess(st2, s)
+              { ...st3, events: st3.events.union(Set("startAfterLeftover")) }
             }
-            else if (held == Leftover) discardQueue(st1, s)
-            else st1,
+            else if (held == Leftover) discardQueue(st2, s)
+            else st2,
     }
   }
 
@@ -2290,6 +2348,19 @@ module lifecycle {
 
   action initLaunched: bool = st' = LAUNCHED
 
+  // Where random runs of approvals start (`--init=initAsking`): as LAUNCHED,
+  // with a turn of each session waiting for one, the Codex session's begun by
+  // the daemon or by a terminal.
+  action initAsking: bool = {
+    nondet mac = Set(true, false).oneOf()
+    st' = { ...LAUNCHED,
+      sessions: Map("s1" -> { ...LAUNCHED.sessions.get("s1"), turn: AwaitingApproval, appr: 1 },
+                    "s2" -> { ...launchedIdle(2), turn: AwaitingApproval, stopWaiting: false, appr: 2, macTurn: mac }),
+      approvals: Map(1 -> asked("s1", 1, 2, 1, false), 2 -> asked("s2", 2, 2, 2, mac)),
+      nextAppr: 3,
+    }
+  }
+
   action step: bool = {
     nondet s = SESSIONS.oneOf()
     nondet l = LAUNCHES.oneOf()
@@ -2300,7 +2371,7 @@ module lifecycle {
     any {
       // the steps of a turn
       any {
-        localTurnStart(s), preToolUse(s), postToolUse(s), permissionRequest(s),
+        localTurnStart(s), preToolUse(s), itemEnds(s, flag), permissionRequest(s),
         terminalAnswers(s, flag), finishTurn(s), stopConfirmed(s), deliver(s),
         ownedOffer(s), ownedClaim(s), ownedRewait(s),
       },
@@ -2351,8 +2422,24 @@ module lifecycle {
       any { ownedSettingsTaken(l), ownedSettingsRefused(l) },
       any { deviceSend(d, op, false), receiveChannel(d) },
       any { ownedSettingsTaken(l), finishTurn(s), deliver(s) },
-      any { permissionRequest(s), terminalAnswers(s, true), postToolUse(s), localTurnStart(s) },
+      any { permissionRequest(s), terminalAnswers(s, true), itemEnds(s, true), localTurnStart(s) },
       any { codexEnds(l), codexEndFails(l) },
+    }
+  }
+
+  // The steps of `step`, with those that ask for an approval, answer it and
+  // settle it made more likely: for runs from `initAsking`.
+  action stepAsking: bool = {
+    nondet s = SESSIONS.oneOf()
+    nondet d = PAIRED.oneOf()
+    nondet flag = Set(true, false).oneOf()
+    any {
+      step,
+      any { permissionRequest(s), itemEnds(s, true), itemEnds(s, flag) },
+      any { terminalAnswers(s, flag), approvalDeviceClose(s) },
+      deviceSend(d, Decide, false),
+      receiveChannelWith(d, flag),
+      localTurnStart(s),
     }
   }
 
@@ -2368,16 +2455,17 @@ module lifecycle {
   val onlyPairedDevices: bool =
     st.effectAuth.keys().forall(id => st.effectAuth.get(id))
 
-  // A tool run after an approval was allowed by a paired device or at the PC.
-  // The agent runs the tool when it is answered allow (postToolUse) or when it
-  // is allowed at the terminal; the daemon's part is that it answers allow only
-  // for an allow from a paired, non-revoked device.
+  // A tool run after an approval was allowed by a paired device, or at the PC
+  // on a Codex thread. The daemon answers allow only for an allow of a paired,
+  // non-revoked device. The agent runs the tool only when the answer it took
+  // allows it: the daemon's, or, for a request of a Codex launch, a terminal's.
   val toolsRequireAuthorizedApproval: bool =
     st.approvals.keys().forall(n => {
       val a = st.approvals.get(n)
       and {
-        a.answer == "allow" implies (a.state == Allowed and (a.by == "pc" or (PAIRED.contains(a.by) and a.byAuthorized))),
-        a.ran implies (a.state == Allowed and a.answer == "allow"),
+        a.answer == "allow" implies (PAIRED.contains(a.by) and a.byAuthorized),
+        a.took == "pc" implies not(getOr(st.launches, a.launch, UNUSED_LAUNCH).claude),
+        a.ran implies (a.tookAllow and ((a.took == "daemon" and a.answer == "allow") or a.took == "pc")),
       }
     })
 
@@ -2394,9 +2482,32 @@ module lifecycle {
     }),
   }
 
-  // An approval is decided once, even if both a device and the PC answer.
+  // An approval is decided once, even if both a device and the PC answer: the
+  // daemon answers it once at most, and settles once what became of it, by the
+  // answer the agent took. A device's decision that stands is the one that was
+  // carried out, and one shown as answered at the PC was. (A stop's denial is
+  // shown as the stop's, whatever a terminal answered first.)
   val singleDecision: bool =
-    st.approvals.keys().forall(n => st.approvals.get(n).decisions <= 1)
+    st.approvals.keys().forall(n => {
+      val a = st.approvals.get(n)
+      and {
+        a.answers <= 1, a.finals <= 1,
+        (a.final and a.state == Allowed) implies (PAIRED.contains(a.by) and a.took != "" and a.tookAllow),
+        (a.final and a.state == Denied and a.by != "stop") implies
+          (PAIRED.contains(a.by) and a.took != "" and not(a.tookAllow)),
+        a.state == AtPc implies a.took == "pc",
+      }
+    })
+
+  // A device's decision that isn't final is of the turn under way: it is
+  // settled with that turn at the latest.
+  val decisionsSettled: bool =
+    st.approvals.keys().forall(n => {
+      val a = st.approvals.get(n)
+      val ss = sess(st, a.session)
+      (not(a.final) and a.state != Pending) implies
+        (PAIRED.contains(a.by) and ss.status == Active and ss.rc and ss.gen == a.gen and ss.turn != Idle)
+    })
 
   // No instruction is queued or delivered twice.
   val promptsNotDuplicated: bool = and {
@@ -2719,7 +2830,6 @@ module lifecycle {
   val closesOnlyForPaired: bool =
     SESSIONS.forall(s => st.closeWhenIdle.get(s) == "" or authorized(st, st.closeWhenIdle.get(s)))
 
-  // Every invariant 03 lists, and those of launched sessions.
   // A Codex launch being ended is still bound, its session connected, with
   // nothing queued: it isn't shown as ended while its agent may run on.
   val endingStaysBound: bool =
@@ -2731,16 +2841,27 @@ module lifecycle {
       }
     })
 
+  // A stop shown by a session that is rc off, which can't be closed meanwhile,
+  // has something that ends it: its Codex thread, its process, or the driver
+  // dealing with what a restart left of it.
+  val endedStopEnds: bool =
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      (ss.status == Active and not(ss.rc) and ss.turn == Stopping) implies
+        (placeOf(st, s) == 0 or st.live.get(s) > 0 or leftoverDueOf(st, s))
+    })
+
+  // Every invariant 03 lists, and those of launched sessions.
   val allInvariants: bool = and {
     atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
-    awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
+    awaitingIffPending, singleDecision, decisionsSettled, promptsNotDuplicated, queueCurrentEpoch,
     noQueuedAfterStop, revokedLeavesNothingQueued, closedSessionsInert,
     pendingOnlyWhileOn, launchLimit, launchedPromptOnlyWhenBound, connectedOnlyByLaunch,
     boundConnected, releasedInert, freeHasNoProcess, leftoverHeld, leftoverBeforeStart, macCommandOnlyWhenReleased,
     knownWriterNotReleased,
     releasingEnds,
     lettingGoOnlyMidTurn, daemonIdleWaits, settingsRollback, handedAlone, noTurnAtMac, knowsWhatTheMacSaid,
-    stopsAtMacOnlyWhenAsked, closesOnlyForPaired, endingStaysBound,
+    stopsAtMacOnlyWhenAsked, closesOnlyForPaired, endingStaysBound, endedStopEnds,
   }
 
   // ---------------------------------------------------------------------------
@@ -2752,13 +2873,26 @@ module lifecycle {
   val reachDelivered: bool = st.deliverCount.keys().size() > 0
   // A device's allow applied (the agent is answered allow), and a tool run after one.
   val reachDeviceAllow: bool =
-    st.approvals.keys().exists(n => st.approvals.get(n).answer == "allow" and st.approvals.get(n).by != "pc")
+    st.approvals.keys().exists(n => st.approvals.get(n).answer == "allow")
   val reachDeviceAllowRan: bool =
-    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).by != "pc")
+    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).took == "daemon")
+  // A tool run after a terminal allowed it, and a terminal's denial.
   val reachPcAllow: bool =
-    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).by == "pc")
+    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).took == "pc")
   val reachPcDeny: bool =
-    st.approvals.keys().exists(n => st.approvals.get(n).state == Denied and st.approvals.get(n).by == "pc")
+    st.approvals.keys().exists(n => st.approvals.get(n).took == "pc" and not(st.approvals.get(n).tookAllow))
+  // A tool run after a terminal allowed what had closed for devices, unanswered.
+  val reachPcAfterExpiry: bool =
+    st.approvals.keys().exists(n => {
+      val a = st.approvals.get(n)
+      a.ran and a.took == "pc" and a.state == Expired and a.answer == ""
+    })
+  // A device's decision corrected: a terminal had answered the other way
+  // first; or it isn't known which answer counted.
+  val reachPcBeforeDevice: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).state == AtPc and PAIRED.contains(st.approvals.get(n).by))
+  val reachDecisionUnknown: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).state == Expired and PAIRED.contains(st.approvals.get(n).by))
   val reachStopApplied: bool = SESSIONS.exists(s => st.stopsApplied.get(s).exists(p => p._7))
   val reachLaunchBound: bool = LAUNCHES.exists(l => st.launches.get(l).everBound)
   // A launch bound a session that already had an epoch: a resumed conversation.

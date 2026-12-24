@@ -2614,6 +2614,7 @@ impl Engine {
             self.owned_check_free(&id);
             self.launch_changed(&id);
         }
+        self.owned_ended_settled(sid);
         // What was queued meanwhile waited for this: it starts a process once the leftover
         // is gone, and is dropped with why while one the driver couldn't end may run.
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
@@ -2628,6 +2629,24 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+
+    /// After a restart: session `sid`, ended before it, shows the turn or the stop that was
+    /// under way until the process left of it is dealt with. Nothing reports its end: it is
+    /// over then (also for one the driver couldn't end, which the launch shows as `Leftover`),
+    /// and the session can be closed.
+    pub(super) fn owned_ended_settled(&mut self, sid: &str) {
+        let due = self.launches.values().any(|l| {
+            l.rec.owned && l.rec.session_id.as_deref() == Some(sid) && l.held == Held::Releasing
+        });
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if due || s.rec.rc || s.rec.status != SessionStatus::Active {
+            return;
+        }
+        s.rec.synced = true;
+        self.set_turn(sid, TurnState::Idle, None);
     }
 
     /// The processes left from before a restart that the driver couldn't end, by launch:
