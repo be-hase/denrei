@@ -1494,8 +1494,8 @@ impl Thread {
         // One joined as the thread was opened, which ended meanwhile: shown whole, by its prompt
         // and then its end as it came.
         let stood = self.turn.as_ref();
-        let just_ended =
-            end_held && self.sent.is_none() && stood.is_some_and(|t| t.id.is_none() && !t.shown);
+        let not_ours = self.sent.is_none() || opener == Some(Owner::Mac);
+        let just_ended = end_held && not_ours && stood.is_some_and(|t| t.id.is_none() && !t.shown);
         if !running && !just_ended {
             if same && end_held {
                 // The turn followed is the latest, and its end, with its last output, came
@@ -1519,7 +1519,8 @@ impl Thread {
             // of its own, never under the one before's generation.
             // One that only stood for what might run, as the thread was opened, was none.
             let stands = |t: &Turn| t.id.is_none() && !t.shown;
-            let joined = self.sent.is_none() && self.turn.as_ref().is_some_and(stands);
+            let not_ours = self.sent.is_none() || opener == Some(Owner::Mac);
+            let joined = not_ours && self.turn.as_ref().is_some_and(stands);
             if joined {
                 self.turn = None;
             } else {

@@ -5788,6 +5788,45 @@ async fn a_resumed_thread_the_session_didnt_mirror_is_caught_up_from_its_start()
     rig.driver.abort();
 }
 
+/// A thread let go of as it was idle is opened again once a terminal goes on with it.
+#[tokio::test]
+async fn a_thread_let_go_of_is_followed_again_as_a_terminal_goes_on_with_it() {
+    let mut rig = Rig::new(Duration::from_millis(200));
+    let (mut c, _) = rig.running("first", "t1").await;
+    let id = lock(&rig.engine).session(SID).unwrap().launch.unwrap().id;
+    c.completed("t1");
+    let (uid, _) = c.call("thread/unsubscribe").await;
+    c.reply(&uid, json!({"status": "unsubscribed"}));
+    rig.until("released", |e| e.launch_held(&id) == Some("released"))
+        .await;
+    let mut events = lock(&rig.engine).subscribe();
+    lock(&rig.engine).codex_goes_on(SID);
+    let mut c = rig.conn().await;
+    c.hello("0.180.0").await;
+    let (rid, _) = c.call("thread/resume").await;
+    c.reply(&rid, thread_answer(&rig.repo, &rig.rollout, "active"));
+    c.opening("m1", &[json!("tui")]).await;
+    rig.until("the turn shows", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let begun = |e: &&EventBody| {
+        matches!(
+            e,
+            EventBody::TurnUpdated {
+                state: TurnState::Running,
+                ..
+            }
+        )
+    };
+    let shown = drain(&mut events);
+    assert_eq!(shown.iter().filter(begun).count(), 1, "{shown:?}");
+    // Open already: nothing more.
+    lock(&rig.engine).codex_goes_on(SID);
+    assert_eq!(lock(&rig.engine).launch_held(&id), Some("daemon"));
+    rig.driver.abort();
+}
+
 /// One whose turn ends as the daemon joins it is shown with its prompt all the same.
 #[tokio::test]
 async fn a_turn_that_ends_as_it_is_joined_keeps_its_prompt() {

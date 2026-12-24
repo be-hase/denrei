@@ -209,10 +209,14 @@ pub async fn watch(engine: crate::control::SharedEngine) {
     let codex = locations.codex.clone();
     // The sessions followed: the rollout of each, and what it was when it was last read.
     let mut followed: HashMap<String, (String, Version)> = HashMap::new();
+    // The threads the resident app-server has, for a terminal say, and the daemon let go of:
+    // what the rollout of each was when it was first seen so.
+    let mut quiet: HashMap<String, Version> = HashMap::new();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let watched = lock().codex_watch_list();
         followed.retain(|sid, _| watched.iter().any(|(s, ..)| s == sid));
+        quiet.retain(|sid, _| watched.iter().any(|(s, ..)| s == sid));
         if watched.is_empty() {
             continue;
         }
@@ -228,7 +232,25 @@ pub async fn watch(engine: crate::control::SharedEngine) {
         for (sid, thread, path) in watched {
             let by = seen.elsewhere.remove(&thread);
             // Nothing has it at all: a turn it was left in, by an app that crashed say, is over.
-            let left = by.is_none() && !seen.here.contains(&thread);
+            let here = by.is_none() && seen.here.contains(&thread);
+            let left = by.is_none() && !here;
+            // Written to since: a terminal goes on with it, which the daemon can follow as one
+            // more client.
+            let now = match (&path, here) {
+                (Some(p), true) => version(Path::new(p)),
+                _ => None,
+            };
+            match now {
+                Some(now) if *quiet.entry(sid.clone()).or_insert(now) != now => {
+                    quiet.remove(&sid);
+                    lock().codex_goes_on(&sid);
+                    continue;
+                }
+                Some(_) => {}
+                None => {
+                    quiet.remove(&sid);
+                }
+            }
             let (kept, id) = (path.clone(), thread.clone());
             // Let go of (while the daemon was stopped, maybe): the last of it comes before the
             // session is free, as an instruction opens the thread from then on.

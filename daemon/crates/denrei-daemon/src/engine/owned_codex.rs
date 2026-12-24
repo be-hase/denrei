@@ -349,6 +349,25 @@ impl Engine {
         self.commit();
     }
 
+    /// The thread of session `sid`, which the daemon let go of as it was idle, is worked in at the
+    /// Mac: it is opened again, and what goes on there shown.
+    pub fn codex_goes_on(&mut self, sid: &str) {
+        let free = self.owned_launch(sid).is_some_and(|l| {
+            l.held == Held::Released
+                && l.elsewhere.is_none()
+                && !l.archived
+                && !l.rec.codex_unread()
+        });
+        if free && self.rc_is_on(sid) {
+            tracing::info!(
+                sid,
+                "a terminal goes on with the Codex thread; opening it again"
+            );
+            self.owned_open(sid);
+            self.commit();
+        }
+    }
+
     /// Whether session `sid` shows a turn of another Codex that it hasn't seen the end of.
     pub fn codex_follow_owed(&self, sid: &str) -> bool {
         self.sessions
