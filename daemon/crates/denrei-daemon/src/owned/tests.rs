@@ -922,6 +922,43 @@ async fn a_command_started_as_an_idle_process_is_let_go_of_keeps_it() {
     rig.driver.abort();
 }
 
+/// A turn a schedule begins shows as running from its start, with nothing but text in it, so
+/// the conversation opened at the Mac meanwhile doesn't cut it off.
+#[tokio::test]
+async fn a_scheduled_turn_of_text_alone_ends_before_the_mac_gets_the_conversation() {
+    let (rig, mut p) = begun().await;
+    let check = cron("c1", true, "Check the build");
+    p.stop(json!([check])).await;
+    let m = p.asked().await;
+    p.says(&m, 0, json!([check])).await;
+    assert_eq!(rig.turn(), TurnState::Idle);
+    p.write(json!({"type": "command_lifecycle", "command_uuid": "c1", "state": "started"}))
+        .await;
+    p.write(init(&rig.repo)).await;
+    rig.until("the scheduled turn runs", |e| {
+        e.session(SID).unwrap().turn == TurnState::Running
+    })
+    .await;
+    let mut events = lock(&rig.engine).subscribe();
+    lock(&rig.engine).owned_mac(SID, Some(mac::MacHold::TERMINAL));
+    assert_eq!(rig.held().as_deref(), Some("daemon"));
+    assert!(p.kept().await);
+    p.write(result("The build is green.")).await;
+    let reply = tokio::time::timeout(WAIT, async {
+        loop {
+            if let EventBody::MessageAssistant { is_final, markdown } =
+                events.recv().await.unwrap().body
+            {
+                return (is_final, markdown);
+            }
+        }
+    })
+    .await
+    .expect("no reply shown");
+    assert_eq!(reply, (true, "The build is green.".to_owned()));
+    rig.driver.abort();
+}
+
 #[tokio::test]
 async fn what_begins_as_an_idle_process_is_let_go_of_keeps_it() {
     let (rig, mut p) = begun().await;
