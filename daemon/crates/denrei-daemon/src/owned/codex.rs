@@ -470,8 +470,11 @@ struct Thread {
     environments: Option<Vec<String>>,
     /// The settings `/compact` set on the thread, until it is sent.
     prepared: Option<Value>,
-    /// The thread's settings as Codex last reported them after `prepared` was sent.
+    /// The thread's settings as Codex last gave them on this connection: as it opened the thread,
+    /// and each time they changed since. It says nothing when they are set as they are.
     reported: Option<Value>,
+    /// It reported them since `prepared` was sent.
+    reported_since: bool,
     waiter: Option<u64>,
     /// Codex's requests on devices, by request id.
     asking: HashMap<String, Asking>,
@@ -630,6 +633,7 @@ pub(super) async fn drive(
         environments: None,
         prepared: None,
         reported: None,
+        reported_since: false,
         waiter: None,
         asking: HashMap::new(),
         answered: HashMap::new(),
@@ -1661,6 +1665,18 @@ impl Thread {
         self.approval = r.get("approvalPolicy").cloned().unwrap_or(Value::Null);
         self.sandbox = r.get("sandbox").cloned().unwrap_or(Value::Null);
         self.active = own_in(r).map(|o| o.id);
+        let of = |k: &str| r.pointer(k).cloned().unwrap_or(Value::Null);
+        self.reported = Some(json!({
+            "cwd": of("/cwd"),
+            "approvalPolicy": of("/approvalPolicy"),
+            "approvalsReviewer": of("/approvalsReviewer"),
+            "sandboxPolicy": of("/sandbox"),
+            "activePermissionProfile": of("/activePermissionProfile"),
+            "model": of("/model"),
+            "effort": of("/reasoningEffort"),
+            "collaborationMode": of("/collaborationMode"),
+            "environments": of("/thread/environments"),
+        }));
         if let Some(p) = r.pointer("/thread/path").and_then(Value::as_str) {
             self.path = Some(p.to_owned());
         }
@@ -2493,7 +2509,7 @@ impl Thread {
             let mut p = pinned;
             p["threadId"] = json!(self.thread);
             self.prepared = Some(p.clone());
-            self.reported = None;
+            self.reported_since = false;
             self.call(
                 "thread/settings/update",
                 p,
@@ -2698,8 +2714,8 @@ impl Thread {
     }
 
     /// Why `/compact` isn't sent after its settings were set (`prepared`), if it isn't. Read
-    /// `r` must find the thread idle, with the model and effort set; and Codex must have
-    /// reported the thread's settings since they were set, each one set as it was (the
+    /// `r` must find the thread idle, with the model and effort set; and the thread's settings as
+    /// Codex last reported them must be the ones set, each one as it was set (the
     /// directory, the approval policy and reviewer, every field of the sandbox, the model,
     /// effort and collaboration mode, and environments that name only the directory).
     /// Anything missing, or not as set, refuses it.
@@ -2766,7 +2782,11 @@ impl Thread {
             && same("approvalsReviewer")
             && same("model")
             && same("effort");
-        (!ok).then(Text::compact_settings_changed)
+        match (ok, self.reported_since) {
+            (true, _) => None,
+            (false, true) => Some(Text::compact_settings_changed()),
+            (false, false) => Some(Text::compact_settings_unverified()),
+        }
     }
 
     /// Whether `cwd` is the session's directory: its path, and the directory checked.
@@ -3455,9 +3475,8 @@ impl Thread {
                     self.model = m.to_owned();
                 }
                 self.effort = s.get("effort").and_then(Value::as_str).map(str::to_owned);
-                if self.prepared.is_some() {
-                    self.reported = Some(s);
-                }
+                self.reported_since = true;
+                self.reported = Some(s);
             }
             "thread/closed" if !self.closing => {
                 // Codex unloaded the thread: lost, as a connection is.
@@ -4391,6 +4410,7 @@ impl Thread {
     fn lost(&mut self) {
         self.tx = None;
         self.open = false;
+        self.reported = None;
         // What came on the connection is gone with it; a stop waiting for the turn to be
         // known wasn't sent, and waits for the next connection.
         self.reconciling = false;

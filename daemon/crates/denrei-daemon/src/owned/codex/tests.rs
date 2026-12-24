@@ -1513,6 +1513,62 @@ fn reported(p: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn compact_runs_when_its_settings_are_the_ones_the_thread_has() {
+    // Codex reports the settings the turn before was given, and nothing when they are set again.
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let (mut c, p) = rig.running("first", "t1").await;
+    c.note(
+        "thread/settings/updated",
+        json!({"threadId": THREAD, "threadSettings": reported(&p)}),
+    );
+    c.completed("t1");
+    rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+        .await;
+    for changed in [false, true] {
+        let mut events = lock(&rig.engine).subscribe();
+        let r = rig.command(CommandOp::SessionCommand {
+            s: SID.into(),
+            name: "compact".into(),
+            args: None,
+        });
+        assert!(r.ok, "{r:?}");
+        c.check("idle").await;
+        let (id, p) = c.call("thread/settings/update").await;
+        if changed {
+            let mut other = reported(&p);
+            other["sandboxPolicy"]["networkAccess"] = json!(true);
+            c.note(
+                "thread/settings/updated",
+                json!({"threadId": THREAD, "threadSettings": other}),
+            );
+        }
+        c.reply(&id, json!({}));
+        c.check_thread(verified(&rig.repo)).await;
+        if changed {
+            let states = discarded(&mut events).await;
+            assert_eq!(states.last(), Some(&PromptState::Discarded));
+            assert!(!c.asked("thread/compact/start"));
+        } else {
+            let (id, _) = c.call("thread/compact/start").await;
+            c.reply(&id, json!({}));
+            c.note(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "k1", "status": "inProgress"}}),
+            );
+            c.note(
+                "item/completed",
+                json!({"threadId": THREAD, "turnId": "k1",
+                    "item": {"type": "contextCompaction", "id": "x"}}),
+            );
+            c.completed("k1");
+            rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+                .await;
+        }
+    }
+    rig.driver.abort();
+}
+
+#[tokio::test]
 async fn compact_isnt_sent_after_its_settings_changed() {
     let mut rig = Rig::new(Duration::from_secs(600));
     let (mut c, _) = rig.running("first", "t1").await;
