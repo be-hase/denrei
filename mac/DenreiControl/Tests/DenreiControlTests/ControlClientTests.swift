@@ -339,6 +339,14 @@ import Testing
                 """)
     }
 
+    @Test func theLogHasNoNamesOfConversations() {
+        let s = DaemonStatus(
+            version: "0.2.0", continued: [.init(id: "c1", title: "Secret client", device: "iPhone")])
+        #expect(!s.logged.contains("Secret"))
+        #expect(s.logged.contains("0.2.0") && s.logged.contains("c1"))
+        #expect(s.continued.first?.title == "Secret client")
+    }
+
     @Test func theCopiedCommandIsShortWhereItCanBe() {
         #expect(ResumeScript.command(denrei: "denrei", session: "claude:b3372839-fda9", socket: nil) == "denrei resume b3372839-fda9")
         #expect(

@@ -100,6 +100,13 @@ public struct DaemonStatus: Sendable, Equatable {
         self.continued = continued
     }
 
+    /// What the log says of it: all but the names of conversations, which may quote a prompt.
+    public var logged: String {
+        var s = self
+        for i in s.continued.indices { s.continued[i].title = nil }
+        return String(describing: s)
+    }
+
     /// Reads the `status` request's output. Field shapes are read leniently: a flag or an
     /// object for the local path, a count or a list for the devices, a word or an object
     /// for the relay state.

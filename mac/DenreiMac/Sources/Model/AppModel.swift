@@ -126,7 +126,7 @@ import os
             let next = try await client.status()
             let conversations = try await client.deviceConversations()
             guard current == refreshes else { return }
-            if next != status { log.debug("status: \(String(describing: next), privacy: .public)") }
+            if next != status { log.debug("status: \(next.logged, privacy: .public)") }
             status = next
             continued.tell(next)
             deviceConversations = conversations
