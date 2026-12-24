@@ -111,7 +111,8 @@
 
     <dt>How do I continue on the iPhone?</dt>
     <dd>
-      <p>Open the session in the app, or for a conversation begun at the Mac, tap <strong>+</strong> and pick it under <strong>Conversation</strong>. A Claude Code conversation is in one place at a time. If a terminal has it open, close it there, or tap <strong>Continue Here</strong>: it is closed in the terminal, and anything typed there but not sent is lost. If Claude Code is working there, you choose whether to stop it or to wait until it's done. Until then, what you send waits.</p>
+      <p>Open the session in the app, or for a conversation begun at the Mac, tap <strong>+</strong> and pick it under <strong>Conversation</strong>. One that is open at the Mac opens on the iPhone as it is: you see what was said and what goes on there, and nothing is closed or stopped.</p>
+      <p>To go on with a Claude Code conversation that a terminal has open, close it there, or tap <strong>Continue Here</strong>: it is closed in the terminal, and anything typed there but not sent is lost. If Claude Code is working there, you choose whether to stop it or to wait until it's done. Until then, what you send waits.</p>
       <p>A Codex conversation can be open in a terminal and on the iPhone at the same time.</p>
     </dd>
 
@@ -133,7 +134,8 @@
     <dt id="shared-codex">Can the ChatGPT app and my iPhone have the same Codex conversation open?</dt>
     <dd>
       <p>Not as the app starts by itself: it runs a Codex of its own, and only one Codex at a time can have a conversation open. Terminals and denrei already share one. The ChatGPT app can be told to use that one too, and then the same conversations are open everywhere at once, with nothing to close, copy or try again.</p>
-      <p>Quit the ChatGPT app, then run this in a terminal:</p>
+      <p>Choose <strong>Settings &gt; Same Codex Conversations in the ChatGPT App…</strong> in the menu of denrei for Mac. It opens the ChatGPT app again that way.</p>
+      <p>By hand, quit the ChatGPT app, then run this in a terminal:</p>
       <pre><code>codex app-server daemon start
 open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT</code></pre>
       <p>The setting tells the app to connect to the Codex that already runs, through a file on your Mac. It opens no port and installs nothing. It holds for that one start: quit the app and open it as usual to go back.</p>
