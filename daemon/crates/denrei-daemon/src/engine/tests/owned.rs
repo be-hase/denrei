@@ -545,6 +545,7 @@ fn a_conversation_opened_at_the_mac_during_a_turn_is_given_up_after_it() {
     // What is sent meanwhile isn't given to the daemon's process: it waits for the Mac.
     let r = lab_send(&mut e, LSID, "more");
     assert!(r.ok, "{r:?}");
+    terminal_record(&lab);
     assert!(matches!(turn_ends(&mut e), HookReply::Done(None)));
     assert_eq!(
         e.take_owned_actions(),
@@ -1562,6 +1563,7 @@ fn an_offer_isnt_claimed_once_the_conversation_is_opened_at_the_mac() {
     // The offer counts as busy: the watcher keeps the process for the turn it would start.
     e.owned_mac(LSID, Some(MacHold::TERMINAL));
     assert!(e.launches[&id].mac_open);
+    terminal_record(&lab);
     // The claim fails, and the instruction stays queued; the driver, waiting again, lets the
     // process go to the Mac.
     assert!(e.confirm_delivery(&d).is_none());
@@ -2541,4 +2543,89 @@ fn ending_at_the_mac_ends_the_session_and_its_process() {
     )));
     // Every session, of which none is left.
     assert!(e.cli_end(None).is_empty());
+}
+
+/// A terminal at the Mac, as Claude Code's records have it.
+fn terminal_record(lab: &Lab) {
+    let record = json!({"pid": std::process::id(), "sessionId": UUID, "kind": "interactive",
+        "entrypoint": "cli", "status": "busy"});
+    mac_record(lab, &record.to_string());
+}
+
+#[test]
+fn a_process_whose_conversation_was_closed_at_the_mac_again_is_kept_at_the_turns_end() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "go");
+    let turn = |e: &mut Engine, w: &StopWait| {
+        assert!(lab_send(e, LSID, "one").ok);
+        let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+            panic!("expected the instruction")
+        };
+        assert!(e.confirm_delivery(&d).is_some());
+        e.owned_mac(LSID, Some(MacHold::TERMINAL));
+        assert!(e.launches[&id].mac_open);
+        e.take_owned_actions();
+    };
+    // Seen there during the turn, and gone from there since the watcher looked.
+    e.owned_mac(LSID, Some(MacHold::APP));
+    assert!(e.launches[&id].mac_open);
+    let HookReply::StopWait(w) = turn_ends(&mut e) else {
+        panic!("expected a wait")
+    };
+    assert_eq!(e.launches[&id].held, Held::Daemon);
+    assert!(!e.launches[&id].mac_open && e.mac_unseen(LSID));
+    assert!(e.take_owned_actions().is_empty());
+    // Still there: it goes.
+    turn(&mut e, &w);
+    terminal_record(&lab);
+    assert!(matches!(turn_ends(&mut e), HookReply::Done(None)));
+    assert_eq!(e.launches[&id].releasing_to, Held::Mac);
+    assert_eq!(e.take_owned_actions().len(), 1);
+}
+
+#[test]
+fn a_process_goes_at_the_turns_end_when_the_records_cant_be_read() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "go");
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    mac_record(&lab, "{");
+    assert!(matches!(turn_ends(&mut e), HookReply::Done(None)));
+    assert_eq!(e.launches[&id].releasing_to, Held::Mac);
+}
+
+#[test]
+fn a_delivered_instruction_stays_delivered_after_a_restart() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let unknown = |written: bool| {
+        let _ = std::fs::remove_file(&db);
+        {
+            let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+            e.set_launch_locations(lab.locations());
+            let (_, w) = idle_owned(&lab, &mut e);
+            assert!(lab_send(&mut e, LSID, "one").ok);
+            let StopPoll::Deliver(d) = e.stop_poll(LSID, w.waiter) else {
+                panic!("expected the instruction")
+            };
+            assert!(e.confirm_delivery(&d).is_some());
+            if written {
+                e.owned_written(LSID, &d.command_id);
+            }
+        }
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.events_page(LSID, 0).iter().any(|ev| {
+            matches!(
+                &ev.body,
+                EventBody::PromptState {
+                    state: PromptState::Unknown,
+                    ..
+                }
+            )
+        })
+    };
+    assert!(!unknown(true));
+    assert!(unknown(false));
 }

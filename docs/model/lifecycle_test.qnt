@@ -985,6 +985,14 @@ module lifecycle_test {
     atMacWorking
       .then(takeOver("s2", true, false))
       .expect(ok and L1.held == Daemon and L1.starting and reachStoppedAtMac and stopsAtMacOnlyWhenAsked)
+  // The device that asked is revoked before the terminal is idle: it stays open.
+  run takeOverRevokedTest =
+    atMacWorking
+      .then(takeOverBy("d2", "s2", false, true))
+      .expect(ok and st.closeWhenIdle.get("s2") == "d2")
+      .then(revoke("d2"))
+      .expect(ok and st.closeWhenIdle.get("s2") == "")
+      .then(terminalTurn("s2")).then(takesOverWhenIdle("s2")).fail()
   run takeOverOnlyWhenAskedTest =
     atMacWorking.then(takeOver("s2", false, false)).fail()
 
@@ -1061,6 +1069,17 @@ module lifecycle_test {
       .expect(ok and not(L1.macOpen) and L1.held == Daemon)
       .then(finishTurn("s2", false))
       .expect(ok and L1.held == Daemon and sess(st, "s2").stopWaiting)
+
+  // Closed there before the turn ended, which the watcher hasn't seen: the
+  // records are read again as it ends, and the daemon keeps the process.
+  run macOpenClosedUnseenTest =
+    claudeLaunchTest
+      .then(macTerminal("s2"))
+      .then(macOpens("s2"))
+      .then(macTerminal("s2"))
+      .expect(ok and L1.macOpen)
+      .then(finishTurn("s2", false))
+      .expect(ok and not(L1.macOpen) and L1.held == Daemon and sess(st, "s2").stopWaiting)
 
   // Opened at the Mac during a turn, and the process ends by itself before
   // the turn does: the Mac has the conversation.

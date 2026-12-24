@@ -3886,6 +3886,38 @@ async fn a_worktree_isnt_made_of_another_directory_put_at_the_path() {
     rig.driver.abort();
 }
 
+#[tokio::test]
+async fn a_launch_cancelled_as_its_worktree_is_made_ends_git() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    git_repo(&rig.repo);
+    let pid = format!("{}/.git/hook-pid", rig.repo);
+    let hook = format!("{}/.git/hooks/post-checkout", rig.repo);
+    std::fs::create_dir_all(format!("{}/.git/hooks", rig.repo)).unwrap();
+    let script = format!("#!/bin/sh\necho $$ > '{pid}.new'; mv '{pid}.new' '{pid}'; sleep 600\n");
+    std::fs::write(&hook, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = rig.launch_worktree("in a worktree", || {});
+    let read = || std::fs::read_to_string(&pid).ok();
+    rig.until("the hook runs", |_| read().is_some()).await;
+    let hook: u32 = read().unwrap().trim().parse().unwrap();
+    let r = rig.command(CommandOp::SessionEnd {
+        s: None,
+        launch: Some(id.clone()),
+    });
+    assert!(r.ok, "{r:?}");
+    let own = std::path::Path::new(&rig.repo)
+        .parent()
+        .unwrap()
+        .join(format!("codex/worktrees/{id}"));
+    rig.until("git and what it made are gone", |_| {
+        crate::launch::proc_start(hook).is_none() && !own.exists()
+    })
+    .await;
+    assert!(rig.conns.try_recv().is_err());
+    rig.driver.abort();
+}
+
 /// A new repository of Git's at `repo`, with a commit.
 fn git_repo_new(repo: &str) {
     std::fs::create_dir_all(format!("{repo}/.git")).unwrap();

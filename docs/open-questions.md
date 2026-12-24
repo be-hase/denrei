@@ -479,6 +479,10 @@ With a `CODEX_HOME` of its own, a model provider that answers with scripted tool
 - A thread resumed in a new process had the profile of its last turn that named one, and the configuration's after a `sandboxPolicy`.
 - `thread/settings/updated` comes only when a setting changes, also as a turn starts, and may follow the answer of the `thread/settings/update` that changed it.
 
+### 2026-12-24, Codex CLI 0.180.0: after a turn that failed
+
+- After a turn that failed (the model's API answered with an error), `thread/read` says `systemError`, not `idle`, until the next turn, which starts as ever.
+
 ### 2026-12-24, Codex CLI 0.180.0: a thread shared with the ChatGPT app
 
 The ChatGPT app can use the resident app-server, as one more client of the thread. Checked with the daemon and a scripted client that stood in for the app on one app-server (its own `CODEX_HOME`), and by what the app's code sends:
@@ -493,4 +497,14 @@ With both kinds of collaboration tools (by the model: gpt-5.4 has one, gpt-6.2-s
 
 - `thread/turns/list` of a subagent gives each turn's `rootTurnId`: the turn of the thread whose work it is, a later one for a task given later. A message sent to a subagent at work leaves its turn, and that turn's root, as they were.
 - `thread/items/list` with a `turnId` lists what a turn of the thread did with its subagents, also while it runs: `subAgentActivity` (`interacted`, `agentThreadId`), or `collabAgentToolCall` (`sendInput`, `receiverThreadIds`). So does `thread/turns/list` with `itemsView: full`; `summary` has only the messages, the one that opened the turn with its `clientId`.
-- After a turn that failed (the model's API answered with an error), `thread/read` says `systemError`, not `idle`, until the next turn, which starts as ever.
+
+### 2026-12-24, the ChatGPT app 26.1218.42203 on the resident app-server
+
+Started with `CODEX_APP_SERVER_WS_URL` ([08](spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too)), beside the resident app-server of Codex 0.180.0. What the app does with the setting was read in its bundle.
+
+- With `ws+unix://localhost<socket>:/rpc` the app logs `Starting app-server connection hostId=local transport=websocket`, then the resident app-server's version, and starts no `app-server` of its own. A `codex exec-server` of its bundle still runs, for its cloud environments; it holds no thread.
+- With no host in the address (`ws+unix:///…`) it goes through `socks5h://127.0.0.1:1080`, as for any host but `localhost`, `127.0.0.1` and `[::1]`, and fails to start ("connect ECONNREFUSED 127.0.0.1:1080").
+- `CODEX_APP_SERVER_USE_LOCAL_DAEMON=1`, which reads as if it did the same, is taken only when the app has no configuration of its own to add. It adds some at every start.
+- A thread the daemon had open was opened in the app (`codex://threads/<id>`) with no refusal, and a turn a device then started reached the app as it ran. A conversation the app had open went on from a device.
+- The app gives each of its threads a writable folder, `$CODEX_HOME/visualizations/<year>/<month>/<day>/<thread id>`, which the daemon has to allow.
+- Its log had no more errors than on its own app-server. Its browser and computer use weren't tried, nor an update of either side.

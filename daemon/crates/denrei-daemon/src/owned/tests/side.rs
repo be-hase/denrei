@@ -43,7 +43,8 @@ impl Rig {
         self.said()[n - 1].clone()
     }
 
-    /// A `claude` whose forks answer "from a fork", with what it is asked in `asked`.
+    /// A `claude` whose forks answer "from a fork", with their arguments and then what comes
+    /// to their input in `asked`.
     fn forks_answer(&self) -> std::path::PathBuf {
         let bin = self._dir.path().join("bin/claude");
         let asked = self._dir.path().join("asked");
@@ -51,7 +52,8 @@ impl Rig {
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n\
+                "#!/bin/sh\nread -r q\n\
+                 {{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf '%s\\n' \"$q\"; }} > '{}'\n\
                  echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"from a fork\"}}'\n",
                 asked.display()
             ),
@@ -60,6 +62,14 @@ impl Rig {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         asked
     }
+}
+
+/// What a fork was given: its arguments, a line each, and the question.
+fn given(asked: &std::path::Path) -> (String, String) {
+    let all = std::fs::read_to_string(asked).unwrap();
+    let (args, input) = all.trim_end().rsplit_once('\n').unwrap();
+    let m: Value = serde_json::from_str(input).unwrap();
+    (format!("{args}\n"), user_text(&m).unwrap().to_owned())
 }
 
 fn answer(m: &Value, text: &str) -> Value {
@@ -236,23 +246,25 @@ async fn without_an_answer_of_the_process_a_fork_answers() {
         rig.until_said(2).await,
         (SideState::Answered, Some("from a fork".into()))
     );
-    let args = std::fs::read_to_string(&asked).unwrap();
+    let (args, question) = given(&asked);
     assert!(
         args.contains("--fork-session\n") && args.contains("--tools=\n"),
         "{args}"
     );
-    assert!(args.ends_with("\n\nwhy?\n"), "{args}");
+    assert!(question.ends_with("\n\nwhy?"), "{question}");
     // It goes before it answers; the fork is told of the first question.
     assert!(rig.ask(SIDE, "and now?").ok);
     p.read().await.unwrap();
     p.exit(Some(Text::plain("crashed")));
     drop(p);
     rig.until_said(4).await;
-    let args = std::fs::read_to_string(&asked).unwrap();
+    // Any process of the Mac can read another's arguments: the questions are in none.
+    let (args, question) = given(&asked);
     assert!(
-        args.ends_with("Q: why?\nA: from a fork\n\nThe question now:\n\nand now?\n"),
-        "{args}"
+        question.ends_with("Q: why?\nA: from a fork\n\nThe question now:\n\nand now?"),
+        "{question}"
     );
+    assert!(!args.contains("why?") && !args.contains("now?"), "{args}");
     rig.driver.abort();
 }
 
@@ -373,5 +385,24 @@ async fn a_side_question_beside_the_desktop_app_is_the_processs_unless_it_missed
     assert!(rig.ask(SIDE, "and now?").ok);
     let m = p.read().await.unwrap();
     assert_eq!(m["request"]["question"], "and now?");
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_fork_runs_in_no_other_directory_put_at_the_conversations_path() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let asked = rig.forks_answer();
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    rig.until("its directory is known", |e| e.runs_in(SID).is_some())
+        .await;
+    rig.replace_repo();
+    assert!(rig.ask(SIDE, "why?").ok);
+    let m = p.read().await.unwrap();
+    p.write(unsupported(&m)).await;
+    let (state, _) = rig.until_said(2).await;
+    assert_eq!(state, SideState::Failed);
+    assert!(!asked.exists());
     rig.driver.abort();
 }

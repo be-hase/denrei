@@ -461,12 +461,7 @@ impl Reads {
     }
 
     fn mark(&mut self, cwd: &str) {
-        if let Some(id) = dir_identity(cwd) {
-            self.dirs.push(DirMark {
-                id,
-                path: cwd.to_owned(),
-            });
-        }
+        self.dirs.extend(DirMark::of(cwd));
     }
 
     pub fn paged(mut self, query: Option<&str>, cursor: Option<&str>) -> Self {
@@ -582,12 +577,25 @@ pub fn resolve_dir(p: &str) -> Result<String, String> {
     }
 }
 
-/// What a directory is, beyond its path: its device and inode.
-pub type DirId = (u64, u64);
+/// What a directory is, beyond its path: its inode, and the device it was on.
+///
+/// The inode alone tells two apart: APFS never gives a number out again. A device's number is
+/// given as it is mounted, so it may be another after a restart of the Mac, for the same directory.
+#[derive(Debug, Clone, Copy, Eq)]
+pub struct DirId {
+    pub dev: u64,
+    pub ino: u64,
+}
 
-/// The directory a Codex launch runs in, as the launch keeps it from when it was bound:
-/// every later open of its thread (after it was let go of, or a restart) runs only if the
-/// directory at `path` is still this one (`dir_identity`).
+impl PartialEq for DirId {
+    fn eq(&self, other: &Self) -> bool {
+        self.ino == other.ino
+    }
+}
+
+/// The directory a launch runs in, as the launch keeps it: every later open of its
+/// conversation (after it was let go of, or a restart) runs only if the directory at `path` is
+/// still this one (`dir_identity`), not another checkout put in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirMark {
     pub id: DirId,
@@ -595,6 +603,24 @@ pub struct DirMark {
 }
 
 impl DirMark {
+    /// The mark of directory `cwd` as it is now.
+    pub fn of(cwd: &str) -> Option<Self> {
+        Some(Self {
+            id: dir_identity(cwd)?,
+            path: cwd.to_owned(),
+        })
+    }
+
+    /// The mark of directory `cwd` as it is now, if a conversation that runs there may be
+    /// opened in it: it is the one `known` marks. One nothing is known of yet (a launch of an
+    /// earlier version's) may be any.
+    pub fn still(cwd: &str, known: Option<&Self>) -> Option<Self> {
+        let now = Self::of(cwd)?;
+        known
+            .is_none_or(|k| k.path != cwd || k.id == now.id)
+            .then_some(now)
+    }
+
     /// Whether directory `cwd` is the one marked, as it is now.
     pub fn holds(&self, cwd: &str) -> bool {
         self.path == cwd && dir_identity(cwd) == Some(self.id)
@@ -610,7 +636,10 @@ pub fn dir_identity(cwd: &str) -> Option<DirId> {
         return None;
     }
     let m = std::fs::metadata(cwd).ok()?;
-    Some((m.dev(), m.ino()))
+    Some(DirId {
+        dev: m.dev(),
+        ino: m.ino(),
+    })
 }
 
 /// Reads what `launch.candidates` or `launch.start` (for `path`) needs. Blocking.
@@ -764,6 +793,8 @@ pub enum Action {
         name: String,
         resume: Option<String>,
         cwd: String,
+        /// With `resume`: what `cwd` is, if it is known.
+        dir: Option<DirMark>,
         args: String,
     },
 }
@@ -948,10 +979,12 @@ impl Runner {
                 name,
                 resume,
                 cwd,
+                dir,
                 args,
             } => {
+                let place = (cwd.as_str(), dir.as_ref());
                 let result = self
-                    .command_report(agent, &name, resume.as_deref(), &cwd, &args)
+                    .command_report(agent, &name, resume.as_deref(), place, &args)
                     .await;
                 if let Err(why) = &result {
                     tracing::warn!(sid, name, %why, "a built-in command failed");
@@ -968,7 +1001,7 @@ impl Runner {
         agent: Agent,
         name: &str,
         resume: Option<&str>,
-        cwd: &str,
+        (cwd, dir): (&str, Option<&DirMark>),
         args: &str,
     ) -> Result<slash::Output, Text> {
         if name == "diff" {
@@ -978,7 +1011,7 @@ impl Runner {
             return Err(Text::command_not_found(agent.as_str()));
         };
         let text = match (agent, name) {
-            (Agent::Claude, _) => slash::claude_report(&bin, name, resume, cwd).await,
+            (Agent::Claude, _) => slash::claude_report(&bin, name, resume, cwd, dir).await,
             (Agent::Codex, "review") => codex::review(&bin, cwd, args).await,
             (Agent::Codex, _) => Err(Text::command_not_offered()),
         };
@@ -1430,6 +1463,12 @@ mod tests {
         let path = dir.to_str().unwrap();
         let first = dir_identity(path).unwrap();
         assert_eq!(dir_identity(path), Some(first));
+        // The disk has another number after a restart of the Mac.
+        let remounted = DirId {
+            dev: first.dev + 1,
+            ..first
+        };
+        assert_eq!(dir_identity(path), Some(remounted));
         std::fs::rename(&dir, dir.with_extension("old")).unwrap();
         assert_eq!(dir_identity(path), None);
         std::fs::create_dir(&dir).unwrap();

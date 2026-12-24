@@ -164,6 +164,18 @@ impl Engine {
         }
     }
 
+    /// Whether the conversation of owned session `sid` hasn't begun yet: Claude Code has no
+    /// transcript of it, or no turn ran in the Codex thread, so nothing can resume it.
+    pub(super) fn owned_unbegun(&self, sid: &str) -> bool {
+        self.owned_launch(sid).is_some_and(|l| {
+            let begun = match l.rec.agent {
+                Agent::Codex => l.rec.turn_ran,
+                _ => l.rec.owned_started,
+            };
+            !begun && l.rec.resume.is_none()
+        })
+    }
+
     /// Where owned session `sid`'s conversation is.
     pub(super) fn held(&self, sid: &str) -> Option<Held> {
         self.owned_launch(sid).map(|l| l.held)
@@ -246,8 +258,8 @@ impl Engine {
         self.queue_launch_prompt(lid);
         match take {
             Some((_, t)) => {
-                let device = rec.device_name.clone();
-                self.take_over(&sid, t, device);
+                let by = (rec.device_name.clone(), rec.device_id.clone());
+                self.take_over(&sid, t, by);
             }
             None => self.owned_open(&sid),
         }
@@ -884,9 +896,9 @@ impl Engine {
             .owned_place_mut(sid)
             .is_some_and(|l| l.unacked.remove(command_id).is_some());
         if current {
-            // Codex reports no hook that settles it later: delivered is what it stays.
+            // Delivered is what it stays: after a restart too, which would report one still
+            // marked as maybe not arrived.
             if let Some(s) = self.sessions.get_mut(sid)
-                && s.rec.agent == Agent::Codex
                 && s.rec.delivery_command_id.as_deref() == Some(command_id)
             {
                 s.rec.delivery_command_id = None;
@@ -996,17 +1008,46 @@ impl Engine {
         if l.held != Held::Daemon || run.is_some_and(|r| r != l.run) {
             return true;
         }
-        if l.mac_open {
+        if l.mac_open && self.owned_still_at_mac(sid) {
             // What was queued meanwhile waits until it is closed at the Mac.
             self.owned_close(sid, Held::Mac, false);
             return true;
         }
-        if l.release_after_turn {
+        if self.owned_launch(sid).is_some_and(|l| l.release_after_turn) {
             self.discard_queue(sid, Text::busy_releasing());
             self.owned_close(sid, Held::Released, false);
             return true;
         }
         false
+    }
+
+    /// Whether the conversation of owned session `sid`, seen opened at the Mac during a turn, is
+    /// open there still: Claude Code's session records are read again, since what ends with the
+    /// daemon's process, a command it left in the background, say, doesn't come back, and the
+    /// watcher's look may be older than the turn at the Mac. Closed there since, the daemon keeps
+    /// it. Records that can't be read change nothing.
+    fn owned_still_at_mac(&mut self, sid: &str) -> bool {
+        let Some(conversation) = sid.strip_prefix("claude:") else {
+            return true;
+        };
+        let dir = self.locations.claude.join("sessions");
+        let seen = crate::owned::mac::held_elsewhere(&dir, conversation, &self.owned_pids());
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return true;
+        };
+        match seen {
+            Seen::Free => {
+                tracing::info!(sid, "closed at the Mac before the turn ended");
+                l.mac_open = false;
+                l.mac = None;
+                false
+            }
+            Seen::Held(hold) => {
+                l.mac = Some(hold);
+                true
+            }
+            Seen::Unreadable => true,
+        }
     }
 
     /// Run `run` of session `sid`'s process ended. `why`: it ended on its own (not let go),
@@ -1460,12 +1501,12 @@ impl Engine {
     /// at the Mac has open: the terminal's Claude Code is closed, if it is still the one the
     /// device saw (`t.hold`), at once when it is idle or with `interrupt`, or once it is idle
     /// (`when_idle`; `cancel` takes that back). What is queued then goes to the daemon's process,
-    /// as when the user closes it there.
+    /// as when the user closes it there. `by`: the device, by its name and as `owner_of` has it.
     pub(super) fn session_take_over(
         &mut self,
         id: &str,
         sid: &str,
-        device: &str,
+        by: (String, String),
         t: &denrei_proto::TakeOver,
         cancel: bool,
         sent_at: i64,
@@ -1504,7 +1545,7 @@ impl Engine {
             }
             None => return CommandResult::err(id, "not_allowed", Text::mac_not_closable()),
         }
-        let now = self.take_over(sid, t, device.to_owned());
+        let now = self.take_over(sid, t, by);
         CommandResult::ok(
             id,
             Some(if now {
@@ -1515,13 +1556,19 @@ impl Engine {
         )
     }
 
-    /// Closes the terminal at the Mac that has session `sid`'s conversation, for `device`: now
-    /// (whether it does), or once it is idle.
-    fn take_over(&mut self, sid: &str, t: &denrei_proto::TakeOver, device: String) -> bool {
+    /// Closes the terminal at the Mac that has session `sid`'s conversation, for device `by`:
+    /// now (whether it does), or once it is idle.
+    fn take_over(
+        &mut self,
+        sid: &str,
+        t: &denrei_proto::TakeOver,
+        (device, owner): (String, String),
+    ) -> bool {
         let Some(l) = self.owned_launch_mut(sid) else {
             return false;
         };
         l.close_for = device;
+        l.close_by = Some(owner);
         let idle = l.mac.as_ref().is_some_and(|h| h.doing == Doing::Idle);
         let now = idle || t.interrupt;
         if now {
@@ -1536,6 +1583,37 @@ impl Engine {
             self.launch_changed(&lid);
         }
         now
+    }
+
+    /// Device `owner` was revoked: no terminal at the Mac is closed for it any more. One whose
+    /// close is on its way isn't signalled either, unless it was already
+    /// (`take_over_stands`).
+    pub(super) fn withdraw_take_overs_of(&mut self, owner: &str) {
+        let ids: Vec<String> = self
+            .launches
+            .values_mut()
+            .filter(|l| l.close_by.as_deref() == Some(owner))
+            .map(|l| {
+                l.close_by = None;
+                l.close_when_idle = None;
+                // A launch that was to go on from the terminal doesn't open by itself.
+                l.opens_once_free = false;
+                l.rec.id.clone()
+            })
+            .collect();
+        for id in &ids {
+            self.launch_changed(id);
+        }
+    }
+
+    /// Whether the terminal that has the conversation of launch `lid` is still to be closed,
+    /// asked right before it is signalled: the device that asked for it is still paired.
+    pub fn take_over_stands(&self, lid: &str) -> bool {
+        !self.stopped
+            && self
+                .launches
+                .get(lid)
+                .is_some_and(|l| l.closing && l.close_by.is_some())
     }
 
     fn close_now(&mut self, sid: &str, hold: String, interrupt: bool) {
@@ -1615,6 +1693,8 @@ impl Engine {
             }
             // The watcher takes it up once it can read the records.
             Closing::ClosedUnread => None,
+            // Nobody is left to tell.
+            Closing::Withdrawn => None,
             // (the watcher saw it closed first, and the daemon's process has it since: whatever
             // the Mac has open now is the watcher's to see)
             Closing::Reopened(h) => {
@@ -1839,6 +1919,41 @@ impl Engine {
         if since.split {
             self.tell_answered_twice(sid);
         }
+        self.commit();
+    }
+
+    /// The directory the conversation of owned session `sid` runs in, as it is known.
+    pub(super) fn owned_dir(&self, sid: &str) -> Option<crate::launch::DirMark> {
+        self.owned_launch(sid)?.rec.dir.clone()
+    }
+
+    /// `owned_dir` (tests).
+    #[cfg(test)]
+    pub fn runs_in(&self, sid: &str) -> Option<crate::launch::DirMark> {
+        self.owned_dir(sid)
+    }
+
+    /// As with a launch stored before its directory was kept (tests).
+    #[cfg(test)]
+    pub fn forget_dir(&mut self, sid: &str) {
+        if let Some(l) = self.owned_launch_mut(sid) {
+            l.rec.dir = None;
+        }
+    }
+
+    /// Run `run` of owned Claude Code session `sid` runs in directory `dir`: kept, so that a
+    /// later process or a fork starts in no other put at its path since. The one known at that
+    /// path stands: the process still runs in it if it was replaced meanwhile.
+    pub fn owned_runs_in(&mut self, sid: &str, run: u64, dir: crate::launch::DirMark) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.run == run) else {
+            return;
+        };
+        if l.rec.dir.as_ref().is_some_and(|d| d.path == dir.path) {
+            return;
+        }
+        l.rec.dir = Some(dir);
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
         self.commit();
     }
 

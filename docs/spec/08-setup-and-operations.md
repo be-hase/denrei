@@ -50,7 +50,7 @@ The Mac app's **Paired Devices…** window (or `denrei devices`) lists the paire
 
 In the app, tap **+** to start a session in one of the directories you use with the agent, or to resume a conversation, one you began at the Mac included. A Claude Code conversation is in one place at a time. One you left open in a terminal at the Mac can be picked too: the app has it closed there, and asks first while it works. One the Claude app shows needs nothing. To go on at the Mac, open it there with `denrei resume` or from the menu ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)).
 
-The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the command that removes it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your iPhone**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is. Each has **Open in a Terminal**, which opens a window that runs `denrei resume` for it (it asks first during a Claude Code turn), and **Copy Command**, which puts that command on the pasteboard. One open at the Mac already, being opened in a terminal, or held by a process from before a restart, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub, Open Conversations In (which terminal, where several are installed) and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When a device goes on with a conversation that was open in a terminal, a notification says so ("Continued on <device>"); macOS asks once whether denrei for Mac may show them. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
+The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the command that removes it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your iPhone**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is. Each has **Open in a Terminal**, which opens a window that runs `denrei resume` for it (it asks first during a Claude Code turn), and **Copy Command**, which puts that command on the pasteboard, with the path of the app's own binary. One open at the Mac already, being opened in a terminal, held by a process from before a restart, or still without its first prompt, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub, Open Conversations In (which terminal, where several are installed; by default macOS's app for `.command` files if it is a terminal, else Terminal) and Install Command Line Tool…; **About denrei for Mac** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When a device goes on with a conversation that was open in a terminal, a notification says so ("Continued on <device>"); macOS asks once whether denrei for Mac may show them. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
 
 CLI:
 
@@ -70,6 +70,34 @@ CLI:
 | `denrei dev-client` | A development client that stands in for a device ([Trying it without the app](#trying-it-without-the-app)). Only in builds with the Cargo feature `dev-client`, for development; the release checks refuse a binary that has it |
 
 The daemon's logs are files ([Logs](#logs)); there is no log command.
+
+### One Codex for the ChatGPT app too
+
+A Codex conversation is open in one Codex at a time. The terminal and denrei share the user's resident app-server, so both can have a conversation open at once. The ChatGPT app, in which the Codex app is, runs an app-server of its own:
+
+```
+the ChatGPT app ── its own app-server
+the terminal ────┐
+denrei ──────────┴ the resident app-server
+```
+
+So a conversation open in the app can only be read or copied on a device, and the other way round the app says that it is open in another app ([02-agent-adapters](02-agent-adapters.md#held-by-another-codex)).
+
+The app can be started so that it uses the resident app-server instead. Then there is one Codex, and the app, the terminal and devices have the same conversations open at the same time, with nothing to hand over or copy:
+
+```sh
+codex app-server daemon start     # unless it runs already
+# Quit the ChatGPT app first: a running one doesn't take the setting.
+open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT
+```
+
+- **What it does.** `CODEX_APP_SERVER_WS_URL` tells the app which app-server to connect to, in place of starting one. The address is the resident app-server's control socket, a file, and `/rpc` on it. No port is opened and nothing else is installed. With `CODEX_HOME` set, the socket is in that directory.
+- **The host is `localhost`.** The app sends any other host, an empty one too, through a proxy for remote machines. It then stops with "ChatGPT failed to start".
+- **For one start.** `open --env` sets it for that start alone. Started as usual, the app has its own app-server again, which also undoes this.
+- **It isn't official.** OpenAI doesn't document the setting, and an update of the app may drop it. What only the app has, such as controlling its browser, may not work this way.
+- **One for all.** When the resident app-server restarts, for an update of Codex say, the app, the terminal and denrei all lose their connection to it.
+
+denrei needs none of this, and doesn't set it up.
 
 ## Configuration
 

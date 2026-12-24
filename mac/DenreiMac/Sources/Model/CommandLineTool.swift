@@ -11,14 +11,6 @@ enum CommandLineTool {
             path: ".local/bin", directoryHint: .isDirectory)
     }
 
-    /// How a terminal runs the bundled `denrei`: by its name where a link to it is in one of
-    /// the usual directories, else by its path.
-    static func word(helper: URL) -> String {
-        let bundled = helper.resolvingSymlinksInPath().path
-        let links = [defaultDirectory, URL(filePath: "/opt/homebrew/bin"), URL(filePath: "/usr/local/bin")]
-        return links.contains { $0.appending(path: "denrei").resolvingSymlinksInPath().path == bundled } ? "denrei" : helper.path
-    }
-
     /// Whether the question is open, so a second choice of the menu item doesn't ask twice.
     private static var asking = false
 

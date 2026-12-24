@@ -617,6 +617,8 @@ pub enum Closing {
     NotEnded,
     /// The session records can't be read.
     Unreadable,
+    /// It is no longer to be closed: nothing was signalled.
+    Withdrawn,
 }
 
 /// How long a terminal's Claude Code has to go after `SIGTERM`: it takes under a second.
@@ -628,13 +630,15 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// `interrupt`. Everything is read anew right before the signal: the record, and the process
 /// it names. In doubt, nothing is signalled, and nobody's process is ever killed (`SIGKILL`).
 /// `ours`: the daemon's own processes, as they are after each read of the records: one may start
-/// for the conversation as soon as the terminal's is gone.
+/// for the conversation as soon as the terminal's is gone. `stands`: whether it is still to be
+/// closed, asked last.
 pub async fn close_terminal(
     dir: PathBuf,
     conversation: String,
     hold: String,
     interrupt: bool,
     ours: impl Fn() -> Vec<u32> + Clone + Send + 'static,
+    stands: impl FnOnce() -> bool + Send + 'static,
 ) -> Closing {
     let first = {
         let (dir, conversation, ours) = (dir.clone(), conversation.clone(), ours.clone());
@@ -657,8 +661,14 @@ pub async fn close_terminal(
             let now = live_record(&path, &dir).flatten();
             let same = now.filter(|r| r.conversation.as_deref() == Some(conversation.as_str()));
             match same.and_then(|r| r.hold()) {
-                Some(n) if n.process.as_ref() == Some(&p) && allowed(n.doing) && signal(&p) => {
-                    Ok(p)
+                Some(n) if n.process.as_ref() == Some(&p) && allowed(n.doing) => {
+                    if !stands() {
+                        Err(Closing::Withdrawn)
+                    } else if signal(&p) {
+                        Ok(p)
+                    } else {
+                        Err(Closing::Kept(n))
+                    }
                 }
                 Some(n) => Err(Closing::Kept(n)),
                 None => Err(Closing::Kept(MacHold { process: None, ..h })),

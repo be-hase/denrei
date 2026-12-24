@@ -286,8 +286,9 @@ def main(work):
         until_all(["] /btw old: where is the config?:", "It is in config.rs."], "the fork's output")
         btw = p_runs()[-1]
         assert btw["cwd"] == repo and "--tools=" in btw["argv"], btw
-        assert btw["argv"][-4:-1] == ["--resume", uuid_, "--fork-session"], btw
-        assert btw["argv"][-1].endswith("\n\nold: where is the config?"), btw
+        assert btw["argv"][-3:] == ["--resume", uuid_, "--fork-session"], btw
+        # Asked on its input: other processes can read its arguments.
+        assert btw["question"].endswith("\n\nold: where is the config?"), btw
         assert "--no-session-persistence" in btw["argv"], btw
         print("/context, /usage and /btw came back as command output")
         # /compact: the process runs it as its next input.

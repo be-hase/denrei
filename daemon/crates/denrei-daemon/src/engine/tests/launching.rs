@@ -443,7 +443,14 @@ pub(super) fn codex_opened(
     cwd: &str,
     rollout: &str,
 ) -> crate::engine::CodexStart {
-    let sid = e.codex_bound(id, run, THREAD, cwd, (1, 2), Some("a title".into()));
+    let sid = e.codex_bound(
+        id,
+        run,
+        THREAD,
+        cwd,
+        crate::launch::DirId { dev: 1, ino: 2 },
+        Some("a title".into()),
+    );
     assert_eq!(sid.as_deref(), Some(CSID));
     e.codex_started(CSID, run, Some(rollout), false)
 }

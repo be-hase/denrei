@@ -258,7 +258,8 @@ pub struct LaunchRec {
     /// process resumes it; Codex: the daemon has opened the thread, so a later open doesn't
     /// read it for a turn first.
     pub owned_started: bool,
-    /// Codex: the directory it runs in, from when it was bound.
+    /// The directory its conversation runs in, once it is known: for a first start in a new
+    /// worktree, the one that is made of.
     pub dir: Option<crate::launch::DirMark>,
     /// Codex: the turn the daemon last knew of, by Codex's id, with the session's turn
     /// generation it is and whose it is (`ours`, `mac`, `unsure`, `unknown`: not told yet).
@@ -563,8 +564,8 @@ impl Store {
                             l.owned,
                             l.owned_started,
                             // SQLite's integers are signed: the bits are kept.
-                            l.dir.as_ref().map(|d| d.id.0 as i64),
-                            l.dir.as_ref().map(|d| d.id.1 as i64),
+                            l.dir.as_ref().map(|d| d.id.dev as i64),
+                            l.dir.as_ref().map(|d| d.id.ino as i64),
                             l.dir.as_ref().map(|d| d.path.as_str()),
                             l.codex_turn.as_ref().map(|t| t.0.as_str()),
                             l.codex_turn.as_ref().map(|t| t.1),
@@ -807,7 +808,10 @@ impl Store {
                     r.get::<_, Option<String>>(40)?,
                 ) {
                     (Some(dev), Some(ino), Some(path)) => Some(crate::launch::DirMark {
-                        id: (dev as u64, ino as u64),
+                        id: crate::launch::DirId {
+                            dev: dev as u64,
+                            ino: ino as u64,
+                        },
                         path,
                     }),
                     _ => None,

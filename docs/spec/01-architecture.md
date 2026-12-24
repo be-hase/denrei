@@ -305,9 +305,9 @@ CREATE TABLE launches (
   settings_pending INTEGER NOT NULL,       -- unused
   owned          INTEGER NOT NULL,         -- the daemon runs the conversation: Claude Code in a process of its own, Codex as a client of its thread
   owned_started  INTEGER NOT NULL,         -- ... and Claude Code has begun it (later processes resume it), or the daemon has opened the Codex thread (later opens don't read it for a turn first)
-  dir_dev        INTEGER,                  -- Codex: the directory its thread runs in, from its bind: device,
+  dir_dev        INTEGER,                  -- the directory its conversation runs in: device (not compared: it may change with a restart of the Mac),
   dir_ino        INTEGER,                  -- ... inode
-  dir_path       TEXT,                     -- ... and canonical path; every later open checks it is still there
+  dir_path       TEXT,                     -- ... and canonical path; every later start or open checks it is still there
   codex_turn     TEXT,                     -- Codex: the id of the turn the session shows, as the daemon last knew it,
   codex_turn_gen INTEGER,                  -- ... the session's turn generation it is,
   codex_turn_owner TEXT,                   -- ... and whose it is: ours | mac | unsure | unknown (not told yet); after a restart the turn running keeps that generation only if Codex names it by this id, and this owner only until the message that opened it settles whose it is
