@@ -74,17 +74,27 @@
 
   <section aria-labelledby="what">
     <h2 id="what">What it does</h2>
-    <p class="section-lead">Start a Claude Code or Codex session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From the denrei app you can then:</p>
+    <p class="section-lead">From the denrei app, start a Claude Code or Codex session in one of your recent project directories on the Mac, or resume a past conversation there, one you began at the Mac included. You can then:</p>
     <ul class="cards" role="list">
       <li><strong>Follow along</strong><span>See the agent's replies, the tools it runs and the diffs it makes, as they happen.</span></li>
-      <li><strong>Approve or deny</strong><span>Answer tool calls in the app while the request is open, with Face ID first if you like. A request asked while you are away waits for you; in a turn started at the Mac, using the Mac's keyboard or mouse takes it back there.</span></li>
-      <li><strong>Send instructions</strong><span>Type the next instruction, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
+      <li><strong>Approve or deny</strong><span>Answer tool calls in the app, with Face ID first if you like. A request waits for your answer.</span></li>
+      <li><strong>Send instructions</strong><span>Type the next instruction, dictate it and see the words as you say them (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
       <li><strong>Stay in the loop</strong><span>The app usually connects again within seconds when you come back to it, and a widget shows the last known number of sessions that need you.</span></li>
-      <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app.</span></li>
-      <li><strong>Run commands</strong><span>Type / for the session's own commands and skills, and built-ins such as /compact, /context, /diff and /btw.</span></li>
-      <li><strong>Start new sessions</strong><span>Launch Claude Code or Codex in one of your recent project directories, with the model, effort and permission mode you choose, and change them later from the composer.</span></li>
+      <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app. The conversation stays.</span></li>
+      <li><strong>See background tasks</strong><span>See the commands and subagents that run beside the turn and what they wrote, and stop them one by one or all at once.</span></li>
+      <li><strong>Ask in a side chat</strong><span>Ask about the conversation without adding to it, also while the agent works.</span></li>
+      <li><strong>Run commands</strong><span>Type / for the session's own commands and skills, and built-ins such as /compact, /context and /diff.</span></li>
+      <li><strong>Choose how it runs</strong><span>Pick the model, effort and permission mode when you start, and change them later from the composer.</span></li>
     </ul>
-    <p>Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.</p>
+
+    <h3 class="sub" id="back-and-forth">Between your iPhone and your Mac</h3>
+    <p class="prose">It is one conversation, wherever you go on with it.</p>
+    <ul class="cards" role="list">
+      <li><strong>Back at the Mac</strong><span>Run <code>denrei resume</code> in a terminal, or choose the conversation in the menu of denrei for Mac, which opens it in the terminal app you picked.</span></li>
+      <li><strong>Back on the iPhone</strong><span>Close a Claude Code conversation in the terminal, or tap <b>Continue Here</b> on the iPhone, which closes it there. If the Claude desktop app only shows it, just go on.</span></li>
+      <li><strong>Codex and the ChatGPT app</strong><span>Codex lets only one app at a time have a conversation. While the ChatGPT app has it, you can read it on the iPhone, or continue in a copy.</span></li>
+    </ul>
+    <p><a href="support/#mac-and-iphone">How going back and forth works, and its limits</a></p>
   </section>
 
   <section aria-labelledby="look">
@@ -96,15 +106,15 @@
         <figcaption><strong>Your Macs</strong>Each paired Mac, how it is connected, and how many sessions need you.</figcaption>
       </figure></li>
       <li><figure>
-        <img class="phone" src="assets/screens/iphone-sessions-en.webp" width="600" height="1305" loading="lazy" alt="The sessions of Studio Mac, in the groups Needs you, Running, Waiting for you and Disconnected. Each row shows the agent, where it runs and its latest reply.">
-        <figcaption><strong>Sessions</strong>What needs you first, then what runs and what waits for an instruction.</figcaption>
+        <img class="phone" src="assets/screens/iphone-sessions-en.webp" width="600" height="1305" loading="lazy" alt="The sessions of Studio Mac, in the groups Needs You, Running, Idle and Ended, the last one folded. Each row shows the session's name, its agent, its project directory and what the agent said last.">
+        <figcaption><strong>Sessions</strong>What needs you first, then what runs and what is idle.</figcaption>
       </figure></li>
       <li><figure>
-        <img class="phone" src="assets/screens/iphone-session-tools-diff-en.webp" width="600" height="1305" loading="lazy" alt="A session in the denrei app: an instruction, the tools the agent ran with the diff of an edit opened, and the agent's reply with a list, code and a table.">
+        <img class="phone" src="assets/screens/iphone-session-tools-diff-en.webp" width="600" height="1305" loading="lazy" alt="A session in the denrei app: an instruction with an image, and the five tools the agent ran for it, one of them failed, with the diff of an edit opened. Below is the field for the next instruction, with the model and effort.">
         <figcaption><strong>A session</strong>Replies as formatted text, tool calls, and diffs you can open.</figcaption>
       </figure></li>
       <li><figure>
-        <img class="phone" src="assets/screens/iphone-composer-image-en.webp" width="600" height="1305" loading="lazy" alt="The composer of a session, with a screenshot attached and an instruction typed below it.">
+        <img class="phone" src="assets/screens/iphone-composer-image-en.webp" width="600" height="1305" loading="lazy" alt="A session with the agent's reply, formatted with a list, code and a table. In the composer below it, an image is attached and an instruction typed.">
         <figcaption><strong>Instructions</strong>Typed or dictated, with images when words aren't enough.</figcaption>
       </figure></li>
     </ul>
@@ -112,9 +122,9 @@
       <figure>
         <picture>
           <source srcset="assets/screens/mac-menu-en-dark.webp" media="(prefers-color-scheme: dark)">
-          <img class="window" src="assets/screens/mac-menu-en-light.webp" width="660" height="444" loading="lazy" alt="The menu of denrei for Mac. It says “On · local network and internet” and “Sessions with remote control on: 3”, followed by the items Pair a New Device…, Paired Devices…, Settings, About denrei for Mac, Check for Updates… and Quit denrei for Mac.">
+          <img class="window" src="assets/screens/mac-menu-en-light.webp" width="660" height="444" loading="lazy" alt="The menu of denrei for Mac. It says “On · local network and internet” and “Conversations from your iPhone: 4”, followed by the items Pair a New Device…, Paired Devices…, Settings, About denrei for Mac, Check for Updates… and Quit denrei for Mac.">
         </picture>
-        <figcaption><strong>denrei for Mac</strong>Lives in the menu bar. It runs the denrei daemon, shows the status, and pairs your devices.</figcaption>
+        <figcaption><strong>denrei for Mac</strong>Lives in the menu bar. It runs the denrei daemon, shows the status, pairs your devices, and opens a conversation in a terminal.</figcaption>
       </figure>
       <figure>
         <picture>
@@ -128,20 +138,20 @@
 
   <section aria-labelledby="how">
     <h2 id="how">How it works</h2>
-    <p class="section-lead">denrei hooks into the sessions you already run, and starts the agent's own command when you launch one from the phone. The agents run on your Mac; denrei shows no terminal or screen.</p>
+    <p class="section-lead">denrei runs the sessions you start or resume from the iPhone with the Claude Code and Codex on your Mac, with your own settings and sign-in. Nothing is installed in them, and denrei shows no terminal or screen.</p>
 
     <ol class="flow" role="list" aria-label="The pieces, from the agent to your iPhone">
-      <li class="box"><span class="where">On your Mac</span><strong>Claude Code or Codex</strong><span>Your session, with the denrei plugin. Its hooks report each prompt, tool call and reply.</span></li>
-      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M1 7h38M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>hooks</li>
-      <li class="box mid"><span class="where">On your Mac</span><strong>denrei for Mac</strong><span>Runs the denrei daemon. It keeps each session's history and talks to your paired devices.</span></li>
+      <li class="box"><span class="where">On your Mac</span><strong>Claude Code or Codex</strong><span>Works in your project directory, and reports each tool call and reply.</span></li>
+      <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M3 7h36M8 2L2 7l6 5M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>on the Mac</li>
+      <li class="box mid"><span class="where">On your Mac</span><strong>denrei for Mac</strong><span>Runs the denrei daemon. It runs the agents, keeps each session's history and talks to your paired devices.</span></li>
       <li class="link" aria-hidden="true"><svg viewBox="0 0 42 14"><path d="M3 7h36M8 2L2 7l6 5M34 2l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>encrypted</li>
       <li class="box"><span class="where">In your hand</span><strong>The denrei app</strong><span>Shows the session, and sends your instructions, approvals and stops.</span></li>
     </ol>
 
     <ol class="numbered" role="list">
-      <li>In a session, type <code>/denrei:on</code> (Claude Code) or <code>$denrei:on</code> (Codex). The session appears on your iPhone. denrei mirrors only the sessions with remote control on, and the ones you launch from the phone.</li>
-      <li>When the agent finishes a turn, it waits for your next instruction from the phone, for up to 7 days unless you set another limit. The agent continues with it.</li>
-      <li>When the agent asks for permission, the request waits for your answer, with the same limit. The agents' own permission rules still apply.</li>
+      <li>You start a session in the app, or resume a conversation. The denrei daemon runs the agent for it on the Mac, and mirrors only these sessions to your devices.</li>
+      <li>When the agent finishes a turn, the session waits for your next instruction. After a while without one, denrei lets the agent's process go, and your next instruction takes the conversation up again.</li>
+      <li>When the agent asks for permission, the request waits for your answer, for up to 7 days unless you set another limit. The agents' own permission rules still apply.</li>
     </ol>
 
     <h3 class="sub" id="paths">Three ways to reach your Mac</h3>
@@ -269,7 +279,7 @@
           <li>The content of the messages it relays: it can't open them.</li>
           <li>An account, a name or an email address: there are none.</li>
         </ul>
-        <p class="foot">denrei sends no notifications.</p>
+        <p class="foot">denrei sends no push notifications.</p>
       </div>
     </div>
     <p class="prose">The details are in the <a href="privacy/">Privacy Policy</a>.</p>
@@ -277,23 +287,13 @@
 
   <section aria-labelledby="start">
     <h2 id="start">Get started</h2>
-    <p class="section-lead">You need a Mac with macOS 26 or later, an iPhone or iPad with iOS or iPadOS 26 or later, and Claude Code or Codex on the Mac, installed and signed in.</p>
+    <p class="section-lead">You need a Mac with macOS 26 or later, an iPhone or iPad with iOS or iPadOS 26 or later, and Claude Code (2.1.354 or later) or Codex (0.179.0 or later) on the Mac, installed and signed in.</p>
     <ol class="setup" role="list">
       <li>
         <h3>Install denrei for Mac</h3>
         <p>A notarized menu bar app that keeps itself up to date. Install it with Homebrew:</p>
 <pre><code>brew install --cask be-hase/tap/denrei</code></pre>
         <p>or download it from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a> and move it to Applications. Open it, and allow access to the local network when macOS asks. It stays in the menu bar.</p>
-      </li>
-      <li>
-        <h3>Install the plugin</h3>
-        <p>For Claude Code:</p>
-<pre><code>claude plugin marketplace add be-hase/denrei
-claude plugin install denrei@denrei</code></pre>
-        <p>For Codex:</p>
-<pre><code>codex plugin marketplace add be-hase/denrei
-codex plugin add denrei@denrei</code></pre>
-        <p>Codex runs a plugin's hooks only once you trust them: at the next start of its TUI or with <code>/hooks</code>, and in the desktop app's hook review screen.</p>
       </li>
       <li>
         <h3>Pair your iPhone <span class="badge">App coming soon</span></h3>
@@ -312,13 +312,16 @@ codex plugin add denrei@denrei</code></pre>
         </div>
       </li>
       <li>
-        <h3>Turn on remote control in a session</h3>
-        <p>In the session you want to take with you, type:</p>
-<pre><code>/denrei:on     # Claude Code
-$denrei:on     # Codex, in the terminal</code></pre>
-        <p>In the Codex desktop app, choose the plugin's <code>on</code> skill instead. The session appears in the app. Back at your desk, press Esc in the terminal (the stop button in the Codex desktop app) to leave the wait, and type as usual. <code>/denrei:off</code> or <code>$denrei:off</code> turns remote control off.</p>
+        <h3>Start or resume a session in the app</h3>
+        <p>Open the Mac in the app and tap <strong>+</strong>. Pick Claude Code or Codex, then a directory: the list has the ones where you have used that agent on the Mac. Under <strong>Conversation</strong>, keep <strong>New Conversation</strong> or pick a past one, write the first instruction, and tap <strong>Launch</strong>.</p>
+        <p>Back at the Mac, open the conversation in a terminal:</p>
+<pre><code>denrei resume</code></pre>
+        <p>For the <code>denrei</code> command, choose <strong>Settings &gt; Install Command Line Tool…</strong> in the menu of denrei for Mac once. Or choose the conversation under <strong>Conversations from your iPhone</strong> in the same menu.</p>
       </li>
     </ol>
+    <div class="note">
+      <p>Updating from denrei for Mac 0.1.4? It needed plugins in Claude Code and Codex, which you can remove: <a href="support/#from-0-1-4">what changes</a>.</p>
+    </div>
   </section>
 
   <section aria-labelledby="trust">
@@ -327,7 +330,7 @@ $denrei:on     # Codex, in the terminal</code></pre>
       <li><strong>End-to-end encrypted</strong><span>The channel between your iPhone and your Mac uses keys that only the two hold. The iPhone's signing key stays in its Secure Enclave.</span></li>
       <li><strong>No account</strong><span>Pairing is between your devices. Nobody signs up, and the gateway keeps no accounts and no messages.</span></li>
       <li><strong>The agents stay in charge of permissions</strong><span>denrei doesn't loosen Claude Code's or Codex's permission systems. It only lets you answer from the phone.</span></li>
-      <li><strong>Open source</strong><span>Everything is in one repository, under the MIT or Apache 2.0 license: the apps, the daemon, the plugins and the gateway.</span></li>
+      <li><strong>Open source</strong><span>Everything is in one repository, under the MIT or Apache 2.0 license: the apps, the daemon and the gateway.</span></li>
       <li><strong>Specified</strong><span>The design specification, the decision records and formal models of the protocol are in the repository too.</span></li>
       <li><strong>Yours to run</strong><span>You can build the apps and deploy your own gateway instead of using the project's.</span></li>
     </ul>

@@ -30,12 +30,12 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-21</p>
+  <p class="updated">Last updated: 2026-12-24</p>
 
-  <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, the denrei plugins for Claude Code and Codex, and the gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
+  <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, and the gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
   <div class="note">
-    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted messages, such as the ones that set up a connection over the internet, never the conversation. It keeps no messages and no request logs: only rate-limit counters that last about a minute, and recent message ids for about two minutes, both in memory. denrei sends no notifications. We don't sell data, and don't share it for advertising or tracking.</p>
+    <p><strong>In short:</strong> denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted messages, such as the ones that set up a connection over the internet, never the conversation. It keeps no messages and no request logs: only rate-limit counters that last about a minute, and recent message ids for about two minutes, both in memory. denrei sends no push notifications. We don't sell data, and don't share it for advertising or tracking.</p>
   </div>
 
   <ol class="toc">
@@ -61,31 +61,43 @@
 
   <h2 id="devices">Data on your devices</h2>
   <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your iPhone or iPad and your Mac, over an end-to-end encrypted channel.</p>
-  <p>Before text leaves the Mac, in the session's events, denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories or dictation vocabulary.</p>
+  <p>Before text leaves the Mac, in the session's events, denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories, the names and descriptions of commands, or dictation vocabulary.</p>
 
   <h3>On your Mac</h3>
   <ul>
-    <li><strong>Sessions.</strong> For each session you turn remote control on for, and each session you launch from a device, denrei for Mac keeps a record of what happened (prompts, replies, tool calls, approvals) in a local database in your user account, and the images sent with it as files beside the database.</li>
-    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in denrei's configuration file. An hourly cleanup deletes a closed session, with its events and images, once it has been closed for 7 days (configurable). The cleanup also deletes images 30 days after they were stored, and images uploaded but never sent once they have been unused for about an hour.</li>
+    <li><strong>Sessions.</strong> For each session you start or resume from a device, denrei for Mac keeps a record of what happened (prompts, replies, tool calls, approvals, side chats, and the end of what background tasks wrote) in a local database in your user account, and the images of the session as files beside the database. The record includes what was said in that conversation at the Mac, as far as your devices show it.</li>
+    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in denrei's configuration file. A session that has ended is closed after 7 days, and an hourly cleanup deletes it, with its events and images, once it has been closed for another 7 days (both configurable). The cleanup also deletes images 30 days after they were stored, and images uploaded but never sent once they have been unused for about an hour.</li>
     <li><strong>Keys and devices.</strong> The Mac's own keys are kept in your login keychain. The database holds the paired devices and a record of devices you removed, so they can't connect again.</li>
     <li><strong>Configuration and logs.</strong> A configuration file, and operational logs without session content.</li>
     <li><strong>Backups.</strong> The daemon asks Time Machine to leave its data folder out of backups. The configuration file, the logs and the login keychain may be backed up, following your backup settings.</li>
   </ul>
 
+  <h3>What denrei for Mac reads on your Mac</h3>
+  <p>To run and show your sessions, denrei for Mac reads files that other programs keep in your user account:</p>
+  <ul>
+    <li><strong>Claude Code's and Codex's conversation files</strong> (in <code>~/.claude</code> and <code>~/.codex</code>, unless you keep them elsewhere). From those of a session you start or resume from a device, it reads what was said, to show it there. From the others, it takes only what the lists below need, and whether something still runs in one that is open at the Mac.</li>
+    <li><strong>What the two keep beside them:</strong> which conversations are open at the Mac and in which program, Codex's list of conversations, settings, installed plugins, and your commands and skills. It also looks at the running processes, to tell whether a conversation is still open.</li>
+    <li><strong>The ChatGPT app's log</strong> (<code>~/Library/Logs/com.openai.codex</code>), only while denrei has a Codex conversation open for your devices. In the log's newest lines, denrei looks for ones that say that the app couldn't open a conversation because another program has it, and takes the conversation's id from them, so that it can let the app have it. It uses nothing else of the log, and doesn't copy it.</li>
+    <li><strong>Files of your project,</strong> in the sessions you start or resume from a device: a file the agent edits, to show the change; an image the agent reads; and names for dictation (below).</li>
+  </ul>
+  <p>All of this stays on your own devices. denrei sends none of it to us or to anyone else; what your paired devices show goes to them over the encrypted channel.</p>
+
   <h3>Sent to your paired devices on request</h3>
-  <p>Besides the sessions that are under remote control, the Mac sends your paired devices, over the encrypted channel and only when the app asks:</p>
+  <p>Besides the sessions you start or resume from a device, the Mac sends your paired devices, over the encrypted channel and only when the app asks:</p>
   <ul>
     <li><strong>Recent project directories</strong>, for starting a new session: the working directories found in Claude Code's and Codex's own session history, with when each was last used and whether it is a Git repository.</li>
+    <li><strong>Past conversations</strong> of a directory you pick, for resuming one: a title of at most 80 characters, which may come from the conversation's first instruction and is masked as above, when it was last used, and whether it is open at the Mac and where.</li>
+    <li><strong>Models and commands:</strong> the models you can choose, and the names and descriptions of a session's commands and skills.</li>
     <li><strong>Dictation vocabulary</strong>: up to 500 file and directory names, branch names and identifiers from a project, so that speech recognition on the iPhone knows them.</li>
   </ul>
-  <p>Nothing else about sessions that were never under remote control leaves the Mac.</p>
+  <p>Nothing else about conversations you haven't started or resumed from a device leaves the Mac through denrei.</p>
 
   <h3>On your iPhone or iPad</h3>
   <ul>
     <li><strong>Keys.</strong> The device's signing key is protected by the Secure Enclave where the device has one; its decryption key is kept in the Keychain. Both are kept only on this device, and a backup doesn't move them to another device.</li>
     <li><strong>Paired Macs.</strong> The Macs you paired, with what the app needs to find and reach them: their keys and addresses, and the grants that let the app reach them through the gateway.</li>
     <li><strong>The conversation</strong> is shown from memory and loaded again from the Mac when the app connects. A short list of sessions is kept for the widget and the share sheet.</li>
-    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
+    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
     <li><strong>Settings</strong>, and a debug log that holds no content, only events, ids, Mac names and network addresses. The debug log stays on the device unless you share it.</li>
   </ul>
   <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
@@ -119,7 +131,7 @@
   </ul>
 
   <h2 id="agents">Claude Code and Codex</h2>
-  <p>denrei connects to the Claude Code and Codex sessions on your Mac. It passes your instructions and answers to them as if you had typed them there, and starts the agent you choose when you launch a session from a device. What the agents send to their own services is governed by their providers' terms and privacy policies; denrei doesn't change it.</p>
+  <p>denrei runs Claude Code and Codex on your Mac for the sessions you start or resume from a device, with your own settings and sign-in, and passes your instructions, answers and side questions to them. It installs nothing in them. What the agents send to their own services is governed by their providers' terms and privacy policies; denrei doesn't change it.</p>
 
   <h2 id="permissions">Permissions the apps ask for</h2>
   <h3>iPhone and iPad</h3>
@@ -135,12 +147,13 @@
     <li><strong>Local network</strong>, and incoming connections if the firewall is on: so your iPhone can find and connect to the Mac on the same network.</li>
     <li><strong>Open at login:</strong> if you allow it, so the daemon is running when you need it.</li>
     <li><strong>Keychain:</strong> to keep the Mac's own keys in your login keychain.</li>
+    <li><strong>Notifications:</strong> to say on the Mac that a conversation that was open in a terminal continues on your iPhone. The Mac shows them itself; they go through no server.</li>
   </ul>
 
   <h2 id="control">Your choices and deleting data</h2>
   <h3>Choices</h3>
   <ul>
-    <li>Remote control is off for a session at the Mac until you turn it on, and you can turn it off at any time. A session you launch from a device is under remote control from the start.</li>
+    <li>What is said in a conversation at the Mac isn't sent to your devices until you start or resume it from one of them. You can end a session at any time, and its conversation then stays on the Mac.</li>
     <li>A Mac can be set to the local network only, in denrei's configuration file. It then never connects to the gateway. Devices reach it on the same network, or from away through another of your Macs on that network that you made a hub: the hub passes the connection on without being able to read it, and so sees when it runs, how much it carries, and the local-only Mac's address.</li>
   </ul>
   <h3>Removing a device's access</h3>

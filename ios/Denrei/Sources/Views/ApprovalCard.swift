@@ -80,9 +80,12 @@ struct ApprovalCard: View {
                 Spacer()
                 let until = Date(timeIntervalSince1970: TimeInterval(approval.waitUntil) / 1000)
                 // Only the last hour counts down: a wait of days would only show a long number.
-                TimelineView(.explicit([until.addingTimeInterval(-3600), until])) { context in
-                    if until > context.date, until.timeIntervalSince(context.date) <= 3600 {
-                        let left = Text(timerInterval: context.date...until, countsDown: true)
+                TimelineView(.explicit([until.addingTimeInterval(-3600), until])) { _ in
+                    // By the clock: the first entry is drawn before its time has come. A second
+                    // more, for one that is drawn a moment early.
+                    let now = Date.now
+                    if until > now, until.timeIntervalSince(now) <= 3601 {
+                        let left = Text(timerInterval: now...until, countsDown: true)
                         Text("\(left) left", comment: "The time until an approval goes back to the Mac")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)

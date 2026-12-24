@@ -55,6 +55,16 @@ final class Screens: XCTestCase {
         }
     }
 
+    /// The list of a Mac's sessions with all its sections on one screen, as the website shows it.
+    @MainActor func test03Sections() throws {
+        let app = launch("sections")
+        openMac(app, "Studio Mac")
+        XCTAssert(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", japanese ? "終了済み" : "Ended")).firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "03b-sessions-sections")
+    }
+
     @MainActor func test02Pairing() throws {
         let app = launch("pairing")
         XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
