@@ -4,8 +4,15 @@ import SwiftUI
 @main
 struct DenreiApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var lock = AppLock()
+    @State private var lock: AppLock
+    private let cover: SwitcherCover
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let lock = AppLock()
+        _lock = State(initialValue: lock)
+        cover = SwitcherCover(lock: lock)
+    }
 
     var body: some Scene {
         WindowGroup {

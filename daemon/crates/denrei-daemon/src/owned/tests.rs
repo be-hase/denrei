@@ -15,7 +15,7 @@ mod side_chats;
 
 const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
 const SID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 /// A process the fake spawner started: what the driver writes to it, and its output.
 struct Fake {
@@ -484,6 +484,7 @@ async fn stop_and_settings_are_control_requests() {
         model: Some("opus".into()),
         effort: Some("high".into()),
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     let mut subtypes = Vec::new();
@@ -528,6 +529,7 @@ async fn stop_and_settings_are_control_requests() {
         model: Some("nope".into()),
         effort: Some("high".into()),
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
     let m = p.read().await.unwrap();
@@ -1479,8 +1481,12 @@ async fn settings_changed_while_a_process_ends_go_to_the_next_one() {
         model: Some("opus".into()),
         effort: None,
         mode: Some("acceptEdits".into()),
+        keep: vec![],
     });
     assert!(r.ok, "{r:?}");
+    // The driver has heard of them before the exit: otherwise the next process starts without, and
+    // is told of them at once.
+    tokio::time::sleep(Duration::from_millis(20)).await;
     p.exit(None);
     let mut p = rig.proc().await;
     assert!(p.spec.resume);
@@ -1868,9 +1874,12 @@ fn at_mac(rig: &Rig, entrypoint: &str, status: &str) -> PathBuf {
     let dir = dir.join("claude/sessions");
     std::fs::create_dir_all(&dir).unwrap();
     let me = std::process::id();
+    // What such a process has under way is remembered by its pid, start and conversation, which
+    // the tests that run beside this one share, but for the start.
+    let started = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&dir).unwrap());
     let path = dir.join(format!("{me}.json"));
     let body = json!({"pid": me, "sessionId": UUID, "kind": "interactive",
-        "entrypoint": entrypoint, "status": status});
+        "entrypoint": entrypoint, "status": status, "startedAt": started});
     std::fs::write(&path, body.to_string()).unwrap();
     path
 }

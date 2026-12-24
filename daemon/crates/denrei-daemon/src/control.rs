@@ -499,15 +499,22 @@ async fn catalog_reads(engine: &SharedEngine, cmd: &denrei_proto::Command) {
             agent: Agent::Codex,
             effort,
             ..
-        } => effort,
+        } => effort.clone(),
+        // The one kept is the session's own.
+        CommandOp::LaunchSettings { s, keep, .. } if keep.iter().any(|k| k == "effort") => {
+            let session = lock(engine).session(s);
+            session
+                .and_then(|s| s.launch)
+                .and_then(|l| l.settings.effort)
+        }
         // The session's agent is known only under the lock; a Claude Code effort that
         // isn't among the fixed levels is refused either way.
-        CommandOp::LaunchSettings { effort, .. } => effort,
+        CommandOp::LaunchSettings { effort, .. } => effort.clone(),
         _ => return,
     };
     let Some(e) = effort else { return };
     if crate::launch::settings::CODEX_EFFORTS.contains(&e.as_str())
-        || !crate::launch::models::valid_effort(e)
+        || !crate::launch::models::valid_effort(&e)
     {
         return;
     }
@@ -1036,6 +1043,10 @@ async fn handle(
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
+        LocalRequest::App { cmd, .. } if cmd == "codex.resident" => {
+            write_json(&mut wr, &codex_resident(&engine).await).await?;
+            Ok(())
+        }
         LocalRequest::App { cmd, .. } => {
             let plugins = installed_plugins(&engine, &cmd).await;
             let reply = app(&engine, &services, &cmd, &plugins);
@@ -1457,6 +1468,33 @@ async fn installed_plugins(engine: &SharedEngine, cmd: &str) -> Vec<crate::plugi
     })
     .await
     .unwrap_or_default()
+}
+
+/// `codex.resident`: the control socket of the user's resident Codex app-server, started if it
+/// doesn't run, for the ChatGPT app to be opened on it
+/// (docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too).
+async fn codex_resident(engine: &SharedEngine) -> LocalReply {
+    let (loc, bins) = {
+        let e = lock(engine);
+        (e.launch_locations(), e.launch_bins())
+    };
+    let Some(bin) = bins.and_then(|b| b.get(Agent::Codex)) else {
+        return failed(denrei_proto::Text::command_not_found("codex").to_string());
+    };
+    if let Err(why) = crate::launch::codex::start_local(&bin, &loc.home.to_string_lossy()).await {
+        return failed(why.to_string());
+    }
+    let socket = loc
+        .codex
+        .join("app-server-control")
+        .join("app-server-control.sock");
+    if let Err(e) = UnixStream::connect(&socket).await {
+        return failed(format!("no app-server on {}: {e}", socket.display()));
+    }
+    LocalReply::Result {
+        output: Some(json!({"socket": socket.to_string_lossy()})),
+        message: None,
+    }
 }
 
 /// Requests from the Mac app. Each is answered at once. `plugins`: for `status`
@@ -3163,6 +3201,48 @@ mod tests {
         let (output, left) = off(json!({"all": true}));
         assert_eq!(output["sessions"].as_array().unwrap().len(), 2);
         assert_eq!(left, 0);
+    }
+
+    /// The Mac app opens the ChatGPT app on the resident app-server: where its socket is, once it
+    /// runs, or why there is none.
+    #[tokio::test]
+    async fn the_resident_codex_is_started_and_its_socket_told() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fixture::new();
+        // A socket's path is short: not in the test's own temporary directory.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let loc = crate::launch::Locations {
+            home: dir.path().to_owned(),
+            claude: dir.path().join("claude"),
+            codex: dir.path().join("codex"),
+        };
+        let bin = dir.path().join("bin");
+        std::fs::write(&bin, "#!/bin/sh\necho \"$*\" > \"$0.args\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = |reply: LocalReply| match reply {
+            LocalReply::Result { output, .. } => output.unwrap()["error"].clone(),
+            _ => panic!("a result"),
+        };
+        fx.engine.lock().unwrap().set_launch_locations(loc.clone());
+        // (its own fake one: without one named, the user's is looked for)
+        let bins = crate::launch::Bins {
+            claude: None,
+            codex: Some(bin),
+            home: loc.home.clone(),
+            claude_config: loc.claude.clone(),
+        };
+        fx.engine.lock().unwrap().set_launch_bins(bins);
+        assert!(error(codex_resident(&fx.engine).await).is_string());
+        let args = std::fs::read_to_string(dir.path().join("bin.args")).unwrap();
+        assert_eq!(args.trim(), "app-server daemon start");
+        let control = loc.codex.join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let socket = control.join("app-server-control.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let LocalReply::Result { output, .. } = codex_resident(&fx.engine).await else {
+            panic!("a result");
+        };
+        assert_eq!(output.unwrap(), json!({"socket": socket.to_string_lossy()}));
     }
 
     /// `status` says which of denrei's plugins are still installed, for the CLI and the Mac

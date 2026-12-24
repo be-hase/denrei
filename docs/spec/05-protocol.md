@@ -331,7 +331,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `approval.resolved` | `n`, `decision`, `by?`. See [approval.resolved](#approvalresolved) |
 | `turn.updated` | `state` (as `turn` above), `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state`, `reason?`, `detail?` (what `reason` says, [Text codes](#text-codes)), `position?`. See [prompt.state](#promptstate) |
-| `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices) |
+| `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices), `command_id?` (of the `session.command`, in `command.failed`) |
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `command.output` | `command_id` (of the `session.command`), `name`, `args?` (the command's arguments, absent when it had none), `text`, `format?` (what `text` is: absent for Markdown, `diff` for a unified diff): what a command the daemon ran said ([Slash commands](#slash-commands)) |
 | `side.updated` | `side`, `command_id`, `state` (asking, answered, failed, cancelled, cleared), `question?`, `answer?`, `reason?`, `detail?`: how a question of a side chat stands ([Side chats](#side-chats)) |
@@ -460,7 +460,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `launch.models` | `agent` | The agent's models, as it lists them (for Claude Code, or the daemon's list when it can't be read). For the model and effort pickers. Returns `data.models` ([Models](#models)) |
 | `launch.history` | `agent`, `path`, `cursor?` | The agent's past conversations in a candidate directory ([Past conversations](#past-conversations)) |
 | `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?`, `resume?`, `take_over?`, `copy?` | `path` must be one of the candidates; `resume` names a conversation to go on with, `take_over` closes the terminal at the Mac that has it first, and `copy` goes on in a copy of it. Returns `data.launch` ([Launching](#launching)) |
-| `launch.settings` | `s`, `model?`, `effort?`, `mode?` | Changes a launched session's settings (a Codex one only while it is idle); what is left out goes back to the default ([Launching](#launching)) |
+| `launch.settings` | `s`, `model?`, `effort?`, `mode?`, `keep?` | Changes a launched session's settings, at any time; what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` and the image. Returns `data.attachment` (an [attachment object](#attachment-object)) |
@@ -1097,6 +1097,7 @@ A value outside these, or an empty one, is refused (`bad_setting`, with `message
 - The session must be rc on, and the command fresh, as for an instruction (`rc_off`, `stale`).
 - Both agents take new settings at any time, a turn under way included.
 - A Codex session that has a model, effort or permission mode can't go back to the default for it (`bad_setting`).
+- `keep` lists the settings the device doesn't mean to change (`model`, `effort`, `mode`; other names are ignored). The session keeps its own for each, whatever the command gives, as another device may have changed it a moment before. The device gives those as it knows them all the same, for a daemon that doesn't know `keep`.
 - The same settings again answer ok with `message` "unchanged".
 
 The answer doesn't wait for the change:

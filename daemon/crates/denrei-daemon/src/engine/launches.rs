@@ -784,7 +784,8 @@ impl Engine {
                 model,
                 effort,
                 mode,
-            } => self.launch_settings(cmd, s, settings::of(model, effort, mode)),
+                keep,
+            } => self.launch_settings(cmd, s, settings::of(model, effort, mode), keep),
             _ => err(id, "bad_request", Text::plain("not a launch command")),
         }
     }
@@ -1176,8 +1177,15 @@ impl Engine {
     }
 
     /// `launch.settings`: the new settings of launched session `sid`, while it is idle
-    /// (docs/spec/02-agent-adapters.md#settings).
-    fn launch_settings(&mut self, cmd: &Command, sid: &str, new: LaunchSettings) -> CommandResult {
+    /// (docs/spec/02-agent-adapters.md#settings). Those named in `keep` stay as they are: the
+    /// device didn't mean to change them, and may not know yet that another did.
+    fn launch_settings(
+        &mut self,
+        cmd: &Command,
+        sid: &str,
+        mut new: LaunchSettings,
+        keep: &[String],
+    ) -> CommandResult {
         let id = cmd.command_id.as_str();
         let Some(s) = self.sessions.get(sid) else {
             return err(id, "no_session", Text::unknown_session());
@@ -1191,6 +1199,7 @@ impl Engine {
             return err(id, "not_launched", Text::settings_not_launched());
         };
         let agent = l.rec.agent;
+        settings::keep(&mut new, &l.rec.settings, keep);
         let catalog = self.catalog_efforts(agent, new.model.as_deref());
         if let Err(why) = settings::check(agent, &new, self.cfg.allow_unsafe_modes, &catalog) {
             return err(id, "bad_setting", why);

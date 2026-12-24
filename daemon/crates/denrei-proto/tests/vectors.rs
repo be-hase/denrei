@@ -1130,6 +1130,15 @@ fn message_vectors() -> Value {
             model: Some("gpt-5.2-codex".into()),
             effort: Some("xhigh".into()),
             mode: None,
+            keep: vec![],
+        }),
+        // The model alone: the effort and the mode stay as the Mac has them.
+        "launch_settings_keep": cmd(CommandOp::LaunchSettings {
+            s: "claude:019b2c4d-0000-7000-8000-000000000002".into(),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode: Some("plan".into()),
+            keep: vec!["effort".into(), "mode".into()],
         }),
         // A Codex session's permission mode.
         "launch_settings_codex_mode": cmd(CommandOp::LaunchSettings {
@@ -1137,6 +1146,7 @@ fn message_vectors() -> Value {
             model: Some("gpt-5.2-codex".into()),
             effort: None,
             mode: Some("auto".into()),
+            keep: vec![],
         }),
         "launch_models": cmd(CommandOp::LaunchModels {
             agent: Agent::Codex,

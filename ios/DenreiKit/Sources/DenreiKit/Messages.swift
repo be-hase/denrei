@@ -481,7 +481,10 @@ public struct Command: Encodable, Sendable {
         /// The settings of a launched session, all of them (one left out is the agent's
         /// default): Claude Code takes them at once, during a turn too; Codex while the
         /// session is idle. The result's `message` says what happens next.
-        case launchSettings(session: String, settings: LaunchSettings)
+        ///
+        /// `keep`: the ones not meant to change. The Mac keeps its own for them, which another
+        /// device may have changed meanwhile; one that doesn't know `keep` takes `settings`.
+        case launchSettings(session: String, settings: LaunchSettings, keep: Set<LaunchSettings.Name> = [])
         /// Ends a launched session, or a launch (one still starting is cancelled).
         case sessionEnd(EndTarget)
         /// Starts or resumes an upload (docs/spec/05-protocol.md#attachments): the result's
@@ -664,12 +667,13 @@ public struct Command: Encodable, Sendable {
             try c.put(agent, "agent")
             try c.put(path, "path")
             try c.put(cursor, "cursor")
-        case .launchSettings(let s, let settings):
+        case .launchSettings(let s, let settings, let keep):
             try c.put("launch.settings", "op")
             try c.put(s, "s")
             try c.put(settings.model, "model")
             try c.put(settings.effort, "effort")
             try c.put(settings.mode, "mode")
+            if !keep.isEmpty { try c.put(keep.map(\.rawValue).sorted(), "keep") }
         case .attachBegin(let mime, let bytes, let sha256):
             try c.put("attach.begin", "op")
             try c.put(mime, "mime")
@@ -1189,7 +1193,8 @@ public struct Event: Decodable, Sendable {
         case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
         case promptState(commandID: String, state: PromptState, reason: MacText?, position: Int?)
         /// `launch`: the launch a `launch.*` notice is about.
-        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil)
+        /// `command`: the `session.command` it is about (`command.failed`), from a Mac that says it.
+        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil, command: String? = nil)
         /// What a command the daemon ran said (`/context`, `/usage`).
         case commandOutput(CommandOutput)
         /// A question of a side chat was asked, answered or given up, or the side chat cleared.
@@ -1300,7 +1305,7 @@ public struct Event: Decodable, Sendable {
         case "notice":
             return .notice(
                 level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
-                launch: c.opt("launch"))
+                launch: c.opt("launch"), command: c.opt("command_id"))
         case "command.output":
             let args: String? = c.opt("args")
             return .commandOutput(CommandOutput(

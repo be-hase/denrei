@@ -255,6 +255,8 @@ final class ImageDraft {
         }
         let candidates = gone.compactMap(\.attachment?.id).filter { !keeping.contains($0) && !held($0) }
         guard !candidates.isEmpty else { return }
+        // Its upload goes: one kept elsewhere (with a launch that failed) is uploaded anew.
+        for chip in gone where chip.attachment.map({ candidates.contains($0.id) }) == true { chip.forgetUpload() }
         Task {
             while Self.uploading > 0 { try? await Task.sleep(for: .milliseconds(200)) }
             for id in candidates where !held(id) {

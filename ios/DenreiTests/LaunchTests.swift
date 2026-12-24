@@ -591,6 +591,23 @@ struct LaunchTests {
         #expect(untouched.settings == now && !untouched.changed)
     }
 
+    /// Only what is changed in Model and Effort is meant to change: the rest is the session's, which
+    /// another device may be changing.
+    @Test func whatIsntChangedIsKept() {
+        let catalog = [AgentModel(model: "opus", name: "Opus", efforts: ["low", "high"]), AgentModel(model: "sonnet", name: "Sonnet", efforts: ["low", "high"])]
+        let before = LaunchSettings(model: "opus", effort: "low", mode: "acceptEdits")
+        var draft = SettingsDraft(agent: .claude, settings: before, current: before, catalog: catalog)
+        draft.effort = "high"
+        #expect(draft.kept == [.mode, .model])
+        // Another device picks another model: the sheet shows it, with the level picked here.
+        draft.follow(LaunchSettings(model: "sonnet", effort: "low", mode: "manual"), from: before)
+        #expect(draft.settings == LaunchSettings(model: "sonnet", effort: "high", mode: "manual"))
+        #expect(draft.kept == [.mode, .model])
+        var other = SettingsDraft(agent: .claude, settings: before, current: before, catalog: catalog)
+        other.pick(.named("sonnet"))
+        #expect(other.kept == [.mode], "the level goes with the model it is for")
+    }
+
     @Test func theLastSettingsAreRememberedPerAgent() throws {
         let defaults = try #require(UserDefaults(suiteName: "denrei-test-\(UUID().uuidString)"))
         #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())

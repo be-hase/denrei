@@ -381,6 +381,11 @@ import Testing
                 session: "codex:019b2c4d-0000-7000-8000-000000000002",
                 settings: LaunchSettings(model: "gpt-5.2-codex", mode: "auto")),
             "launch_settings_codex_mode")
+        try expectCommand(
+            .launchSettings(
+                session: "claude:019b2c4d-0000-7000-8000-000000000002",
+                settings: LaunchSettings(model: "opus", effort: "high", mode: "plan"), keep: [.effort, .mode]),
+            "launch_settings_keep")
     }
 
     @Test func launchModels() throws {
@@ -544,7 +549,7 @@ import Testing
         else { Issue.record("no welcome"); return }
         #expect(answers.host.sideChat && !older.host.sideChat)
         guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
-              case let .notice(level, code, noticeText, launch) = compacted.body
+              case let .notice(level, code, noticeText, launch, _) = compacted.body
         else { Issue.record("notice_compacted isn't a notice"); return }
         #expect(level == .info && code == "command.compacted" && launch == "k3v7q2xa")
         #expect(noticeText.userText == "Compacted the conversation: 27.7k → 6.8k tokens.")
@@ -626,7 +631,7 @@ import Testing
         else { Issue.record("session_disconnected isn't a session.disconnected event"); return }
         #expect(by == .device && why.code == "ended_from" && why.english == "ended from iPhone")
         guard case .event(let notice) = try ServerMessage(json: message("notice_settings_failed")),
-              case let .notice(_, code, text, launch) = notice.body
+              case let .notice(_, code, text, launch, _) = notice.body
         else { Issue.record("notice_settings_failed isn't a notice"); return }
         #expect(code == "launch.settings_failed" && launch == "k3v7q2xa" && text.code == "claude_settings_stopped")
         #expect(text.userText == text.english)

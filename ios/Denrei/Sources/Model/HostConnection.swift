@@ -959,7 +959,7 @@ final class HostConnection: Identifiable {
                 switch e.body {
                 case .launchUpdated(let launch):
                     applyLaunch(launch)
-                case let .notice(level, code, text, launch):
+                case let .notice(level, code, text, launch, _):
                     launchNotice(code, launch)
                     // About a launch not bound to a session (one that couldn't be stopped);
                     // replayed too, when recent. One that says a stop succeeded only takes
@@ -984,7 +984,7 @@ final class HostConnection: Identifiable {
                 sessions[e.s] = model
                 giveDrafts()
             }
-            if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
+            if case let .notice(_, code, _, launch, _) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             if case let .promptState(command, state, _, _) = e.body, state == .discarded || state == .rejected, let sent = sentPrompts.first(where: { $0.commandID == command }) {
                 // What a launch was sent with, not delivered: its row says so, with the words, or they
@@ -1415,6 +1415,10 @@ final class HostConnection: Identifiable {
     func keep(_ request: LaunchRequest, of id: String? = nil, commandID: String) {
         sentPrompts.removeAll { $0.commandID == commandID }
         sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
+        // The images of a launch that failed, and can't be asked for again any more, go too.
+        for id in openedDrafts.keys where launches[id]?.state == .failed && sentRequest(id) == nil {
+            openedDrafts[id] = nil
+        }
     }
 
     /// What was written before a conversation was opened to be read, by its launch, until its session
@@ -1465,15 +1469,35 @@ final class HostConnection: Identifiable {
         return sentPrompts.first { $0.id == id || command != nil && $0.commandID == command }
     }
 
+    /// The failed launch whose request New Session has, to change, and the launch last sent for it.
+    /// Kept while the lock closes the form.
+    private var changing: (launch: String, sent: String?)?
+
+    /// New Session sent what it has as `commandID`.
+    func sent(form commandID: String) { changing?.sent = commandID }
+
+    /// Whether launch `commandID` is what New Session has: not an earlier one, unanswered until now,
+    /// while it changes a failed launch's request.
+    func isForm(_ commandID: String) -> Bool { changing == nil || changing?.sent == commandID }
+
+    /// New Session is done with the request it had to change: the Mac took it (`taken`), and what
+    /// was kept of the failed launch goes, or it was given up.
+    func changed(taken: Bool) {
+        if taken, let changing { openedDrafts[changing.launch] = nil }
+        changing = nil
+    }
+
     /// Puts what was asked for with launch `id`, which failed, in New Session.
     func change(failed id: String) {
         guard let request = failedRequest(id), let sent = sentRequest(id) else { return }
-        // Images written for a conversation to be read weren't sent: they go back as they are.
-        if let waiting = openedDrafts.removeValue(forKey: id), !waiting.images.isEmpty {
+        // Images written for a conversation to be read weren't sent: the form has them as they
+        // are. They stay here too, for the next try, until one is taken (`changed`).
+        if let waiting = openedDrafts[id], !waiting.images.isEmpty {
             let form = launchDraft ?? LaunchForm()
-            form.images.take(waiting.images, for: self)
+            form.images.take(waiting.images.filter { chip in !form.images.chips.contains { $0.id == chip.id } }, for: self)
             launchDraft = form
         }
+        if changing?.launch != id { changing = (id, nil) }
         // Its images went with the launch: they are uploaded anew.
         settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
         changeRequest = true

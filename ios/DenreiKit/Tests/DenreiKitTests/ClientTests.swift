@@ -280,7 +280,7 @@ import Testing
         #expect(l.commandID == "c4")
         guard case .event(let n) = try decode(#"""
             {"t":"event","s":"","seq":7,"at":10,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k4"}
-            """#), case .notice(let level, let code, _, let launch) = n.body
+            """#), case .notice(let level, let code, _, let launch, _) = n.body
         else { Issue.record("notice"); return }
         #expect(level == .info && code == "launch.stopped" && launch == "k4")
         guard case .event(let odd) = try decode(#"{"t":"event","s":"","seq":6,"at":10,"kind":"launch.updated","state":"x"}"#),

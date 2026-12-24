@@ -13,6 +13,12 @@ struct SideChatSheet: View {
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
+    /// What the chat shows, and how many questions were asked here.
+    private struct Shown: Equatable {
+        var exchanges: [SideChat.Exchange]
+        var asked: Int
+    }
+
     private var side: SideChat { session.side }
     private var online: Bool { host.state == .online && session.summary.section != .ended }
 
@@ -34,9 +40,8 @@ struct SideChatSheet: View {
                 }
                 .defaultScrollAnchor(side.exchanges.isEmpty ? .top : .bottom)
                 .scrollDismissesKeyboard(.interactively)
-                .modifier(FollowsEnd(shown: side.exchanges, end: Self.end, proxy: proxy) { before, now in
-                    // Asked here.
-                    now.last?.state == .sending && now.last?.id != before.last?.id
+                .modifier(FollowsEnd(shown: Shown(exchanges: side.exchanges, asked: side.asked), end: Self.end, proxy: proxy) {
+                    $0.asked != $1.asked
                 })
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {

@@ -89,9 +89,13 @@ final class SideChat {
         draft = written.isEmpty ? question : written + "\n\n" + question
     }
 
+    /// How many questions were asked here: the chat goes to each, however soon the Mac has it.
+    private(set) var asked = 0
+
     /// A question asked here: what `side.ask` names. One asked while the side chat is being
     /// cleared begins another.
     func begin(_ question: String) -> Exchange {
+        asked += 1
         let side = current == clearing ? UUIDv7.make() : current ?? UUIDv7.make()
         current = side
         let exchange = Exchange(id: UUIDv7.make(), side: side, question: question, state: .sending)

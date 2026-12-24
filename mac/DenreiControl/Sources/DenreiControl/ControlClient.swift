@@ -112,6 +112,19 @@ public struct ControlClient: Sendable {
         }
     }
 
+    /// The control socket of the user's resident Codex app-server, which the daemon starts if it
+    /// doesn't run. That can take longer than what is asked for the menu: the daemon gives it a
+    /// minute, and may have others to start first.
+    public func residentCodex() async throws(ControlError) -> String {
+        var client = self
+        client.timeout = .seconds(150)
+        let reply = try await client.app("codex.resident")
+        guard let socket = reply.output?["socket"]?.stringValue else {
+            throw .badReply("codex.resident has no socket")
+        }
+        return socket
+    }
+
     /// Paired devices, revoked ones left out.
     public func devices() async throws(ControlError) -> [Device] {
         let reply = try await cli("devices.list")

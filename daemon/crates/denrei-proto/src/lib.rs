@@ -893,6 +893,9 @@ pub enum EventBody {
         /// The launch it is about (`launch.*` notices).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<String>,
+        /// The `session.command` it is about (`command.failed`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
         /// What `text` says, by code (`text::Text`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Value>,
@@ -973,6 +976,20 @@ impl EventBody {
             code: code.to_owned(),
             text,
             launch,
+            command_id: None,
+            detail,
+        }
+    }
+
+    /// The `command.failed` notice of `session.command` `command_id`.
+    pub fn command_failed(command_id: &str, text: Text) -> Self {
+        let (text, detail) = text.into_parts();
+        Self::Notice {
+            level: NoticeLevel::Warn,
+            code: "command.failed".to_owned(),
+            text,
+            launch: None,
+            command_id: Some(command_id.to_owned()),
             detail,
         }
     }
@@ -1192,6 +1209,11 @@ pub enum CommandOp {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
+        /// Settings (`model`, `effort`, `mode`) this command doesn't mean to change: the session
+        /// keeps the one it has, whatever is given for it, which is for a daemon that doesn't
+        /// know this field. Other names are ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<String>,
     },
     /// Starts or resumes an upload.
     #[serde(rename = "attach.begin")]

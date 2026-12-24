@@ -135,6 +135,11 @@ struct SettingsItems: View {
             .pickerStyle(.menu)
         }
         Button("Install Command Line Tool…") { model.installCommandLineTool() }
+        if ChatGPTApp.installed != nil {
+            Divider()
+            Button("Same Codex Conversations in the ChatGPT App…") { ChatGPTApp.share(client: model.client) }
+                .disabled(!model.supervisor.isReachable)
+        }
     }
 }
 

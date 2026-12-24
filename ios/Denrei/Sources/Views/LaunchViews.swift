@@ -40,6 +40,8 @@ struct NewSessionView: View {
     @State private var images = ImageDraft()
     /// Sent and taken: nothing of the form is kept.
     @State private var taken = false
+    /// What was taken is what the form has (`HostConnection.isForm`).
+    @State private var ownTaken = false
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppLock.self) private var lock
@@ -298,6 +300,7 @@ struct NewSessionView: View {
             host.launchDraft = form.kept(locked: lock.locked, taken: taken)
             // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
             // the unanswered request, which may still be sent again.
+            if taken || host.launchDraft == nil { host.changed(taken: ownTaken) }
             if host.launchDraft == nil, !taken {
                 images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
             }
@@ -546,6 +549,7 @@ struct NewSessionView: View {
     private func start(_ attempt: UnansweredLaunch, resent: Bool) {
         let wasEditing = editing
         editing = false
+        if !resent { host.sent(form: attempt.commandID) }
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
@@ -572,6 +576,7 @@ struct NewSessionView: View {
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
             taken = true
+            ownTaken = host.isForm(attempt.commandID)
             // Used by the launch: the Mac keeps them, and this device its copies.
             images.removeAll()
             dismiss()
@@ -653,8 +658,10 @@ struct NewSessionView: View {
                 return
             }
             taken = true
-            // Opened to be read: the images written with it, which the Mac wasn't sent, go along.
-            if host.conversationRead(id) { host.giveDraft("", of: id, images: images) }
+            ownTaken = host.isForm(settled.commandID)
+            // Opened to be read: the images written with it, which the Mac wasn't sent, go along
+            // (not those of a failed launch being changed here meanwhile).
+            if host.conversationRead(id), ownTaken { host.giveDraft("", of: id, images: images) }
             dismiss()
             launched(id)
         } else {
@@ -1306,7 +1313,7 @@ struct LaunchSettingsSheet: View {
             defer { sending = false }
             do {
                 // What happens next ("restarting", say); how it went comes as a notice.
-                let message = try await host.change(settings: settings, of: session.id)
+                let message = try await host.change(settings: settings, keep: draft.kept, of: session.id)
                 if let message { session.localNotice(message.userText) }
                 dismiss()
             } catch {
