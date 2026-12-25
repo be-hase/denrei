@@ -120,7 +120,7 @@ struct SessionListTests {
         let waiting = try session(fields + #""idle","queue":1"#)
         #expect(waiting.endMessage(in: host).hasSuffix(String(localized: "Instructions still waiting are discarded.")))
         // It asks only when something is lost: an idle session can be resumed at any time.
-        #expect(!idle.endAsks(in: host))
+        #expect(!idle.endAsks(in: host) && !idle.leaves(in: host))
         #expect(scheduled.endAsks(in: host) && waiting.endAsks(in: host))
         for busy in [#""running""#, #""awaiting_approval""#, #""idle","background":[{"id":"b","kind":"shell"}]"#,
                      #""idle","subagents":[{"id":"s","agent_type":"Explore"}]"#] {
@@ -140,7 +140,12 @@ struct SessionListTests {
         // One that may be the session's, or a turn of its own, is.
         #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"unsure"}]"#).endAsks(in: host))
         #expect(try session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).endAsks(in: host))
+        // Off the list only where something at the Mac goes on with it; the device's own is ended.
+        #expect(try session(on + #""running","turn_at_mac":true"#).leaves(in: host))
+        #expect(try !session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).leaves(in: host))
+        #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"mac"}]"#).leaves(in: host))
         let atMac = #""held":"mac","mac":{"place":"terminal","state":"busy"}"#
+        #expect(try session(on + #""idle","queue":1"#, launch: atMac).leaves(in: host))
         #expect(try !session(on + #""idle","background":[{"id":"b","kind":"schedule"}]"#, launch: atMac).endAsks(in: host))
         #expect(try session(on + #""idle","queue":1"#, launch: atMac).endAsks(in: host))
     }

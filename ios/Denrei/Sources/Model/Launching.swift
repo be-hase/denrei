@@ -414,9 +414,8 @@ extension SessionModel {
 
     /// Whether ending it here stops or loses something: work under way that is its own, what is
     /// scheduled in it, instructions still waiting, and all of it on a Mac that can't resume the
-    /// conversation here. Then it is **End**, which asks first. Otherwise nothing at the Mac
-    /// changes that matters, since the conversation can be opened again at any time: it is
-    /// **Remove from List**, and asks nothing.
+    /// conversation here. Then it asks first. Otherwise nothing changes that matters, since the
+    /// conversation can be opened again at any time.
     func endAsks(in host: HostConnection) -> Bool {
         if summary.queue > 0 || host.cannotResume(summary.agent) { return true }
         // Ended, and its agent may run on: End stops it.
@@ -424,6 +423,14 @@ extension SessionModel {
         // What runs there isn't the Mac's denrei's to stop.
         if openAtMac { return false }
         return ownWork || scheduled
+    }
+
+    /// Ending it only takes it off the list: something else at the Mac has the conversation, and goes
+    /// on with it. Then it is **Remove from List**; for a session of the device's own, **End**.
+    func leaves(in host: HostConnection) -> Bool {
+        if summary.section == .ended || stopFailed(in: host) || ownWork { return false }
+        return openAtMac || elsewhere != nil || (summary.turn != .idle && summary.turnAtMac)
+            || summary.background.contains { $0.kind != "schedule" && $0.by == "mac" }
     }
 
     /// A turn, a background task or a subagent of its own runs: what was started at the Mac goes
@@ -443,7 +450,7 @@ extension SessionModel {
     /// interrupted, what else is lost, and that the conversation stays. One open at the Mac
     /// goes on there: the Mac's denrei doesn't run its agent then, so End stops none.
     func endMessage(in host: HostConnection) -> String {
-        var lines = [openAtMac
+        var lines = [leaves(in: host)
             ? String(localized: "This session ends here, and its conversation stays open at the Mac.")
             : Self.endMessage(working: ownWork, resumable: !host.cannotResume(summary.agent))]
         if scheduled, !openAtMac {

@@ -4444,6 +4444,16 @@
         }
       }
     },
+    "Remove this session from the list?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションを一覧から外しますか？"
+          }
+        }
+      }
+    },
     "Removed: %@" : {
       "localizations" : {
         "ja" : {
