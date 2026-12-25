@@ -46,6 +46,14 @@ struct MarkdownParserTests {
         #expect(blocks[7] == .rule)
     }
 
+    @Test func aTablesWideColumnsAreNarrowedEvenlyToFit() {
+        #expect(TableLayout.widths([40, 60], in: 300) == [40, 60])
+        #expect(TableLayout.widths([40, 500, 400], in: 300) == [40, 130, 130])
+        #expect(TableLayout.widths([500, 100, 400], in: 300) == [100, 100, 100])
+        #expect(TableLayout.widths([500, 20, 100], in: 300) == [180, 20, 100])
+        #expect(TableLayout.widths([], in: 300) == [])
+    }
+
     @Test func unclosedFenceRunsToTheEnd() {
         #expect(MarkdownParser.parse("```\na\nb") == [.code(language: nil, text: "a\nb")])
     }

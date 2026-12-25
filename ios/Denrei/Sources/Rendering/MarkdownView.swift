@@ -18,11 +18,13 @@ struct MarkdownView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 BlockView(block: block)
             }
         }
+        // Room between the lines: Japanese text fills its lines from top to bottom.
+        .lineSpacing(5)
         .foregroundStyle(secondary ? .secondary : .primary)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -45,7 +47,7 @@ private struct BlockView: View {
         case let .heading(level, text):
             Text(inlineMarkdown(text))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
-                .padding(.top, 4)
+                .padding(.top, 6)
         case let .paragraph(text):
             Text(inlineMarkdown(text))
                 .textSelection(.enabled)
@@ -53,7 +55,7 @@ private struct BlockView: View {
         case let .code(language, text):
             CodeBlockView(language: language, code: text)
         case let .list(ordered, start, items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Group {
@@ -115,6 +117,7 @@ struct CodeBlockView: View {
             ScrollView(.horizontal) {
                 Text(shown)
                     .font(.system(.footnote, design: .monospaced))
+                    .lineSpacing(2)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(10)
@@ -136,25 +139,108 @@ private struct TableBlockView: View {
     let rows: [[String]]
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                        Text(inlineMarkdown(cell)).bold()
-                    }
-                }
-                Divider()
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(inlineMarkdown(cell))
-                        }
-                    }
+        // On the screen's width with its cells wrapped; with too many columns for that, scrolled
+        // sideways.
+        ViewThatFits(in: .horizontal) {
+            table(widest: nil)
+            ScrollView(.horizontal) { table(widest: TableLayout.widestScrolled) }
+        }
+        .font(.callout)
+        .lineSpacing(3)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func table(widest: CGFloat?) -> some View {
+        TableLayout(columns: header.count, widest: widest) {
+            ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
+                Text(inlineMarkdown(cell)).bold().foregroundStyle(.secondary)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Divider().layoutValue(key: TableLayout.Line.self, value: true)
+                ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                    Text(inlineMarkdown(cell)).textSelection(.enabled)
                 }
             }
-            .font(.footnote)
-            .padding(10)
         }
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+}
+
+/// A table's cells in columns, each row as tall as its tallest cell, with a line between the rows.
+struct TableLayout: Layout {
+    /// The line above a row; the other subviews are its cells, left to right.
+    struct Line: LayoutValueKey { static let defaultValue = false }
+
+    /// No column is made narrower than this to fit, unless what it says is.
+    static let narrowest: CGFloat = 84
+    /// Scrolled sideways, no column is wider than this.
+    static let widestScrolled: CGFloat = 220
+    static let gap: CGFloat = 14
+    static let padding: CGFloat = 9
+
+    let columns: Int
+    /// The widest a column gets where the table isn't fitted to a width (`nil`: it is).
+    let widest: CGFloat?
+
+    /// The columns' widths in `available`: as wide as they would be, or the wide ones evenly
+    /// narrower until all fit.
+    static func widths(_ ideal: [CGFloat], in available: CGFloat) -> [CGFloat] {
+        var widths = ideal
+        var left = available
+        // From the narrowest: each gets what it needs, up to an even share of what is left.
+        for (n, column) in ideal.indices.sorted(by: { ideal[$0] < ideal[$1] }).enumerated() {
+            widths[column] = min(ideal[column], max(0, left / CGFloat(ideal.count - n)))
+            left -= widths[column]
+        }
+        return widths
+    }
+
+    private func widths(_ proposal: ProposedViewSize, _ cells: [LayoutSubview]) -> [CGFloat] {
+        guard columns > 0 else { return [] }
+        var ideal = Array(repeating: CGFloat(0), count: columns)
+        for (n, cell) in cells.enumerated() {
+            ideal[n % columns] = max(ideal[n % columns], cell.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        if let widest { return ideal.map { min($0, widest) } }
+        // Asked how wide it is, the least it fits in (`ViewThatFits`).
+        guard let width = proposal.width, width.isFinite else { return ideal.map { min($0, Self.narrowest) } }
+        return Self.widths(ideal, in: width - Self.gap * CGFloat(columns - 1))
+    }
+
+    private func heights(_ widths: [CGFloat], _ cells: [LayoutSubview]) -> [CGFloat] {
+        stride(from: 0, to: cells.count, by: max(columns, 1)).map { row in
+            cells[row..<min(row + columns, cells.count)].enumerated().map { column, cell in
+                cell.sizeThatFits(ProposedViewSize(width: widths[column], height: nil)).height
+            }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let cells = subviews.filter { !$0[Line.self] }
+        let widths = widths(proposal, cells)
+        let wide = widths.reduce(0, +) + Self.gap * CGFloat(max(columns - 1, 0))
+        let fitted = widest == nil ? proposal.width.flatMap { $0.isFinite ? max($0, wide) : nil } : nil
+        return CGSize(width: fitted ?? wide,
+                      height: heights(widths, cells).reduce(0) { $0 + $1 + 2 * Self.padding })
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let cells = subviews.filter { !$0[Line.self] }, lines = subviews.filter { $0[Line.self] }
+        let widths = widths(ProposedViewSize(width: bounds.width, height: nil), cells)
+        var y = bounds.minY
+        for (row, height) in heights(widths, cells).enumerated() {
+            if row > 0, row <= lines.count {
+                lines[row - 1].place(at: CGPoint(x: bounds.minX, y: y),
+                                     proposal: ProposedViewSize(width: bounds.width, height: nil))
+            }
+            var x = bounds.minX
+            for (column, width) in widths.enumerated() where row * columns + column < cells.count {
+                cells[row * columns + column].place(at: CGPoint(x: x, y: y + Self.padding),
+                                                    proposal: ProposedViewSize(width: width, height: nil))
+                x += width + Self.gap
+            }
+            y += height + 2 * Self.padding
+        }
     }
 }
