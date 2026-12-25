@@ -5,7 +5,7 @@ Each record states a decision, its context and its consequences, with the date i
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-attach-via-hooks.md) | Attach to agents through plugin hooks; don't run agents | Superseded by [0025](0025-no-agent-plugins.md) |
-| [0002](0002-native-ios-app.md) | A native iOS app as the client | Accepted, amended by [0011](0011-official-builds-and-push-gateway.md) |
+| [0002](0002-native-ios-app.md) | A native iOS app as the client | Accepted, amended by [0011](0011-official-builds-and-push-gateway.md) and [0031](0031-an-android-app-on-a-rust-core.md) |
 | [0003](0003-rust-host.md) | Rust for the daemon and the hook client | Accepted, amended by [0010](0010-mac-app-runs-the-daemon.md), [0012](0012-webrtc-with-str0m.md) and [0025](0025-no-agent-plugins.md) |
 | [0004](0004-relay-first-transport.md) | Relay first, WebRTC as an upgrade | Superseded by [0009](0009-direct-connections-only.md) and [0011](0011-official-builds-and-push-gateway.md) |
 | [0005](0005-p256-identities-and-e2e.md) | P-256 identities and an end-to-end channel | Accepted |
@@ -34,3 +34,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0028](0028-going-on-in-a-copy.md) | Going on in a copy of a Codex conversation another app has open | Accepted, added to by [0029](0029-giving-codex-back-to-the-app.md) |
 | [0029](0029-giving-codex-back-to-the-app.md) | Giving a Codex conversation back to the ChatGPT app | Accepted |
 | [0030](0030-default-is-the-terminals-mode.md) | With no permission mode chosen, Claude Code runs in the terminal's | Accepted |
+| [0031](0031-an-android-app-on-a-rust-core.md) | A native Android app, on a device core in Rust | Accepted |

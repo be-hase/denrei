@@ -1,0 +1,118 @@
+//! The device driven by JSON commands: what the app calls over JNI, and the end-to-end test
+//! on stdin. The answer is JSON too, `null` for most.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::pair::{PairName, check_link};
+use crate::{Device, PairedHost, Service};
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+enum Command {
+    Connect {
+        host: String,
+    },
+    Disconnect {
+        host: String,
+        keep: bool,
+    },
+    /// `json`: the message, as text.
+    Send {
+        host: String,
+        id: String,
+        json: String,
+    },
+    Cancel {
+        host: String,
+        id: String,
+    },
+    Network {
+        interfaces: Option<Vec<String>>,
+        no_local: bool,
+    },
+    Services {
+        services: Vec<Service>,
+    },
+    Hosts,
+    /// Answers with the record as stored, or `null`.
+    Add {
+        record: PairedHost,
+    },
+    /// Answers whether it was stored.
+    HubLink {
+        host: String,
+        on: bool,
+    },
+    /// The hub each Mac that has one is reached through: ids by id.
+    Hubs,
+    Remove {
+        host: String,
+        tell: bool,
+    },
+    Unpair {
+        record: PairedHost,
+    },
+    StopUnpairing {
+        host: String,
+    },
+    Foreground {
+        on: bool,
+    },
+    /// Answers with `{"host": id}`, or `{"error": …}`.
+    CheckLink {
+        link: String,
+    },
+    /// Answers with the pairing's number.
+    Pair {
+        link: String,
+        name: String,
+        model: String,
+    },
+    AnswerPairing {
+        matches: bool,
+    },
+}
+
+impl Device {
+    /// Runs one command. An error is one of the caller's: a command that can't be read.
+    pub fn call(&self, command: &[u8]) -> Result<Value, serde_json::Error> {
+        match serde_json::from_slice(command)? {
+            Command::Connect { host } => self.connect(&host),
+            Command::Disconnect { host, keep } => self.disconnect(&host, keep),
+            Command::Send { host, id, json } => self.send(&host, id, json.into_bytes()),
+            Command::Cancel { host, id } => self.cancel(&host, id),
+            Command::Network {
+                interfaces,
+                no_local,
+            } => self.network(interfaces, no_local),
+            Command::Services { services } => self.services(services),
+            Command::Hosts => return serde_json::to_value(self.hosts()),
+            Command::Add { record } => return serde_json::to_value(self.add(record)),
+            Command::HubLink { host, on } => return Ok(self.set_hub_link(&host, on).into()),
+            Command::Hubs => {
+                let hosts = self.hosts();
+                let hubs = hosts.iter().filter_map(|h| {
+                    let hub = h.find_hub(&hosts)?;
+                    Some((h.id.clone(), Value::from(hub.id.as_str())))
+                });
+                return Ok(Value::Object(hubs.collect()));
+            }
+            Command::Remove { host, tell } => self.remove(&host, tell),
+            Command::Unpair { record } => self.unpair(record),
+            Command::StopUnpairing { host } => self.stop_unpairing(&host),
+            Command::Foreground { on } => self.foreground(on),
+            Command::CheckLink { link } => {
+                return Ok(match check_link(&link) {
+                    Ok(host) => json!({"host": host}),
+                    Err(e) => json!({"error": e}),
+                });
+            }
+            Command::Pair { link, name, model } => {
+                return Ok(self.pair(&link, PairName { name, model }).into());
+            }
+            Command::AnswerPairing { matches } => self.answer_pairing(matches),
+        }
+        Ok(Value::Null)
+    }
+}

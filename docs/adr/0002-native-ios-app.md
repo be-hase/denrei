@@ -1,6 +1,6 @@
 # ADR-0002: A native iOS app as the client
 
-- Status: Accepted, amended by [ADR-0011](0011-official-builds-and-push-gateway.md)
+- Status: Accepted, amended by [ADR-0011](0011-official-builds-and-push-gateway.md) and [ADR-0031](0031-an-android-app-on-a-rust-core.md) (an Android app)
 - Date: 2026-12-14
 
 ## Context

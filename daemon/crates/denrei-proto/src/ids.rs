@@ -2,7 +2,9 @@
 //! (docs/spec/06-security.md#keys).
 
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer, signature::Verifier};
+use p256::ecdsa::{
+    Signature, SigningKey, VerifyingKey, signature::Signer as _, signature::Verifier,
+};
 use sha2::{Digest, Sha256};
 
 use crate::ProtoError;
@@ -77,6 +79,24 @@ pub fn low_s(sig: &[u8]) -> Result<[u8; 64], ProtoError> {
     let sig = Signature::from_slice(sig).map_err(|_| ProtoError::BadSignature)?;
     let sig = sig.normalize_s().unwrap_or(sig);
     Ok(sig.to_bytes().into())
+}
+
+/// A P-256 signing key that may live outside this process, as a phone's hardware key store
+/// keeps it: it signs, and never shows its private part.
+pub trait Signer: Send + Sync {
+    fn public(&self) -> VerifyingKey;
+    /// ECDSA with SHA-256 over `msg`; raw `r || s` (64 bytes). Fails when the store does.
+    fn sign_message(&self, msg: &[u8]) -> Result<[u8; 64], ProtoError>;
+}
+
+impl Signer for SigningKey {
+    fn public(&self) -> VerifyingKey {
+        *self.verifying_key()
+    }
+
+    fn sign_message(&self, msg: &[u8]) -> Result<[u8; 64], ProtoError> {
+        Ok(sign(self, msg))
+    }
 }
 
 /// ECDSA P-256 with SHA-256 over `msg`; raw `r || s` (64 bytes).

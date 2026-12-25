@@ -41,7 +41,7 @@ use rand_core::{CryptoRng, RngCore};
 use sha2::Sha256;
 
 use crate::ProtoError;
-use crate::ids::{Id, id_of, low_s, sha256, sign, verify};
+use crate::ids::{Id, Signer, id_of, low_s, sha256, sign, verify};
 
 pub const VERSION: u8 = 1;
 pub const MSG_M1: u8 = 0x01;
@@ -129,7 +129,7 @@ impl Ephemeral {
 
 /// How the device proves itself in M3.
 pub enum DeviceAuth<'a> {
-    Key(&'a SigningKey),
+    Key(&'a dyn Signer),
     Ticket(&'a [u8; 32]),
 }
 
@@ -239,7 +239,7 @@ impl DeviceHandshake {
         let th3 = sha256(&[&th2, &low_s(sig_h)?]);
         let mut m3 = vec![MSG_M3];
         match (self.mode, auth) {
-            (Mode::Device, DeviceAuth::Key(key)) => m3.extend_from_slice(&sign(key, &th3)),
+            (Mode::Device, DeviceAuth::Key(key)) => m3.extend_from_slice(&key.sign_message(&th3)?),
             (Mode::Pairing, DeviceAuth::Ticket(t)) => m3.extend_from_slice(&ticket_mac(t, &th3)),
             _ => return Err(ProtoError::Malformed("auth does not match mode")),
         }
@@ -779,8 +779,8 @@ pub fn abort(reason: &str) -> Vec<u8> {
 }
 
 /// Proof that the pairing device holds its new signing key, bound to the pairing channel.
-pub fn pairing_proof(device_key: &SigningKey, th3: &[u8; 32]) -> [u8; 64] {
-    sign(device_key, &[b"denrei-pair/1".as_slice(), th3].concat())
+pub fn pairing_proof(device_key: &dyn Signer, th3: &[u8; 32]) -> Result<[u8; 64], ProtoError> {
+    device_key.sign_message(&[b"denrei-pair/1".as_slice(), th3].concat())
 }
 
 /// Checks the proof, and that the key is the one behind the device id the handshake used.
@@ -1075,10 +1075,10 @@ mod tests {
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, dc) = d.finish(&m2, DeviceAuth::Ticket(&ticket)).unwrap();
         let hc = h.finish(&m3, HostCheck::Ticket(&ticket)).unwrap();
-        let proof = pairing_proof(&device, &dc.th3);
+        let proof = pairing_proof(&device, &dc.th3).unwrap();
         verify_pairing_proof(&device_id, device.verifying_key(), &hc.th3, &proof).unwrap();
         let other = SigningKey::random(&mut OsRng);
-        let proof = pairing_proof(&other, &dc.th3);
+        let proof = pairing_proof(&other, &dc.th3).unwrap();
         assert!(verify_pairing_proof(&device_id, other.verifying_key(), &hc.th3, &proof).is_err());
 
         let (d, m1) = DeviceHandshake::start(

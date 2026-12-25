@@ -1,0 +1,32 @@
+[package]
+name = "denrei-device"
+description = "denrei device side: pairing, choosing a path, and the channel to each Mac, for the Android app"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# denrei-rtc's own feature, for end-to-end tests on one machine. Never in a release build.
+e2e-unsignaled-classes = ["denrei-rtc/e2e-unsignaled-classes"]
+
+[dependencies]
+denrei-proto.workspace = true
+denrei-rtc.workspace = true
+futures-util.workspace = true
+hmac.workspace = true
+p256.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

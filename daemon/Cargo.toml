@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-daemon", "crates/denrei"]
+members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-device", "crates/denrei-daemon", "crates/denrei"]
 
 [workspace.package]
 version = "0.2.7"
@@ -60,6 +60,7 @@ socket2 = { version = "0.6", features = ["all"] }
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 denrei-proto = { path = "crates/denrei-proto" }
 denrei-rtc = { path = "crates/denrei-rtc" }
+denrei-device = { path = "crates/denrei-device" }
 denrei-daemon = { path = "crates/denrei-daemon" }
 
 [profile.release]

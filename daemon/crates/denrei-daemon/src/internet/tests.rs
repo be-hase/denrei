@@ -850,7 +850,7 @@ async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
         model: "iPhone".into(),
         sign_key: b64(&p.d.rec.sign_key),
         box_key: b64(&p.d.rec.box_key),
-        proof: b64(&pairing_proof(&p.d.sign, &ch.th3)),
+        proof: b64(&pairing_proof(&p.d.sign, &ch.th3).unwrap()),
         rev: None,
         min_rev: None,
     };

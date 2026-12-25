@@ -2550,10 +2550,7 @@ pub(crate) mod tests {
                 model: "iPhone".into(),
                 sign_key: b64(&d.rec.sign_key),
                 box_key: b64(&d.rec.box_key),
-                proof: b64(&denrei_proto::handshake::pairing_proof(
-                    &d.sign,
-                    &channel.th3,
-                )),
+                proof: b64(&denrei_proto::handshake::pairing_proof(&d.sign, &channel.th3).unwrap()),
                 rev: None,
                 min_rev: None,
             };

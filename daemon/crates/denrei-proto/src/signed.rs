@@ -1,12 +1,12 @@
 //! Signed objects as they travel, and the length-prefixed fields of what is signed
 //! (docs/spec/04-transport.md#canonical-forms).
 
-use p256::ecdsa::{SigningKey, VerifyingKey};
+use p256::ecdsa::VerifyingKey;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ProtoError;
-use crate::ids::{b64, sign, unb64, verify};
+use crate::ids::{Signer, b64, unb64, verify};
 
 /// A signed object as it travels: `body` is base64url of a JSON text, `sig` signs the
 /// ASCII bytes of `body` after a context string.
@@ -41,13 +41,13 @@ impl Signed {
 
     /// Signs `value` with a P-256 key.
     pub fn seal<T: Serialize>(
-        key: &SigningKey,
+        key: &dyn Signer,
         context: &[u8],
         value: &T,
     ) -> Result<Self, ProtoError> {
         let json = serde_json::to_vec(value).map_err(|_| ProtoError::Malformed("signed body"))?;
         let body = b64(&json);
-        let sig = sign(key, &[context, body.as_bytes()].concat());
+        let sig = key.sign_message(&[context, body.as_bytes()].concat())?;
         Ok(Self {
             body,
             sig: b64(&sig),

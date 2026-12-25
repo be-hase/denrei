@@ -13,11 +13,11 @@ use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::DhP256HkdfSha256;
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
-use p256::ecdsa::{SigningKey, VerifyingKey};
+use p256::ecdsa::VerifyingKey;
 use rand_core::{CryptoRng, RngCore};
 
 use crate::ProtoError;
-use crate::ids::{Id, sign, verify};
+use crate::ids::{Id, Signer, verify};
 
 type Kem = DhP256HkdfSha256;
 
@@ -102,13 +102,13 @@ pub fn seal(
     kind: Kind,
     host_id: &Id,
     device_id: &Id,
-    signer: &SigningKey,
+    signer: &dyn Signer,
     recipient_box: &[u8],
     payload: &[u8],
     rng: &mut (impl RngCore + CryptoRng),
 ) -> Result<Vec<u8>, ProtoError> {
     let info = info(kind, host_id, device_id);
-    let sig = sign(signer, &[info.as_slice(), payload].concat());
+    let sig = signer.sign_message(&[info.as_slice(), payload].concat())?;
     let len = u32::try_from(payload.len()).map_err(|_| ProtoError::TooLarge)?;
     let plaintext = [len.to_be_bytes().as_slice(), payload, &sig].concat();
     hpke_seal(recipient_box, &info, &plaintext, rng)
@@ -155,6 +155,7 @@ mod proofs;
 mod tests {
     use super::*;
     use crate::ids::id_of;
+    use p256::ecdsa::SigningKey;
     use rand_core::OsRng;
 
     #[test]

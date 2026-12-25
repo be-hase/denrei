@@ -204,7 +204,7 @@ fn handshake(mode: Mode) -> Value {
     if mode == Mode::Pairing {
         v["ticket"] = json!(hex(&ticket));
         v["pairing_tag"] = json!(local::pairing_tag(&ticket));
-        let proof = pairing_proof(&device, &th3);
+        let proof = pairing_proof(&device, &th3).unwrap();
         verify_pairing_proof(&device_id, device.verifying_key(), &th3, &proof).unwrap();
         v["pairing_proof"] = json!(hex(&proof));
     }

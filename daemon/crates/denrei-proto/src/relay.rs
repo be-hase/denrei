@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::ProtoError;
-use crate::ids::{Id, b64, parse_pub, pub_bytes, unb64};
+use crate::ids::{Id, Signer, b64, parse_pub, pub_bytes, unb64};
 use crate::signed::{Signed, lp};
 
 pub const CTX_GRANT: &[u8] = b"denrei-relay-grant/1";
@@ -103,7 +103,7 @@ pub struct RelayBody {
 
 impl RelayBody {
     pub fn new(
-        sender: &SigningKey,
+        sender: &dyn Signer,
         grant: Signed,
         id: [u8; 16],
         t: u64,

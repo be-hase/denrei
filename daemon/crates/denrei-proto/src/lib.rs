@@ -51,6 +51,9 @@ pub enum ProtoError {
     Stalled,
     #[error("the peer asks for records that were never sent")]
     ResumePoint,
+    /// A key kept outside the process ([`ids::Signer`]) didn't sign.
+    #[error("the signing key can't be used")]
+    Signer,
 }
 
 impl ProtoError {
