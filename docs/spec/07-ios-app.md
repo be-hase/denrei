@@ -345,6 +345,9 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 ## Rendering
 
 - Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`: a small in-house block parser, no third-party library ([Q9](../open-questions.md)).
+  - A table is fitted to the screen, its cells wrapped and its columns aligned as the Markdown says, with a line between the rows; one with too many columns for that scrolls sideways. `<br>` is a line break.
+  - Code in a sentence has a tint behind it. A link to a file on the Mac, which Codex writes for each file it names, can't be opened from a device: it is shown as code, with its line (`price.swift:42`), and isn't a link.
+  - A code block in `diff` has the added and removed lines in their colors.
 - Diffs: a native unified view with line numbers, and colors for added and removed lines.
 - Long outputs and diffs are collapsed after 30 lines, with "show all".
 

@@ -9,8 +9,11 @@ enum MarkdownBlock: Equatable {
     case code(language: String?, text: String)
     case list(ordered: Bool, start: Int, items: [ListItem])
     case quote([MarkdownBlock])
-    case table(header: [String], rows: [[String]])
+    case table(header: [String], rows: [[String]], sides: [Side])
     case rule
+
+    /// The side a table's column is aligned to.
+    nonisolated enum Side: Equatable { case leading, center, trailing }
 
     struct ListItem: Equatable {
         var checked: Bool?
@@ -92,6 +95,8 @@ enum MarkdownParser {
             if trimmed.hasPrefix("|"), i + 1 < lines.count, isTableDivider(lines[i + 1]) {
                 flush()
                 let header = cells(trimmed)
+                var sides = cells(lines[i + 1]).map(side)
+                sides = (sides + Array(repeating: .leading, count: header.count)).prefix(header.count).map { $0 }
                 i += 2
                 var rows: [[String]] = []
                 while i < lines.count {
@@ -104,7 +109,7 @@ enum MarkdownParser {
                     rows.append(Array(row.prefix(header.count)))
                     i += 1
                 }
-                blocks.append(.table(header: header, rows: rows))
+                blocks.append(.table(header: header, rows: rows, sides: sides))
                 continue
             }
             if listMarker(line) != nil {
@@ -218,6 +223,12 @@ enum MarkdownParser {
         let t = line.trimmingCharacters(in: .whitespaces)
         guard t.hasPrefix("|"), t.contains("-") else { return false }
         return t.allSatisfy { "|-: ".contains($0) }
+    }
+
+    /// What a column's divider says: `:---`, `:---:` or `---:`.
+    private static func side(_ divider: String) -> MarkdownBlock.Side {
+        guard divider.hasSuffix(":") else { return .leading }
+        return divider.hasPrefix(":") ? .center : .trailing
     }
 
     private static func cells(_ row: String) -> [String] {

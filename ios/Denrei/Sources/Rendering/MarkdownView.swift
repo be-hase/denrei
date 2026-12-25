@@ -20,7 +20,7 @@ struct MarkdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                BlockView(block: block)
+                BlockView(block: block, secondary: secondary)
             }
         }
         // Room between the lines: Japanese text fills its lines from top to bottom.
@@ -30,8 +30,49 @@ struct MarkdownView: View {
     }
 }
 
-/// Inline Markdown as an attributed string; plain text when it doesn't parse.
-func inlineMarkdown(_ text: String) -> AttributedString {
+/// Inline Markdown as an attributed string; plain text when it doesn't parse. Code stands out by a
+/// tint behind it, and by `code`, a little smaller than the text, as its letters are wide. A link to
+/// a file on the Mac, which a device can't open, is shown as the file's name.
+func inlineMarkdown(_ text: String, code: Font = .callout.monospaced()) -> AttributedString {
+    var out = parsedInline(text)
+    let tint = Color.primary.opacity(0.12)
+    for run in out.runs.reversed() {
+        if run.inlinePresentationIntent?.contains(.code) == true {
+            out[run.range].font = code
+            out[run.range].backgroundColor = tint
+        } else if case let words = String(out[run.range].characters), words.contains("<br") {
+            // Agents break the lines of a table's cell with it.
+            out.replaceSubrange(run.range, with: AttributedString(words.replacing(/<br ?\/?>/, with: "\n"), attributes: run.attributes))
+        }
+    }
+    // Each link whole, however its words are written.
+    for (link, range) in out.runs[\.link].reversed() {
+        guard let link, let line = fileLine(link) else { continue }
+        out[range].link = nil
+        out[range].font = code
+        out[range].backgroundColor = tint
+        if let line, !String(out[range].characters).contains(":\(line)") {
+            var number = AttributedString(":\(line)")
+            number.font = code
+            number.backgroundColor = tint
+            out.insert(number, at: range.upperBound)
+        }
+    }
+    return out
+}
+
+/// The line `link` names in a file on the Mac (`nil` within: none); `nil` for a link that says
+/// where it is on the web, or a place on its own page.
+func fileLine(_ link: URL) -> String?? {
+    guard link.scheme == nil || link.isFileURL, link.host() == nil, !link.path().isEmpty else { return nil }
+    if let fragment = link.fragment(), fragment.hasPrefix("L"), fragment.dropFirst().first?.isNumber == true {
+        return .some(String(fragment.dropFirst().prefix { $0.isNumber }))
+    }
+    let parts = link.path().split(separator: ":").dropFirst()
+    return .some(parts.first.flatMap { $0.allSatisfy(\.isNumber) ? String($0) : nil })
+}
+
+private func parsedInline(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(
         interpretedSyntax: .inlineOnlyPreservingWhitespace,
         failurePolicy: .returnPartiallyParsedIfPossible
@@ -41,6 +82,7 @@ func inlineMarkdown(_ text: String) -> AttributedString {
 
 private struct BlockView: View {
     let block: MarkdownBlock
+    var secondary = false
 
     var body: some View {
         switch block {
@@ -68,7 +110,7 @@ private struct BlockView: View {
                         }
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        MarkdownView(blocks: item.blocks)
+                        MarkdownView(blocks: item.blocks, secondary: secondary)
                     }
                 }
             }
@@ -77,8 +119,8 @@ private struct BlockView: View {
                 RoundedRectangle(cornerRadius: 1.5).fill(.quaternary).frame(width: 3)
                 MarkdownView(blocks: inner, secondary: true)
             }
-        case let .table(header, rows):
-            TableBlockView(header: header, rows: rows)
+        case let .table(header, rows, sides):
+            TableBlockView(header: header, rows: rows, sides: sides)
         case .rule:
             Divider()
         }
@@ -91,6 +133,22 @@ struct CodeBlockView: View {
     @State private var expanded = false
 
     private static let collapsedLines = 30
+
+    /// A diff with the lines it adds and removes in their colors.
+    static func diff(_ code: String) -> AttributedString {
+        var out = AttributedString()
+        let lines = code.components(separatedBy: "\n")
+        for (n, text) in lines.enumerated() {
+            var line = AttributedString((n == 0 ? "" : "\n") + text)
+            // The names of the file before and after aren't lines of it.
+            let names = text.hasPrefix("--- ") && n + 1 < lines.count && lines[n + 1].hasPrefix("+++ ")
+                || text.hasPrefix("+++ ") && n > 0 && lines[n - 1].hasPrefix("--- ")
+            if text.first == "+", !names { line.foregroundColor = .goodText }
+            if text.first == "-", !names { line.foregroundColor = .badText }
+            out += line
+        }
+        return out
+    }
 
     var body: some View {
         let lines = code.components(separatedBy: "\n")
@@ -115,7 +173,7 @@ struct CodeBlockView: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
             ScrollView(.horizontal) {
-                Text(shown)
+                (["diff", "patch"].contains(language?.lowercased()) ? Text(Self.diff(shown)) : Text(shown))
                     .font(.system(.footnote, design: .monospaced))
                     .lineSpacing(2)
                     .textSelection(.enabled)
@@ -137,6 +195,7 @@ struct CodeBlockView: View {
 private struct TableBlockView: View {
     let header: [String]
     let rows: [[String]]
+    let sides: [MarkdownBlock.Side]
 
     var body: some View {
         // On the screen's width with its cells wrapped; with too many columns for that, scrolled
@@ -151,19 +210,24 @@ private struct TableBlockView: View {
     }
 
     private func table(widest: CGFloat?) -> some View {
-        TableLayout(columns: header.count, widest: widest) {
-            ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                Text(inlineMarkdown(cell)).bold().foregroundStyle(.secondary)
+        TableLayout(columns: header.count, sides: sides, widest: widest) {
+            ForEach(Array(header.enumerated()), id: \.offset) { column, cell in
+                text(cell, column).bold().foregroundStyle(.secondary)
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 Divider().layoutValue(key: TableLayout.Line.self, value: true)
-                ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                    Text(inlineMarkdown(cell)).textSelection(.enabled)
+                ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
+                    text(cell, column).textSelection(.enabled)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+    }
+
+    private func text(_ cell: String, _ column: Int) -> some View {
+        Text(inlineMarkdown(cell, code: .subheadline.monospaced()))
+            .multilineTextAlignment(sides[column] == .leading ? .leading : sides[column] == .center ? .center : .trailing)
     }
 }
 
@@ -180,6 +244,7 @@ struct TableLayout: Layout {
     static let padding: CGFloat = 9
 
     let columns: Int
+    let sides: [MarkdownBlock.Side]
     /// The widest a column gets where the table isn't fitted to a width (`nil`: it is).
     let widest: CGFloat?
 
@@ -236,7 +301,9 @@ struct TableLayout: Layout {
             }
             var x = bounds.minX
             for (column, width) in widths.enumerated() where row * columns + column < cells.count {
-                cells[row * columns + column].place(at: CGPoint(x: x, y: y + Self.padding),
+                let side = sides[column], share: CGFloat = side == .leading ? 0 : side == .center ? 0.5 : 1
+                cells[row * columns + column].place(at: CGPoint(x: x + width * share, y: y + Self.padding),
+                                                    anchor: UnitPoint(x: share, y: 0),
                                                     proposal: ProposedViewSize(width: width, height: nil))
                 x += width + Self.gap
             }

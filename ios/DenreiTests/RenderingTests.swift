@@ -42,8 +42,40 @@ struct MarkdownParserTests {
         #expect(start == 1 && numbered.count == 2)
         #expect(blocks[4] == .code(language: "swift", text: "let x = 1"))
         #expect(blocks[5] == .quote([.paragraph("quoted")]))
-        #expect(blocks[6] == .table(header: ["a", "b"], rows: [["1", "2 \\| 3"]]))
+        #expect(blocks[6] == .table(header: ["a", "b"], rows: [["1", "2 \\| 3"]], sides: [.leading, .leading]))
         #expect(blocks[7] == .rule)
+    }
+
+    @Test func aTablesColumnsAreAlignedAsItSays() {
+        let blocks = MarkdownParser.parse("| a | b | c | d |\n| --- | ---: | :-: |\n| 1 | 2 | 3 | 4 |")
+        #expect(blocks == [.table(header: ["a", "b", "c", "d"], rows: [["1", "2", "3", "4"]],
+                                  sides: [.leading, .trailing, .center, .leading])])
+    }
+
+    @Test func aLinkToAFileOnTheMacIsItsName() throws {
+        func shown(_ text: String) -> (String, links: Int) {
+            let a = inlineMarkdown(text)
+            return (String(a.characters), a.runs.count { $0.link != nil })
+        }
+        #expect(shown("see [price.swift](/Users/me/price.swift:42).") == ("see price.swift:42.", 0))
+        #expect(shown("[price.swift:42](/Users/me/price.swift:42)") == ("price.swift:42", 0))
+        #expect(shown("[README.md](README.md#L12)") == ("README.md:12", 0))
+        #expect(shown("[README.md](docs/README.md)") == ("README.md", 0))
+        #expect(shown("[logo](a.svg#Logo)") == ("logo", 0))
+        #expect(shown("[**Foo**.swift](/Users/me/Foo.swift#L42)") == ("Foo.swift:42", 0))
+        #expect(shown("[below](#below)") == ("below", 1))
+        #expect(shown("[docs](https://example.com/a:12#L3)") == ("docs", 1))
+    }
+
+    @Test func aBreakInACellIsOneButNotInCode() {
+        #expect(String(inlineMarkdown("a<br>b<br/>c `<br>`").characters) == "a\nb\nc <br>")
+        #expect(String(inlineMarkdown("**a<br />b** ``x`<br>``").characters) == "a\nb x`<br>")
+    }
+
+    @Test func aDiffsFileNamesAreNoLinesOfIt() {
+        let diff = CodeBlockView.diff("--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- gone\n+here")
+        let colored = diff.runs.filter { $0.foregroundColor != nil }.map { String(diff[$0.range].characters) }
+        #expect(colored == ["\n--- gone", "\n+here"])
     }
 
     @Test func aTablesWideColumnsAreNarrowedEvenlyToFit() {
