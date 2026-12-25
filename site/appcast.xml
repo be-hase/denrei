@@ -7,6 +7,22 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.7</title>
+      <pubDate>Fri, 25 Dec 2026 13:10:20 GMT</pubDate>
+      <sparkle:version>13</sparkle:version>
+      <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.7</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Fixed: hiding the menu bar icon stopped denrei.** With its icon turned off in System Settings, under Menu Bar, denrei for Mac quit, and your iPhone couldn't reach the Mac any more. It goes on running now. To use its menu, open denrei for Mac again: the menu shows at the pointer.
+
+Nothing else changed. The iPhone app works as before.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.7/denrei-mac-0.2.7.zip" length="18719863" type="application/octet-stream" sparkle:edSignature="kI3OkmOtWij4t/coVTtuBLOhA8J2w6ZWBQnMJ/snQS8dNok0AJjyRPbtUDw7irmcRf73kntZf3BufqpWOTDhAQ=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.6</title>
       <pubDate>Fri, 25 Dec 2026 12:43:25 GMT</pubDate>
       <sparkle:version>12</sparkle:version>
