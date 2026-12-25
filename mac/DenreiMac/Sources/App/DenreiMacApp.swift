@@ -15,10 +15,10 @@ struct DenreiMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        // Always inserted, as the app sees it: without that, macOS quits the app, and the daemon with
-        // it, once its item is hidden in System Settings. The menu then opens as the app is opened
-        // again (`AppDelegate.applicationShouldHandleReopen`).
-        MenuBarExtra(isInserted: .constant(true)) {
+        // With a binding, macOS doesn't quit the app, and the daemon with it, once its item is hidden
+        // in System Settings. The menu then opens as the app is opened again
+        // (`AppDelegate.applicationShouldHandleReopen`).
+        MenuBarExtra(isInserted: Bindable(delegate.menuBarItem).inserted) {
             MenuContent()
                 .environment(delegate.model)
         } label: {
