@@ -445,6 +445,8 @@ struct Composer: View {
             return
         }
         sending = true
+        // The keyboard makes room for what comes of it.
+        focused = false
         error = nil
         note = nil
         Task {
