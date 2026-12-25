@@ -277,7 +277,7 @@ struct Composer: View {
 
     /// What the chip says: the model set, by its catalog name (its id until the catalog is
     /// loaded). None set, or while the conversation is open at the Mac, which has settings of its
-    /// own: the model the last reply came from (`replying`), or "Default" until there is one. The
+    /// own: the model that replies (`replying`), or "Default" until the Mac says. The
     /// catalog's default isn't it: Claude Code's configuration on the Mac may name another. For
     /// Codex with none set, the catalog's default or first, which it runs unless its
     /// configuration names another. An alias set (`opus`) isn't in the catalog, and is shown as

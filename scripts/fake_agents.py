@@ -123,6 +123,11 @@ def owned(a):
                 return
             answer = {"response": f"beside: {question} ({len(req.get('history', []))} before)",
                       "synthetic": False}
+        if req.get("subtype") == "get_settings":
+            # Set up to start in `default` at a terminal too.
+            permissions = {"permissions": {"defaultMode": "default"}}
+            answer = {"effective": permissions,
+                      "sources": [{"source": "userSettings", "settings": permissions}]}
         if req.get("subtype") == "set_permission_mode":
             mode = req["mode"]
             say({"type": "system", "subtype": "status", "permissionMode": mode, "session_id": sid})

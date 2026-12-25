@@ -188,6 +188,10 @@ impl Rig {
     }
 
     fn launch(&self, prompt: &str) {
+        self.launch_in(prompt, None);
+    }
+
+    fn launch_in(&self, prompt: &str, mode: Option<&str>) {
         crate::engine::set_next_conversation(UUID);
         let r = self.command(CommandOp::LaunchStart {
             agent: Agent::Claude,
@@ -197,7 +201,7 @@ impl Rig {
             attachments: vec![],
             model: None,
             effort: None,
-            mode: None,
+            mode: mode.map(str::to_owned),
             resume: None,
             take_over: None,
             copy: false,
@@ -232,6 +236,10 @@ impl Rig {
             STOP_HOOK
         );
         p.write(initialized(&m, "2.1.354", "default")).await;
+        // Set up to start in `default` at a terminal too.
+        let m = p.read().await.unwrap();
+        assert_eq!(m["request"]["subtype"], "get_settings", "{m}");
+        p.write(set_up(&m, json!({"defaultMode": "default"}))).await;
         p
     }
 
@@ -276,6 +284,15 @@ fn initialized(m: &Value, version: &str, mode: &str) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success",
         "request_id": m["request_id"], "response": {
             "claude_code_version": version, "current_permission_mode": mode, "pid": 4242}}})
+}
+
+/// Claude Code's answer to `get_settings` request `m`, with `permissions` in the user's settings.
+fn set_up(m: &Value, permissions: Value) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": m["request_id"], "response": {
+            "effective": {"permissions": permissions},
+            "sources": [{"source": "userSettings", "settings": {"permissions": permissions}}],
+            "applied": {"model": "claude-opus-5-6", "effort": "medium"}}}})
 }
 
 impl Fake {
@@ -549,6 +566,30 @@ async fn stop_and_settings_are_control_requests() {
             .model
             .as_deref()
             == Some("opus")
+    })
+    .await;
+    // Back to its default: it is asked which that is.
+    let r = rig.command(CommandOp::LaunchSettings {
+        s: SID.into(),
+        model: None,
+        effort: Some("high".into()),
+        mode: Some("acceptEdits".into()),
+        keep: vec![],
+    });
+    assert!(r.ok, "{r:?}");
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["model"], "default");
+    p.write(
+        json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": m["request_id"], "response": {}}}),
+    )
+    .await;
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "get_settings");
+    p.write(set_up(&m, json!({}))).await;
+    rig.until("the model is known", |e| {
+        let l = e.session(SID).unwrap().launch.unwrap();
+        l.settings.model.is_none() && l.model.as_deref() == Some("claude-opus-5-6")
     })
     .await;
     rig.driver.abort();
@@ -825,6 +866,8 @@ async fn a_resumed_conversations_schedules_are_known_before_its_first_turn_ends(
     let m = p.asked().await;
     let once = cron("w1", false, "Go on");
     p.says(&m, 0, json!([once])).await;
+    let m = p.read().await.unwrap();
+    p.write(set_up(&m, json!({"defaultMode": "default"}))).await;
     p.read().await.unwrap();
     assert_eq!(shown(&rig), [entry("schedule", "w1", "Go on")]);
     // The turn is interrupted: no `Stop` says what is scheduled.
@@ -2231,3 +2274,274 @@ async fn another_programs_turn_is_told_from_the_processs_own() {
 }
 
 mod tasks;
+
+#[test]
+fn the_terminals_mode_is_the_last_one_its_settings_name() {
+    let of = |files: &[(&str, &str)]| {
+        let sources: Vec<Value> = files
+            .iter()
+            .map(|(s, m)| json!({"source": s, "settings": {"permissions": {"defaultMode": m}}}))
+            .collect();
+        terminal_mode(&json!({ "sources": sources }))
+    };
+    // Claude Code's own default at a terminal.
+    assert_eq!(of(&[]), "auto");
+    assert_eq!(
+        terminal_mode(&json!({"sources": [{"source": "userSettings", "settings": {}}]})),
+        "auto"
+    );
+    assert_eq!(of(&[("userSettings", "default")]), "manual");
+    assert_eq!(of(&[("userSettings", "manual")]), "manual");
+    assert_eq!(
+        of(&[("userSettings", "plan"), ("projectSettings", "acceptEdits")]),
+        "acceptEdits"
+    );
+    // A project can't have its sessions ask less.
+    assert_eq!(
+        of(&[("userSettings", "plan"), ("projectSettings", "auto")]),
+        "plan"
+    );
+    assert_eq!(of(&[("localSettings", "bypassPermissions")]), "manual");
+    // Not one a device can choose, or not known.
+    assert_eq!(of(&[("userSettings", "bypassPermissions")]), "manual");
+    assert_eq!(of(&[("policySettings", "newer")]), "manual");
+    assert_eq!(terminal_mode(&json!({})), "manual");
+}
+
+#[tokio::test]
+async fn with_no_mode_chosen_it_starts_in_the_terminals() {
+    for refused in [false, true] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch("go");
+        let mut p = rig.proc_raw().await;
+        let m = p.read().await.unwrap();
+        p.write(initialized(&m, "2.1.354", "default")).await;
+        let m = p.read().await.unwrap();
+        assert_eq!(m["request"]["subtype"], "get_settings");
+        p.write(set_up(&m, json!({}))).await;
+        // Before the first instruction.
+        let m = p.read().await.unwrap();
+        assert_eq!(
+            m["request"],
+            json!({"subtype": "set_permission_mode", "mode": "auto"})
+        );
+        let (kind, runs_in) = match refused {
+            true => ("error", "manual"),
+            false => ("success", "auto"),
+        };
+        p.write(
+            json!({"type": "control_response", "response": {"subtype": kind,
+            "request_id": m["request_id"], "error": "auto mode disabled by settings"}}),
+        )
+        .await;
+        assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+        let launch = lock(&rig.engine).session(SID).unwrap().launch.unwrap();
+        assert_eq!(launch.settings.mode.as_deref(), Some(runs_in));
+        // What it runs is known before it replies.
+        assert_eq!(launch.model.as_deref(), Some("claude-opus-5-6"));
+        // Another one, then none again: the terminal's.
+        for (mode, asked, shown) in [
+            (Some("plan"), "plan", "plan"),
+            (
+                None,
+                if refused { "default" } else { "auto" },
+                if refused { "manual" } else { "auto" },
+            ),
+        ] {
+            let r = rig.command(CommandOp::LaunchSettings {
+                s: SID.into(),
+                model: None,
+                effort: None,
+                mode: mode.map(str::to_owned),
+                keep: vec![],
+            });
+            assert!(r.ok, "{r:?}");
+            let m = p.read().await.unwrap();
+            assert_eq!(m["request"]["mode"], asked);
+            p.write(
+                json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": m["request_id"], "response": {}}}),
+            )
+            .await;
+            rig.until("the mode is shown", |e| {
+                let s = e.session(SID).unwrap().launch.unwrap().settings;
+                s.mode.as_deref() == Some(shown)
+            })
+            .await;
+        }
+        rig.driver.abort();
+    }
+}
+
+/// Claude Code's answer to control request `m`: taken, or refused.
+fn taken(m: &Value, ok: bool) -> Value {
+    json!({"type": "control_response", "response": {
+        "subtype": if ok { "success" } else { "error" },
+        "request_id": m["request_id"], "response": {}, "error": "no"}})
+}
+
+impl Rig {
+    fn set(&self, model: Option<&str>, mode: Option<&str>) {
+        let r = self.command(CommandOp::LaunchSettings {
+            s: SID.into(),
+            model: model.map(str::to_owned),
+            effort: None,
+            mode: mode.map(str::to_owned),
+            keep: vec![],
+        });
+        assert!(r.ok, "{r:?}");
+    }
+
+    fn launch_ref(&self) -> denrei_proto::LaunchRef {
+        lock(&self.engine).session(SID).unwrap().launch.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_mode_chosen_while_it_starts_is_taken_before_the_first_instruction() {
+    for ok in [true, false] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch("go");
+        let mut p = rig.proc_raw().await;
+        let first = p.read().await.unwrap();
+        rig.set(None, Some("plan"));
+        let plan = p.read().await.unwrap();
+        assert_eq!(plan["request"]["mode"], "plan");
+        p.write(initialized(&first, "2.1.354", "default")).await;
+        let m = p.read().await.unwrap();
+        p.write(set_up(&m, json!({}))).await;
+        // Not before Claude Code took it.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), p.input.next_line())
+                .await
+                .is_err()
+        );
+        p.write(taken(&plan, ok)).await;
+        assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+        let runs_in = if ok { "plan" } else { "manual" };
+        assert_eq!(rig.launch_ref().settings.mode.as_deref(), Some(runs_in));
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_mode_left_out_again_while_it_starts_is_the_terminals() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc_raw().await;
+    let first = p.read().await.unwrap();
+    rig.set(None, Some("plan"));
+    let plan = p.read().await.unwrap();
+    p.write(initialized(&first, "2.1.354", "default")).await;
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "get_settings");
+    rig.set(None, None);
+    // The driver hears of it before the answer.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.write(taken(&plan, true)).await;
+    // A terminal starts in `default`: no longer in `plan`, it is set back.
+    p.write(set_up(&m, json!({"defaultMode": "default"}))).await;
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["mode"], "default");
+    p.write(taken(&m, true)).await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+    assert_eq!(rig.launch_ref().settings.mode.as_deref(), Some("manual"));
+    // Nothing of it waits for an answer: a mode it changes itself shows.
+    p.write(
+        json!({"type": "system", "subtype": "status", "permissionMode": "acceptEdits",
+        "session_id": UUID}),
+    )
+    .await;
+    rig.until("the mode shows", |e| {
+        let s = e.session(SID).unwrap().launch.unwrap().settings;
+        s.mode.as_deref() == Some("acceptEdits")
+    })
+    .await;
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_model_set_while_it_starts_isnt_named_the_one_before() {
+    for taken_first in [false, true] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch("go");
+        let mut p = rig.proc_raw().await;
+        let m = p.read().await.unwrap();
+        p.write(initialized(&m, "2.1.354", "default")).await;
+        let asked = p.read().await.unwrap();
+        rig.set(Some("claude-sonnet-5-6"), None);
+        let set = p.read().await.unwrap();
+        assert_eq!(set["request"]["model"], "claude-sonnet-5-6");
+        if taken_first {
+            p.write(taken(&set, true)).await;
+        }
+        p.write(set_up(&asked, json!({"defaultMode": "default"})))
+            .await;
+        if !taken_first {
+            p.write(taken(&set, true)).await;
+        }
+        assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+        let l = rig.launch_ref();
+        assert_eq!(l.settings.model.as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(l.model, None);
+        rig.driver.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_mode_the_driver_hasnt_heard_of_yet_holds_the_first_instruction() {
+    let mut rig = Rig::new(Duration::from_secs(600));
+    rig.launch("go");
+    let mut p = rig.proc_raw().await;
+    let m = p.read().await.unwrap();
+    p.write(initialized(&m, "2.1.354", "default")).await;
+    let m = p.read().await.unwrap();
+    p.write(set_up(&m, json!({}))).await;
+    let auto = p.read().await.unwrap();
+    assert_eq!(auto["request"]["mode"], "auto");
+    // As if the change were still on its way as the answer comes.
+    lock(&rig.engine).mode_on_its_way(SID);
+    p.write(taken(&auto, true)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), p.input.next_line())
+            .await
+            .is_err()
+    );
+    // It comes.
+    rig.set(None, Some("plan"));
+    let plan = p.read().await.unwrap();
+    assert_eq!(plan["request"]["mode"], "plan");
+    p.write(taken(&plan, true)).await;
+    assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+    assert_eq!(rig.launch_ref().settings.mode.as_deref(), Some("plan"));
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn default_chosen_while_it_starts_in_another_mode_takes_it_out_of_that() {
+    for ok in [true, false] {
+        let mut rig = Rig::new(Duration::from_secs(600));
+        rig.launch_in("go", Some("acceptEdits"));
+        let mut p = rig.proc_raw().await;
+        assert_eq!(p.spec.settings.mode.as_deref(), Some("acceptEdits"));
+        let m = p.read().await.unwrap();
+        rig.set(None, None);
+        // The driver hears of it before the answer.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        p.write(initialized(&m, "2.1.354", "acceptEdits")).await;
+        let m = p.read().await.unwrap();
+        p.write(set_up(&m, json!({"defaultMode": "default"}))).await;
+        let m = p.read().await.unwrap();
+        assert_eq!(m["request"]["mode"], "default");
+        p.write(taken(&m, ok)).await;
+        let next = p.read().await;
+        if ok {
+            assert_eq!(user_text(&next.unwrap()), Some("go"));
+            assert_eq!(rig.launch_ref().settings.mode.as_deref(), Some("manual"));
+        } else {
+            // It is still in the other: nothing is given to it.
+            assert!(next.is_none());
+        }
+        rig.driver.abort();
+    }
+}

@@ -334,6 +334,55 @@ fn claude_mode(mode: Option<&str>) -> &str {
     }
 }
 
+/// The mode Claude Code starts in at a terminal of this Mac, in denrei's names, from its answer
+/// to `get_settings` (docs/spec/02-agent-adapters.md#settings): the last `defaultMode` of its
+/// settings files, which it lists by precedence, but for `auto` and `bypassPermissions` of a
+/// project's own, which it ignores; and `auto` when none names one. A mode a device can't
+/// choose, and an answer without the files, is `manual`.
+pub(crate) fn terminal_mode(answer: &Value) -> &'static str {
+    let Some(sources) = answer.get("sources").and_then(Value::as_array) else {
+        return "manual";
+    };
+    let mut mode = "auto";
+    for s in sources {
+        let of_project = matches!(
+            s.get("source").and_then(Value::as_str),
+            Some("projectSettings" | "localSettings")
+        );
+        let Some(set) = s
+            .pointer("/settings/permissions/defaultMode")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        mode = match set {
+            "auto" if of_project => continue,
+            m => crate::launch::settings::CLAUDE_MODES
+                .iter()
+                .find(|k| **k == m)
+                .copied()
+                .unwrap_or("manual"),
+        };
+    }
+    mode
+}
+
+/// How far a process is with its start: nothing is given to it before it is through.
+enum Starting {
+    /// `initialize` was sent.
+    Initialize,
+    /// `get_settings` was: what it runs with, and what a terminal would.
+    Settings,
+    /// Its mode was set to the terminal's.
+    Mode(&'static str),
+    /// A device chose a mode meanwhile, which Claude Code is still to take (`CHOSEN`).
+    Chosen,
+}
+
+/// `Driver::init_request` while no request of the start itself is waited for
+/// (`Starting::Chosen`): no request has this id.
+const CHOSEN: &str = "chosen";
+
 /// The oldest Claude Code the driver is known to work with: its stream, control requests
 /// and session records as described in docs/spec/02-agent-adapters.md#claude-code-1.
 pub const CLAUDE_MINIMUM: &str = "2.1.354";
@@ -693,7 +742,7 @@ pub async fn run(
                             let _ = r.tx.send(ToDriver::Interrupt { turn_gen });
                         }
                     }
-                    OwnedAction::Settings { sid, run, mut settings, prev, seq } => {
+                    OwnedAction::Settings { sid, run, settings, prev, seq } => {
                         if let Some(r) = running.values().find(|r| r.run == run) {
                             let _ = r.tx.send(ToDriver::Settings { settings, prev, seq });
                         } else if let Some(n) = next.get_mut(&sid).filter(|n| n.run == run) {
@@ -706,9 +755,6 @@ pub async fn run(
                                 }
                             }
                             drop(e);
-                            if n.agent == Agent::Claude {
-                                settings.mode.get_or_insert_with(|| "manual".to_owned());
-                            }
                             n.settings = settings;
                         }
                     }
@@ -1017,9 +1063,22 @@ struct Driver {
     group: Option<Arc<Group>>,
     pid: Option<u32>,
     allow_unsafe: bool,
-    /// The `initialize` request, until it is answered: nothing is given to the process
-    /// before then.
+    /// The request of its start that is to be answered: nothing is given to the process
+    /// before the last one is.
     init_request: Option<String>,
+    starting: Starting,
+    /// No mode was chosen for it: it gets the terminal's.
+    mode_open: bool,
+    /// ...since this change of the settings, made while it starts.
+    open_seq: Option<u64>,
+    /// It was given a mode, with its start or since: it isn't known to be in `manual`.
+    mode_given: bool,
+    /// The mode Claude Code starts in at a terminal, once it said.
+    terminal_mode: &'static str,
+    /// The request that asks which model it runs with, set back to its default.
+    model_asked: Option<String>,
+    /// The last change of the model as its settings were last asked for (`ask_settings`).
+    model_change: u64,
     init_by: Option<Instant>,
     /// Claude Code's permission mode, as it last said.
     mode: Option<String>,
@@ -1225,6 +1284,13 @@ async fn drive(
         pid,
         allow_unsafe: spec.allow_unsafe,
         init_request: None,
+        starting: Starting::Initialize,
+        mode_open: spec.settings.mode.is_none(),
+        open_seq: None,
+        mode_given: spec.settings.mode.is_some(),
+        terminal_mode: "manual",
+        model_asked: None,
+        model_change: 0,
         init_by: Some(Instant::now() + INIT_WAIT),
         mode: spec.settings.mode.clone(),
         cwd: spec.cwd.clone(),
@@ -1361,7 +1427,7 @@ async fn drive(
                     kill_at.get_or_insert(Instant::now() + CLOSE_GRACE);
                 }
             }
-            () = sleep_until(settings_at), if settings_at.is_some() => d.settings_timed_out(),
+            () = sleep_until(settings_at), if settings_at.is_some() => d.settings_timed_out().await,
             () = sleep_until(init_at), if init_at.is_some() => {
                 d.fail(Text::claude_not_started(&Text::no_answer()));
             }
@@ -1728,10 +1794,120 @@ impl Driver {
         self.init_request = Some(id);
     }
 
-    /// `initialize` was answered: the process runs a Claude Code denrei knows, in a mode it
-    /// allows, and gets what is queued.
-    async fn initialized(&mut self, r: &Value) {
+    /// The request of the start was answered: the next one, or the process is ready.
+    async fn start_answered(&mut self, r: &Value) {
         self.init_request = None;
+        let failed = r.get("subtype").and_then(Value::as_str) == Some("error");
+        match self.starting {
+            Starting::Initialize => self.initialized(r).await,
+            Starting::Settings => {
+                self.runs_with(r);
+                let answer = r.get("response").filter(|_| !failed);
+                self.terminal_mode = answer.map_or("manual", terminal_mode);
+                if self.mode_open && (self.terminal_mode != "manual" || self.mode_given) {
+                    self.give_mode(self.terminal_mode).await;
+                    return;
+                }
+                self.ready().await;
+            }
+            Starting::Mode(mode) => {
+                if !failed {
+                    self.mode = Some(claude_mode(Some(mode)).to_owned());
+                    self.running.mode = Some(mode.to_owned());
+                } else if mode != "manual" {
+                    // Not available here (turned off, or not for this model): a terminal
+                    // starts in `manual` then.
+                    self.terminal_mode = "manual";
+                    if self.mode_open && self.mode_given {
+                        self.give_mode("manual").await;
+                        return;
+                    }
+                } else {
+                    // Still in the one it was given, which nobody chose now.
+                    let why = r.get("error").and_then(Value::as_str).unwrap_or("refused");
+                    let why = crate::util::truncate_chars(why, 300);
+                    self.fail(Text::plain(format!(
+                        "Claude Code didn't leave the permission mode it was in ({why})"
+                    )));
+                    return;
+                }
+                self.ready().await;
+            }
+            // Nothing was asked.
+            Starting::Chosen => {}
+        }
+    }
+
+    /// Sets the terminal's mode, before the first instruction.
+    async fn give_mode(&mut self, mode: &'static str) {
+        let set = json!({"subtype": "set_permission_mode", "mode": claude_mode(Some(mode))});
+        self.starting = Starting::Mode(mode);
+        self.init_request = Some(self.control(set, None).await);
+    }
+
+    /// A change of a setting was answered, or given up on: a start that waited for the mode a
+    /// device chose goes on.
+    async fn setting_settled(&mut self) {
+        if self.init_request.as_deref() == Some(CHOSEN) {
+            self.init_request = None;
+            self.ready().await;
+        }
+    }
+
+    /// Asks what Claude Code is set up with, and runs with.
+    async fn ask_settings(&mut self) -> String {
+        self.model_change = lock(&self.engine).owned_change(&self.sid, Setting::Model);
+        self.control(json!({"subtype": "get_settings"}), None).await
+    }
+
+    /// `get_settings` was answered: devices are told the model, before it replies.
+    fn runs_with(&self, r: &Value) {
+        if let Some(model) = r
+            .pointer("/response/applied/model")
+            .and_then(Value::as_str)
+            .filter(|m| crate::launch::settings::valid_model(m))
+        {
+            let mut e = lock(&self.engine);
+            // Unless another was set since it was asked, taken or not.
+            if e.owned_change(&self.sid, Setting::Model) == self.model_change
+                && !e.owned_changing(&self.sid, self.run, Setting::Model, None)
+            {
+                e.owned_model(&self.sid, self.run, model.to_owned());
+            }
+        }
+    }
+
+    /// The process is through with its start, and gets what is queued.
+    async fn ready(&mut self) {
+        let first = {
+            let mut e = lock(&self.engine);
+            // A mode a device changed, whether the process was asked for it yet or not: no
+            // instruction runs before it is taken. Checked with the first one's delivery.
+            if e.owned_changing(&self.sid, self.run, Setting::Mode, self.open_seq) {
+                self.starting = Starting::Chosen;
+                self.init_request = Some(CHOSEN.to_owned());
+                return;
+            }
+            if self.mode_open || self.running.mode.is_none() {
+                // (`manual` with one chosen that was refused)
+                let mode = match self.mode_open {
+                    true => self.terminal_mode,
+                    false => "manual",
+                };
+                self.running.mode = Some(mode.to_owned());
+                let seq = self.open_seq.take();
+                e.owned_mode_open(&self.sid, self.run, mode, seq);
+                self.mode_open = false;
+            }
+            e.owned_started(&self.sid, self.run, self.pid)
+        };
+        self.take(first).await;
+        self.ask_sides().await;
+    }
+
+    /// `initialize` was answered: the process runs a Claude Code denrei knows, in a mode it
+    /// allows, and is asked what it is set up with.
+    async fn initialized(&mut self, r: &Value) {
         if r.get("subtype").and_then(Value::as_str) == Some("error") {
             let why = r.get("error").and_then(Value::as_str).unwrap_or("refused");
             self.fail(Text::claude_too_old(
@@ -1765,9 +1941,8 @@ impl Driver {
         }
         // A resumed conversation's schedules, before its first turn.
         self.note_schedules(Some(&answer));
-        let first = lock(&self.engine).owned_started(&self.sid, self.run, self.pid);
-        self.take(first).await;
-        self.ask_sides().await;
+        self.starting = Starting::Settings;
+        self.init_request = Some(self.ask_settings().await);
     }
 
     /// Whether Claude Code says it runs in `bypassPermissions` without the daemon allowing
@@ -1803,7 +1978,7 @@ impl Driver {
     }
 
     /// Settings changes whose answer didn't come in time: refused.
-    fn settings_timed_out(&mut self) {
+    async fn settings_timed_out(&mut self) {
         let now = Instant::now();
         let late: Vec<String> = self
             .pending
@@ -1816,6 +1991,7 @@ impl Driver {
                 self.setting_refused(setting, seq, Text::no_answer());
             }
         }
+        self.setting_settled().await;
     }
 
     /// Claude Code didn't take change `seq` of a setting: it goes back to the one the
@@ -2110,14 +2286,20 @@ impl Driver {
             )
             .await;
         }
-        if new.mode != prev.mode {
-            let mode = match new.mode.as_deref() {
-                None | Some("manual") => "default",
-                Some(m) => m,
-            };
+        let starts = self.init_request.is_some()
+            && matches!(self.starting, Starting::Initialize | Starting::Settings);
+        if new.mode != prev.mode && new.mode.is_none() && starts {
+            // The terminal's, which it is still to say.
+            (self.mode_open, self.open_seq) = (true, Some(seq));
+        } else if new.mode != prev.mode {
+            // Chosen while it starts: that one stands.
+            (self.mode_open, self.open_seq) = (false, None);
+            self.mode_given = true;
+            // None: the terminal's.
+            let mode = new.mode.as_deref().unwrap_or(self.terminal_mode);
             self.control(
-                json!({"subtype": "set_permission_mode", "mode": mode}),
-                Some((Setting::Mode, new.mode.clone(), seq)),
+                json!({"subtype": "set_permission_mode", "mode": claude_mode(Some(mode))}),
+                Some((Setting::Mode, Some(mode.to_owned()), seq)),
             )
             .await;
         }
@@ -2194,7 +2376,12 @@ impl Driver {
                 if self.sides.answered(id, &r) {
                     self.side_over();
                 } else if self.init_request.as_deref() == Some(id) {
-                    self.initialized(&r).await;
+                    self.start_answered(&r).await;
+                } else if self.model_asked.as_deref() == Some(id) {
+                    self.model_asked = None;
+                    if self.running.model.is_none() {
+                        self.runs_with(&r);
+                    }
                 } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
                     self.asked = None;
                     self.said(r.get("response").filter(|_| !failed));
@@ -2208,10 +2395,15 @@ impl Driver {
                     if failed {
                         self.setting_refused(setting, seq, why());
                     } else {
+                        if setting == Setting::Model && value.is_none() {
+                            // Its own default: it says which that is.
+                            self.model_asked = Some(self.ask_settings().await);
+                        }
                         setting.set(&mut self.running, value.clone());
                         lock(&self.engine)
                             .owned_settings_taken(&self.sid, self.run, setting, seq, value);
                     }
+                    self.setting_settled().await;
                 }
             }
             _ => {}

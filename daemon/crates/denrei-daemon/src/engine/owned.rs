@@ -287,20 +287,16 @@ impl Engine {
         if !matches!(l.held, Held::Released | Held::Releasing) || self.mac_handoff_holds(sid) {
             return;
         }
-        // Started in the mode the launch has, always named: never the one Claude Code's
-        // own configuration would pick. One no longer allowed (`attach.allow_unsafe_modes`
-        // turned off since) starts nothing.
-        let mut settings = l.rec.settings.clone();
+        // Started in the mode the launch has. With none, Claude Code starts in `manual`, and
+        // gets the terminal's before its first instruction (`Starting`). One no longer allowed
+        // (`attach.allow_unsafe_modes` turned off since) starts nothing.
+        let settings = l.rec.settings.clone();
         if settings.mode.as_deref() == Some(crate::launch::settings::UNSAFE_MODE) && !allow_unsafe {
             self.discard_queue(sid, Text::mode_not_allowed());
             self.commit();
             return;
         }
         let agent = l.rec.agent;
-        // Codex's settings go with each turn the daemon starts: one left out is the thread's.
-        if agent == Agent::Claude {
-            settings.mode.get_or_insert_with(|| "manual".to_owned());
-        }
         self.owned_last_run += 1;
         let run = self.owned_last_run;
         let l = self.owned_launch_mut(sid).expect("checked");
@@ -2109,6 +2105,57 @@ impl Engine {
             return;
         }
         l.rec.settings.mode = Some(now.to_owned());
+        let lid = l.rec.id.clone();
+        self.launch_changed(&lid);
+        self.commit();
+    }
+
+    /// As if a change of the mode were on its way to the process.
+    #[cfg(test)]
+    pub(crate) fn mode_on_its_way(&mut self, sid: &str) {
+        let l = self.owned_launch_mut(sid).unwrap();
+        l.settings_seq += 1;
+        l.setting_sent[crate::owned::Setting::Mode.index()] = l.settings_seq;
+    }
+
+    /// Whether a change of `setting` is still to be taken by run `run`'s process, but for change
+    /// `but`, which the driver sees to itself.
+    pub fn owned_changing(
+        &self,
+        sid: &str,
+        run: u64,
+        setting: crate::owned::Setting,
+        but: Option<u64>,
+    ) -> bool {
+        let i = setting.index();
+        self.owned_launch(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+            .is_some_and(|l| l.setting_sent[i] > l.setting_answered[i].max(but.unwrap_or(0)))
+    }
+
+    /// The last change of `setting` in owned session `sid`.
+    pub fn owned_change(&self, sid: &str, setting: crate::owned::Setting) -> u64 {
+        self.owned_launch(sid)
+            .map_or(0, |l| l.setting_seqs[setting.index()])
+    }
+
+    /// Run `run` was started with no mode chosen, and runs in `mode`, the terminal's: the launch
+    /// keeps it, so that devices see it and its later processes run in it too.
+    /// `seq`: the change of the settings that left it to that, if one did.
+    pub fn owned_mode_open(&mut self, sid: &str, run: u64, mode: &str, seq: Option<u64>) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+        else {
+            return;
+        };
+        let i = crate::owned::Setting::Mode.index();
+        l.setting_answered[i] = l.setting_answered[i].max(seq.unwrap_or(0));
+        // Another change of it is on its way to the process.
+        if l.rec.settings.mode.is_some() {
+            return;
+        }
+        l.rec.settings.mode = Some(mode.to_owned());
         let lid = l.rec.id.clone();
         self.launch_changed(&lid);
         self.commit();

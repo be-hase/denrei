@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0037_codex_work.sql"),
     include_str!("../migrations/0040_tasks.sql"),
     include_str!("../migrations/0041_unread_conversations.sql"),
+    include_str!("../migrations/0042_open_modes.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
