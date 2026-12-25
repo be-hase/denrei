@@ -191,8 +191,8 @@ final class BackgroundTasks {
 }
 
 extension SubagentLog {
-    /// As rows of a timeline, but for what it was told. The last thing it said stands out, as a
-    /// turn's reply does.
+    /// As rows of a timeline, but for what it was told. The last thing it said is its final
+    /// reply.
     static func rows(_ items: ArraySlice<Item>, last: String?) -> [TimelineItem] {
         items.compactMap { item in
             let kind: TimelineItem.Kind

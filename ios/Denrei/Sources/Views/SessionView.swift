@@ -703,8 +703,8 @@ struct TimelineRow: View {
         switch item.kind {
         case let .user(text, origin, attachments):
             UserBubble(text: text, origin: origin, delivery: nil, attachments: attachments)
-        case let .assistant(markdown, final):
-            MarkdownView(markdown, secondary: !final)
+        case let .assistant(markdown, _):
+            MarkdownView(markdown)
         case .tool:
             // Laid out in a group.
             EmptyView()
