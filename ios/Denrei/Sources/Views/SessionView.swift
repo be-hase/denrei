@@ -32,6 +32,8 @@ struct SessionView: View {
     @State private var exported: ExportedFile?
     /// A short confirmation at the top (`/copy`), gone after a moment.
     @State private var toast: String?
+    /// Which of the timeline's entries are always laid out.
+    @State private var laidOut = LaidOutEnd()
     /// The folded turns opened.
     @State private var openFolds: Set<String> = []
     @State private var voice = VoiceInput()
@@ -50,10 +52,19 @@ struct SessionView: View {
         // something went otherwise.
         let latest = session.pending.isEmpty
             ? session.items.last { if case .user(_, .device, _) = $0.kind { true } else { false } }?.id : nil
+        let start = laidOut.start(of: entries.map(\.id))
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(entries) { entry in
+                VStack(alignment: .leading, spacing: 12) {
+                    // What came before is made as it is scrolled to; the end always is (`LaidOutEnd`).
+                    if start > 0 {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(entries[..<start]) { entry in
+                                entryView(entry, latest: latest).id(entry.id)
+                            }
+                        }
+                    }
+                    ForEach(entries[start...]) { entry in
                         entryView(entry, latest: latest).id(entry.id)
                     }
                     if entries.isEmpty, session.pending.isEmpty {

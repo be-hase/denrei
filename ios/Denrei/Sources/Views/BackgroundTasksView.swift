@@ -192,6 +192,8 @@ private struct TaskPage: View {
     /// A subagent whose log the Mac doesn't have: its page shows its output, as a command's.
     @State private var noLog = false
     @State private var readingEarlier = false
+    /// Which rows of a subagent's log are always laid out.
+    @State private var laidOut = LaidOutEnd()
     @State private var problem: String?
     @State private var asking = false
     /// What the Mac said of a cancel still to come.
@@ -349,8 +351,9 @@ private struct TaskPage: View {
     /// What a subagent was told, did and said, as a conversation shows it.
     @ViewBuilder
     private func log(_ task: SessionTask, _ proxy: ScrollViewProxy) -> some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             if let log = tasks.logs[task.id] {
+                let parts = log.parts, start = laidOut.start(of: parts.map(\.id))
                 if log.earlier {
                     Button {
                         readEarlier(task, proxy)
@@ -364,20 +367,28 @@ private struct TaskPage: View {
                 if log.items.isEmpty {
                     note(task.state == .running ? "It hasn't written anything yet." : "It wrote nothing.")
                 }
-                ForEach(log.parts) { part in
-                    switch part {
-                    case .prompt(_, let text): ToldCard(text: text)
-                    case .entry(.tools(let items)): ToolGroup(items: items, cwd: tasks.session.summary.cwd)
-                    case .entry(.item(let item)): TimelineRow(item: item)
-                    case .entry: EmptyView()
+                if start > 0 {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(parts[..<start]) { row($0) }
                     }
                 }
+                ForEach(parts[start...]) { row($0) }
             } else if tasks.host.state == .online {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
         .padding([.horizontal, .bottom])
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func row(_ part: SubagentLog.Part) -> some View {
+        switch part {
+        case .prompt(_, let text): ToldCard(text: text)
+        case .entry(.tools(let items)): ToolGroup(items: items, cwd: tasks.session.summary.cwd)
+        case .entry(.item(let item)): TimelineRow(item: item)
+        case .entry: EmptyView()
+        }
     }
 
     /// What was at the top stays there, under what comes before it.

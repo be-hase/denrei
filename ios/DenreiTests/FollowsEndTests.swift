@@ -124,3 +124,28 @@ struct FollowsEndTests {
         }
     }
 }
+
+/// Which rows of a long list are always laid out.
+@MainActor
+struct LaidOutEndTests {
+    private func ids(_ range: Range<Int>) -> [String] { range.map(String.init) }
+
+    @Test func theLastRowsAre() {
+        #expect(LaidOutEnd().start(of: []) == 0)
+        #expect(LaidOutEnd().start(of: ids(0..<12)) == 0)
+        #expect(LaidOutEnd().start(of: ids(0..<100)) == 60)
+    }
+
+    @Test func itStaysAtItsRowAsMoreCome() {
+        let end = LaidOutEnd()
+        #expect(end.start(of: ids(0..<100)) == 60)
+        #expect(end.start(of: ids(0..<130)) == 60)
+        // More before it, as earlier ones are read.
+        #expect(end.start(of: ids(-50..<130)) == 110)
+        // Too many: the last ones again.
+        #expect(end.start(of: ids(0..<361)) == 321)
+        #expect(end.start(of: ids(0..<362)) == 321)
+        // Its row is gone.
+        #expect(end.start(of: ids(1000..<1100)) == 60)
+    }
+}

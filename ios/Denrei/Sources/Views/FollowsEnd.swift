@@ -59,3 +59,26 @@ struct FollowsEnd<Shown: Equatable>: ViewModifier {
             }
     }
 }
+
+/// Where the end of a long list starts whose rows are always laid out, the rows before it being made
+/// only as they are scrolled to.
+///
+/// The heights of rows not made yet are guessed at. A scroll view opened at the end of such rows alone
+/// moves as the guesses are corrected, and may come to rest where no row was made: it shows nothing
+/// until it is scrolled.
+@MainActor final class LaidOutEnd {
+    /// Enough to fill any screen, also with rows of one line.
+    static let least = 40
+    /// So many are laid out at most.
+    static let most = 300
+    private var first: String?
+
+    /// The index in `ids` where it starts: it stays at the same row as more come, so that none on the
+    /// screen is made anew, until there are too many.
+    func start(of ids: [String]) -> Int {
+        if let first, let index = ids.lastIndex(of: first), (Self.least...Self.most).contains(ids.count - index) { return index }
+        let index = max(0, ids.count - Self.least)
+        first = index < ids.count ? ids[index] : nil
+        return index
+    }
+}
