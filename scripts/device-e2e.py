@@ -136,7 +136,7 @@ def pair(daemon, device, name, proxy=None):
     there = read_until(mac, lambda l: l.startswith("Words:"), "the words", 60).split(":", 1)[1].split()
     here = device.until("pair.words")
     assert here["words"] == there and here["name"], (here, there)
-    device.do("answer_pairing", matches=True)
+    device.do("answer_pairing", pairing=here["pairing"], matches=True)
     mac.stdin.write("y\n")
     mac.stdin.flush()
     host = device.until("pair.done")["host"]
@@ -238,8 +238,9 @@ def local(work, daemon, feed):
     ticket = unb64(urllib.parse.parse_qs(urllib.parse.urlparse(link).query)["t"][0])
     device.do("services", services=[{"name": tag(ticket, b"denrei-local-pair/1"), "addrs": [proxy.addr]}])
     device.do("pair", link=link, name="e2e-core", model="e2e")
-    device.until("pair.words")
-    device.do("answer_pairing", matches=False)
+    words = device.until("pair.words")
+    device.do("answer_pairing", pairing=words["pairing"] - 1, matches=False)  # an earlier one's: no effect
+    device.do("answer_pairing", pairing=words["pairing"], matches=False)
     with deadline(20, "the Mac to see the cancel", mac):
         out = mac.stdout.read()
         assert mac.wait() != 0 and "ancel" in out, out

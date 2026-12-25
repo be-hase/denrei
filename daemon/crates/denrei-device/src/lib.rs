@@ -28,6 +28,7 @@ use denrei_proto::AppInfo;
 use denrei_proto::ids::{Id, Signer, id_of};
 use p256::SecretKey;
 use rand_core::{OsRng, RngCore};
+use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 pub use fail::Fail;
@@ -200,7 +201,10 @@ impl Device {
     /// Sends an application message (JSON) on the Mac's channel. An event `sent` or
     /// `not_sent` with `id` tells whether it went.
     pub fn send(&self, host: &str, id: String, json: Vec<u8>) {
-        self.cmd(host, link::Cmd::Send { id, json });
+        let not_sent = json!({"id": id, "error": Fail::NotConnected}).to_string();
+        if !self.cmd(host, link::Cmd::Send { id, json }) {
+            self.core.platform.event(host, "not_sent", &not_sent);
+        }
     }
 
     /// Takes back a message that waits for room on the channel.
@@ -231,9 +235,10 @@ impl Device {
         self.core.hosts.read().unwrap().clone()
     }
 
-    /// Adds a Mac just paired, or replaces the one it was paired again as, and stores it.
-    /// `None` if it couldn't be stored.
+    /// Adds a Mac just paired, or replaces the one it was paired again as, and stores it: the
+    /// connection made under the earlier pairing ends. `None` if it couldn't be stored.
     pub fn add(&self, host: PairedHost) -> Option<PairedHost> {
+        let mut links = self.links.lock().unwrap();
         let mut hosts = self.core.hosts.write().unwrap();
         let at = hosts.iter().position(|h| h.id == host.id);
         let host = match at {
@@ -245,6 +250,8 @@ impl Device {
         }
         // Forgotten before, it is this device's again: nothing to tell it any more.
         self.unpairing.stop(&host.id);
+        // What that link still hears is about the earlier pairing, not this one.
+        links.remove(&host.id);
         match at {
             Some(i) => hosts[i] = host.clone(),
             None => hosts.push(host.clone()),
@@ -314,10 +321,13 @@ impl Device {
         id
     }
 
-    /// The user's answer to the words: they match, or not. Also gives up a pairing at any
-    /// point.
-    pub fn answer_pairing(&self, matches: bool) {
-        if let Some(p) = &self.pairing.lock().unwrap().1 {
+    /// The user's answer to the words of `pairing`: they match, or not. Also gives it up at any
+    /// point. An answer to an earlier pairing says nothing about the one under way.
+    pub fn answer_pairing(&self, pairing: u64, matches: bool) {
+        let current = self.pairing.lock().unwrap();
+        if let (id, Some(p)) = &*current
+            && *id == pairing
+        {
             p.answer(matches);
         }
     }

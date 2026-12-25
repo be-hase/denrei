@@ -70,6 +70,7 @@ enum Command {
         model: String,
     },
     AnswerPairing {
+        pairing: u64,
         matches: bool,
     },
 }
@@ -111,7 +112,7 @@ impl Device {
             Command::Pair { link, name, model } => {
                 return Ok(self.pair(&link, PairName { name, model }).into());
             }
-            Command::AnswerPairing { matches } => self.answer_pairing(matches),
+            Command::AnswerPairing { pairing, matches } => self.answer_pairing(pairing, matches),
         }
         Ok(Value::Null)
     }

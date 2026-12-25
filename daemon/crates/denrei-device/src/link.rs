@@ -52,10 +52,10 @@ pub(crate) enum Cmd {
     Network {
         changed: bool,
     },
-    /// This device unpaired itself: tells the Mac if the channel is up. True once the Mac
-    /// acknowledged it.
+    /// This device unpaired itself: tells the Mac if a channel of that enrollment is up. True
+    /// once the Mac acknowledged it. Not sent any more once nobody waits for `done`.
     Unpair {
-        enrollment: Option<i64>,
+        enrollment: i64,
         done: oneshot::Sender<bool>,
     },
 }
@@ -523,6 +523,8 @@ pub(crate) struct Link {
     hub: Option<String>,
     /// The Mac's own word that one side is too old, until a `welcome`.
     outdated: bool,
+    /// The enrollment the link connects under.
+    held: Option<i64>,
 }
 
 impl Link {
@@ -535,6 +537,7 @@ impl Link {
             cursors: Cursors::default(),
             hub: None,
             outdated: false,
+            held: None,
         }
     }
 
@@ -574,6 +577,32 @@ impl Link {
     }
 
     pub async fn run(mut self) {
+        self.serve().await;
+        // What was asked as it ended.
+        self.rx.close();
+        while let Ok(cmd) = self.rx.try_recv() {
+            self.offline(cmd);
+        }
+    }
+
+    /// Changes the Mac's details, unless it was paired again since: they are about the earlier
+    /// pairing then. Whether they stand.
+    fn update(&mut self, change: impl FnOnce(&mut PairedHost) -> bool) -> bool {
+        let mut held = self.held;
+        let mut same = true;
+        let stands = self.core.update(&self.id, |h| {
+            same = h.enrollment == held;
+            let changed = same && change(h);
+            held = h.enrollment;
+            changed
+        });
+        if stands && same {
+            self.held = held;
+        }
+        stands && same
+    }
+
+    async fn serve(&mut self) {
         loop {
             // Idle until the app wants the Mac.
             match self.rx.recv().await {
@@ -603,6 +632,7 @@ impl Link {
             let Some(host) = self.core.host(&self.id) else {
                 return false;
             };
+            self.held = host.enrollment;
             let offered = Arc::new(AtomicBool::new(false));
             let (why, mut was_online) = match self.connect(&host, &offered).await {
                 Tried::Online(greeted) => match self.online(greeted).await {
@@ -625,7 +655,9 @@ impl Link {
                     || host.enrollment.is_none()
                     || *enrollment == host.enrollment)
             {
-                self.event("removed", "{}");
+                // The app checks it against the pairing it has by then.
+                let v = json!({"enrollment": host.enrollment});
+                self.event("removed", &v.to_string());
                 self.state("offline", false, json!({}));
                 return true;
             }
@@ -755,7 +787,7 @@ impl Link {
         let device = self.core.keys.signer.public();
         let address = live.pipe.address.map(|a| a.to_string());
         if let Some((_, details)) = &welcome {
-            if !self.core.update(&self.id, |h| h.learn(details, &device)) {
+            if !self.update(|h| h.learn(details, &device)) {
                 return End::Lost(Fail::Unstored);
             }
             self.outdated = false;
@@ -809,9 +841,9 @@ impl Link {
         );
     }
 
-    fn reached(&self, address: String) {
+    fn reached(&mut self, address: String) {
         // Only a cache: whether it could be stored doesn't matter.
-        self.core.update(&self.id, |h| {
+        self.update(|h| {
             let new = h.last_address.as_ref() != Some(&address);
             h.last_address = Some(address);
             new
@@ -827,7 +859,11 @@ impl Link {
         }
         if let Ok(w) = serde_json::from_str::<Gaps>(json) {
             for id in w.gaps.keys() {
-                self.cursors.sessions.remove(id);
+                if id.is_empty() {
+                    self.cursors.host = 0;
+                } else {
+                    self.cursors.sessions.remove(id);
+                }
             }
         }
     }
@@ -864,8 +900,13 @@ impl Link {
     /// transport.
     async fn pump(&mut self, live: &mut Live) -> (End, bool) {
         let mut looking = (live.pipe.path != Path::Local).then(|| self.look(Duration::ZERO));
-        let mut unpairing: Option<(Option<i64>, oneshot::Sender<bool>)> = None;
+        let mut unpairing: Option<(i64, oneshot::Sender<bool>)> = None;
         loop {
+            if unpairing.as_ref().is_some_and(|(_, done)| done.is_closed()) {
+                // Given up while it waited for room: it doesn't go out after all.
+                live.out.retain(|(id, _)| !id.is_empty());
+                unpairing = None;
+            }
             match live.pump() {
                 Ok(sent) => {
                     for id in sent.iter().filter(|i| !i.is_empty()) {
@@ -898,8 +939,12 @@ impl Link {
                     }
                     Some(Cmd::Cancel { id }) => live.out.retain(|(i, _)| *i != id),
                     Some(Cmd::Unpair { enrollment, done }) => {
-                        live.out.push_back((String::new(), br#"{"t":"unpaired"}"#.to_vec()));
-                        unpairing = Some((enrollment, done));
+                        if self.held == Some(enrollment) {
+                            live.out.push_back((String::new(), br#"{"t":"unpaired"}"#.to_vec()));
+                            unpairing = Some((enrollment, done));
+                        } else {
+                            let _ = done.send(false);
+                        }
                     }
                 },
                 frame = live.pipe.rx.recv() => {
@@ -913,7 +958,7 @@ impl Link {
                             if head.t == "unpaired.ack"
                                 && let Some((held, done)) = unpairing.take()
                             {
-                                let _ = done.send(held.is_none() || held == head.enrollment);
+                                let _ = done.send(Some(held) == head.enrollment);
                                 return (End::Gone, true);
                             }
                             if !self.take(&head, &message) {
@@ -980,7 +1025,7 @@ impl Link {
             }
             "host" => {
                 if let Ok(d) = serde_json::from_str::<Details>(message)
-                    && !self.core.update(&self.id, |h| h.learn_discovery(&d))
+                    && !self.update(|h| h.learn_discovery(&d))
                 {
                     return false;
                 }

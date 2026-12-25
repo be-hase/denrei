@@ -86,17 +86,16 @@ impl Inner {
         host: PairedHost,
         link: Option<mpsc::UnboundedSender<Cmd>>,
     ) -> &'static str {
+        let Some(enrollment) = host.enrollment else {
+            return "unreachable";
+        };
         if let Some(link) = link {
             let (done, told) = oneshot::channel();
-            let enrollment = host.enrollment;
             let _ = link.send(Cmd::Unpair { enrollment, done });
             // `link` is held until then: dropping it ends the connection.
             if let Ok(Ok(true)) = timeout(UNPAIR_WAIT, told).await {
                 return "told";
             }
-        }
-        if host.enrollment.is_none() {
-            return "unreachable";
         }
         tokio::select! {
             how = self.by_relay(&host) => how,
