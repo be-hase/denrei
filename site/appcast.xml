@@ -7,6 +7,22 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.8</title>
+      <pubDate>Fri, 25 Dec 2026 17:11:09 GMT</pubDate>
+      <sparkle:version>14</sparkle:version>
+      <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.8</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **New sessions start from your Mac's own settings.** The iPhone app no longer offers "Default" for the model, the effort and the permission mode: what Claude Code or Codex uses on this Mac is already chosen, in a new session and inside one. It needs the iPhone app's newest build too.
+- **Up to 20 sessions can be open at once.** It was 5, and sessions you hadn't ended soon filled it. A limit set in the configuration file still applies.
+- **Fixed: the menu bar icon didn't come back.** After its icon was turned off in System Settings, under Menu Bar, and on again, it stayed away until denrei for Mac was opened anew.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.8/denrei-mac-0.2.8.zip" length="18841361" type="application/octet-stream" sparkle:edSignature="XTT0oZJ8f8Qf7lCgEEg0SASsGTVU/Cx5EEEVYIK6ZUMaGow6zy0ddSij9QtIUgCcQ/OHEBBWWW6y7WAUWxXkCw=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.7</title>
       <pubDate>Fri, 25 Dec 2026 13:10:20 GMT</pubDate>
       <sparkle:version>13</sparkle:version>
