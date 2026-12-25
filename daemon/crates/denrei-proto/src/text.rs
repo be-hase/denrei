@@ -368,7 +368,7 @@ fixed! {
     claude_settings_changed = "Claude Code restarted with the new settings.";
     claude_settings_taken = "Claude Code runs with the new settings.";
     claude_settings_later = "The new settings apply once the conversation goes on here.";
-    opened_at_mac_waits = "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there.";
+    opened_at_mac_waits = "The conversation was opened at the Mac during a turn. To go on there, open it again once the turn has ended.";
     claude_app_answers = "The Claude app at the Mac works in this conversation too. What you send waits until it is done.";
     answered_twice = "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.";
     turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";

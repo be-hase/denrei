@@ -405,7 +405,7 @@ def main(work):
         got = delivered("slow: the Mac", "the slow instruction")
         pid = got["pid"]
         close = at_mac(uuid_)
-        until(lambda l: "The conversation was opened at the Mac while a turn runs here" in l, "the notice", 10)
+        until(lambda l: "The conversation was opened at the Mac during a turn." in l, "the notice", 10)
         send("not now")
         until(lambda l: l.strip() == "ok: queued; it will be delivered once the conversation is closed at the Mac",
               "the instruction queued during the turn", 10)

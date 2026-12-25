@@ -31,8 +31,8 @@ import UserNotifications
         let content = UNMutableNotificationContent()
         content.subtitle = c.title ?? ""
         if c.opened {
-            content.title = String(localized: "A turn from \(c.device) is still running")
-            content.body = String(localized: "The terminal doesn't have it. To go on here, close the conversation there once the turn has ended, and open it again.")
+            content.title = String(localized: "Work from \(c.device) is still running")
+            content.body = String(localized: "To go on here, open the conversation again once it has finished.")
             return content
         }
         content.title = String(localized: "Continued on \(c.device)")

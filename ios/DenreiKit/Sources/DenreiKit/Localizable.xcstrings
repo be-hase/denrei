@@ -2585,12 +2585,12 @@
         }
       }
     },
-    "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there." : {
+    "The conversation was opened at the Mac during a turn. To go on there, open it again once the turn has ended." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ターンの実行中に、この会話がMacで開かれました。Macの画面には、このターンの内容が入っていません。Macで続けるには、このターンが終わってからいったん閉じて、開き直してください。デバイスから送った指示は、Macで閉じられるまで待機します。"
+            "value" : "作業の途中でMacで開かれました。Macで続けるときは、終わってから開き直してください。"
           }
         }
       }

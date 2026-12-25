@@ -942,7 +942,7 @@ public struct MacText: Hashable, Sendable {
                 bundle: kit)
         case "opened_at_mac_waits":
             LocalizedStringResource(
-                "The conversation was opened at the Mac while a turn runs here, which the window there doesn't have. To go on there, close it once this turn has ended, and open it again. What you send from a device waits until it is closed there.",
+                "The conversation was opened at the Mac during a turn. To go on there, open it again once the turn has ended.",
                 bundle: kit)
         // Going on with a conversation a terminal at the Mac has open.
         case "taking_over":

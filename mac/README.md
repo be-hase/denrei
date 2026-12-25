@@ -40,7 +40,7 @@ Quitting the app stops the daemon, and with it what Claude Code does for devices
 
 ## Notifications
 
-When a device goes on with a conversation that was open in a terminal at this Mac, the daemon closes it there ([02-agent-adapters](../docs/spec/02-agent-adapters.md#closing-a-terminal-for-a-device)), and the app posts "Continued on <device>" (`continued` of the daemon's `status`, asked for every 30 seconds). When a conversation is opened in a terminal while a turn of a device runs, it posts "A turn from <device> is still running": the terminal doesn't have that turn, so the conversation is to be closed there once the turn has ended, and opened again. macOS asks for the permission the first time there is one to show.
+When a device goes on with a conversation that was open in a terminal at this Mac, the daemon closes it there ([02-agent-adapters](../docs/spec/02-agent-adapters.md#closing-a-terminal-for-a-device)), and the app posts "Continued on <device>" (`continued` of the daemon's `status`, asked for every 30 seconds). When a conversation is opened in a terminal while a turn of a device runs, it posts "Work from <device> is still running": the terminal doesn't have that turn, so the conversation is to be closed there once the turn has ended, and opened again. macOS asks for the permission the first time there is one to show.
 
 ## Updates
 

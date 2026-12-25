@@ -129,16 +129,6 @@
         }
       }
     },
-    "A turn from %@ is still running" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@からのターンがまだ実行中です"
-          }
-        }
-      }
-    },
     "About denrei for Mac" : {
       "localizations" : {
         "ja" : {
@@ -1634,16 +1624,6 @@
         }
       }
     },
-    "The terminal doesn't have it. To go on here, close the conversation there once the turn has ended, and open it again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ターミナルには、そのターンの内容が入っていません。ここで続けるには、ターンが終わってから会話をいったん閉じて、開き直してください。"
-          }
-        }
-      }
-    },
     "There is already %@ named denrei in %@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder." : {
       "localizations" : {
         "en" : {
@@ -1706,6 +1686,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "始めるには、デバイスで「＋」をタップして、新しいセッションを起動するか、このMacの会話を再開してください。"
+          }
+        }
+      }
+    },
+    "To go on here, open the conversation again once it has finished." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで続けるときは、終わってから開き直してください。"
           }
         }
       }
@@ -2159,6 +2149,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "いつもどおりに開き直しました。（%@）"
+          }
+        }
+      }
+    },
+    "Work from %@ is still running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@からの作業がまだ実行中です"
           }
         }
       }
