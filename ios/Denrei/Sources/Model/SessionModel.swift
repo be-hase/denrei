@@ -240,9 +240,9 @@ final class SessionModel: Identifiable {
     private var deliveryOrder: [String] = []
     /// This device's instructions not yet delivered, the latest last.
     private(set) var pending: [PendingPrompt] = []
-    /// The instruction sent last, while its answer is unknown: sent again unchanged, it keeps
-    /// its command id (and time), so the Mac runs it once.
-    private(set) var unansweredPrompt: UnansweredPrompt?
+    /// The instructions whose answer is unknown, all of them: sent again unchanged, each keeps
+    /// its command id (and time), so the Mac runs it once, whatever was sent in between.
+    private(set) var unansweredPrompts: [UnansweredPrompt] = []
 
     struct UnansweredPrompt: Equatable {
         var text: String
@@ -253,21 +253,25 @@ final class SessionModel: Identifiable {
         var command: PromptCommand? = nil
     }
 
-    /// The command for this instruction: the unanswered one if it is the same, else a new one
-    /// (the earlier one is given up).
+    /// The unanswered instruction that is the same as this one, if any.
+    func unansweredPrompt(text: String, attachments: [String], command: PromptCommand? = nil) -> UnansweredPrompt? {
+        unansweredPrompts.first { $0.text == text && $0.attachments == attachments && $0.command == command }
+    }
+
+    /// The command for this instruction: the unanswered one if it is the same, else a new one.
     func promptAttempt(
         text: String, attachments: [String], command: PromptCommand? = nil, now: Date = .now
     ) -> UnansweredPrompt {
-        if let u = unansweredPrompt, u.text == text, u.attachments == attachments, u.command == command { return u }
+        if let same = unansweredPrompt(text: text, attachments: attachments, command: command) { return same }
         let attempt = UnansweredPrompt(
             text: text, attachments: attachments, commandID: UUIDv7.make(), sentAt: now, command: command)
-        unansweredPrompt = attempt
+        unansweredPrompts.append(attempt)
         return attempt
     }
 
     /// Answered (or never handed to the channel): a new instruction from now on.
     func promptSettled(_ attempt: UnansweredPrompt) {
-        if unansweredPrompt == attempt { unansweredPrompt = nil }
+        unansweredPrompts.removeAll { $0 == attempt }
     }
 
     /// Handed to the channel: its text is kept a while, for the composer to have it back if
@@ -700,6 +704,8 @@ final class SessionModel: Identifiable {
         let written: String
         let at: Date
         var state = State.sent
+        /// The composer as it was once `written` was back in it.
+        var restored: String?
 
         enum State {
             /// Waiting for the Mac's answer.
@@ -721,6 +727,7 @@ final class SessionModel: Identifiable {
         if let i = sentCommands.lastIndex(where: { $0.name == name && $0.args == args && $0.state == .lost }),
            now.timeIntervalSince(sentCommands[i].at) < 10 * 60 {
             sentCommands[i].state = .sent
+            sentCommands[i].restored = nil
             return sentCommands[i].id
         }
         let command = SentCommand(id: UUIDv7.make(), name: name, args: args, written: written, at: now)
@@ -752,21 +759,20 @@ final class SessionModel: Identifiable {
             draft = command.written
         } else if !command.args.isEmpty, !now.contains(command.written) {
             draft = draft.appending(dictation: command.written)
+        } else {
+            return
         }
+        if let i = sentCommands.firstIndex(where: { $0.id == command.id }) { sentCommands[i].restored = draft }
     }
 
     /// What came of a command, by its id or its name: it is over. Words that went back into the
-    /// composer, as its answer was lost, go again.
+    /// composer, as its answer was lost, go again, unless something was written since.
     @discardableResult
     private func commandOver(id: String? = nil, name: String) -> SentCommand? {
         guard let i = sentCommands.firstIndex(where: { id == nil ? $0.name == name : $0.id == id }) else { return nil }
         let command = sentCommands.remove(at: i)
-        if command.state == .lost {
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == command.written {
-                draft = ""
-            } else if !command.args.isEmpty, let put = draft.range(of: command.written, options: .backwards) {
-                draft = draft.replacingCharacters(in: put, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+        if command.state == .lost, draft == command.restored, draft.hasSuffix(command.written) {
+            draft = draft.dropLast(command.written.count).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return command
     }
@@ -904,9 +910,11 @@ final class SessionModel: Identifiable {
             // `/compact`, which waited for its turn like an instruction, and never ran.
             if state == .discarded || state == .rejected,
                let command = commandOver(id: commandID, name: "compact") { giveBack(command) }
-            // Another device's, or one from before the app started, is only told.
-            let back = comesBack(commandID, state, reason)
-            if back, let i = handed.firstIndex(where: { $0.id == commandID }) {
+            // Only when its words are known here. Else (sent by another device, or before the app was
+            // started again) its row stays, with its words and how many images it had.
+            let sent = handed.firstIndex { $0.id == commandID }
+            let back = sent != nil && comesBack(commandID, state, reason)
+            if back, let i = sent {
                 // Nothing reached the agent: the words go back into the composer, once (still
                 // there when this comes before the result).
                 let text = handed.remove(at: i).text

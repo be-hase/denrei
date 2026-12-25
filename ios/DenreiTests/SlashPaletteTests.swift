@@ -187,6 +187,14 @@ struct SessionCommandsTests {
         #expect(session.draft == "and then /review only the parser")
         try session.apply(event(4, #""kind":"command.output","command_id":"\#(review)","name":"review","args":"only the parser","text":"Fine.""#), live: true)
         #expect(session.draft == "and then")
+        // What was written since is the user's, also when it has the same words.
+        session.draft = "/review the parser"
+        let late = session.sending(command: "review", args: "the parser")
+        session.commandFailed(late, refused: false)
+        #expect(session.draft == "/review the parser")
+        session.draft = "First run /review the parser, then fix it"
+        try session.apply(event(5, #""kind":"command.output","command_id":"\#(late)","name":"review","args":"the parser","text":"Fine.""#), live: true)
+        #expect(session.draft == "First run /review the parser, then fix it")
     }
 
     /// `/compact` waits for its turn as an instruction does, and may be dropped without having run:

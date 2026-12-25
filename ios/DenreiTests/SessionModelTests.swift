@@ -141,12 +141,12 @@ struct SessionModelTests {
         #expect(model.promptAttempt(text: "run it", attachments: ["a1"]) == changed)
         // Answered: a new one from then on.
         model.promptSettled(changed)
-        #expect(model.unansweredPrompt == nil)
+        #expect(model.unansweredPrompts == [first])
         #expect(model.promptAttempt(text: "run it", attachments: ["a1"]).commandID != changed.commandID)
         // Settling an older attempt leaves the current one.
-        let current = try #require(model.unansweredPrompt)
+        let current = try #require(model.unansweredPrompts.last)
         model.promptSettled(first)
-        #expect(model.unansweredPrompt == current)
+        #expect(model.unansweredPrompts == [current])
     }
 
     @Test func anInstructionDroppedForAGoneImageComesBackToTheComposer() throws {
@@ -406,6 +406,34 @@ struct SessionModelTests {
         // A reset history takes them away.
         model.noteGap("reset")
         #expect(model.pending.isEmpty)
+    }
+
+    /// However many are sent in between, answered or not.
+    @Test func everyInstructionWithoutAnAnswerKeepsItsCommand() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let first = model.promptAttempt(text: "A", attachments: [])
+        model.promptHanded(first)
+        model.promptUnanswered(first)
+        for n in 0..<100 {
+            let other = model.promptAttempt(text: "B\(n)", attachments: [])
+            model.promptHanded(other)
+            if n % 2 == 0 { model.promptSettled(other) } else { model.promptUnanswered(other) }
+        }
+        #expect(model.promptAttempt(text: "A", attachments: []) == first)
+        // Its answer came: the next one is another.
+        model.promptSettled(first)
+        #expect(model.promptAttempt(text: "A", attachments: []).commandID != first.commandID)
+    }
+
+    /// Its words aren't known any more to give back to the composer (the app was started again).
+    @Test func anInstructionFromBeforeDroppedForAGoneImageStaysAsARow() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"c1","state":"queued","position":1,"text":"look at this","images":2"#), live: false)
+        #expect(model.pending.map(\.text) == ["look at this"])
+        try model.apply(event(2, at: 2, #""kind":"prompt.state","command_id":"c1","state":"rejected","reason":"an image of it is no longer kept","detail":{"code":"attachment_gone"}"#), live: true)
+        #expect(model.draft.isEmpty && model.pending.isEmpty)
+        guard case .user("look at this", .device, _)? = model.items.last?.kind else { Issue.record("its row"); return }
+        #expect(model.failures["c1"]?.images == 2 && model.failures["c1"]?.reason != nil)
     }
 
     @Test func sendAgainCountsTheTimesItWasRefused() throws {

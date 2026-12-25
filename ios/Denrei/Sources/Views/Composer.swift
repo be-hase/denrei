@@ -470,8 +470,7 @@ struct Composer: View {
             do {
                 let uploaded = images.isEmpty || automatic ? nil : try await images.upload(to: host)
                 let ids = uploaded?.ids ?? []
-                fresh = session.unansweredPrompt.map { $0.text != text || $0.attachments != ids || $0.command != slash }
-                    ?? true
+                fresh = session.unansweredPrompt(text: text, attachments: ids, command: slash) == nil
                 let command = session.promptAttempt(text: text, attachments: ids, command: slash)
                 attempt = command
                 try await host.send(
