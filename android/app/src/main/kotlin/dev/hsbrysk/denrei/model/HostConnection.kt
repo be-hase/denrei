@@ -98,6 +98,12 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** The New Session form, kept while the lock closes it. */
     var form: Any? = null
 
+    /** The links up to this number were of an earlier pairing with the Mac. */
+    var earlierLinks = 0L
+
+    /** What [link] says is about this pairing; 0 is no link's word. */
+    fun hears(link: Long) = link == 0L || link > earlierLinks
+
     // What happens to the app
     /** The channel caught up, or was taken up again: what waits for one can go. */
     var ready: () -> Unit = {}
@@ -271,6 +277,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** Uploads cut off by the connection go on, also of drafts not shown now, and so do shares. */
     private fun goOn() {
         sessions.values.forEach { it.images.resume(this) }
+        (form as? LaunchForm)?.images?.resume(this)
         ready()
     }
 
@@ -373,14 +380,14 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     // Images
 
     /** Uploads [image]. Kept in the cache, so this device shows its own copy. */
-    suspend fun upload(image: PreparedImage, progress: (Int) -> Unit): Attachment {
+    suspend fun upload(image: PreparedImage, began: (String) -> Unit, progress: (Int) -> Unit): Attachment {
         val epoch = cache.epoch(id)
         val attachment = try {
-            Transfer.upload(image.data, image.mime, ::result, progress)
+            Transfer.upload(image.data, image.mime, ::result, began, progress)
         } catch (e: TransferRefused) {
             // It expired between attach.begin and the end: a new upload.
             if (e.code != "not_found") throw e
-            Transfer.upload(image.data, image.mime, ::result, progress)
+            Transfer.upload(image.data, image.mime, ::result, began, progress)
         }
         cache.store(image.data, attachment.id, id, epoch)
         return attachment

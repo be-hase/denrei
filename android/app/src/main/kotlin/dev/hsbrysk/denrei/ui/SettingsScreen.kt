@@ -54,7 +54,7 @@ fun SettingsScreen(screens: Screens) {
         authenticating = true
         main.launch {
             try {
-                if (AppLock.authenticate(shell.activity, tr("Change a protection"))) set()
+                if (shell.lock.confirm(shell.activity, tr("Change a protection"))) set()
             } finally {
                 authenticating = false
             }

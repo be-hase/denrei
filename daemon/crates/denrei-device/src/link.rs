@@ -166,9 +166,9 @@ impl Live {
     }
 
     /// Writes what can go now: what is sent again, then messages that fit the window, then
-    /// an acknowledgement or a keepalive that is due. Returns the ids of the messages sealed.
-    fn pump(&mut self) -> Result<Vec<String>, Gone> {
-        let mut sent = Vec::new();
+    /// an acknowledgement or a keepalive that is due. Puts the ids of the
+    /// messages sealed in `sent`, also when it fails.
+    fn pump(&mut self, sent: &mut Vec<String>) -> Result<(), Gone> {
         loop {
             let now = Instant::now();
             let message = self
@@ -178,7 +178,7 @@ impl Live {
             let empty = self.ack_due.is_some_and(|d| d <= now) || self.last_sent + KEEPALIVE <= now;
             if self.again.is_empty() && !message && !empty {
                 self.blocked = None;
-                return Ok(sent);
+                return Ok(());
             }
             let permit = match self.pipe.tx.try_reserve() {
                 Ok(p) => p,
@@ -187,7 +187,7 @@ impl Live {
                         let why = Fail::timeout("the Mac to take what was sent");
                         return Err(Gone::Transport(why));
                     }
-                    return Ok(sent);
+                    return Ok(());
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => {
                     return Err(Gone::Transport(Fail::Disconnected));
@@ -209,8 +209,16 @@ impl Live {
             };
             match self.channel.seal(&json) {
                 Ok(record) => permit.send(record),
-                Err(e @ ProtoError::Stalled) => return Err(Gone::Transport(e.into())),
-                Err(e) => return Err(Gone::Channel(e.into())),
+                Err(e) => {
+                    // It didn't go: with those still to go again.
+                    if let Some(id) = id {
+                        self.out.push_front((id, json));
+                    }
+                    return Err(match e {
+                        ProtoError::Stalled => Gone::Transport(e.into()),
+                        e => Gone::Channel(e.into()),
+                    });
+                }
             }
             sent.extend(id);
             self.unacked = 0;
@@ -255,7 +263,7 @@ impl Live {
     /// The next message, by `deadline`, keeping the channel alive meanwhile.
     pub async fn message(&mut self, deadline: Instant, what: &str) -> Result<String, Fail> {
         loop {
-            self.pump().map_err(Gone::why)?;
+            self.pump(&mut Vec::new()).map_err(Gone::why)?;
             let now = Instant::now();
             if deadline <= now {
                 return Err(Fail::timeout(what));
@@ -275,7 +283,7 @@ impl Live {
     /// Sends one message on a channel nothing waits on.
     pub fn say(&mut self, json: Vec<u8>) -> Result<(), Fail> {
         self.out.push_back((String::new(), json));
-        self.pump().map(drop).map_err(Gone::why)
+        self.pump(&mut Vec::new()).map_err(Gone::why)
     }
 }
 
@@ -515,6 +523,8 @@ async fn reach(
 
 pub(crate) struct Link {
     core: Arc<Core>,
+    /// What tells its events from those of the Mac's other links.
+    number: u64,
     id: String,
     rx: mpsc::UnboundedReceiver<Cmd>,
     kept: Kept,
@@ -528,9 +538,10 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub fn new(core: Arc<Core>, id: String, rx: mpsc::UnboundedReceiver<Cmd>) -> Self {
+    pub fn new(core: Arc<Core>, number: u64, id: String, rx: mpsc::UnboundedReceiver<Cmd>) -> Self {
         Self {
             core,
+            number,
             id,
             rx,
             kept: Kept::default(),
@@ -542,7 +553,7 @@ impl Link {
     }
 
     fn event(&self, kind: &str, json: &str) {
-        self.core.platform.event(&self.id, kind, json);
+        self.core.platform.event(self.number, &self.id, kind, json);
     }
 
     fn log(&self, line: &str) {
@@ -907,12 +918,14 @@ impl Link {
                 live.out.retain(|(id, _)| !id.is_empty());
                 unpairing = None;
             }
-            match live.pump() {
-                Ok(sent) => {
-                    for id in sent.iter().filter(|i| !i.is_empty()) {
-                        self.event("sent", &json!({"id": id}).to_string());
-                    }
-                }
+            let mut sent = Vec::new();
+            let pumped = live.pump(&mut sent);
+            // Also those that went before it failed.
+            for id in sent.iter().filter(|i| !i.is_empty()) {
+                self.event("sent", &json!({"id": id}).to_string());
+            }
+            match pumped {
+                Ok(()) => {}
                 Err(Gone::Transport(why)) => return (End::Lost(why), false),
                 Err(Gone::Channel(why)) => return (End::Lost(why), true),
             }

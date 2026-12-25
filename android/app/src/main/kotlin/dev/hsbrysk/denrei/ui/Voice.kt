@@ -119,9 +119,10 @@ fun MicButton(voice: Dictation, enabled: Boolean = true, released: ((String) -> 
                     val began = !voice.active && start()
                     if (!began && !voice.active) return@awaitEachGesture
                     val up = waitForUpOrCancellation()
-                    val held = (up?.uptimeMillis ?: Long.MAX_VALUE) - down.uptimeMillis >= 500
+                    // Moved off the mic, it wasn't let go of on purpose: the words stay to be looked over.
+                    if (up == null) return@awaitEachGesture stop(false)
                     // A tap that started it leaves it listening.
-                    if (!began || held) stop(began)
+                    if (!began || up.uptimeMillis - down.uptimeMillis >= 500) stop(began)
                 }
             },
         ),

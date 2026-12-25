@@ -49,13 +49,14 @@ object Transfer {
 
     /**
      * Uploads [data]: its attachment. It starts with `attach.begin`, so after a reconnect the same
-     * call goes on from what the Mac has. [send] gives a result, ok or not. [progress] gets the
-     * bytes the Mac has.
+     * call goes on from what the Mac has. [send] gives a result, ok or not. [began] gets
+     * its id, by which the Mac holds the bytes so far, and [progress] how many it has.
      */
     suspend fun upload(
         data: ByteArray,
         mime: String,
         send: suspend (Op) -> CommandResult,
+        began: (String) -> Unit = {},
         progress: (Int) -> Unit = {},
         pause: suspend (Int) -> Unit = { delay(250L shl it) },
     ): Attachment {
@@ -71,6 +72,7 @@ object Transfer {
             val id = begin.str("attachment_id")
             var received = begin.int("received") ?: -1
             if (id == null || received !in 0..data.size) throw BadAnswer("attach.begin")
+            began(id)
             if (claimed != null && received >= claimed && received > confirmed) claims = 0
             confirmed = maxOf(confirmed, received)
             claimed = null

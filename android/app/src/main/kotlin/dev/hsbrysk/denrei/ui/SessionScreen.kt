@@ -524,7 +524,7 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
     val s = session.summary
     session.approval?.let { approval ->
         androidx.compose.runtime.key(approval.n) {
-            ApprovalCard(approval, s.agent, s.cwd, host.online && session.approvalActionable, room - 170.dp, s.turnAtMac) { decision, reason ->
+            ApprovalCard(session, approval, s.agent, s.cwd, host.online && session.approvalActionable, room - 170.dp, s.turnAtMac) { decision, reason ->
                 ui.decide(approval, decision, reason)
             }
         }

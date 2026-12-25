@@ -53,6 +53,8 @@ private data class SentCommand(
     val written: String,
     val at: Long,
     val state: State = State.SENT,
+    /** The composer as it was once [written] was back in it. */
+    val restored: String? = null,
 ) {
     enum class State {
         SENT,
@@ -103,6 +105,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     val side = SideChat()
     val copy = CopyInProgress()
 
+    /** The approval's card as the user has it, kept while the lock or a turn of the device closes it. */
+    var card: Any? = null
+
     /** The running turn's generation: a new one means the last turn's tools aren't running. */
     private var turnGen: Long? = null
 
@@ -126,7 +131,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     /** Instructions not yet delivered, the latest last. */
     var pending by mutableStateOf(listOf<PendingPrompt>())
         private set
-    private var unanswered: PromptAttempt? = null
+
+    /** Sent or about to be, with no answer yet: any may have reached the Mac. */
+    private var unanswered = listOf<PromptAttempt>()
 
     /** Instructions refused or discarded after they were handed over, by command. */
     private val failures = mutableStateMapOf<String, FailedPrompt>()
@@ -254,13 +261,14 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
 
     /** The command for this instruction: the unanswered one if it is the same, else a new one. */
     fun attempt(text: String, attachments: List<String>, command: PromptCommand? = null): PromptAttempt {
-        unanswered?.takeIf { it.text == text && it.attachments == attachments && it.command == command }?.let { return it }
-        return PromptAttempt(text, attachments, command, UuidV7.make(), System.currentTimeMillis()).also { unanswered = it }
+        unanswered.find { it.text == text && it.attachments == attachments && it.command == command }?.let { return it }
+        return PromptAttempt(text, attachments, command, UuidV7.make(), System.currentTimeMillis())
+            .also { unanswered = (unanswered + it).takeLast(16) }
     }
 
     /** Answered, or never handed to the channel: a new instruction from now on. */
     fun settled(attempt: PromptAttempt) {
-        if (unanswered == attempt) unanswered = null
+        unanswered = unanswered - attempt
     }
 
     /**
@@ -416,20 +424,19 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
             draft = command.written
         } else if (command.args.isNotEmpty() && command.written !in now) {
             draft = draft.appending(command.written)
+        } else {
+            return
         }
+        sent = sent.map { if (it.id == command.id) it.copy(restored = draft) else it }
     }
 
     /** What came of a command: it is over. Words that went back, as its answer was lost, go again. */
     private fun commandOver(id: String?, name: String): SentCommand? {
         val command = sent.find { if (id == null) it.name == name else it.id == id } ?: return null
         sent = sent - command
-        if (command.state == SentCommand.State.LOST) {
-            if (draft.trim() == command.written) {
-                draft = ""
-            } else if (command.args.isNotEmpty() && command.written in draft) {
-                val at = draft.lastIndexOf(command.written)
-                draft = draft.removeRange(at, at + command.written.length).trim()
-            }
+        // Only as they were put there: what was written since is the user's.
+        if (command.state == SentCommand.State.LOST && draft == command.restored) {
+            draft = draft.removeSuffix(command.written).trim()
         }
         return command
     }
@@ -663,9 +670,11 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         val over = body.state == "discarded" || body.state == "rejected"
         // `/compact`, which waited for its turn like an instruction, and never ran.
         if (over) commandOver(command, "compact")?.let(::giveBack)
-        val back = comesBack(command, body.state, body.reason)
+        // One this device sent before the app was started again is known from the replay, if whole.
         val words = handed.find { it.id == command }
-        if (back && words != null) {
+            ?: pending.find { it.commandId == command && !it.partial && it.text.isNotEmpty() }?.let { Handed(command, it.text, emptyList()) }
+        val back = words != null && comesBack(command, body.state, body.reason)
+        if (back) {
             // Nothing reached the agent: the words go back into the composer, once.
             handed.remove(words)
             dropped += command

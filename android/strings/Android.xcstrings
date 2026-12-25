@@ -325,6 +325,16 @@
         }
       }
     },
+    "denrei can't use the camera. Allow it in Android's settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはカメラを使えません。Androidの設定で許可してください。"
+          }
+        }
+      }
+    },
     "this iPhone's denrei is too old" : {
       "localizations" : {
         "en" : {

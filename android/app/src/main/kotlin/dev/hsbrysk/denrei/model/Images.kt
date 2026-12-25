@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import dev.hsbrysk.denrei.tr
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
@@ -97,6 +98,20 @@ object ImagePreparation {
     }
 }
 
+/** All of an image's file; one far larger than any image isn't read whole. */
+fun InputStream.readImage(): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(1 shl 16)
+    while (true) {
+        val n = read(buffer)
+        if (n < 0) return out.toByteArray()
+        if (out.size() + n > MOST_READ) throw Said(tr("Too large to send, even made smaller (at most 10 MB)."))
+        out.write(buffer, 0, n)
+    }
+}
+
+private const val MOST_READ = 64 shl 20
+
 /** How images are prepared, as the settings say. */
 data class ImageSettings(
     val longEdge: Int = ImagePreparation.LONG_EDGE,
@@ -128,6 +143,9 @@ class ImageChip {
     /** The upload, once the Mac has all of it. */
     internal var attachment: String? = null
 
+    /** The upload as far as it got, which the Mac holds. */
+    internal var begun: String? = null
+
     /** The upload of a request not answered: its bytes are on the Mac. */
     internal var kept by mutableStateOf<String?>(null)
 
@@ -140,6 +158,7 @@ class ImageChip {
     /** The Mac no longer takes the upload: uploaded again next. */
     internal fun forgetUpload() {
         attachment = null
+        begun = null
         if (kept != null && prepared == null) {
             state = State.Failed(tr("The Mac no longer has this image. Remove it and add it again."))
         }
@@ -182,7 +201,13 @@ class ImageDraft {
             try {
                 val (image, preview) = withContext(Dispatchers.Default) {
                     preparing.withPermit {
-                        val data = runCatching { load() }.getOrNull() ?: throw Said(tr("This image can't be read."))
+                        val data = try {
+                            load()
+                        } catch (e: Said) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        } ?: throw Said(tr("This image can't be read."))
                         val image = ImagePreparation.prepare(data, settings.longEdge, settings.format)
                         image to ImagePreparation.small(image.data, PREVIEW)
                     }
@@ -254,10 +279,10 @@ class ImageDraft {
     private fun letGo(gone: List<ImageChip>, keeping: Set<String>) {
         val host = uploadedTo ?: return
         // An upload that another draft holds stays.
-        fun held(id: String) = all.any { draft -> draft.get()?.list.orEmpty().any { it.uploadedId == id } }
-        val ids = gone.mapNotNull { it.attachment }.filter { it !in keeping && !held(it) }
+        fun held(id: String) = all.any { draft -> draft.get()?.list.orEmpty().any { it.uploadedId == id || it.begun == id } }
+        val ids = gone.mapNotNull { it.attachment ?: it.begun }.filter { it !in keeping && !held(it) }
         if (ids.isEmpty()) return
-        gone.filter { it.attachment in ids }.forEach { it.forgetUpload() }
+        gone.filter { (it.attachment ?: it.begun) in ids }.forEach { it.forgetUpload() }
         main.launch {
             // One under way may come back with an id given up here: the Mac gives the same bytes
             // the same upload.
@@ -300,7 +325,7 @@ class ImageDraft {
             chip.interrupted = false
             uploading += 1
             try {
-                val id = host.upload(image) { chip.state = ImageChip.State.Uploading(it, image.data.size) }.id
+                val id = host.upload(image, { chip.begun = it }) { chip.state = ImageChip.State.Uploading(it, image.data.size) }.id
                 chip.attachment = id
                 chip.state = ImageChip.State.Uploaded
                 ids += id

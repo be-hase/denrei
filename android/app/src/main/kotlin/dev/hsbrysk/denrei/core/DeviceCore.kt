@@ -19,9 +19,10 @@ interface CoreEvents {
     /** The core stored new details of a Mac. */
     fun stored(record: JsonObject)
 
-    fun event(host: String, kind: String, json: String)
+    /** [link]: the number of the link it comes from, 0 for none. */
+    fun event(link: Long, host: String, kind: String, json: String)
 
-    fun message(host: String, message: ServerMessage)
+    fun message(link: Long, host: String, message: ServerMessage)
 }
 
 /** The core in Rust, with what it asks of Android. */
@@ -66,16 +67,17 @@ class DeviceCore(
             return true
         }
 
-        override fun event(host: ByteArray, kind: ByteArray, json: ByteArray) {
+        override fun event(link: ByteArray, host: ByteArray, kind: ByteArray, json: ByteArray) {
+            val number = link.decodeToString().toLong()
             val id = host.decodeToString()
             val name = kind.decodeToString()
             val text = json.decodeToString()
             if (name == "msg" || name == "welcome") {
                 // Read here: the main thread only applies it.
                 val message = ServerMessage.of(text) ?: return
-                main.execute { events()?.message(id, message) }
+                main.execute { events()?.message(number, id, message) }
             } else {
-                main.execute { events()?.event(id, name, text) }
+                main.execute { events()?.event(number, id, name, text) }
             }
         }
 

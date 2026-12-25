@@ -364,7 +364,7 @@ fn offer(link: &Link, keys: &Keys, p: &Pending) -> Value {
 impl Pairing {
     fn event(&self, kind: &str, mut v: Value) {
         v["pairing"] = self.id.into();
-        self.core.platform.event("", kind, &v.to_string());
+        self.core.platform.event(0, "", kind, &v.to_string());
     }
 
     pub fn start(self, link: String, before: Option<Handle>) -> Handle {
@@ -515,7 +515,7 @@ impl Pairing {
         let (core, id) = (self.core.clone(), self.id);
         let progress: OnProgress = Arc::new(move |p| {
             let v = json!({"pairing": id, "progress": p});
-            core.platform.event("", "pair.progress", &v.to_string());
+            core.platform.event(0, "", "pair.progress", &v.to_string());
         });
         let drive = internet
             .drive(&mut a.pending, &signaling, &progress)

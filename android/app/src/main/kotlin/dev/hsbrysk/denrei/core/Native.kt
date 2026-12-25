@@ -25,7 +25,8 @@ internal interface Platform {
     /** Stores a Mac whose details changed; false if it couldn't be. */
     fun store(host: ByteArray): Boolean
 
-    fun event(host: ByteArray, kind: ByteArray, json: ByteArray)
+    /** [link]: the number of the link it comes from, in digits; 0 for none. */
+    fun event(link: ByteArray, host: ByteArray, kind: ByteArray, json: ByteArray)
 
     fun log(line: ByteArray)
 

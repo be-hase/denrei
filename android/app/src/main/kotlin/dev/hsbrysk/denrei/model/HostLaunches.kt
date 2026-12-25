@@ -436,9 +436,10 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
             val id = copy.launch ?: launches.values.find { it.commandId == sent.commandId }?.id ?: continue
             copy.launch = id
             val launch = launches[id] ?: continue
-            when (launch.state) {
-                Launch.STARTING -> copy.starting = true
-                Launch.BOUND -> {
+            when {
+                launch.state == Launch.STARTING -> copy.starting = true
+                // Also one that has ended since: it had started, with its instruction.
+                launch.state == Launch.BOUND || launch.state == Launch.ENDED && launch.session != null -> {
                     if (session.draft == sent.draft) session.draft = ""
                     sent.images?.let(session.images::clear)
                     copy.opened = id

@@ -34,6 +34,8 @@ enum Command {
     Services {
         services: Vec<Service>,
     },
+    /// The number of the latest link: events say theirs.
+    LastLink,
     Hosts,
     /// Answers with the record as stored, or `null`.
     Add {
@@ -89,6 +91,7 @@ impl Device {
                 no_local,
             } => self.network(interfaces, no_local),
             Command::Services { services } => self.services(services),
+            Command::LastLink => return Ok(self.last_link().into()),
             Command::Hosts => return serde_json::to_value(self.hosts()),
             Command::Add { record } => return serde_json::to_value(self.add(record)),
             Command::HubLink { host, on } => return Ok(self.set_hub_link(&host, on).into()),

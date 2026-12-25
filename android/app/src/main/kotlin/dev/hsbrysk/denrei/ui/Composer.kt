@@ -272,7 +272,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), RoundedCornerShape(24.dp),
         MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Column(Modifier.tappable { if (!state.sending) focus.requestFocus() }.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
+        Column(Modifier.tappable { if (!state.sending && !voice.active) focus.requestFocus() }.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
             val said = state.error ?: voice.error
             if (said != null) {
                 Message(said, true)

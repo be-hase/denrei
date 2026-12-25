@@ -72,7 +72,7 @@ impl Unpairing {
                 .core
                 .log(format!("unpairing {}: {how}", &id[..6.min(id.len())]));
             let v = json!({"how": how});
-            inner.core.platform.event(&id, "untold", &v.to_string());
+            inner.core.platform.event(0, &id, "untold", &v.to_string());
         });
         if let Some(before) = running.insert(id, task.abort_handle()) {
             before.abort();

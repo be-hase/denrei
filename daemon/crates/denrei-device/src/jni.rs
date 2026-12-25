@@ -120,11 +120,20 @@ impl Platform for App {
         })
     }
 
-    fn event(&self, host: &str, kind: &str, json: &str) {
-        let args = [host.as_bytes(), kind.as_bytes(), json.as_bytes()];
-        let _ = self.call(jni_str!("event"), &jni_sig!("([B[B[B)V"), &args, |_, _| {
-            Ok(())
-        });
+    fn event(&self, link: u64, host: &str, kind: &str, json: &str) {
+        let link = link.to_string();
+        let args = [
+            link.as_bytes(),
+            host.as_bytes(),
+            kind.as_bytes(),
+            json.as_bytes(),
+        ];
+        let _ = self.call(
+            jni_str!("event"),
+            &jni_sig!("([B[B[B[B)V"),
+            &args,
+            |_, _| Ok(()),
+        );
     }
 
     fn log(&self, line: &str) {

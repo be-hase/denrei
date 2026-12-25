@@ -87,7 +87,7 @@ impl Platform for Terminal {
         })
     }
 
-    fn event(&self, host: &str, kind: &str, json: &str) {
+    fn event(&self, _link: u64, host: &str, kind: &str, json: &str) {
         let data: Value = serde_json::from_str(json).unwrap();
         line(&json!({"host": host, "kind": kind, "data": data}));
     }

@@ -450,7 +450,7 @@ The link is the one **Copy Link** copies below the QR code (in the Mac app's **P
 
 ### Running the Android app in the emulator
 
-An emulator has a network of its own, where the app doesn't find a Mac. `scripts/android-emulator.py` runs a daemon with fake agents in a temporary directory, tells a debug build of the app where that is, and opens a pairing link in it; confirm the words in the app. Its header says how to build what it needs, and `scripts/fake_agents.py` which instructions the agents know (`approve: ls` asks for an approval).
+An emulator has a network of its own, where the app may not find a Mac. `scripts/android-emulator.py` runs a daemon with fake agents in a temporary directory, tells a debug build of the app where that is, and opens a pairing link in it; confirm the words in the app. Its header says how to build what it needs, and `scripts/fake_agents.py` which instructions the agents know (`approve: ls` asks for an approval).
 
 ### Trying it without the app
 

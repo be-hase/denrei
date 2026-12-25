@@ -71,7 +71,11 @@ class AppModel(
     private fun connection(record: JsonObject) = HostConnection(record, core, kept, cache).also {
         val saw = { if (attention.saw(it, System.currentTimeMillis())) attentionChanged() }
         it.needsYouChanged = saw
-        it.ready = saw
+        // Also when nothing is new, for the time it was seen.
+        it.ready = {
+            attention.saw(it, System.currentTimeMillis())
+            attentionChanged()
+        }
     }
 
     // The app and the network
@@ -150,15 +154,16 @@ class AppModel(
     // What the core says
 
     override fun stored(record: JsonObject) {
-        host(record.str("id"))?.stored(record)
+        // One said before the Mac was paired again is about the earlier pairing.
+        host(record.str("id"))?.takeIf { it.record.long("enrollment") == record.long("enrollment") }?.stored(record)
         findHubs()
     }
 
-    override fun message(host: String, message: ServerMessage) {
-        host(host)?.message(message)
+    override fun message(link: Long, host: String, message: ServerMessage) {
+        host(host)?.takeIf { it.hears(link) }?.message(message)
     }
 
-    override fun event(host: String, kind: String, json: String) {
+    override fun event(link: Long, host: String, kind: String, json: String) {
         if (host.isEmpty()) {
             val o = parseObject(json) ?: return
             if (pairing?.event(kind, o) == true || kind != "pair.done") return
@@ -175,7 +180,7 @@ class AppModel(
                 store.told(host)
                 untold = store.untold
             }
-            else -> host(host)?.event(kind, json)
+            else -> host(host)?.takeIf { it.hears(link) }?.event(kind, json)
         }
     }
 
@@ -204,7 +209,9 @@ class AppModel(
             return tr("Couldn't save the paired Mac.")
         }
         untold = store.untold
-        hosts = hosts.filter { it.id != id } + connection(added)
+        val new = connection(added)
+        new.earlierLinks = core.call("last_link").text?.toLongOrNull() ?: 0
+        hosts = hosts.filter { it.id != id } + new
         findHubs()
         openHost = id
         connect(id)

@@ -49,6 +49,17 @@ class MainActivity : FragmentActivity() {
         setContent { DenreiTheme { Surface(Modifier.fillMaxSize()) { Content() } } }
     }
 
+    override fun onStart() {
+        super.onStart()
+        app.lock.returned()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Made anew at once, for another language say, it wasn't left.
+        if (!isChangingConfigurations) app.lock.left()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         open(intent)
@@ -65,7 +76,8 @@ class MainActivity : FragmentActivity() {
             model.openHost = host
             model.openSession = host to session
         }
-        Shared.of(intent, packageName)?.let { model.shared = it }
+        // Another app wrote it: what can't be read is no share.
+        runCatching { Shared.of(intent, packageName) }.getOrNull()?.let { model.shared = it }
         val link = intent.data ?: return
         // Asked about before anything is sent (PairSheet).
         if (link.scheme == "denrei" && link.host == "pair") model.pendingLink = link.toString()

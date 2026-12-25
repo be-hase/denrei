@@ -27,11 +27,15 @@ class Discovery(context: Context, private val main: Executor, private val found:
     private val waiting = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
 
+    /** The one being resolved, unless it went away meanwhile. */
+    private var asked: String? = null
+
     fun start() {
         if (listener != null) return
         listener = Listener().also { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, it) }
     }
 
+    /** The core keeps the latest addresses: a quick return tries them at once. */
     fun stop() {
         val listener = listener ?: return
         this.listener = null
@@ -60,6 +64,7 @@ class Discovery(context: Context, private val main: Executor, private val found:
 
     private fun drop(name: String) {
         waiting.removeAll { it.serviceName == name }
+        if (asked == name) asked = null
         if (follows) following.remove(name)?.let { runCatching { nsd.unregisterServiceInfoCallback(it) } }
         if (services.remove(name) != null) found(services.values.toList())
     }
@@ -100,10 +105,11 @@ class Discovery(context: Context, private val main: Executor, private val found:
         if (resolving) return
         val next = waiting.removeFirstOrNull() ?: return
         resolving = true
+        asked = next.serviceName
         val by = listener
         fun done(info: NsdServiceInfo?) = main.execute {
             resolving = false
-            if (listener === by && info != null) took(info)
+            if (listener === by && info != null && asked == next.serviceName) took(info)
             resolveNext()
         }
         @Suppress("DEPRECATION")

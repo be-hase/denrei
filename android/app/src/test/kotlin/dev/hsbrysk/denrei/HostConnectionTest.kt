@@ -6,6 +6,7 @@ import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.TimelineItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -100,5 +101,27 @@ class HostConnectionTest {
         assertEquals(4L, again.shown().seen)
         assertTrue(again.keepOnly(setOf("h1")))
         assertEquals(Attention.Shown(1, Attention.First("h1", "a", "shop"), 3), again.shown())
+    }
+
+    @Test
+    fun `each instruction without an answer keeps its command`() {
+        host.welcome(summary("a"))
+        val session = host.sessions.getValue("a")
+        val first = session.attempt("one", emptyList())
+        val second = session.attempt("two", emptyList())
+        assertEquals(first.commandId, session.attempt("one", emptyList()).commandId)
+        assertEquals(second.commandId, session.attempt("two", emptyList()).commandId)
+        session.settled(first)
+        assertNotEquals(first.commandId, session.attempt("one", emptyList()).commandId)
+        assertEquals(second.commandId, session.attempt("two", emptyList()).commandId)
+    }
+
+    @Test
+    fun `what an earlier pairing's link says is not heard`() {
+        host.earlierLinks = 4
+        assertFalse(host.hears(4))
+        assertTrue(host.hears(5))
+        // The core's own word, about no link.
+        assertTrue(host.hears(0))
     }
 }

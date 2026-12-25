@@ -64,14 +64,12 @@ class App : Application() {
         val network = NetworkWatch(this, main) { model?.network(it) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                lock.returned()
                 network.start()
                 discovery.start()
                 model?.foreground()
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                lock.left()
                 model?.background()
                 discovery.stop()
                 network.stop()

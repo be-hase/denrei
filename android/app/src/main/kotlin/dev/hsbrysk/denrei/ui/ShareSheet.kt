@@ -18,6 +18,7 @@ import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.Shared
+import dev.hsbrysk.denrei.model.readImage
 import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.tr
 
@@ -29,8 +30,9 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
     fun choose(host: HostConnection, session: SessionModel) {
         session.draft = Shared.appended(session.draft, shared.text)
         shared.images.take(session.images.remaining).forEach { uri ->
-            session.images.add(model.preferences.images) { resolver.openInputStream(uri)?.use { it.readBytes() } }
+            session.images.add(model.preferences.images) { resolver.openInputStream(uri)?.use { it.readImage() } }
         }
+        if (!host.online) model.connect(host.id)
         model.openHost = host.id
         model.openSession = host.id to session.id
         onDismiss()
@@ -56,6 +58,14 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
             for (host in model.hosts) {
                 item("host-${host.id}") { SectionTitle(host.name) }
                 val sessions = host.sessions.values.filter { it.summary.section != Section.ENDED }.sortedByDescending { it.lastActivity }
+                if (!host.online) {
+                    item("away-${host.id}") {
+                        Group {
+                            Quiet(ConnectionText.title(host), Modifier.padding(16.dp))
+                            if (!model.connects(host)) Row(Modifier.padding(start = 16.dp, bottom = 10.dp)) { RowConnectionButton(host) }
+                        }
+                    }
+                }
                 when {
                     sessions.isNotEmpty() -> items(sessions, { "${host.id}-${it.id}" }) { session ->
                         Group {
@@ -65,12 +75,6 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
                         }
                     }
                     host.caughtUp -> item("none-${host.id}") { Footnote(tr("This Mac has no session that hasn't ended.")) }
-                    else -> item("away-${host.id}") {
-                        Group {
-                            Quiet(ConnectionText.title(host), Modifier.padding(16.dp))
-                            if (!model.connects(host)) Row(Modifier.padding(start = 16.dp, bottom = 10.dp)) { RowConnectionButton(host) }
-                        }
-                    }
                 }
             }
         }

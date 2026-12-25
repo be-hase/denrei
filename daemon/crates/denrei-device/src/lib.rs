@@ -21,6 +21,7 @@ mod session;
 mod unpair;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -45,8 +46,10 @@ pub trait Platform: Send + Sync + 'static {
     fn post(&self, url: &str, body: &[u8]) -> Result<HttpAnswer, String>;
     /// Stores a Mac whose details changed. False if it couldn't be.
     fn store(&self, host: &PairedHost) -> bool;
-    /// Something happened: `kind`, about the Mac `host`, as JSON. In order for one Mac.
-    fn event(&self, host: &str, kind: &str, json: &str);
+    /// Something happened: `kind`, about the Mac `host`, as JSON. In order for one Mac. `link`
+    /// is the number of the connection's link that says it, 0 for what none says: one no higher
+    /// than [`Device::last_link`] was when the Mac was added is about an earlier pairing with it.
+    fn event(&self, link: u64, host: &str, kind: &str, json: &str);
     fn log(&self, line: &str);
 }
 
@@ -124,6 +127,8 @@ pub struct Device {
     core: Arc<Core>,
     rt: tokio::runtime::Runtime,
     links: Mutex<HashMap<String, mpsc::UnboundedSender<link::Cmd>>>,
+    /// How many links there have been: the number of the latest.
+    numbered: AtomicU64,
     pairing: Mutex<(u64, Option<pair::Handle>)>,
     tickets: pair::Tickets,
     unpairing: unpair::Unpairing,
@@ -166,6 +171,7 @@ impl Device {
             core,
             rt,
             links: Mutex::default(),
+            numbered: AtomicU64::new(0),
             pairing: Mutex::default(),
             tickets: pair::Tickets::default(),
         })
@@ -178,11 +184,17 @@ impl Device {
         }
         let tx = links.entry(host.to_owned()).or_insert_with(|| {
             let (tx, rx) = mpsc::unbounded_channel();
+            let number = self.numbered.fetch_add(1, Ordering::Relaxed) + 1;
             self.rt
-                .spawn(link::Link::new(self.core.clone(), host.to_owned(), rx).run());
+                .spawn(link::Link::new(self.core.clone(), number, host.to_owned(), rx).run());
             tx
         });
         tx.send(cmd).is_ok()
+    }
+
+    /// The number of the latest link, of any Mac.
+    pub fn last_link(&self) -> u64 {
+        self.numbered.load(Ordering::Relaxed)
     }
 
     /// Connects to the Mac, and again after each failure, until [`Self::disconnect`].
@@ -203,7 +215,7 @@ impl Device {
     pub fn send(&self, host: &str, id: String, json: Vec<u8>) {
         let not_sent = json!({"id": id, "error": Fail::NotConnected}).to_string();
         if !self.cmd(host, link::Cmd::Send { id, json }) {
-            self.core.platform.event(host, "not_sent", &not_sent);
+            self.core.platform.event(0, host, "not_sent", &not_sent);
         }
     }
 

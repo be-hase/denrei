@@ -4,7 +4,7 @@
 -keepclassmembers class * implements dev.hsbrysk.denrei.core.Platform {
     byte[] post(byte[], byte[]);
     boolean store(byte[]);
-    void event(byte[], byte[], byte[]);
+    void event(byte[], byte[], byte[], byte[]);
     void log(byte[]);
     byte[] sign(byte[]);
 }

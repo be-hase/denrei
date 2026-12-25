@@ -11,8 +11,11 @@ class Shared(val text: String, val images: List<Uri>) {
         fun of(intent: Intent, ownPackage: String): Shared? {
             val streams = when (intent.action) {
                 Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
-                Intent.ACTION_SEND_MULTIPLE ->
-                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    // Before Android 14 the list may hold anything.
+                    val list: List<*>? = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    list.orEmpty().filterIsInstance<Uri>()
+                }
                 else -> return null
             }
             // The app reads them as itself: never a path, or a file of its own.

@@ -277,7 +277,7 @@ How does a Claude Code conversation move between a device and the Claude desktop
 
 ### Q27. The Android app on real devices
 
-The app has run in an emulator only, where a script tells it where the Mac is.
+The app has run in an emulator only, where a script can tell it where the Mac is.
 
 - **To check:** finding a Mac with `NsdManager` on Wi-Fi, on a hotspot of the phone's and on the Personal Hotspot of an iPhone; the internet path from the app, from a cellular network too; moving between the paths; how soon a channel is resumed after the system froze the app; signing with the Keystore of several makers; on-device dictation in Japanese and English, and hands-free with a headset.
 

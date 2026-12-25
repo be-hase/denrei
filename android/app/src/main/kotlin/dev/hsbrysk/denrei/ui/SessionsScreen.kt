@@ -131,7 +131,6 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
     }
 
     // The app connects to the Mac whose screens are open.
-    LaunchedEffect(host.id) { if (!host.online && !model.closedByUser(host)) model.connect(host.id) }
     OpensSession(host, screens)
     val agents = ended.filter { it.conversationId != null }.map { it.summary.agent }.toSet() +
         others.flatMap { it.second }.filter { it.conversationId != null }.map { it.summary.agent }

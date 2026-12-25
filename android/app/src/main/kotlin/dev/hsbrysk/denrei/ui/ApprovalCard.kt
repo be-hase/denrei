@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.ApprovalRequest
 import dev.hsbrysk.denrei.model.Decision
+import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionRules
 import dev.hsbrysk.denrei.model.indentedJson
 import dev.hsbrysk.denrei.model.main
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 /** The open approval, above the composer (docs/spec/07-ios-app.md#approvals). */
 @Composable
 fun ApprovalCard(
+    session: SessionModel,
     approval: ApprovalRequest,
     agent: String,
     project: String,
@@ -67,7 +69,10 @@ fun ApprovalCard(
     /** Whether the answer was taken up. */
     decide: suspend (String, String?) -> Boolean,
 ) {
-    val state = remember(approval) { CardState() }
+    val state = remember(session, approval) {
+        (session.card as? CardState)?.takeIf { it.n == approval.n && it.digest == approval.digest }
+            ?: CardState(approval.n, approval.digest).also { session.card = it }
+    }
     val name = tr("Approval for %@: %@", approval.tool, approval.command ?: approval.summary)
     val card = @Composable { modifier: Modifier, capped: Boolean ->
         Card(approval, agent, project, actionable, atMac, state, capped, modifier) { decision, reason ->
@@ -104,7 +109,8 @@ fun ApprovalCard(
     }
 }
 
-private class CardState {
+/** What the user has done with one request. An answer under way outlives the screen. */
+private class CardState(val n: Long, val digest: String?) {
     var busy by mutableStateOf(false)
     var denying by mutableStateOf(false)
     var reason by mutableStateOf("")

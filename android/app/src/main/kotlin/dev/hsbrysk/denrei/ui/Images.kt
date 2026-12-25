@@ -1,6 +1,9 @@
 package dev.hsbrysk.denrei.ui
 
 import android.graphics.Bitmap
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,6 +77,7 @@ import dev.hsbrysk.denrei.model.ImagePreparation
 import dev.hsbrysk.denrei.model.Transfer
 import dev.hsbrysk.denrei.model.TransferRefused
 import dev.hsbrysk.denrei.model.Trouble
+import dev.hsbrysk.denrei.model.readImage
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import java.io.File
@@ -89,7 +93,7 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
     val resolver = context.contentResolver
     var open by remember { mutableStateOf(false) }
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
-    val add = { uri: Uri -> draft.add(preferences.images) { resolver.openInputStream(uri)?.use { it.readBytes() } } }
+    val add = { uri: Uri -> draft.add(preferences.images) { resolver.openInputStream(uri)?.use { it.readImage() } } }
     val several = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Transfer.MAX_PER_MESSAGE)) { picked ->
         picked.take(draft.remaining).forEach { add(it) }
     }
@@ -99,6 +103,20 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
         photo = null
         if (taken) draft.add(preferences.images) { file.readBytes().also { file.delete() } } else file.delete()
     }
+    var refused by remember { mutableStateOf(false) }
+
+    fun takePhoto() {
+        val file = File(File(context.cacheDir, "photos").apply { mkdirs() }, "${System.currentTimeMillis()}.jpg")
+        photo = file.path
+        try {
+            camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+        } catch (_: ActivityNotFoundException) {
+            photo = null
+        }
+    }
+    // The camera app asks for it too, as this app has a scanner that uses the camera itself.
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) takePhoto() else refused = true }
+    if (refused) Told(null, tr("denrei can't use the camera. Allow it in Android's settings.")) { refused = false }
     val full = draft.remaining == 0
     Box {
         IconButton({ open = true }, enabled = enabled) {
@@ -119,9 +137,8 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
             if (hasCamera()) {
                 MenuItem(tr("Camera"), Icons.Default.PhotoCamera, enabled = !full) {
                     open = false
-                    val file = File(File(context.cacheDir, "photos").apply { mkdirs() }, "${System.currentTimeMillis()}.jpg")
-                    photo = file.path
-                    camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+                    val granted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (granted) takePhoto() else permission.launch(Manifest.permission.CAMERA)
                 }
             }
             // Asked without reading what it holds.

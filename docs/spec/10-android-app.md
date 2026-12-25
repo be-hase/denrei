@@ -31,11 +31,11 @@ If the keys or the list of Macs can't be read, the app says so and starts nothin
 ## Differences from the iOS app
 
 - **Navigation.** A Mac's sessions, a session and the settings are pages, with the system's back. New Session, Resume, Side Chat, Background Tasks and a diff in full are pages over them, closed with **✕** or back. A session's row has its actions in a menu, by its **⋮** or by holding the row, in place of swipes.
-- **Lock.** Unlocking the app, and confirming an approval, use the device's own: a fingerprint or a face of the strong class, or the screen lock. With **Lock the app** on, the list of recent apps doesn't show what the app showed. While the app is locked, only the lock screen exists: nothing of the sessions is laid out behind it.
+- **Lock.** Unlocking the app, and confirming an approval, use the device's own: a fingerprint or a face, or the screen lock. The biometric is of the strong class; Android 10 can't be asked for that together with the screen lock, so there it may be a weak one. With **Lock the app** on, the list of recent apps doesn't show what the app showed. While the app is locked, only the lock screen exists: nothing of the sessions is laid out behind it. Once unlocked, the screens are as they were left.
 - **Voice.** Dictation uses the recognizer on the device (`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 12 or later). Where there is none there is no mic button, and the settings say why: audio never goes over the network. The recognizer stops at each pause; the app goes on listening until the user stops. The project's vocabulary is passed on Android 13 or later. Replies are read by the system's text-to-speech. Hands-free sends at the recognizer's own pause, and listens only while a headset is connected.
 - **Code** in replies isn't coloured by its language; diffs are.
-- **Images** come from the system's photo picker, which needs no permission, from the camera app and from the clipboard.
-- **Debug builds** find a Mac an emulator's network doesn't show: `scripts/android-emulator.py` tells them where it is.
+- **Images** come from the system's photo picker, which needs no permission, from the camera app, which needs the camera permission because the app has it for the QR scanner, and from the clipboard.
+- **Debug builds** can be told where a Mac is, for an emulator whose network doesn't show it: `scripts/android-emulator.py` tells them where it is.
 
 ## Sharing to a session
 
