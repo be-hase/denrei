@@ -458,16 +458,22 @@ private fun Overflow(ui: SessionUi) {
 
 @Composable
 private fun Timeline(ui: SessionUi, composer: ComposerState, modifier: Modifier) {
+    val tools = rememberOpenTools(ui.session.id)
+    OpensTools(tools) { Timeline(ui, composer, tools, modifier) }
+}
+
+@Composable
+private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, modifier: Modifier) {
     val (host, session) = ui.host to ui.session
     val cwd = session.summary.cwd
+    var folds by rememberSaveable { mutableStateOf(listOf<String>()) }
     val entries by remember(session) {
-        derivedStateOf { TimelineEntry.layout(session.items, session.turnRuns).distinctBy { it.id }.asReversed() }
+        derivedStateOf { TimelineEntry.layout(session.items, session.turnRuns, tools.rows + folds).distinctBy { it.id }.asReversed() }
     }
     // Only the latest instruction says it was delivered.
     val latest by remember(session) {
         derivedStateOf { if (session.pending.isEmpty()) session.items.lastOrNull { (it.kind as? TimelineItem.User)?.fromDevice == true }?.id else null }
     }
-    var folds by rememberSaveable { mutableStateOf(listOf<String>()) }
     val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     val pending = session.pending
@@ -502,7 +508,13 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, modifier: Modifier)
                 }
                 is TimelineEntry.Tools -> ToolGroup(entry.items, cwd, host)
                 is TimelineEntry.Folded -> FoldedTools(entry.fold, cwd, host, entry.id in folds) {
-                    folds = if (entry.id in folds) folds - entry.id else folds + entry.id
+                    if (entry.id in folds) {
+                        folds = folds - entry.id
+                        // Closed with it: open, they would keep it from folding.
+                        tools.rows -= entry.fold.items.map { it.id }.toSet()
+                    } else {
+                        folds = folds + entry.id
+                    }
                 }
             }
         }

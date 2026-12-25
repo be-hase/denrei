@@ -176,8 +176,12 @@ sealed interface Activity {
     }
 }
 
-/** A turn's tool calls, folded into one line. */
-data class Fold(val items: List<TimelineItem>) {
+/**
+ * Tool calls folded into one line. [run]: finished ones next to each other, rather than a turn's.
+ * Their line isn't the one the turn gets at its end, which starts closed.
+ */
+data class Fold(val items: List<TimelineItem>, val run: Boolean = false) {
+    val id = if (run) runId(items.first()) else "fold-" + items.first().id
     private val calls = items.mapNotNull { it.kind as? TimelineItem.Tool }
     val tools = calls.size
     val denied = calls.count { it.denied }
@@ -185,12 +189,18 @@ data class Fold(val items: List<TimelineItem>) {
     val files = calls.filter { it.diff != null }.map { it.about }.toSet().size
     val added = calls.sumOf { it.changed?.first ?: 0 }
     val removed = calls.sumOf { it.changed?.second ?: 0 }
+
+    companion object {
+        /** The id of the fold of calls next to each other that starts with [first]. */
+        fun runId(first: TimelineItem) = "run-" + first.id
+    }
 }
 
 /**
  * How a session's timeline is laid out (docs/spec/07-ios-app.md#session): tool calls next to each
  * other share one box, the same notice said again shows once with a count, and the tool calls of a
- * turn that has ended fold into one line.
+ * turn that has ended fold into one line, and so do those next to each other in a turn that runs,
+ * but for the one that runs now.
  */
 sealed interface TimelineEntry {
     val id: String
@@ -208,28 +218,45 @@ sealed interface TimelineEntry {
     }
 
     data class Folded(val fold: Fold) : TimelineEntry {
-        override val id get() = "fold-" + fold.items.first().id
+        override val id get() = fold.id
     }
 
     companion object {
-        /** A turn with fewer tool calls isn't folded. */
+        /** Fewer tool calls aren't folded. */
         private const val FOLD_FROM = 3
 
-        /** [running]: the last turn hasn't ended, so its tool calls stay open. */
-        fun layout(items: List<TimelineItem>, running: Boolean): List<TimelineEntry> {
+        /**
+         * [running]: the last turn hasn't ended, so the text between its tool calls stays in view.
+         * [open]: the tool calls whose details show, which don't fold away from under the reader
+         * while the turn runs; and the folds that are open, where they show anyway.
+         */
+        fun layout(items: List<TimelineItem>, running: Boolean, open: Set<String> = emptySet()): List<TimelineEntry> {
             // A turn starts at each instruction.
             val starts = items.indices.filter { it == 0 || items[it].kind is TimelineItem.User }
             return starts.flatMapIndexed { n, from ->
                 val turn = items.subList(from, starts.getOrElse(n + 1) { items.size })
                 val span = if (running && n == starts.lastIndex) null else foldable(turn)
                 if (span == null) {
-                    group(turn)
+                    group(turn).flatMap { foldRun(it, open) }
                 } else {
                     group(turn.subList(0, span.first)) +
                         Folded(Fold(turn.subList(span.first, span.last + 1).toList())) +
                         group(turn.subList(span.last + 1, turn.size))
                 }
             }
+        }
+
+        /**
+         * Tool calls next to each other, with the finished ones in one line when there are enough.
+         * From the first that still runs or is open, they stay as rows.
+         */
+        private fun foldRun(entry: TimelineEntry, open: Set<String>): List<TimelineEntry> {
+            if (entry !is Tools) return listOf(entry)
+            val shown = Fold.runId(entry.items.first()) in open
+            val done = entry.items.takeWhile { !(it.kind as TimelineItem.Tool).running && (shown || it.id !in open) }
+            if (done.size < FOLD_FROM) return listOf(entry)
+            val rest = entry.items.drop(done.size)
+            return listOf(Folded(Fold(done, true))) + if (rest.isEmpty()) emptyList() else listOf(Tools(rest))
         }
 
         /** From a turn's first tool call to its last, when nothing between has to stay in view. */

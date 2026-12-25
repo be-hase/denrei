@@ -91,12 +91,9 @@ private val parser: Parser =
 private val Node.children get() = generateSequence(firstChild) { it.next }
 
 @Composable
-fun Markdown(markdown: String, modifier: Modifier = Modifier, secondary: Boolean = false) {
+fun Markdown(markdown: String, modifier: Modifier = Modifier) {
     val root = remember(markdown) { parser.parse(markdown) }
-    val color = if (secondary) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current
-    CompositionLocalProvider(LocalContentColor provides color) {
-        SelectionContainer(modifier) { Blocks(root) }
-    }
+    SelectionContainer(modifier) { Blocks(root) }
 }
 
 @Composable

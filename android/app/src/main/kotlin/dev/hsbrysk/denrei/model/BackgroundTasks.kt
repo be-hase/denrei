@@ -209,7 +209,7 @@ data class SubagentLog(val items: List<Item> = emptyList(), private val more: Bo
                         out += Part.Told(item.id, c.text)
                         continue
                     }
-                    // The last thing it said stands out, as a turn's reply does.
+                    // The last thing it said is its final reply.
                     is Said -> TimelineItem.Assistant(c.text, item == items.last())
                     is Tool -> TimelineItem.Tool(
                         item.id, c.name, c.summary, c.input, c.diff, c.diffDetail, c.ok, c.excerpt, untold = c.ok == null && !c.open,

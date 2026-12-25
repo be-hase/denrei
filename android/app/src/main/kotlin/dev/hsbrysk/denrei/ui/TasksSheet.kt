@@ -277,6 +277,7 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
         return Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) { if (host.online) Spinner(28.dp) }
     }
     val parts = remember(log) { log.parts }
+    val tools = rememberOpenTools(task.id)
     val state = rememberLazyListState()
     Following(state, log.items.lastOrNull(), null)
     LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
@@ -284,7 +285,7 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
             when (part) {
                 is SubagentLog.Part.Told -> Told(part.text)
                 is SubagentLog.Part.Entry -> when (val entry = part.entry) {
-                    is TimelineEntry.Tools -> ToolGroup(entry.items, session.summary.cwd, host)
+                    is TimelineEntry.Tools -> OpensTools(tools) { ToolGroup(entry.items, session.summary.cwd, host) }
                     is TimelineEntry.Item -> TimelineRow(entry.item, host)
                     is TimelineEntry.Notice -> NoticeRow(entry.item.kind as TimelineItem.Notice, entry.times)
                     is TimelineEntry.Folded -> {}

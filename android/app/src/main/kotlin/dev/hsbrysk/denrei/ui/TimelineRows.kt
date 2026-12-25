@@ -33,9 +33,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,7 +84,7 @@ import kotlinx.serialization.json.JsonObject
 fun TimelineRow(item: TimelineItem, host: HostConnection) {
     when (val kind = item.kind) {
         is TimelineItem.User -> UserBubble(kind.text, kind.fromDevice, null, host, kind.attachments)
-        is TimelineItem.Assistant -> Markdown(kind.markdown, secondary = !kind.final)
+        is TimelineItem.Assistant -> Markdown(kind.markdown)
         is TimelineItem.Notice -> NoticeRow(kind, 1)
         is TimelineItem.Output -> if (kind.format == "diff") DiffOutput(kind) else OutputCard(kind)
         // Laid out in a group.
@@ -206,12 +209,36 @@ private fun Caption(text: String, color: Color = MaterialTheme.colorScheme.onSur
 
 // Tools
 
+/**
+ * Which tool calls show their details, and the diff shown on the whole screen: kept for the screen,
+ * not by each row, because a row is made anew as the calls before it fold.
+ */
+class OpenTools(rows: List<String> = emptyList()) {
+    class Diff(val title: String, val diff: String, val detail: JsonObject?)
+
+    var rows by mutableStateOf(rows.toSet())
+    var full by mutableStateOf<Diff?>(null)
+}
+
+private val LocalOpenTools = compositionLocalOf<OpenTools> { error("no tools") }
+
+@Composable
+fun rememberOpenTools(vararg of: Any?): OpenTools =
+    rememberSaveable(*of, saver = listSaver({ it.rows.toList() }, { OpenTools(it) })) { OpenTools() }
+
+/** The tool calls in [content] open as [tools] says. */
+@Composable
+fun OpensTools(tools: OpenTools, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalOpenTools provides tools, content)
+    tools.full?.let { DiffSheet(it.title, it.diff, it.detail) { tools.full = null } }
+}
+
 /** Tool calls next to each other: one box, a line between them. */
 @Composable
 fun ToolGroup(items: List<TimelineItem>, cwd: String, host: HostConnection) = Outlined {
     items.forEachIndexed { n, item ->
         if (n > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        (item.kind as? TimelineItem.Tool)?.let { androidx.compose.runtime.key(item.id) { ToolRow(it, cwd, host) } }
+        (item.kind as? TimelineItem.Tool)?.let { androidx.compose.runtime.key(item.id) { ToolRow(item.id, it, cwd, host) } }
     }
 }
 
@@ -229,9 +256,9 @@ private fun spoken(tool: TimelineItem.Tool): String {
 }
 
 @Composable
-private fun ToolRow(tool: TimelineItem.Tool, cwd: String, host: HostConnection) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    var full by rememberSaveable { mutableStateOf(false) }
+private fun ToolRow(id: String, tool: TimelineItem.Tool, cwd: String, host: HostConnection) {
+    val tools = LocalOpenTools.current
+    val open = id in tools.rows
     val about = tool.about(cwd)
     val changed = tool.changed
     val state = when {
@@ -243,7 +270,7 @@ private fun ToolRow(tool: TimelineItem.Tool, cwd: String, host: HostConnection) 
     val name = spoken(tool)
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.semantics(true) {
+            Modifier.fillMaxWidth().clickable { tools.rows = if (open) tools.rows - id else tools.rows + id }.semantics(true) {
                 contentDescription = name
                 stateDescription = state
             }.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
@@ -267,7 +294,7 @@ private fun ToolRow(tool: TimelineItem.Tool, cwd: String, host: HostConnection) 
             Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
                 if (tool.diff != null) {
                     DiffView(tool.diff, tool.diffDetail)
-                    FullScreenButton(Modifier.align(Alignment.End)) { full = true }
+                    FullScreenButton(Modifier.align(Alignment.End)) { tools.full = OpenTools.Diff(about, tool.diff, tool.diffDetail) }
                 } else {
                     CodeBlock(tr("Input"), tool.input.pretty)
                 }
@@ -275,7 +302,6 @@ private fun ToolRow(tool: TimelineItem.Tool, cwd: String, host: HostConnection) 
             }
         }
     }
-    if (full && tool.diff != null) DiffSheet(about, tool.diff, tool.diffDetail) { full = false }
 }
 
 @Composable
@@ -303,7 +329,7 @@ private fun said(fold: Fold): String = listOfNotNull(
     if (fold.denied > 0) tr("%lld denied", fold.denied) else null,
 ).joinToString(" · ")
 
-/** The tool calls of a turn that has ended, in one line. */
+/** Tool calls in one line: a turn's that has ended, or finished ones next to each other. */
 @Composable
 fun FoldedTools(fold: Fold, cwd: String, host: HostConnection, open: Boolean, onToggle: () -> Unit) =
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
