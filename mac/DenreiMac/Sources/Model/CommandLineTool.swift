@@ -112,7 +112,7 @@ enum CommandLineTool {
         let marker = "__DENREI_PATH__"
         let p = Process()
         p.executableURL = URL(filePath: shell)
-        p.arguments = ["-l", "-i", "-c", "printf '\\n\(marker)%s\\n' \"$PATH\""]
+        p.arguments = ["-l", "-i", "-c", "printf '\\n\(marker)'; /usr/bin/printenv PATH"]
         p.standardInput = FileHandle.nullDevice
         let out = Pipe()
         p.standardOutput = out
@@ -152,6 +152,12 @@ enum CommandLineTool {
 private nonisolated final class Collected: Sendable {
     private let bytes = Mutex(Data())
 
-    func append(_ d: Data) { bytes.withLock { $0.append(d) } }
+    /// The end is kept: a profile may print without end, and what is looked for comes last.
+    func append(_ d: Data) {
+        bytes.withLock {
+            $0.append(d)
+            if $0.count > 1 << 20 { $0 = Data($0.suffix(1 << 16)) }
+        }
+    }
     var data: Data { bytes.withLock { $0 } }
 }

@@ -155,3 +155,13 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) 
         }
     }
 }
+
+@Suite struct ShellPathTests {
+    @Test func theDaemonsPathIsTheShellsThenTheApps() {
+        #expect(
+            ShellPath.merged(shell: "/Users/u/.local/share/mise/shims:/usr/bin:relative:~/bin", inherited: "/usr/bin:/bin")
+                == "/Users/u/.local/share/mise/shims:/usr/bin:/bin")
+        #expect(ShellPath.merged(shell: nil, inherited: "/usr/bin:/bin") == "/usr/bin:/bin")
+        #expect(ShellPath.merged(shell: "", inherited: ".:bin") == "/usr/bin:/bin:/usr/sbin:/sbin")
+    }
+}

@@ -34,6 +34,10 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 - **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
 - **Disabled items.** A conversation open at the Mac already, being opened in a terminal, held by a Claude Code process from before the daemon restarted, or, for Codex, open in another app or archived, says so and can't be chosen.
 
+## The daemon's PATH
+
+An app started from the Finder or at login has `launchd`'s `PATH`, without what the user's shell profile adds (Homebrew, mise, nvm). So the app asks the user's shell for its `PATH` at each start of the daemon (`$SHELL -l -i`, about 5 seconds at most) and starts the daemon with it, followed by the app's own directories. A shell that doesn't answer counts as having said what it did last. A change of the profile reaches the daemon when it starts again. No other variable is taken from the shell.
+
 ## Quitting
 
 Quitting the app stops the daemon, and with it what Claude Code does for devices. So **Quit denrei for Mac**, turning **Hub for Macs on This Network** on or off (which restarts the daemon) and Sparkle's restart for an update ask first when something would be lost, and list it by conversation: a running turn, what runs in the background, instructions that wait, and schedules, which stand still until the next instruction (`resume.list`). A Codex turn goes on in Codex, so it isn't listed. An update that is turned down is installed as the app quits. A quit from elsewhere (logging out, `SIGTERM`, a script) doesn't ask.

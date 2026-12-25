@@ -178,13 +178,25 @@ import os
             setState(.notBundled)
             return
         }
+        async let shell = CommandLineTool.loginShellPath()
         let initFailure = await runInit()
+        let said = await shell
         guard gen == generation, !stopping else { return }
         if let initFailure {
             setState(.failed(reason: initFailure))
             return
         }
-        spawn(gen)
+        spawn(gen, path: Self.path(shell: said))
+    }
+
+    /// The `PATH` for the daemon, and so for the agents it runs. `shell`: what the user's login
+    /// shell said; without an answer (a profile that hangs), what it said last.
+    private static func path(shell: String?) -> String {
+        let key = "DenreiShellPath"
+        if let shell { UserDefaults.standard.set(shell, forKey: key) }
+        return ShellPath.merged(
+            shell: shell ?? UserDefaults.standard.string(forKey: key),
+            inherited: ProcessInfo.processInfo.environment["PATH"])
     }
 
     /// How a run of `denrei init` ended, decided once: a late exit after the app gave up on it
@@ -263,9 +275,10 @@ import os
         }
     }
 
-    private func spawn(_ gen: Int) {
+    private func spawn(_ gen: Int, path: String) {
         let p = Process()
         p.executableURL = helper
+        p.environment = ProcessInfo.processInfo.environment.merging(["PATH": path]) { _, new in new }
         // The build's gateway, for the relay; the daemon's config may name another. The hub
         // role is the menu's setting, over the config's (docs/spec/04-transport.md#through-a-hub).
         p.arguments = ["daemon"] + (BuildInfo.gateway.isEmpty ? [] : ["--gateway", BuildInfo.gateway])
