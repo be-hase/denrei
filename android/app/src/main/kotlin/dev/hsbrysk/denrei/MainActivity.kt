@@ -30,6 +30,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dev.hsbrysk.denrei.model.Log
 import dev.hsbrysk.denrei.model.Shared
 import dev.hsbrysk.denrei.ui.DenreiTheme
 import dev.hsbrysk.denrei.ui.LocalShell
@@ -45,7 +46,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Made again (turned, or brought back), it was opened with the same intent before.
-        if (savedInstanceState == null) open(intent)
+        if (savedInstanceState == null) opened(intent)
         setContent { DenreiTheme { Surface(Modifier.fillMaxSize()) { Content() } } }
     }
 
@@ -62,7 +63,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        open(intent)
+        opened(intent)
+    }
+
+    /** Another app may have written it: what can't be read, the first look at an extra included, opens nothing. */
+    private fun opened(intent: Intent) {
+        runCatching { open(intent) }.onFailure { Log.add("cannot read what to open: $it") }
     }
 
     private fun open(intent: Intent) {
@@ -76,8 +82,7 @@ class MainActivity : FragmentActivity() {
             model.openHost = host
             model.openSession = host to session
         }
-        // Another app wrote it: what can't be read is no share.
-        runCatching { Shared.of(intent, packageName) }.getOrNull()?.let { model.shared = it }
+        Shared.of(intent, packageName)?.let { model.shared = it }
         val link = intent.data ?: return
         // Asked about before anything is sent (PairSheet).
         if (link.scheme == "denrei" && link.host == "pair") model.pendingLink = link.toString()

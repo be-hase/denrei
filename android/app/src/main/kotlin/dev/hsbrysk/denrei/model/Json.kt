@@ -19,6 +19,9 @@ fun parseObject(json: String): JsonObject? = runCatching { Json.parseToJsonEleme
 
 val JsonElement?.text: String? get() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+/** A whole number, not a text of one. */
+val JsonElement?.number: Long? get() = (this as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+
 fun JsonObject.str(key: String): String? = this[key].text
 
 /** A text that isn't empty. */

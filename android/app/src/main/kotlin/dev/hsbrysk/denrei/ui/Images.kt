@@ -101,7 +101,7 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         val file = photo?.let(::File) ?: return@rememberLauncherForActivityResult
         photo = null
-        if (taken) draft.add(preferences.images) { file.readBytes().also { file.delete() } } else file.delete()
+        if (taken) draft.add(preferences.images) { try { file.inputStream().use { it.readImage() } } finally { file.delete() } } else file.delete()
     }
     var refused by remember { mutableStateOf(false) }
 

@@ -35,7 +35,7 @@ class AppLock(private val preferences: Preferences) {
     /** How many of the system's own screens ask for the owner: they may put the app in the background. */
     private var asking = 0
 
-    /** Until then, going away was for one of those, which the owner passed. */
+    /** Until then, coming back is from one of those, which the owner passed. */
     private var passedUntil = 0L
 
     /**
@@ -55,6 +55,7 @@ class AppLock(private val preferences: Preferences) {
         inFront = true
         if (leftAt != null && !unlocking && SystemClock.elapsedRealtime() >= askedUntil) asks = true
         if (asking == 0) lockIfDue()
+        passedUntil = 0
     }
 
     private fun lockIfDue() {
@@ -71,7 +72,8 @@ class AppLock(private val preferences: Preferences) {
             val passed = authenticate(activity, reason)
             // The app may come back to the front only after this.
             val soon = SystemClock.elapsedRealtime() + 2000
-            if (passed) passedUntil = soon
+            // In front already, whatever was away was for this; a later trip counts again.
+            if (passed && inFront) leftAt = null else if (passed) passedUntil = soon
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) askedUntil = soon
             return passed
         } finally {

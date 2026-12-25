@@ -210,7 +210,7 @@ class AppModel(
         }
         untold = store.untold
         val new = connection(added)
-        new.earlierLinks = core.call("last_link").text?.toLongOrNull() ?: 0
+        new.earlierLinks = core.call("last_link").number ?: 0
         hosts = hosts.filter { it.id != id } + new
         findHubs()
         openHost = id

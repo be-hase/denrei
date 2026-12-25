@@ -4,6 +4,9 @@ import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.TimelineItem
+import dev.hsbrysk.denrei.model.number
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -123,5 +126,23 @@ class HostConnectionTest {
         assertTrue(host.hears(5))
         // The core's own word, about no link.
         assertTrue(host.hears(0))
+    }
+
+    @Test
+    fun `an instruction dropped after a restart stays as a failed row`() {
+        host.welcome(summary("a"))
+        event("a", """"kind":"prompt.state","command_id":"c9","state":"queued","position":1,"text":"look","images":2""")
+        val session = host.sessions.getValue("a")
+        assertEquals(1, session.pending.size)
+        event("a", """"kind":"prompt.state","command_id":"c9","state":"rejected","reason":{"code":"attachment_gone","text":"gone"}""")
+        assertEquals("", session.draft)
+        assertTrue(session.items.any { (it.kind as? TimelineItem.User)?.text == "look" })
+    }
+
+    @Test
+    fun `the core's numbers are read`() {
+        assertEquals(7L, JsonPrimitive(7).number)
+        assertNull(JsonPrimitive("7").number)
+        assertNull(JsonNull.number)
     }
 }

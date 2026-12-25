@@ -262,8 +262,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     /** The command for this instruction: the unanswered one if it is the same, else a new one. */
     fun attempt(text: String, attachments: List<String>, command: PromptCommand? = null): PromptAttempt {
         unanswered.find { it.text == text && it.attachments == attachments && it.command == command }?.let { return it }
-        return PromptAttempt(text, attachments, command, UuidV7.make(), System.currentTimeMillis())
-            .also { unanswered = (unanswered + it).takeLast(16) }
+        return PromptAttempt(text, attachments, command, UuidV7.make(), System.currentTimeMillis()).also { unanswered = unanswered + it }
     }
 
     /** Answered, or never handed to the channel: a new instruction from now on. */
@@ -670,9 +669,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         val over = body.state == "discarded" || body.state == "rejected"
         // `/compact`, which waited for its turn like an instruction, and never ran.
         if (over) commandOver(command, "compact")?.let(::giveBack)
-        // One this device sent before the app was started again is known from the replay, if whole.
+        // Not known any more, after the app was started again: a failed row has the words and says
+        // how many images it had.
         val words = handed.find { it.id == command }
-            ?: pending.find { it.commandId == command && !it.partial && it.text.isNotEmpty() }?.let { Handed(command, it.text, emptyList()) }
         val back = words != null && comesBack(command, body.state, body.reason)
         if (back) {
             // Nothing reached the agent: the words go back into the composer, once.
