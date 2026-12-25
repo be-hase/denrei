@@ -30,7 +30,7 @@ struct TimelineLayoutTests {
             case .item(let item): item.id
             case let .notice(item, times): "\(item.id)×\(times)"
             case .tools(let items): "[" + items.map(\.id).joined(separator: ",") + "]"
-            case .folded(let fold): "fold(" + fold.items.map(\.id).joined(separator: ",") + ")"
+            case .folded(let fold): (fold.id.hasPrefix("run-") ? "run(" : "fold(") + fold.items.map(\.id).joined(separator: ",") + ")"
             }
         }
     }
@@ -38,11 +38,25 @@ struct TimelineLayoutTests {
     @Test func aFinishedTurnFoldsItsToolsButNotItsReply() {
         let items = [user("u1"), text("a1"), tool("t1"), text("a2"), tool("t2"), tool("t3"), text("r1", final: true),
                      user("u2"), tool("t4"), tool("t5"), tool("t6")]
-        // The last turn runs: its tools stay open, grouped.
-        #expect(shape(TimelineEntry.layout(items, running: true))
-            == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "[t4,t5,t6]"])
         #expect(shape(TimelineEntry.layout(items, running: false))
             == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "fold(t4,t5,t6)"])
+    }
+
+    @Test func aRunningTurnFoldsFinishedToolsNextToEachOther() {
+        let items = [user("u1"), tool("t1"), tool("t2"), tool("t3"), text("a1"), tool("t4"), tool("t5"), text("a2"),
+                     tool("t6"), tool("t7", ok: false), tool("t8"), tool("t9", ok: nil), tool("t10")]
+        // The text between them stays, and so do the call that runs and those after it.
+        #expect(shape(TimelineEntry.layout(items, running: true))
+            == ["u1", "run(t1,t2,t3)", "a1", "[t4,t5]", "a2", "run(t6,t7,t8)", "[t9,t10]"])
+        // Too few have finished.
+        let few = [user("u1"), tool("t1"), tool("t2"), tool("t3", ok: nil)]
+        #expect(shape(TimelineEntry.layout(few, running: true)) == ["u1", "[t1,t2,t3]"])
+        // One whose details show stays where it is.
+        let read = [user("u1"), tool("t1"), tool("t2"), tool("t3"), tool("t4"), tool("t5")]
+        #expect(shape(TimelineEntry.layout(read, running: true, open: ["t4"])) == ["u1", "run(t1,t2,t3)", "[t4,t5]"])
+        #expect(shape(TimelineEntry.layout(read, running: true, open: ["t1"])) == ["u1", "[t1,t2,t3,t4,t5]"])
+        // In an open fold, it shows in there.
+        #expect(shape(TimelineEntry.layout(read, running: true, open: ["t2", "run-t1"])) == ["u1", "run(t1,t2,t3,t4,t5)"])
     }
 
     @Test func aTurnWithFewToolsOrAWarningAmongThemDoesntFold() {
@@ -50,6 +64,9 @@ struct TimelineLayoutTests {
         #expect(shape(TimelineEntry.layout(few, running: false)) == ["u1", "[t1,t2]", "r1"])
         let warned = [user("u1"), tool("t1"), notice("n1", "careful", .warn), tool("t2"), tool("t3")]
         #expect(shape(TimelineEntry.layout(warned, running: false)) == ["u1", "[t1]", "n1×1", "[t2,t3]"])
+        // Those next to each other still do.
+        let more = warned + [tool("t4")]
+        #expect(shape(TimelineEntry.layout(more, running: false)) == ["u1", "[t1]", "n1×1", "run(t2,t3,t4)"])
     }
 
     @Test func theSameNoticeInARowShowsOnce() {

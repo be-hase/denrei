@@ -36,6 +36,8 @@ struct SessionView: View {
     @State private var laidOut = LaidOutEnd()
     /// The folded turns opened.
     @State private var openFolds: Set<String> = []
+    /// The tool calls whose details show.
+    @State private var openTools = OpenTools()
     @State private var voice = VoiceInput()
     @State private var reader = ReplyReader()
     @State private var handsFree = 0
@@ -47,7 +49,7 @@ struct SessionView: View {
     @State private var composerHeight: CGFloat = 0
 
     private var timeline: some View {
-        let entries = TimelineEntry.layout(session.items, running: session.turnRuns)
+        let entries = TimelineEntry.layout(session.items, running: session.turnRuns, open: openTools.rows.union(openFolds))
         // Only the latest instruction says it was delivered; the others say so only when
         // something went otherwise.
         let latest = session.pending.isEmpty
@@ -187,13 +189,22 @@ struct SessionView: View {
         case .folded(let fold):
             FoldedTools(fold: fold, cwd: cwd, open: Binding(
                 get: { openFolds.contains(fold.id) },
-                set: { if $0 { openFolds.insert(fold.id) } else { openFolds.remove(fold.id) } }))
+                set: {
+                    if $0 {
+                        openFolds.insert(fold.id)
+                    } else {
+                        openFolds.remove(fold.id)
+                        // Closed with it: open, they would keep it from folding.
+                        openTools.rows.subtract(fold.items.map(\.id))
+                    }
+                }))
         }
     }
 
     var body: some View {
         timeline
         .environment(host)
+        .opensTools(openTools)
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1306,6 +1317,30 @@ struct SessionHeader: View {
     }
 }
 
+/// Which tool calls show their details, and the diff shown on the whole screen: kept for the
+/// screen, not by each row, because a row is made anew as the calls before it fold.
+@MainActor @Observable final class OpenTools {
+    struct Diff: Identifiable {
+        let id: String
+        let title: String
+        let diff: String
+        let detail: JSONValue?
+    }
+
+    var rows: Set<String> = []
+    var fullScreen: Diff?
+}
+
+extension View {
+    /// The tool calls in this view open as `tools` says.
+    func opensTools(_ tools: OpenTools) -> some View {
+        @Bindable var tools = tools
+        return environment(tools).sheet(item: $tools.fullScreen) {
+            DiffSheet(title: $0.title, diff: $0.diff, detail: $0.detail)
+        }
+    }
+}
+
 /// Tool calls next to each other: one outlined box, a line between them.
 struct ToolGroup: View {
     let items: [TimelineItem]
@@ -1317,7 +1352,7 @@ struct ToolGroup: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if index > 0 { Divider() }
                 if case .tool(let tool) = item.kind {
-                    ToolRow(tool: tool, cwd: cwd).padding(10)
+                    ToolRow(id: item.id, tool: tool, cwd: cwd).padding(10)
                 }
             }
         }
@@ -1325,8 +1360,8 @@ struct ToolGroup: View {
     }
 }
 
-/// The tool calls of a turn that has ended, in one line: how many, the files they edited and
-/// the lines changed, and how many failed or were denied. Tapping shows them.
+/// Tool calls in one line (a turn's that has ended, or finished ones next to each other): how
+/// many, the files they edited and the lines changed, and how many failed or were denied. Tapping shows them.
 private struct FoldedTools: View {
     let fold: TimelineEntry.Fold
     let cwd: String
@@ -1412,19 +1447,23 @@ private struct FoldedTools: View {
 /// One tool call: its name and what it is about, and how it went; tapping shows its diff, or
 /// its input and output.
 private struct ToolRow: View {
+    /// Its timeline item's.
+    let id: String
     let tool: TimelineItem.Tool
     let cwd: String
-    @State private var expanded = false
-    @State private var fullScreen = false
+    @Environment(OpenTools.self) private var open
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         // At the largest text sizes, its parts go one below the other.
         let large = typeSize.isAccessibilitySize
         let parts = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+        let expanded = open.rows.contains(id)
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation { expanded.toggle() }
+                withAnimation {
+                    if expanded { open.rows.remove(id) } else { open.rows.insert(id) }
+                }
             } label: {
                 HStack(spacing: 6) {
                     status
@@ -1463,13 +1502,12 @@ private struct ToolRow: View {
             if expanded {
                 if let diff = tool.diff {
                     DiffView(diff, detail: tool.diffDetail)
-                    Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
-                        .font(.caption)
-                        .buttonStyle(.borderless)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .sheet(isPresented: $fullScreen) {
-                            DiffSheet(title: tool.about(under: cwd), diff: diff, detail: tool.diffDetail)
-                        }
+                    Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        open.fullScreen = .init(id: id, title: tool.about(under: cwd), diff: diff, detail: tool.diffDetail)
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 } else {
                     CodeBlockView(language: String(localized: "Input"), code: tool.input.pretty)
                 }

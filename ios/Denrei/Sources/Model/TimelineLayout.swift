@@ -3,7 +3,8 @@ import Foundation
 
 /// How a session's timeline is laid out on screen (docs/spec/07-ios-app.md#session): the
 /// tool calls next to each other share one box, the same notice said again in a row shows
-/// once with a count, and the tool calls of a turn that has ended fold into one line.
+/// once with a count, the tool calls of a turn that has ended fold into one line, and so do
+/// those next to each other in a turn that runs, but for the one that runs now.
 enum TimelineEntry: Identifiable {
     /// An instruction, a reply, or a notice with something to do.
     case item(TimelineItem)
@@ -11,7 +12,8 @@ enum TimelineEntry: Identifiable {
     case notice(TimelineItem, times: Int)
     /// Tool calls next to each other.
     case tools([TimelineItem])
-    /// The tool calls of a turn that has ended, with the text between them.
+    /// The tool calls of a turn that has ended, with the text between them; or finished ones
+    /// next to each other.
     case folded(Fold)
 
     var id: String {
@@ -22,7 +24,7 @@ enum TimelineEntry: Identifiable {
         }
     }
 
-    /// A turn's tool calls, folded: what its line says.
+    /// Tool calls, folded: what their line says.
     struct Fold {
         var id: String
         var items: [TimelineItem]
@@ -34,9 +36,11 @@ enum TimelineEntry: Identifiable {
         var failed: Int
         var denied: Int
 
-        init(items: [TimelineItem]) {
+        /// `run`: calls next to each other, rather than a turn's. Its line isn't the one its turn
+        /// gets at its end, which starts closed.
+        init(items: [TimelineItem], run: Bool = false) {
             self.items = items
-            id = "fold-" + (items.first?.id ?? "")
+            id = run ? Self.run(items.first) : "fold-" + (items.first?.id ?? "")
             var tools = 0, failed = 0, denied = 0, added = 0, removed = 0
             var files = Set<String>()
             for item in items {
@@ -57,14 +61,19 @@ enum TimelineEntry: Identifiable {
             self.removed = removed
             self.files = files.count
         }
+
+        /// The id of the fold of calls next to each other that starts with `first`.
+        static func run(_ first: TimelineItem?) -> String { "run-" + (first?.id ?? "") }
     }
 
-    /// A turn with fewer tool calls isn't folded: its line would say no less than they do.
+    /// Fewer tool calls aren't folded: their line would say no less than they do.
     static let foldFrom = 3
 
-    /// The entries for `items`. `running`: the last turn hasn't ended, so its tool calls
-    /// stay open.
-    static func layout(_ items: [TimelineItem], running: Bool) -> [TimelineEntry] {
+    /// The entries for `items`. `running`: the last turn hasn't ended, so the text between its
+    /// tool calls stays in view. `open`: the tool calls whose details show, which don't fold
+    /// away from under the reader while the turn runs; and the folds that are open, where they
+    /// show anyway.
+    static func layout(_ items: [TimelineItem], running: Bool, open opened: Set<String> = []) -> [TimelineEntry] {
         // A turn starts at each instruction.
         var turns: [ArraySlice<TimelineItem>] = []
         var start = items.startIndex
@@ -83,10 +92,24 @@ enum TimelineEntry: Identifiable {
                 out.append(.folded(Fold(items: Array(turn[span]))))
                 out += group(turn[(span.upperBound + 1)..<turn.endIndex])
             } else {
-                out += group(turn)
+                out += group(turn).flatMap { foldRun($0, open: opened) }
             }
         }
         return out
+    }
+
+    /// Tool calls next to each other, with those that have finished folded into one line when
+    /// there are enough of them. From the first that still runs or is open, they stay as rows.
+    private static func foldRun(_ entry: TimelineEntry, open: Set<String>) -> [TimelineEntry] {
+        guard case .tools(let items) = entry else { return [entry] }
+        let shown = open.contains(Fold.run(items.first))
+        let done = items.prefix { item in
+            guard case .tool(let tool) = item.kind else { return false }
+            return (tool.ok != nil || tool.untold) && (shown || !open.contains(item.id))
+        }
+        guard done.count >= foldFrom else { return [entry] }
+        let rest = Array(items[done.endIndex...])
+        return [.folded(Fold(items: Array(done), run: true))] + (rest.isEmpty ? [] : [.tools(rest)])
     }
 
     /// The part of a turn that folds: from its first tool call to its last, when it has

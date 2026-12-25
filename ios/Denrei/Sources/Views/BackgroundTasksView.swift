@@ -194,6 +194,8 @@ private struct TaskPage: View {
     @State private var readingEarlier = false
     /// Which rows of a subagent's log are always laid out.
     @State private var laidOut = LaidOutEnd()
+    /// The tool calls in it whose details show.
+    @State private var openTools = OpenTools()
     @State private var problem: String?
     @State private var asking = false
     /// What the Mac said of a cancel still to come.
@@ -379,6 +381,7 @@ private struct TaskPage: View {
         }
         .padding([.horizontal, .bottom])
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opensTools(openTools)
     }
 
     @ViewBuilder
