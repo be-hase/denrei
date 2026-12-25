@@ -7,6 +7,22 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.5</title>
+      <pubDate>Fri, 25 Dec 2026 08:57:50 GMT</pubDate>
+      <sparkle:version>11</sparkle:version>
+      <sparkle:shortVersionString>0.2.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.5</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Fixed: Claude Code's models were named without their version** ("Opus" instead of "Opus 5.6") on Macs where Claude Code goes through a gateway, an API key or a cloud provider. Only the name shown was wrong; the model that ran was the right one.
+
+Nothing else changed. The iPhone app works as before.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.5/denrei-mac-0.2.5.zip" length="18682578" type="application/octet-stream" sparkle:edSignature="jDL2kZypPIdBx29G3aMtph5atvFbq9uAnqK0U7NlPoMkvY/2vryUDWyJIxANjrwwZ6TRriO5Evb/+N5Qx6zeBQ=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.4</title>
       <pubDate>Fri, 25 Dec 2026 08:23:47 GMT</pubDate>
       <sparkle:version>10</sparkle:version>
