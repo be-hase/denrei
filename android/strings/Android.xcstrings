@@ -1,0 +1,346 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Back" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "戻る"
+          }
+        }
+      }
+    },
+    "Can't reach the Mac: %@. If local network access is off for denrei, turn it on in Settings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't reach the Mac: %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに接続できません：%@。"
+          }
+        }
+      }
+    },
+    "Face ID for approvals" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm approvals with the screen lock"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認時に画面ロックで確認"
+          }
+        }
+      }
+    },
+    "My iPhone" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "My phone"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自分のスマートフォン"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を開く"
+          }
+        }
+      }
+    },
+    "Paste" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペースト"
+          }
+        }
+      }
+    },
+    "Set a passcode first" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set a screen lock first"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先に画面ロックを設定してください"
+          }
+        }
+      }
+    },
+    "Set a passcode on this device to unlock denrei." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set a screen lock on this device to unlock denrei."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのロックを解除するには、このデバイスに画面ロックを設定してください。"
+          }
+        }
+      }
+    },
+    "Share" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共有"
+          }
+        }
+      }
+    },
+    "Speech is recognized on this iPhone. Automatic follows the keyboard's language." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic follows this device's language."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「自動」ではこのデバイスの言語に合わせます。"
+          }
+        }
+      }
+    },
+    "Speech is recognized on this iPhone. Automatic follows the keyboard's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic follows this device's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「自動」ではこのデバイスの言語に合わせます。ハンズフリーでは、ヘッドフォンの使用中、返答を読み上げたあとに再び聞き取り、話した内容を送信します。"
+          }
+        }
+      }
+    },
+    "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or this device's hotspot?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、denreiが実行中であること、同じWi-Fiまたはこのデバイスのテザリングに接続していることを確認してください。"
+          }
+        }
+      }
+    },
+    "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or this device's hotspot?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークでMacが見つかりませんでした。MacにQRコードが表示されたままになっていること、同じWi-Fiまたはこのデバイスのテザリングに接続していることを確認してください。"
+          }
+        }
+      }
+    },
+    "The app lock and Face ID for approvals need a passcode on this device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app lock and confirming approvals need a screen lock on this device."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリのロックと承認時の確認には、このデバイスの画面ロックが必要です。"
+          }
+        }
+      }
+    },
+    "This Mac uses the local network only. Join its Wi-Fi, or share this iPhone's connection with it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac uses the local network only. Join its Wi-Fi, or connect it to this device's hotspot."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacはローカルネットワークだけを使います。Macと同じWi-Fiにつなぐか、このデバイスのテザリングにMacをつないでください。"
+          }
+        }
+      }
+    },
+    "This device has no speech recognition of its own, so there is no voice input: denrei never sends audio over the network." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスには端末内の音声認識がないため、音声入力は使えません。denreiが音声をネットワークに送ることはありません。"
+          }
+        }
+      }
+    },
+    "This device is getting speech recognition for %@. Try again in a while." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@の音声認識をダウンロードしています。しばらくしてからもう一度お試しください。"
+          }
+        }
+      }
+    },
+    "This device's key or its list of Macs can't be read. To start over, clear denrei's storage in Android's settings, then pair again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの鍵、またはMacのリストを読み込めません。最初からやり直すには、Androidの設定でdenreiのストレージを消去し、もう一度ペアリングしてください。"
+          }
+        }
+      }
+    },
+    "This network can't connect directly to %@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network can't connect directly to %1$@. Try this device's hotspot, or the same Wi-Fi as %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークから%1$@に直接接続できません。このデバイスのテザリングか、%2$@と同じWi-Fiをお試しください。"
+          }
+        }
+      }
+    },
+    "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network can't connect directly to the Mac. Try this device's hotspot, or the same Wi-Fi as the Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークからMacに直接接続できません。このデバイスのテザリングか、Macと同じWi-Fiをお試しください。"
+          }
+        }
+      }
+    },
+    "Update denrei on this iPhone." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update denrei on this device."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのdenreiをアップデートしてください。"
+          }
+        }
+      }
+    },
+    "denrei can't start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiを起動できません"
+          }
+        }
+      }
+    },
+    "denrei can't use the camera. Allow it in Android's settings, or paste the link below." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはカメラを使えません。Androidの設定で許可するか、下にリンクをペーストしてください。"
+          }
+        }
+      }
+    },
+    "denrei is locked" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiはロックされています"
+          }
+        }
+      }
+    },
+    "this iPhone's denrei is too old" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "this device's denrei is too old"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのdenreiが古すぎます"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

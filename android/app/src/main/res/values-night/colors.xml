@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget's; the app's own are in Theme.kt. -->
+<resources>
+    <color name="widget_background">#191B22</color>
+    <color name="widget_text">#F0F1F6</color>
+    <color name="widget_quiet">#A6A9B4</color>
+    <color name="widget_needs_you">#FFB077</color>
+</resources>

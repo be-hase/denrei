@@ -1,6 +1,6 @@
 # Open questions
 
-When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-22: milestones M1 to M11 are built, and M12 is in progress ([09-roadmap](spec/09-roadmap.md)).
+When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-26: milestones M1 to M11 and M13 are built, and M12 is in progress ([09-roadmap](spec/09-roadmap.md)).
 
 | # | Question | Status |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | [Q24](#q24-starting-a-codex-turn-only-on-an-idle-thread) | Starting a Codex turn only on an idle thread | Open |
 | [Q25](#q25-a-hand-off-to-a-terminal-across-a-daemon-restart) | A hand-off to a terminal across a daemon restart | Open |
 | [Q26](#q26-conversations-in-the-claude-desktop-app) | Conversations in the Claude desktop app | Open |
+| [Q27](#q27-the-android-app-on-real-devices) | The Android app on real devices | Open |
+| [Q28](#q28-androids-local-network-permission) | Android's local network permission | Open |
 
 ## Questions
 
@@ -272,6 +274,18 @@ How does a Claude Code conversation move between a device and the Claude desktop
 - **How to check:** whether `claude --desktop --resume <id>` (documented by Claude Code) opens a conversation made with `-p`, so that the Mac app's menu could offer it; and what ends the desktop app's process for a conversation (archiving it, closing it, quitting the app), so that a device can say what to do.
 - **Status: Open.** Raised on 2026-12-23, from Claude Code's documentation and the records on one Mac.
 - **Note (2026-12-23):** using a conversation from a device while the app shows it is settled by [ADR-0027](adr/0027-going-on-with-what-the-mac-has-open.md), checked with a process started as the app starts it (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`, stream-json), not with the app itself. A schedule made with `CronCreate` goes on in the next process that resumes the conversation, whichever program starts it, with nothing written to the transcript about it (Claude Code 2.1.357). What is left: whether the app's process shows `busy` and `waiting` in its record as that one did.
+
+### Q27. The Android app on real devices
+
+The app has run in an emulator only, where a script tells it where the Mac is.
+
+- **To check:** finding a Mac with `NsdManager` on Wi-Fi, on a hotspot of the phone's and on the Personal Hotspot of an iPhone; the internet path from the app, from a cellular network too; moving between the paths; how soon a channel is resumed after the system froze the app; signing with the Keystore of several makers; on-device dictation in Japanese and English, and hands-free with a headset.
+
+### Q28. Android's local network permission
+
+Android 17 has a permission for the local network (`ACCESS_LOCAL_NETWORK`), which an app that targets it has to ask for. The app targets Android 16 (API 36), which doesn't.
+
+- **To decide:** when the app asks, and what it says when it is refused, before it targets API 37.
 
 ## Checked behavior
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what the system shows. The app's own texts are in the string catalogs (Strings.kt). -->
+<resources>
+    <string name="app_name" translatable="false">denrei</string>
+    <string name="widget_name">Needs You</string>
+    <string name="widget_description">Sessions waiting for you, as denrei last saw them.</string>
+</resources>

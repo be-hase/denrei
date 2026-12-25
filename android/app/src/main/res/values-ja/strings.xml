@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what the system shows. The app's own texts are in the string catalogs (Strings.kt). -->
+<resources>
+    <string name="widget_name">対応待ち</string>
+    <string name="widget_description">対応待ちのセッションの数です（denreiが最後に確認した時点）。</string>
+</resources>

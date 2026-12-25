@@ -1,0 +1,104 @@
+package dev.hsbrysk.denrei
+
+import dev.hsbrysk.denrei.model.Attention
+import dev.hsbrysk.denrei.model.HostConnection
+import dev.hsbrysk.denrei.model.Section
+import dev.hsbrysk.denrei.model.TimelineItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class HostConnectionTest {
+    private val host by lazy { host() }
+    private var seq = 0
+
+    @Before
+    fun prepare() {
+        onMain()
+        useStrings()
+    }
+
+    private fun summary(id: String, more: String = "") =
+        """"id":"$id","agent":"claude","cwd":"/src/shop","surface":"launched","rc":true,"status":"active","turn":"idle"$more"""
+
+    private fun HostConnection.welcome(vararg sessions: String) {
+        says("""{"t":"welcome","host":{"name":"Desk"},"sessions":[${sessions.joinToString { "{$it}" }}]}""")
+        says("""{"t":"caught_up"}""")
+    }
+
+    private fun event(session: String, body: String) = host.says("""{"t":"event","s":"$session","seq":${++seq},"at":${seq * 1000L},$body}""")
+
+    private fun update(id: String, turn: String) =
+        event(id, """"kind":"session.updated",${summary(id).replace("\"turn\":\"idle\"", "\"turn\":\"$turn\"")}""")
+
+    @Test
+    fun `a welcome brings the sessions, and one it lacks has ended`() {
+        host.welcome(summary("a"), summary("b"))
+        assertEquals("Desk", host.name)
+        assertEquals(setOf("a", "b"), host.sessions(Section.IDLE).map { it.id }.toSet())
+        host.welcome(summary("b"))
+        assertEquals(listOf("a"), host.sessions(Section.ENDED).map { it.id })
+    }
+
+    @Test
+    fun `a session's timeline follows its events`() {
+        host.welcome(summary("a"))
+        event("a", """"kind":"message.user","origin":"device","command_id":"c1","text":"run it"""")
+        event("a", """"kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"Bash: ls","input":{"command":"ls"}""")
+        event("a", """"kind":"tool.finished","tool_use_id":"t1","ok":true,"excerpt":"x"""")
+        event("a", """"kind":"message.assistant","final":true,"markdown":"done"""")
+        event("a", """"kind":"something.new","of":"a later Mac"""")
+        val session = host.sessions.getValue("a")
+        val kinds = session.items.map { it.kind }
+        assertEquals("run it", (kinds[0] as TimelineItem.User).text)
+        assertEquals(true, (kinds[1] as TimelineItem.Tool).ok)
+        assertEquals("done", (kinds[2] as TimelineItem.Assistant).markdown)
+        assertEquals(3, kinds.size)
+        // Without a title, it is called by its latest instruction.
+        assertEquals("run it", session.title)
+    }
+
+    @Test
+    fun `an approval opens, and closes once it is answered anywhere`() {
+        host.welcome(summary("a"))
+        update("a", "awaiting_approval")
+        event("a", """"kind":"approval.requested","n":3,"tool":"Bash","summary":"Bash: ls","input":{"command":"ls"},"displayable":true""")
+        val session = host.sessions.getValue("a")
+        assertEquals(3L, session.approval?.n)
+        assertEquals(true, session.approval?.exact)
+        assertEquals(1, host.needsAttention)
+        event("a", """"kind":"approval.resolved","n":3,"decision":"allow"""")
+        assertNull(session.approval)
+    }
+
+    @Test
+    fun `an approval with a key twice is marked`() {
+        host.welcome(summary("a"))
+        update("a", "awaiting_approval")
+        event("a", """"kind":"approval.requested","n":1,"tool":"Bash","summary":"","input":{"command":"ls","command":"rm"},"displayable":true""")
+        assertEquals(false, host.sessions.getValue("a").approval?.exact)
+    }
+
+    @Test
+    fun `the widget keeps what each Mac had`() {
+        val kept = KeptInMemory()
+        val attention = Attention(kept)
+        assertNull(attention.shown().seen)
+        host.welcome(summary("a"))
+        assertTrue(attention.saw(host, 1))
+        assertFalse(attention.saw(host, 2))
+        assertEquals(Attention.Shown(0, null, 2), attention.shown())
+        update("a", "awaiting_approval")
+        assertTrue(attention.saw(host, 3))
+        // After a restart, and with another Mac connected.
+        val again = Attention(kept)
+        assertTrue(again.saw("h2", 2, Attention.First("h2", "z", "Z"), 4))
+        assertEquals(3, again.shown().count)
+        assertEquals(4L, again.shown().seen)
+        assertTrue(again.keepOnly(setOf("h1")))
+        assertEquals(Attention.Shown(1, Attention.First("h1", "a", "shop"), 3), again.shown())
+    }
+}

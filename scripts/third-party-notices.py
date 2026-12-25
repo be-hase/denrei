@@ -5,13 +5,16 @@ built from, with the crate's own license files.
   scripts/third-party-notices.py          writes them
   scripts/third-party-notices.py --check  changes nothing, and fails if a checked-in file isn't
                                           what it would write
-  --app mac|ios                           only that app's file
+  --app mac|ios|android                   only that app's file
 
-Two files, each for what one app ships:
+Three files, each for what one app ships:
   mac/DenreiMac/Resources/ThirdPartyNotices.txt  the `denrei` binary the Mac app bundles
                                                  (aarch64-apple-darwin and x86_64-apple-darwin)
   ios/Denrei/Resources/ThirdPartyNotices.txt     the denrei-rtc library the iOS app links
                                                  (aarch64-apple-ios)
+  android/app/src/main/assets/ThirdPartyNotices.txt
+                                                 the denrei-device library in the Android app
+                                                 (aarch64-linux-android and x86_64-linux-android)
 
 The crates are those `cargo tree -e normal` lists for the package on those targets, as a release
 build of that package resolves them: dependencies only for tests or for build scripts are left
@@ -53,6 +56,10 @@ fails when a project.yml or Package.swift under ios/ or mac/ names a package fro
 SWIFT_PACKAGES doesn't list for that app, pins it other than to that exact version, or when a
 listed one is no longer named, so the notices follow the packages. mac/scripts/release.sh checks
 that the package it built with has the same license file and the framework that version.
+
+The libraries the Android app ships are those of android/app/gradle.lockfile, which Gradle keeps a
+release build to. JAVA_LIBRARIES below has their licenses, by group: the script fails for a
+library of a group it doesn't list, so a new one is looked at first.
 """
 
 import argparse
@@ -91,6 +98,52 @@ OUTPUTS = [
                        "replies, the Swift package below.",
         "intro": "This app and its extensions are built from denrei's own code and, for the "
                  "connection over the internet, the Rust crates below.",
+    },
+    {
+        "app": "android",
+        "path": "android/app/src/main/assets/ThirdPartyNotices.txt",
+        "package": "denrei-device",
+        "targets": ["aarch64-linux-android", "x86_64-linux-android"],
+        "title": "denrei",
+        "java_intro": "This app is built from denrei's own code and the libraries below.",
+        "intro": "Its core, which connects to the Macs, is built from denrei's own code and the "
+                 "Rust crates below.",
+    },
+]
+
+# The libraries of the Android app, by who publishes them: the groups in Gradle's lock file ("x"
+# also stands for "x.y"), the license their packages declare, and its files. The packages under the
+# Apache License state no copyright and have no NOTICE file, but for the one listed here.
+GRADLE_LOCK = os.path.join(ROOT, "android", "app", "gradle.lockfile")
+APACHE = {"LICENSE": "LICENSE-APACHE"}
+JAVA_LIBRARIES = [
+    {
+        "name": "AndroidX", "groups": ["androidx"], "license": "Apache-2.0 AND BSD-3-Clause",
+        "note": "camera-core includes libyuv, under the BSD 3-Clause license.",
+        "files": {**APACHE, "LICENSE of libyuv": "scripts/licenses/android/libyuv-LICENSE.txt"},
+    },
+    {
+        "name": "Kotlin", "groups": ["org.jetbrains"], "license": "Apache-2.0", "files": APACHE,
+    },
+    {
+        "name": "Google's libraries for Java", "license": "Apache-2.0", "files": APACHE,
+        "groups": ["com.google.auto.value", "com.google.code.findbugs", "com.google.dagger",
+                   "com.google.errorprone", "com.google.guava", "com.google.j2objc"],
+    },
+    {"name": "ZXing", "groups": ["com.google.zxing"], "license": "Apache-2.0", "files": APACHE},
+    {"name": "JSpecify", "groups": ["org.jspecify"], "license": "Apache-2.0", "files": APACHE},
+    {"name": "javax.inject", "groups": ["javax.inject"], "license": "Apache-2.0", "files": APACHE},
+    {
+        "name": "Jakarta Dependency Injection", "groups": ["jakarta.inject"], "license": "Apache-2.0",
+        "files": {**APACHE, "NOTICE": "scripts/licenses/android/jakarta.inject-NOTICE.md"},
+    },
+    {
+        "name": "commonmark-java", "groups": ["org.commonmark"], "license": "BSD-2-Clause",
+        "files": {"LICENSE": "scripts/licenses/android/commonmark-LICENSE.txt"},
+    },
+    {
+        "name": "Checker Framework qualifiers", "groups": ["org.checkerframework"], "license": "MIT",
+        "files": {"LICENSE": "scripts/licenses/android/checker-qual-LICENSE.txt"},
     },
 ]
 
@@ -138,6 +191,25 @@ ALLOWLIST = {
         "license": "MIT",
         "copyright": ["Copyright (c) Martin Algesten and Thomas Eizinger"],
         "source": "the authors in the crate's Cargo.toml",
+    },
+    # Their repositories have the license files, which the packages leave out.
+    ("jni", "0.22.5"): {
+        "declared": "MIT OR Apache-2.0",
+        "license": "MIT",
+        "copyright": ["Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors"],
+        "source": "the LICENSE-MIT of its repository (jni-rs/jni-rs, v0.22.5)",
+    },
+    ("jni-macros", "0.22.5"): {
+        "declared": "MIT OR Apache-2.0",
+        "license": "MIT",
+        "copyright": ["Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors"],
+        "source": "the LICENSE-MIT of its repository (jni-rs/jni-rs, v0.22.5)",
+    },
+    ("jni-sys-macros", "0.4.1"): {
+        "declared": "MIT OR Apache-2.0",
+        "license": "MIT",
+        "copyright": ["Copyright (c) 2015 The rust-jni-sys Developers"],
+        "source": "the LICENSE-MIT of its repository (jni-rs/jni-sys)",
     },
 }
 
@@ -304,6 +376,7 @@ def describe(entry, texts):
     lines = [head]
     if entry.get("note"):
         lines.append(f"  {entry['note']}")
+    lines += [f"  {line}" for line in entry.get("parts", [])]
     for label, copyright, body in entry["files"]:
         bodies = [b for b in (body if isinstance(body, list) else [body]) if b]
         numbers = ", ".join(f"[{texts.number(b)}]" for b in bodies)
@@ -322,13 +395,18 @@ def file_entries(directory, files):
     return entries
 
 
-def render(output, crates, own, std, swift):
+def render(output, crates, own, std, swift, java):
     texts = Texts()
     lines = [f"{output['title']}: licenses", ""]
     lines += describe(own, texts)
     if swift:
         lines += ["", output["swift_intro"], "", "Swift packages", "--------------", ""]
         for entry in swift:
+            lines += describe(entry, texts) + [""]
+        lines.pop()
+    if java:
+        lines += ["", output["java_intro"], "", "Libraries", "---------", ""]
+        for entry in java:
             lines += describe(entry, texts) + [""]
         lines.pop()
     lines += ["", output["intro"], "", "Rust crates", "-----------", ""]
@@ -538,8 +616,38 @@ def swift_entries(packages):
     return entries
 
 
+def java_entries():
+    """The Android app's libraries, those of one publisher together, each with its version."""
+    if not os.path.isfile(GRADLE_LOCK):
+        raise Failure(f"{os.path.relpath(GRADLE_LOCK, ROOT)} is missing (android/app/build.gradle.kts "
+                      "says how to write it)")
+    shipped, unknown = {}, []
+    for line in open(GRADLE_LOCK).read().splitlines():
+        coordinates, _, configurations = line.partition("=")
+        if line.startswith("#") or "releaseRuntimeClasspath" not in configurations.split(","):
+            continue
+        group, name, version = coordinates.split(":")
+        publisher = next((i for i, p in enumerate(JAVA_LIBRARIES)
+                          if any(group == g or group.startswith(g + ".") for g in p["groups"])), None)
+        if publisher is None:
+            unknown.append(coordinates)
+        else:
+            shipped.setdefault(publisher, []).append(f"{group}:{name} {version}")
+    if unknown:
+        raise Failure("JAVA_LIBRARIES has no license for: " + ", ".join(unknown))
+    unused = [p["name"] for i, p in enumerate(JAVA_LIBRARIES) if i not in shipped]
+    if unused:
+        raise Failure("the Android app ships nothing of these JAVA_LIBRARIES: " + ", ".join(unused))
+    return [{
+        "name": p["name"], "version": "", "license": p["license"], "note": p.get("note"),
+        "parts": sorted(shipped[i]),
+        "files": [(label, *split_copyright(read_text(os.path.join(ROOT, file))))
+                  for label, file in p["files"].items()],
+    } for i, p in enumerate(JAVA_LIBRARIES)]
+
+
 def generate(outputs):
-    swift = check_swift_packages([o["app"] for o in outputs])
+    swift = check_swift_packages([o["app"] for o in outputs if o["app"] in SWIFT_PACKAGES])
     metadata = json.loads(cargo(["metadata", "--format-version", "1"]))
     members = set(metadata["workspace_members"])
     packages = {}
@@ -610,12 +718,14 @@ def generate(outputs):
                 missing.append(f"  {p['name']} {p['version']} ({p['license']}): {directory}")
                 continue
             crates.append(entry)
-        results[output["path"]] = render(output, crates, own, std, swift_entries(swift[output["app"]]))
+        results[output["path"]] = render(
+            output, crates, own, std, swift_entries(swift.get(output["app"], [])),
+            java_entries() if output["app"] == "android" else [])
     if missing:
         raise Failure("no license file in these crates; add the file's text, or an ALLOWLIST "
                       "entry with the license's standard text and the copyright:\n"
                       + "\n".join(sorted(set(missing))))
-    # An entry may be for the other app's crates when only one app's notices are made.
+    # An entry may be for another app's crates when only one app's notices are made.
     unused = sorted(set(ALLOWLIST) - used) if len(outputs) == len(OUTPUTS) else []
     if unused:
         raise Failure("ALLOWLIST entries for crates no app ships (a new version?): "

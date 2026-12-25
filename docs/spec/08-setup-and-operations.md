@@ -299,7 +299,8 @@ Everything can be built from this repository. A self-built iOS app is a differen
 2. [Deploy your gateway](#deploy-your-gateway), for the internet path.
 3. Put your values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig` ([Local settings](#local-settings)).
 4. [Build and install denrei for Mac](#build-and-install-denrei-for-mac), then [the iOS app](#build-and-install-the-ios-app).
-5. Pair as in [2](#2-install-the-ios-app-and-pair), from its step 2.
+5. For Android, [build and install the Android app](#build-and-install-the-android-app).
+6. Pair as in [2](#2-install-the-ios-app-and-pair), from its step 2.
 
 ### What building needs
 
@@ -422,6 +423,16 @@ DenreiKit links the internet path's library, `denrei-rtc`, as the binary target 
 - **Size.** The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
 - **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
+### Build and install the Android app
+
+It needs no account. [android/README.md](../../android/README.md) says what to install, and where your gateway goes.
+
+```sh
+cd android
+./gradlew :app:installDebug      # on the device connected with USB debugging on
+cd ..
+```
+
 ### Running the iOS app in the simulator
 
 Without a device, the app runs in the simulator. There is no Secure Enclave there, so it uses a software key in the Keychain. The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A Debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
@@ -436,6 +447,10 @@ cd ..
 ```
 
 The link is the one **Copy Link** copies below the QR code (in the Mac app's **Pair a New Device…**, or by `denrei pair` with an unsigned daemon). The app takes it as a link opened from outside: it stops at the step that asks whether to pair, and goes on only after **Continue**.
+
+### Running the Android app in the emulator
+
+An emulator has a network of its own, where the app doesn't find a Mac. `scripts/android-emulator.py` runs a daemon with fake agents in a temporary directory, tells a debug build of the app where that is, and opens a pairing link in it; confirm the words in the app. Its header says how to build what it needs, and `scripts/fake_agents.py` which instructions the agents know (`approve: ls` asks for an approval).
 
 ### Trying it without the app
 
@@ -745,17 +760,18 @@ The EdDSA (Ed25519) key that signs every update. The app holds its public key (`
 
 ### Third-party notices
 
-Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **About denrei for Mac > Acknowledgements…** window, the iOS app in **Settings > Acknowledgements**.
+Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **About denrei for Mac > Acknowledgements…** window, the iOS app and the Android app in **Settings > Acknowledgements**.
 
 | File | What it covers |
 | --- | --- |
 | `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The Mac app's Swift package, Sparkle, and the `denrei` binary it bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
 | `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-rtc, which the iOS app and its extensions link, for `aarch64-apple-ios` |
+| `android/app/src/main/assets/ThirdPartyNotices.txt` | The Android app's libraries, and denrei-device, for `aarch64-linux-android` and `x86_64-linux-android` |
 
-`scripts/third-party-notices.py` writes both from `daemon/Cargo.lock`. Each file has, in this order:
+`scripts/third-party-notices.py` writes them from `daemon/Cargo.lock`. Each file has, in this order:
 
 1. denrei's own license (MIT or Apache-2.0);
-2. in the Mac app's file, the Swift packages from outside the repository (below);
+2. the Swift packages from outside the repository (below), and in the Android app's file the libraries of `android/app/gradle.lockfile`, by publisher, with the licenses the script lists for them. It fails for a publisher it doesn't list;
 3. every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept), with:
    - its version;
    - its declared license;

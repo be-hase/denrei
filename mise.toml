@@ -1,4 +1,5 @@
 [tools]
+java = "temurin-17.0.17+10"
 rust = "1.98.1"
 node = "26.15.0"
 xcodegen = "2.49.1"

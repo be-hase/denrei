@@ -1,0 +1,34 @@
+package dev.hsbrysk.denrei.core
+
+/** The core, `denrei-device` in Rust (`daemon/crates/denrei-device/src/jni.rs`). Text is UTF-8. */
+internal object Native {
+    init {
+        System.loadLibrary("denrei_device")
+    }
+
+    @JvmStatic
+    external fun create(platform: Platform, setup: ByteArray): Long
+
+    /** Runs a command. Throws for one that can't be read, which is this app's mistake. */
+    @JvmStatic
+    external fun call(device: Long, command: ByteArray): ByteArray
+}
+
+/**
+ * What the core asks of the app, from its own threads. It holds locks meanwhile: nothing here
+ * may call the core.
+ */
+internal interface Platform {
+    /** Answers with JSON: `{"status", "retry_after", "body"}`, or `{"error"}`. */
+    fun post(url: ByteArray, body: ByteArray): ByteArray
+
+    /** Stores a Mac whose details changed; false if it couldn't be. */
+    fun store(host: ByteArray): Boolean
+
+    fun event(host: ByteArray, kind: ByteArray, json: ByteArray)
+
+    fun log(line: ByteArray)
+
+    /** Signs with the device's key: ECDSA with SHA-256, in DER. */
+    fun sign(message: ByteArray): ByteArray?
+}

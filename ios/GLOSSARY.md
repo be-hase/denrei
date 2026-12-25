@@ -1,6 +1,6 @@
 # Japanese terms
 
-The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target (`Localizable.xcstrings`, and `InfoPlist.xcstrings` for the apps' Info.plist texts), of DenreiKit and of DenreiControl. `LocalizationTests` in DenreiKit checks that one English text has one Japanese text across all of them ([07-ios-app](../docs/spec/07-ios-app.md#accessibility-and-localization)).
+The apps are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target (`Localizable.xcstrings`, and `InfoPlist.xcstrings` for the apps' Info.plist texts), of DenreiKit and of DenreiControl; the Android app takes those of the iOS app, with `android/strings/Android.xcstrings` over them. `LocalizationTests` in DenreiKit checks that one English text has one Japanese text across all of them ([07-ios-app](../docs/spec/07-ios-app.md#accessibility-and-localization)).
 
 | English | Japanese | Notes |
 | --- | --- | --- |

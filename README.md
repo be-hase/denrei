@@ -1,13 +1,13 @@
 # denrei
 
-Remote control for Claude Code and Codex from your iPhone. Your iPhone talks to your Mac directly; no server carries your conversations.
+Remote control for Claude Code and Codex from your iPhone or Android phone. Your phone talks to your Mac directly; no server carries your conversations.
 
 Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](https://denrei.hsbrysk.dev/privacy/), [support](https://denrei.hsbrysk.dev/support/))
 
 > **Status: early release.**
 >
 > - **Released:** denrei for Mac 0.2.7, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
-> - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)).
+> - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)). The Android app is built the same way ([android/README.md](android/README.md)), and has run only in an emulator.
 > - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through the relay of a deployed gateway. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/09-roadmap.md)).
 
 ## What it does
@@ -35,6 +35,7 @@ Claude Code and Codex both have official remote control features. Some environme
 | The daemon (`denrei`, Rust) | Runs the sessions you start or resume from the phone: Claude Code as a process of its own, Codex as a thread on your own Codex app-server. Passes on your instructions and your answers to approvals, and keeps each session's event log for the phone |
 | denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
 | The denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
+| The denrei Android app | The same on Android, with the device side of the protocol from the Rust workspace |
 | The gateway | A small Cloudflare Worker that the daemon keeps a connection to. It relays the sealed requests that let the two sides find each other over the internet, and stores nothing |
 
 The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through the gateway's relay. The agents run on your Mac, with your own settings and sign-in.
@@ -99,9 +100,10 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/spec/](docs/spec/00-overview.md) | Design specification |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
-| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too |
+| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too, and `denrei-device`, the device side for the Android app |
 | [mac/](mac/README.md) | denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
+| [android/](android/README.md) | The Android app |
 | [gateway/](gateway/README.md) | The gateway and its relay (Cloudflare Worker, deployed with the `cf` CLI) |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
 | [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |

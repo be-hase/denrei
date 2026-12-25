@@ -12,6 +12,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identiti
 | Gateway | Cloudflare (the project's account for official builds) | A Worker that relays sealed messages. Each Mac's daemon keeps a WebSocket open to the host's Durable Object, and devices send it relay requests under the host's grants: offers for the internet path, pairing offers, sealed commands and unpairings. The object forwards each to the daemon and returns the daemon's sealed reply. It stores nothing, and never carries channel content ([04-transport](04-transport.md#relay)) |
 | Website | GitHub Pages (`denrei.hsbrysk.dev`) | The project's pages, the privacy policy and support (`site/`), and the Mac app's appcast (`appcast.xml`) ([08-setup-and-operations](08-setup-and-operations.md#publishing-the-mac-app)) |
 | denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
+| denrei for Android | Android | The same, with sharing to a session and the widget, on the device core `denrei-device` ([10-android-app](10-android-app.md)) |
 | Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
 | Widget extension | iPhone / iPad | The attention widget: how many sessions need you, as the app last saw them ([07-ios-app](07-ios-app.md#widget)) |
 
@@ -435,6 +436,9 @@ ios/                     Xcode project (generated from project.yml with XcodeGen
   DenreiShare/, DenreiWidgets/   the share extension and the widget extension
   DenreiKit/             Swift package shared by the app and extensions: protocol, crypto, transport
   DenreiTests/, DenreiScreens/   unit tests; screenshots and accessibility audits
+android/                 Gradle project
+  app/                   the Android app (Kotlin); builds denrei-device for it
+  strings/               the texts of the Android app alone
 protocol/                test vectors used by both Rust and Swift tests, and the fingerprint word list
 scripts/                 end-to-end tests and build checks
 site/                    the website (GitHub Pages), with the Mac app's appcast

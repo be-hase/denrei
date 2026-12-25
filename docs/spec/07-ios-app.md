@@ -2,6 +2,8 @@
 
 Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
 
+The Android app follows this page too, but for what [10-android-app](10-android-app.md) says.
+
 ## Targets
 
 | Target | Kind | Purpose |

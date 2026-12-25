@@ -1,6 +1,6 @@
 # denrei
 
-Remote control for Claude Code and Codex from an iPhone: the iPhone talks to the Mac directly, and a small gateway relays the sealed requests that set up connections over the internet; it never carries the conversation. [README.md](README.md) explains the pieces and the repository map; [docs/spec/](docs/spec/00-overview.md) is the design.
+Remote control for Claude Code and Codex from an iPhone or an Android phone: the phone talks to the Mac directly, and a small gateway relays the sealed requests that set up connections over the internet; it never carries the conversation. [README.md](README.md) explains the pieces and the repository map; [docs/spec/](docs/spec/00-overview.md) is the design.
 
 ## Where things are
 
@@ -10,13 +10,14 @@ Remote control for Claude Code and Codex from an iPhone: the iPhone talks to the
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
 | `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |
+| `android/` | The Android app; it builds and loads `denrei-device` ([README](android/README.md)) | Kotlin |
 | `gateway/` | The gateway and its relay, a Cloudflare Worker | TypeScript |
 | `protocol/` | Test vectors (`vectors/denrei-1.json`, used by Rust, Swift and TypeScript) and the fingerprint word list (Rust and Swift) | JSON, text |
 | `docs/spec/`, `docs/adr/`, `docs/model/` | Specification, decision records, formal models (Quint and ProVerif; the Kani proofs are in the crates) | Markdown, Quint, ProVerif |
 | `scripts/` | End-to-end checks, the `denrei-rtc` xcframework build, the release build check, third-party notices | Python, shell |
 | `site/` | The website on GitHub Pages, with the Mac app's Sparkle appcast | HTML |
 
-Toolchains are pinned in `mise.toml` (Rust, Node, XcodeGen); `mise install` provides them. Xcode 26 builds the apps. The iOS library also needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`).
+Toolchains are pinned in `mise.toml` (Rust, Node, XcodeGen, Java); `mise install` provides them. Xcode 26 builds the apps. The iOS library also needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`), and the Android app `aarch64-linux-android` and `x86_64-linux-android`, the Android SDK and its NDK.
 
 ## Building and checking
 
@@ -42,6 +43,7 @@ scripts/build-rtc-xcframework.sh
 (cd ios && xcodegen generate && xcodebuild -project Denrei.xcodeproj -scheme Denrei -destination 'platform=iOS Simulator,name=<simulator>' -derivedDataPath build/dd test)   # DenreiTests
 ```
 
+- **Android:** `(cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)`. `scripts/android-emulator.py` runs a daemon with fake agents for the app in an emulator.
 - **End-to-end checks.** `scripts/*-e2e*.py` run a daemon in a temporary directory and never touch the real setup. Each script's header says what to build; [08-setup-and-operations](docs/spec/08-setup-and-operations.md#end-to-end-checks) describes most of them. Their agents are fakes (`scripts/fake_agents.py`): no model is called.
 - **Trying the host side by hand.** `denrei dev-client` stands in for the phone ([README](README.md#the-host-side-in-a-terminal)). Next to a running denrei for Mac, give the daemon and the dev client one `DENREI_HOME` of their own.
 - **Formal models.** [docs/model/](docs/model/README.md) says how to run Quint, ProVerif and Kani.
@@ -51,11 +53,11 @@ scripts/build-rtc-xcframework.sh
 
 - **The spec describes the code.** A change in behavior changes `docs/spec/` (and the READMEs it touches) in the same commit. A decision that closes off alternatives gets an ADR. Open questions go in `docs/open-questions.md`.
 - **The spec and READMEs describe the current design** in the present tense, as if it had always been this way: no history, no "previously", no "now", no comparison with other projects or earlier versions. Git keeps the history. ADRs and `docs/open-questions.md` are the exception: they carry dates, and say what amends or supersedes what (their headers say how).
-- **The protocol has two ends and a gateway.** A change to the wire format changes `denrei-proto` and DenreiKit together, and the gateway too when it touches relay requests or grants. `protocol/vectors/denrei-1.json` is what all three test against; `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` (in `daemon/`) rewrites it after a deliberate change. The two apps update apart, so follow the revision rules (`rev`, `min_rev`) in [05-protocol](docs/spec/05-protocol.md#versions-and-compatibility). Changes to the session lifecycle, the record layer or the handshake are checked against the models in `docs/model/`; keep the models in step with the spec.
+- **The protocol has two ends and a gateway.** A change to the wire format changes `denrei-proto` and DenreiKit together (and `denrei-device`, the Android app's device side), and the gateway too when it touches relay requests or grants. `protocol/vectors/denrei-1.json` is what all three test against; `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` (in `daemon/`) rewrites it after a deliberate change. The apps update apart, so follow the revision rules (`rev`, `min_rev`) in [05-protocol](docs/spec/05-protocol.md#versions-and-compatibility). Changes to the session lifecycle, the record layer or the handshake are checked against the models in `docs/model/`; keep the models in step with the spec.
 - **`denrei hook` does nothing, and stays.** A plugin may still be installed on any Mac, and a hook that exits with 2 or prints something blocks the agent: whatever its arguments and input, it exits 0 with no output but for denrei's `on` command ([02-agent-adapters](docs/spec/02-agent-adapters.md#the-agent-plugins)).
 - **Test switches stay out of releases.** The Cargo features `dev-client` and `e2e-unsignaled-classes` are for development only; `scripts/check-release-build.sh` refuses a binary with either. Don't make release code depend on them.
-- **Two languages.** The apps are in English (the source) and Japanese. New strings go in the `.xcstrings` catalogs with a Japanese translation that uses the words in [ios/GLOSSARY.md](ios/GLOSSARY.md); `ios/scripts/sync-strings.sh` (its header says how to run it; `--check` changes nothing) and DenreiKit's `LocalizationTests` check them. The website has English and Japanese pages too (`site/`, `site/ja/`).
-- **Dependencies carry notices.** After `daemon/Cargo.lock` or a Swift package changes, run `scripts/third-party-notices.py` and commit the regenerated `ThirdPartyNotices.txt` files; `--check` fails until they are current. The notices depend on the Rust toolchain too, which is why `mise.toml` pins it.
+- **Two languages.** The apps are in English (the source) and Japanese. New strings go in the `.xcstrings` catalogs with a Japanese translation that uses the words in [ios/GLOSSARY.md](ios/GLOSSARY.md); `ios/scripts/sync-strings.sh` (its header says how to run it; `--check` changes nothing) and DenreiKit's `LocalizationTests` check them. The Android app takes its texts from the iOS catalogs, and its own from `android/strings/Android.xcstrings`; its unit tests check them. The website has English and Japanese pages too (`site/`, `site/ja/`).
+- **Dependencies carry notices.** After `daemon/Cargo.lock`, a Swift package or `android/app/gradle.lockfile` changes, run `scripts/third-party-notices.py` and commit the regenerated `ThirdPartyNotices.txt` files; `--check` fails until they are current. The notices depend on the Rust toolchain too, which is why `mise.toml` pins it.
 - **The gateway is deployed with Cloudflare's `cf` CLI** and configured in `gateway/cloudflare.config.ts`; there is no `wrangler.toml`. Pass `--mode` to every `cf` command: without it, `cf deploy` uses `production`. The package scripts pass it.
 - **No secrets in the repository.** Signing keys, APNs keys, `gateway/secrets.*.json` and `Local.xcconfig` files stay untracked.
 - **Deploying and releasing need an explicit OK.** Deploying the gateway, publishing a Mac release (`mac/scripts/publish.sh`; `--dry-run` publishes nothing), pushing the Homebrew tap, and submitting to the App Store all reach users. So does pushing `site/` to `main`, `site/appcast.xml` included: the website deploys from it. GitHub releases are immutable.

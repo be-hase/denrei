@@ -1,0 +1,67 @@
+# 10. Android app
+
+Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
+
+The Android app does what the iOS app does, by the same rules. [07-ios-app](07-ios-app.md) describes the screens, what they say and when, for both; this page has what is Android's own. Where the two differ, this page holds for Android.
+
+It runs on Android 10 (API 29) or later, on phones and tablets, and is built from `android/` ([android/README.md](../../android/README.md)). It isn't released.
+
+## Parts
+
+| Part | What |
+| --- | --- |
+| `daemon/crates/denrei-device` | The core: pairing, finding a Mac, the channels and their resumption, relay requests, unpairing. A Rust library in the app |
+| `core/` (Kotlin) | What the core asks of the platform, and what the app asks of it: keys, the list of Macs, discovery, the network's state, speech |
+| `model/` | The Macs, their sessions and timelines, launching, drafts and images, from the core's messages. Used on the main thread |
+| `ui/` | The screens, in Jetpack Compose |
+| `strings/Android.xcstrings` | Texts of this app alone ([Texts](#texts)) |
+
+The app and the core talk through two native functions: `create`, and `call` with a command as JSON. The core calls back with its events, and for what the platform does:
+
+| Asked of the platform | How |
+| --- | --- |
+| Signing with the device's identity | A P-256 key made in the Android Keystore, which it never leaves |
+| The box key and the list of Macs | Files in the app's no-backup directory, encrypted with an AES-256-GCM key of the Keystore, each under its own name |
+| Finding Macs on the network | `NsdManager` browses `_denrei._tcp`; the core compares the names with the discovery tags of the paired Macs |
+| How the network changes | `ConnectivityManager`: the interfaces in use, and whether there is only the cellular network |
+| Requests to the gateway | HTTPS by the system's stack |
+
+If the keys or the list of Macs can't be read, the app says so and starts nothing: it never takes an unreadable list for an empty one, nor makes a new identity in place of one that is there.
+
+## Differences from the iOS app
+
+- **Navigation.** A Mac's sessions, a session and the settings are pages, with the system's back. New Session, Resume, Side Chat, Background Tasks and a diff in full are pages over them, closed with **✕** or back. A session's row has its actions in a menu, by its **⋮** or by holding the row, in place of swipes.
+- **Lock.** Unlocking the app, and confirming an approval, use the device's own: a fingerprint or a face of the strong class, or the screen lock. With **Lock the app** on, the list of recent apps doesn't show what the app showed. While the app is locked, only the lock screen exists: nothing of the sessions is laid out behind it.
+- **Voice.** Dictation uses the recognizer on the device (`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 12 or later). Where there is none there is no mic button, and the settings say why: audio never goes over the network. The recognizer stops at each pause; the app goes on listening until the user stops. The project's vocabulary is passed on Android 13 or later. Replies are read by the system's text-to-speech. Hands-free sends at the recognizer's own pause, and listens only while a headset is connected.
+- **Code** in replies isn't coloured by its language; diffs are.
+- **Images** come from the system's photo picker, which needs no permission, from the camera app and from the clipboard.
+- **Debug builds** find a Mac an emulator's network doesn't show: `scripts/android-emulator.py` tells them where it is.
+
+## Sharing to a session
+
+The app takes text and images from other apps' share sheets. It shows what was shared and the sessions that haven't ended, by Mac, the most recently used first; a Mac that isn't connected can be connected to from there. The chosen session opens with the text and the images in its composer, after what was written there, and the user sends them. Nothing is sent before, and nothing is kept for later.
+
+- A page's title, when the app that shares gives it apart from the link, goes on a line before it.
+- Images beyond what an instruction takes are left out.
+- Only what other apps provide is read (`content:` links, none of the app's own files).
+- With the app locked, the sheet comes after it is unlocked.
+
+## Widget
+
+**Needs You**, for the Home Screen, shows how many sessions need the user, the name of the first and when the app saw that. It follows the rules of [the iOS widget](07-ios-app.md#widget): only the app updates it, when that changes on a connected Mac; a Mac not connected since keeps what it last showed. What it shows is kept for each Mac, and goes with a Mac that is forgotten. Tapping it opens the app, at the session when only one needs the user.
+
+## In the background
+
+The app keeps no connection in the background and runs no service. Its channels let go of their transports when it leaves the screen, and are resumed when it comes back ([04-transport](04-transport.md)). It sends no notifications.
+
+## Texts
+
+The app is in English and Japanese. Its texts are the iOS app's string catalogs, read at build time with `android/strings/Android.xcstrings` over them: a text of its own, or its own wording of one of theirs ("this phone" where the other says "this iPhone"). The words are those of [the glossary](../../ios/GLOSSARY.md). A unit test fails for a text in the code that has no Japanese, or whose holes differ.
+
+A few of the Mac's own texts say "iPhone" for any device; the app shows the Mac's menu items by the names they have there.
+
+## Tests
+
+- `android/app/src/test`: unit tests of the models, the texts and the list of Macs, on the JVM.
+- The core is checked against a real daemon without a device: `scripts/device-e2e.py`.
+- `scripts/android-emulator.py` runs a daemon with fake agents for the app in an emulator, to try the screens ([08-setup-and-operations](08-setup-and-operations.md#running-the-android-app-in-the-emulator)).

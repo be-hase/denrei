@@ -1,10 +1,10 @@
 # 00. Overview
 
-Related ADRs: [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md), [0024](../adr/0024-the-daemon-runs-device-sessions.md), [0025](../adr/0025-no-agent-plugins.md)
+Related ADRs: [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md), [0024](../adr/0024-the-daemon-runs-device-sessions.md), [0025](../adr/0025-no-agent-plugins.md), [0031](../adr/0031-an-android-app-on-a-rust-core.md)
 
 ## Purpose
 
-Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). There are no push notifications: the app shows what needs you when it is open, and connects again when it comes back, usually within a few seconds ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)).
+Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone, iPad or Android device**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). There are no push notifications: the app shows what needs you when it is open, and connects again when it comes back, usually within a few seconds ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)).
 
 - Start a session on the Mac from the phone, or resume a conversation begun at the Mac, and follow and steer it from the phone
 - Go on with the same conversation at the Mac, and back on the phone, as often as wanted
@@ -18,17 +18,16 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 
 - macOS hosts (Apple silicon and Intel)
 - Claude Code and Codex, run by the daemon for the devices over the agents' own protocols ([ADR-0024](../adr/0024-the-daemon-runs-device-sessions.md))
-- iOS and iPadOS 26 or later
-- One owner per host. The owner may pair several devices (iPhone and iPad), and one device may pair with several hosts
+- iOS and iPadOS 26 or later, and Android 10 or later ([ADR-0031](../adr/0031-an-android-app-on-a-rust-core.md))
+- One owner per host. The owner may pair several devices, and one device may pair with several hosts
 - Direct connections: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. The channel never goes through a server or TURN ([ADR-0009](../adr/0009-direct-connections-only.md)). A Mac can be set to the local network only ([ADR-0015](../adr/0015-local-network-only.md)), and then be reached from away through another Mac of the owner's on its network, which relays the channel unread ([ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md))
 - denrei for Mac, a menu bar app that runs the daemon ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
-- Official builds of the iOS app and the Mac app, and a gateway run by the project that relays sealed messages, which it can't read, and stores nothing. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). denrei for Mac is released; the iOS app isn't on the App Store, so it is built yourself ([08](08-setup-and-operations.md#building-it-yourself))
+- Official builds of the iOS app and the Mac app, and a gateway run by the project that relays sealed messages, which it can't read, and stores nothing. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). denrei for Mac is released; the iOS app isn't on the App Store, and the Android app isn't released, so they are built yourself ([08](08-setup-and-operations.md#building-it-yourself))
 
 ### Out of scope (v1)
 
 - Terminal emulation and screen sharing
 - Linux and Windows hosts. The core avoids macOS-only APIs where it can, so Linux can be added later
-- Android
 - Sharing one host with other people
 - Any server that carries conversation content, including TURN. Networks that block direct connections are not supported; Personal Hotspot works around them
 - Push notifications, alerts and Live Activities
@@ -42,7 +41,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | host | The Mac where the agents run |
 | daemon | `denrei daemon`, the long-running process on the host, run by the Mac app. It runs the devices' sessions and connects them with the devices |
 | Mac app | denrei for Mac, the menu bar app. It runs the daemon and shows pairing and status |
-| device | A paired iPhone or iPad running the denrei app |
+| device | A paired iPhone, iPad or Android device running the denrei app |
 | gateway | A Cloudflare Worker that the daemon keeps a WebSocket open to. It relays devices' sealed messages to the Mac and the Mac's sealed replies back: signaling, pairing over the internet and unpairing, never channel content. It stores nothing ([04](04-transport.md#relay)) |
 | pairing | Making a device known to a host: the device scans the host's QR code (or opens its link), and the owner compares six words on both and confirms on the Mac ([06](06-security.md#pairing)) |
 | grant | The host's signed permission for one sender key to send to it through the gateway: a paired device's key, or a pairing ticket's ([04](04-transport.md#relay)) |
@@ -62,7 +61,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 ## Components and connections
 
 ```
- iPhone / iPad (denrei app + extensions)
+ iPhone / iPad / Android (denrei app)
    │  ▲  end-to-end encrypted channel (P-256 identities, AES-256-GCM)
    │  │
    │  ├── local: TCP on the same network, found with Bonjour ────────────────────▶ daemon
@@ -101,6 +100,7 @@ Data flow, briefly:
 | [07-ios-app](07-ios-app.md) | App targets, screens, input (images, voice), the widget, rendering |
 | [08-setup-and-operations](08-setup-and-operations.md) | Installing, deploying, pairing, operating |
 | [09-roadmap](09-roadmap.md) | Milestones, and where each one stands |
+| [10-android-app](10-android-app.md) | The Android app: its parts, and where it differs from the iOS app |
 | [open-questions](../open-questions.md) | Open and resolved questions, and the agent behavior checked against real builds |
 | [ADRs](../adr/README.md) | Architecture decision records |
 | [Formal models](../model/README.md) | The session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), bounded proofs of the parsers (Kani) |
