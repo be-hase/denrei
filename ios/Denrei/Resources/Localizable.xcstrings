@@ -2252,6 +2252,16 @@
         }
       }
     },
+    "denrei keeps %lld sessions at most. End one first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションは%lld件までです。先にどれかを終了してください。"
+          }
+        }
+      }
+    },
     "Deny" : {
       "localizations" : {
         "ja" : {

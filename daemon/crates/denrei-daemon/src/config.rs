@@ -34,7 +34,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # [limits]
 # queue_limit = 5
 # stale_threshold = "10m"
-# max_launched = 5               # 1 to 50
+# max_launched = 20              # 1 to 50
 
 # [launch]
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
@@ -107,7 +107,7 @@ impl Default for Config {
             allow_unsafe_modes: false,
             queue_limit: 5,
             stale_threshold: Duration::from_secs(10 * 60),
-            max_launched: 5,
+            max_launched: 20,
             claude_bin: None,
             codex_bin: None,
             dev_local_clients: false,
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn launch_settings() {
         let c = Config::parse("").unwrap();
-        assert!(c.max_launched == 5 && !c.dev_local_clients);
+        assert!(c.max_launched == 20 && !c.dev_local_clients);
         let c = Config::parse("[limits]\nmax_launched = 1\n[launch]\ndev_local_clients = true\n")
             .unwrap();
         assert!(c.max_launched == 1 && c.dev_local_clients);

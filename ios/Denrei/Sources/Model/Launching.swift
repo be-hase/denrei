@@ -577,6 +577,11 @@ enum LaunchRefusal {
 
     static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
+        // The Mac says how many: that says it all.
+        if failed.code == "limit", case .object(let detail)? = failed.message?.detail,
+           case .integer(let most)? = detail["running"] {
+            return String(localized: "denrei keeps \(Int(most)) sessions at most. End one first.")
+        }
         if kind == .resume {
             if failed.code == "unsupported" {
                 return String(localized: "Update denrei for Mac to resume conversations from this device.")

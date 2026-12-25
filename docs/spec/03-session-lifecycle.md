@@ -19,7 +19,7 @@ The lifecycle's deadlines and limits are configuration items ([08-setup-and-oper
 | `allowUnsafeModes` | `attach.allow_unsafe_modes` | false | | Lets sessions run in unsafe modes ([06-security](06-security.md#unsafe-modes)) |
 | `queueLimit` | `limits.queue_limit` | 5 | 1 to 50 (clamped) | Instructions queued per session |
 | `staleThreshold` | `limits.stale_threshold` | 10 min | 10 s to 7 days | How old a device command may be when it arrives |
-| `maxLaunched` | `limits.max_launched` | 5 | 1 to 50 | Launches that may count at once ([02-agent-adapters](02-agent-adapters.md#limits)) |
+| `maxLaunched` | `limits.max_launched` | 20 | 1 to 50 | Launches that may count at once ([02-agent-adapters](02-agent-adapters.md#limits)) |
 
 A duration outside its range makes the configuration invalid.
 

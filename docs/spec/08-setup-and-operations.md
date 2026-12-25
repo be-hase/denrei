@@ -127,7 +127,7 @@ allow_unsafe_modes = false
 [limits]
 queue_limit = 5
 stale_threshold = "10m"
-max_launched = 5                # 1 to 50
+max_launched = 20               # 1 to 50
 
 [launch]
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in

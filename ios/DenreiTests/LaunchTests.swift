@@ -262,7 +262,7 @@ struct LaunchTests {
             code: "limit", message: MacText("denrei keeps 3 sessions at most; end one first", detail: .object([
                 "code": .string("launches_full"), "running": .integer(3),
             ]))), for: .start)
-        #expect(limit.contains("denrei keeps 3 sessions"))
+        #expect(limit == "denrei keeps 3 sessions at most. End one first.")
         // An unknown code: the Mac's own words.
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")), for: .start) == "The Mac refused: odd thing")
         #expect(LaunchRefusal.advice(
