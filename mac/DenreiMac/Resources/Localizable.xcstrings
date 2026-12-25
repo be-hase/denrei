@@ -89,16 +89,6 @@
         }
       }
     },
-    "A newer iPhone app needs this Mac's app updated" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいiPhoneアプリのため、このMacのアプリをアップデートしてください"
-          }
-        }
-      }
-    },
     "A pairing is open" : {
       "localizations" : {
         "ja" : {
@@ -391,16 +381,6 @@
         }
       }
     },
-    "Conversations from your iPhone: %lld" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneからの会話：%lld"
-          }
-        }
-      }
-    },
     "Copied" : {
       "localizations" : {
         "ja" : {
@@ -488,16 +468,6 @@
         }
       }
     },
-    "denrei didn't say whether something still runs from your iPhone. It would stop." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneからの処理がまだ動いているか確認できませんでした。動いていれば止まります。"
-          }
-        }
-      }
-    },
     "Devices" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -578,17 +548,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenrei for Macをオンにしてください"
-          }
-        }
-      }
-    },
-    "In the app on your iPhone or iPad, choose Pair a Mac and scan the code." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneまたはiPadのアプリで「Macとペアリング」を選び、コードを読み取ってください。"
           }
         }
       }
@@ -842,16 +801,6 @@
         }
       }
     },
-    "Needs its first prompt from your iPhone" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneからの最初の指示待ち"
-          }
-        }
-      }
-    },
     "Never connected" : {
       "localizations" : {
         "ja" : {
@@ -889,16 +838,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このMacにはシェルスクリプト（.commandファイル）を開くアプリがありません。"
-          }
-        }
-      }
-    },
-    "No conversations from your iPhone" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneからの会話はありません"
           }
         }
       }
@@ -1228,16 +1167,6 @@
         }
       }
     },
-    "Pair your iPhone or iPad to control your sessions from it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneまたはiPadとペアリングすると、そこからセッションを操作できます。"
-          }
-        }
-      }
-    },
     "Paired" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1430,16 +1359,6 @@
         }
       }
     },
-    "Running on your iPhone" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneで実行中"
-          }
-        }
-      }
-    },
     "Scan this with the denrei app" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1447,16 +1366,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denreiアプリで読み取ってください"
-          }
-        }
-      }
-    },
-    "Scan with Your iPhone or iPad" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneまたはiPadで読み取る"
           }
         }
       }
@@ -1670,16 +1579,6 @@
         }
       }
     },
-    "This stops what these conversations from your iPhone are doing:" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhoneから使っている次の会話の処理が止まります："
-          }
-        }
-      }
-    },
     "To begin, tap + on the device: start a new session, or resume one of this Mac's conversations." : {
       "localizations" : {
         "ja" : {
@@ -1881,27 +1780,6 @@
         }
       }
     },
-    "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denrei for Macはdenreiのデーモンを実行します。iPhoneやiPadからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
-          }
-        }
-      }
-    },
-    "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "denrei for Macはdenreiのデーモンを実行します。iPhoneやiPadからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューで変更できます。"
-          }
-        }
-      }
-    },
     "denrei init (pid %@) doesn't stop" : {
       "localizations" : {
         "ja" : {
@@ -2053,16 +1931,6 @@
         }
       }
     },
-    "One conversation can then be open in the ChatGPT app, in a terminal and on your iPhone at the same time." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ChatGPTアプリ、ターミナル、iPhoneで、1つの会話を同時に開けるようになります。"
-          }
-        }
-      }
-    },
     "The app quits and opens again. What Codex is doing in it stops." : {
       "localizations" : {
         "ja" : {
@@ -2159,6 +2027,116 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@からの作業がまだ実行中です"
+          }
+        }
+      }
+    },
+    "Conversations from your devices: %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスからの会話：%lld"
+          }
+        }
+      }
+    },
+    "No conversations from your devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスからの会話はありません"
+          }
+        }
+      }
+    },
+    "Running from your device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから実行中"
+          }
+        }
+      }
+    },
+    "Needs its first prompt from your device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスからの最初の指示待ち"
+          }
+        }
+      }
+    },
+    "Scan with Your Device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスで読み取る"
+          }
+        }
+      }
+    },
+    "Pair your iPhone, iPad or Android device to control your sessions from it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone、iPad、Androidデバイスとペアリングすると、そこからセッションを操作できます。"
+          }
+        }
+      }
+    },
+    "A newer app on your device needs this Mac's app updated" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスのアプリが新しいため、このMacのアプリをアップデートしてください"
+          }
+        }
+      }
+    },
+    "This stops what these conversations from your devices are doing:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから使っている次の会話の処理が止まります："
+          }
+        }
+      }
+    },
+    "denrei didn't say whether something still runs from your devices. It would stop." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスからの処理がまだ動いているか確認できませんでした。動いていれば止まります。"
+          }
+        }
+      }
+    },
+    "denrei for Mac runs the denrei daemon. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macはdenreiのデーモンを実行します。デバイスからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
+          }
+        }
+      }
+    },
+    "One conversation can then be open in the ChatGPT app, in a terminal and on your devices at the same time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatGPTアプリ、ターミナル、デバイスで、1つの会話を同時に開けるようになります。"
           }
         }
       }

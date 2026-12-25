@@ -44,12 +44,10 @@ class StringsTest {
     }
 
     @Test
-    fun `an Android text doesn't speak of an iPhone, but where it means one`() {
-        // The Mac's own menu says it.
-        val meant = setOf("Or choose it under Conversations from your iPhone in the denrei menu on the Mac.")
+    fun `an Android text doesn't speak of an iPhone`() {
         useStrings()
         val shown = used().filter { "iPhone" in Strings.text(it, emptyArray()) || "Face ID" in Strings.text(it, emptyArray()) }
-        assertEquals(emptyList<String>(), shown - meant)
+        assertEquals(emptyList<String>(), shown)
     }
 
     @Test

@@ -224,7 +224,7 @@ import os
             lines.append(String(localized: "Update denrei on \(Self.short(o.device, limit: 40))"))
         }
         if status.outdated.contains(where: { $0.tooOld == .mac }) {
-            lines.append(String(localized: "A newer iPhone app needs this Mac's app updated"))
+            lines.append(String(localized: "A newer app on your device needs this Mac's app updated"))
         }
         if needsLocalNetwork {
             lines.append(String(localized: "Internet path: this Mac found no address for devices"))
@@ -273,13 +273,13 @@ import os
             return String(localized: "Being opened in a terminal")
         }
         if c.empty, !c.busy, c.place != .mac, c.place != .leftover {
-            return String(localized: "Needs its first prompt from your iPhone")
+            return String(localized: "Needs its first prompt from your device")
         }
         if c.elsewhere { return String(localized: "Open in another app at the Mac") }
         if c.archived { return String(localized: "Archived") }
         switch c.place {
         case .daemon:
-            return c.busy ? String(localized: "Running on your iPhone") : String(localized: "Can be opened at the Mac")
+            return c.busy ? String(localized: "Running from your device") : String(localized: "Can be opened at the Mac")
         case .releasing, .released: return String(localized: "Can be opened at the Mac")
         case .mac: return String(localized: "Open at the Mac")
         case .leftover: return String(localized: "In use by a process from before denrei restarted")
@@ -435,7 +435,7 @@ import os
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = lost.map { Self.stopText($0, why: why) } ?? [
-            why, String(localized: "denrei didn't say whether something still runs from your iPhone. It would stop."),
+            why, String(localized: "denrei didn't say whether something still runs from your devices. It would stop."),
         ].compactMap(\.self).joined(separator: "\n")
         alert.addButton(withTitle: go)
         alert.addButton(withTitle: stay)
@@ -447,7 +447,7 @@ import os
     /// What stopping the daemon does to `lost`, a line for each conversation.
     static func stopText(_ lost: [DeviceConversation], why: String?) -> String {
         let shown = 6
-        var lines = [why, String(localized: "This stops what these conversations from your iPhone are doing:")].compactMap(\.self)
+        var lines = [why, String(localized: "This stops what these conversations from your devices are doing:")].compactMap(\.self)
         for c in lost.prefix(shown) {
             var parts: [String] = []
             if c.stopsTurn { parts.append(String(localized: "a running turn")) }

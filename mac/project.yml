@@ -47,7 +47,7 @@ targets:
         # A menu bar app: no Dock icon and no main menu.
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "denrei announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "denrei announces this Mac on the local network and accepts connections from your paired devices."
         # The daemon runs as a child process and keeps its files in the home directory.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES

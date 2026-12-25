@@ -58,8 +58,6 @@ The app keeps no connection in the background and runs no service. Its channels 
 
 The app is in English and Japanese. Its texts are the iOS app's string catalogs, read at build time with `android/strings/Android.xcstrings` over them: a text of its own, or its own wording of one of theirs ("this phone" where the other says "this iPhone"). The words are those of [the glossary](../../ios/GLOSSARY.md). A unit test fails for a text in the code that has no Japanese, or whose holes differ.
 
-A few of the Mac's own texts say "iPhone" for any device; the app shows the Mac's menu items by the names they have there.
-
 ## Tests
 
 - `android/app/src/test`: unit tests of the models, the texts and the list of Macs, on the JVM.

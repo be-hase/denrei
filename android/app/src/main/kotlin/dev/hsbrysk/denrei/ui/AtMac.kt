@@ -210,7 +210,7 @@ fun OpenOnMacSheet(host: HostConnection, session: SessionModel, onDismiss: () ->
             }) { Text(if (copied) tr("Copied") else tr("Copy")) }
             // `denrei resume`, which the denrei menu on the Mac runs too.
             if (command.startsWith("denrei resume ")) {
-                Quiet(tr("Or choose it under Conversations from your iPhone in the denrei menu on the Mac."))
+                Quiet(tr("Or choose it in the denrei menu on the Mac."))
             }
         }
     }

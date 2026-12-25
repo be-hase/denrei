@@ -7,13 +7,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
+            "value" : "denrei announces this Mac on the local network and accepts connections from your paired devices."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacをローカルネットワークに知らせ、ペアリング済みのiPhoneやiPadからの接続を受け付けるために使います。"
+            "value" : "このMacをローカルネットワークに知らせ、ペアリング済みのデバイスからの接続を受け付けるために使います。"
           }
         }
       }

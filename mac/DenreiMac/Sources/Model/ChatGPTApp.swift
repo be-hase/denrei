@@ -31,7 +31,7 @@ enum ChatGPTApp {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = String(localized: "Open the same Codex conversations in the ChatGPT app too?")
-        let what = String(localized: "One conversation can then be open in the ChatGPT app, in a terminal and on your iPhone at the same time.")
+        let what = String(localized: "One conversation can then be open in the ChatGPT app, in a terminal and on your devices at the same time.")
         let restart = String(localized: "The app quits and opens again. What Codex is doing in it stops.")
         let limits = String(localized: "This lasts until you quit the app. It isn't an official setting, so an update of the app may end it.")
         alert.informativeText = [running ? what + "\n\n" + restart : what, limits].joined(separator: "\n\n")

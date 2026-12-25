@@ -33,9 +33,9 @@ struct MenuContent: View {
         if let conversations = model.conversations {
             Divider()
             if conversations.isEmpty {
-                Text("No conversations from your iPhone")
+                Text("No conversations from your devices")
             } else {
-                Menu(String(localized: "Conversations from your iPhone: \(conversations.count)")) {
+                Menu(String(localized: "Conversations from your devices: \(conversations.count)")) {
                     ConversationItems()
                 }
             }

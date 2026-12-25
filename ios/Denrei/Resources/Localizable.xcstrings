@@ -4230,16 +4230,6 @@
         }
       }
     },
-    "Or choose it under Conversations from your iPhone in the denrei menu on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macのdenreiメニューの「iPhoneからの会話」から選んで開くこともできます。"
-          }
-        }
-      }
-    },
     "Or paste the link" : {
       "localizations" : {
         "ja" : {
@@ -7225,6 +7215,16 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
+    },
+    "Or choose it in the denrei menu on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiメニューから選んで開くこともできます。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

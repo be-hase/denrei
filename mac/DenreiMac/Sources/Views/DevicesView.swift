@@ -23,7 +23,7 @@ struct DevicesView: View {
                 ContentUnavailableView {
                     Label("No Paired Devices", systemImage: "iphone")
                 } description: {
-                    Text("Pair your iPhone or iPad to control your sessions from it.")
+                    Text("Pair your iPhone, iPad or Android device to control your sessions from it.")
                 } actions: {
                     Button("Pair a New Device…") { pair() }
                 }

@@ -48,7 +48,7 @@ struct PairingView: View {
 
     private func waiting(link: String, expires: Date) -> some View {
         VStack(spacing: 14) {
-            Text("Scan with Your iPhone or iPad")
+            Text("Scan with Your Device")
                 .font(.title2.bold())
             Text("In the denrei app, tap + and scan this code.")
                 .multilineTextAlignment(.center)

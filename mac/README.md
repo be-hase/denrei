@@ -25,7 +25,7 @@ The app's questions and messages (opening at login on the first start, installin
 
 ## Opening a conversation in a terminal
 
-Claude Code's `--resume` picker leaves out the conversations the daemon runs for devices, so the menu lists them (**Conversations from your iPhone**, from `resume.list`, [02-agent-adapters](../docs/spec/02-agent-adapters.md#opening-them-at-the-mac)).
+Claude Code's `--resume` picker leaves out the conversations the daemon runs for devices, so the menu lists them (**Conversations from your devices**, from `resume.list`, [02-agent-adapters](../docs/spec/02-agent-adapters.md#opening-them-at-the-mac)).
 
 - **What an item has.** **Open in a Terminal**, and **Copy Command**, which puts `denrei resume <id>` on the pasteboard to run in a terminal of the user's, with the path of the bundled binary in place of `denrei`: a link to it may be in a directory that isn't on that shell's `PATH`.
 - **Opening.** It writes a `.command` file, a shell script that runs the bundled `denrei resume <session id>` in the conversation's directory, with `DENREI_CONTROL_SOCK` set to the socket the app uses, and opens the file with `NSWorkspace`. `denrei resume` has the daemon hand a Claude Code conversation over (asking first during a Claude Code turn), then runs `claude --resume` or `codex resume` in its place; a Codex thread opens at once.
