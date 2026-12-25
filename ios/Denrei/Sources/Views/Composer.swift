@@ -188,7 +188,7 @@ struct Composer: View {
                     ImageAddMenu(draft: images, commands: pristine ? { session.draft = "/"; focused = true } : nil)
                         .disabled(sending)
                     if session.hasSettings, !PermissionModes.offered(agent, listed: host.permissionModes[agent]).isEmpty {
-                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode, action: openModes)
+                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode ?? session.summary.launchRuns.mode, action: openModes)
                             .disabled(session.summary.launchRestarting)
                     }
                     if !large, session.hasSettings {
@@ -244,8 +244,8 @@ struct Composer: View {
     /// settings. Its mode is the button beside it.
     private var modelChip: some View {
         let s = session.summary
-        let label = Self.modelLabel(settings: s.launchSettings, replying: s.launchModel, atMac: s.launchHeld == "mac",
-                                    agent: s.agent, catalog: host.models[s.agent] ?? [])
+        let label = Self.modelLabel(settings: s.launchSettings, replying: s.launchModel, effort: s.launchRuns.effort,
+                                    atMac: s.launchHeld == "mac", agent: s.agent, catalog: host.models[s.agent] ?? [])
         return Button(action: openSettings) {
             // The effort goes first when the row is narrow, then the name is shortened.
             ViewThatFits(in: .horizontal) {
@@ -277,13 +277,14 @@ struct Composer: View {
 
     /// What the chip says: the model set, by its catalog name (its id until the catalog is
     /// loaded). None set, or while the conversation is open at the Mac, which has settings of its
-    /// own: the model that replies (`replying`), or "Default" until the Mac says. The
+    /// own: the model it runs with (`replying`), or "Default" until the Mac says. The
     /// catalog's default isn't it: Claude Code's configuration on the Mac may name another. For
-    /// Codex with none set, the catalog's default or first, which it runs unless its
+    /// Codex on a Mac that doesn't say, the catalog's default or first, which it runs unless its
     /// configuration names another. An alias set (`opus`) isn't in the catalog, and is shown as
-    /// the model it stands for. The effort set, or the model's default one when known.
-    static func modelLabel(settings: LaunchSettings, replying: String? = nil, atMac: Bool = false, agent: Agent,
-                           catalog: [AgentModel]) -> (name: String, effort: String?) {
+    /// the model it stands for. The effort set, the one it runs with (`effort`), or the model's
+    /// default one when known.
+    static func modelLabel(settings: LaunchSettings, replying: String? = nil, effort: String? = nil, atMac: Bool = false,
+                           agent: Agent, catalog: [AgentModel]) -> (name: String, effort: String?) {
         let entry: AgentModel?
         if let model = settings.model {
             entry = catalog.first { $0.model == model }
@@ -291,12 +292,13 @@ struct Composer: View {
             entry = agent == .codex ? AgentModel.defaultModel(in: catalog) ?? catalog.first : nil
         }
         let alias = entry == nil && settings.model.map { replying?.contains($0) == true } == true
-        if let replying, atMac || settings.model == nil && agent == .claude || alias {
+        if let replying, atMac || settings.model == nil || alias {
             // Its effort there isn't known.
-            return (AgentModel.name(ofReplying: replying, in: catalog), atMac ? nil : settings.effort.map(SettingsDraft.effortName))
+            return (AgentModel.name(ofReplying: replying, in: catalog),
+                    atMac ? nil : (settings.effort ?? effort).map(SettingsDraft.effortName))
         }
         let name = entry?.name ?? settings.model ?? String(localized: "Default", comment: "Launch settings")
-        return (name, (settings.effort ?? entry?.defaultEffort).map(SettingsDraft.effortName))
+        return (name, (settings.effort ?? effort ?? entry?.defaultEffort).map(SettingsDraft.effortName))
     }
 
     /// Send; Stop while a turn runs and nothing is written; Add to Queue once something is.

@@ -545,6 +545,126 @@ struct LaunchTests {
         #expect(odd.efforts == ["low", "high", "ultra", "minimal"])
     }
 
+    /// The pickers start from what the Mac says runs with nothing chosen, and send only what differs.
+    @Test func theMacsDefaultsAreShownAsPicked() {
+        let catalog = Self.claudeCatalog + [AgentModel(model: "small", name: "Small", defaultEffort: "low", efforts: ["low"])]
+        var draft = SettingsDraft(agent: .claude, catalog: catalog)
+        #expect(draft.shownModel == .standard && draft.modelDefaultListed && draft.effortDefaultListed && draft.modeDefaultListed)
+        draft.awaitsDefaults = true
+        #expect(draft.summary == "…" && draft.defaultName == "…")
+        draft.awaitsDefaults = false
+        draft.defaults = LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "auto")
+        #expect(draft.shownModel == .named("claude-opus-5-5") && draft.shownEffort == "medium" && draft.shownMode == "auto")
+        #expect(!draft.modelDefaultListed && !draft.effortDefaultListed && !draft.modeDefaultListed)
+        #expect(draft.summary == "Opus 5.5 · Medium · Auto")
+        #expect(draft.settings == LaunchSettings(mode: "auto") && draft.own == LaunchSettings(), "only the mode is named")
+        // One changed: the rest stays the Mac's.
+        draft.effort = "high"
+        #expect(draft.settings == LaunchSettings(effort: "high", mode: "auto") && draft.own == LaunchSettings(effort: "high"))
+        draft.effort = "medium"
+        #expect(draft.own == LaunchSettings(), "changed back")
+        draft.mode = "plan"
+        #expect(draft.settings == LaunchSettings(mode: "plan") && draft.own == LaunchSettings(mode: "plan"))
+        // The mode picked stays, though the directory's own, said later, is another.
+        draft.mode = "auto"
+        draft.defaults?.mode = "manual"
+        #expect(draft.settings?.mode == "auto")
+        draft.mode = nil
+        draft.defaults?.mode = "auto"
+        // Another model runs with the effort shown, sent along: its own default may be another.
+        draft.pick(.named("claude-haiku-5-5"))
+        #expect(draft.shownEffort == "medium" && draft.own == LaunchSettings(model: "claude-haiku-5-5", effort: "medium"))
+        draft.pick(.named("small"))
+        #expect(draft.shownEffort == "low" && draft.own == LaunchSettings(model: "small", effort: "low"))
+        draft.pick(.named("claude-opus-5-5"))
+        #expect(draft.own == LaunchSettings() && draft.shownEffort == "medium")
+        // Remembered from before: what is the default anyway is left to the Mac.
+        var old = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-haiku-5-5"), catalog: catalog)
+        old.defaults = draft.defaults
+        #expect(old.summary == "Haiku 5.5 · Medium · Auto" && !old.effortDefaultListed)
+        old = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "auto"),
+                            catalog: catalog)
+        old.defaults = draft.defaults
+        #expect(old.own == LaunchSettings())
+        // A default the catalog names otherwise, or doesn't have.
+        draft = SettingsDraft(agent: .claude, catalog: catalog)
+        draft.defaults = old.defaults
+        draft.defaults?.model = "claude-opus-5-5[1m]"
+        #expect(draft.shownModel == .named("claude-opus-5-5") && draft.models.count == 3)
+        draft.defaults?.model = "claude-opus-6"
+        #expect(draft.shownModel == .named("claude-opus-6") && draft.models.last == "claude-opus-6" && draft.modelName("claude-opus-6") == "Opus 6")
+        // What it can't say stays Default.
+        draft.defaults = LaunchSettings(model: "claude-opus-5-5")
+        #expect(draft.effortDefaultListed && draft.shownEffort == nil && !draft.modelDefaultListed)
+    }
+
+    /// A conversation that goes on does so in the model it last ran with, not the Mac's default.
+    @Test func aPastConversationsModelIsntTheMacsDefault() {
+        let catalog = Self.claudeCatalog
+        for agent in [Agent.claude, .codex] {
+            var draft = SettingsDraft(agent: agent, catalog: catalog, modes: ["manual", "auto"])
+            draft.defaults = LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "manual")
+            draft.continues = true
+            #expect(draft.shownModel == .standard && draft.modelDefaultListed, "not known")
+            #expect(draft.shownEffort == (agent == .claude ? "medium" : nil))
+            // Picked, the Mac's default is named: the conversation's may be another.
+            draft.pick(.named("claude-opus-5-5"))
+            #expect(draft.settings == LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "manual"))
+            draft.pick(.standard)
+            draft.runs = LaunchSettings(model: "claude-haiku-5-5", effort: "high")
+            #expect(draft.shownModel == .named("claude-haiku-5-5") && !draft.modelDefaultListed)
+            #expect(draft.shownEffort == (agent == .claude ? "medium" : "high"))
+            #expect(draft.settings == LaunchSettings(mode: "manual"), "it goes on as it was")
+        }
+    }
+
+    /// The mode sent is one the form shows.
+    @Test func aModeTheFormDoesntShowIsntSent() {
+        var draft = SettingsDraft(agent: .codex)
+        draft.defaults = LaunchSettings(mode: "manual")
+        #expect(draft.modes.isEmpty && draft.settings == LaunchSettings())
+        draft.listedModes = ["manual", "auto"]
+        #expect(draft.settings == LaunchSettings(mode: "manual"))
+    }
+
+    /// A session's pickers start from what it runs with.
+    @Test func aSessionsPickersShowWhatItRunsWith() {
+        let catalog = [AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "medium", efforts: ["low", "medium", "high"]),
+                       AgentModel(model: "gpt-b", name: "GPT-B", defaultEffort: "low", efforts: ["low"])]
+        let none = LaunchSettings()
+        var draft = SettingsDraft(agent: .codex, settings: none, current: none, catalog: catalog)
+        draft.runs = LaunchSettings(model: "gpt-a", effort: "high", mode: "manual")
+        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        #expect(draft.shownModel == .named("gpt-a") && draft.shownEffort == "high" && !draft.changed)
+        draft.pick(.named("gpt-b"))
+        #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "low") && draft.changed)
+        draft.pick(.named("gpt-a"))
+        #expect(!draft.changed && draft.shownEffort == "high")
+        // Codex keeps what was set: the Mac's default is sent by its name, and nothing says Default.
+        let set = LaunchSettings(model: "gpt-a", effort: "high")
+        draft = SettingsDraft(agent: .codex, settings: set, current: set, catalog: catalog)
+        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        draft.pick(.named("gpt-b"))
+        #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "low") && !draft.modelDefaultListed)
+        // An effort that isn't known isn't made up.
+        let model = LaunchSettings(model: "gpt-a")
+        draft = SettingsDraft(agent: .codex, settings: model, current: model, catalog: catalog)
+        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        #expect(draft.shownEffort == nil && draft.effortDefaultListed && !draft.changed)
+        // Claude Code goes back to the Mac's own.
+        draft = SettingsDraft(agent: .claude, settings: set, current: set, catalog: catalog)
+        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low")
+        #expect(!draft.changed && !draft.modelDefaultListed && !draft.effortDefaultListed)
+        draft.pick(.named("gpt-b"))
+        #expect(draft.settings == LaunchSettings() && draft.changed)
+        // Changed meanwhile, on another device.
+        draft.follow(LaunchSettings(effort: "low"), from: set)
+        draft = SettingsDraft(agent: .claude, settings: set, current: set, catalog: catalog)
+        draft.runs = LaunchSettings(model: "gpt-a", effort: "high")
+        draft.follow(none, from: set)
+        #expect(draft.shownModel == .named("gpt-a") && draft.settings == none && !draft.changed)
+    }
+
     @Test func aCatalogThatComesLaterIsTaken() {
         let catalog = [AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "low", efforts: ["low", "persistent"])]
         // Remembered from the last launch before the catalog came: typed in, until it comes.

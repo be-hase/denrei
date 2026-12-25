@@ -280,6 +280,12 @@ struct ModelLabelTests {
         let first = Composer.modelLabel(settings: LaunchSettings(), agent: .codex, catalog: codex)
         #expect(first.name == "GPT-5.2-Codex")
         #expect(first.effort == SettingsDraft.effortName("medium"))
+        // What the Mac says it runs with, Codex too.
+        let runs = Composer.modelLabel(settings: none, replying: "gpt-6", effort: "low", agent: .codex, catalog: codex)
+        #expect(runs.name == "gpt-6" && runs.effort == SettingsDraft.effortName("low"))
+        let chosen = Composer.modelLabel(settings: LaunchSettings(effort: "high"), replying: "claude-opus-5-5", effort: "low",
+                                         agent: .claude, catalog: claude)
+        #expect(chosen.effort == SettingsDraft.effortName("high"))
     }
 
     @Test func atTheMacItIsWhatRepliesThere() {

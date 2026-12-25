@@ -218,6 +218,12 @@ struct EndRequest {
     var command: Command.Op
 }
 
+/// What `launch.defaults` is asked for.
+struct DefaultsFor: Hashable {
+    var agent: Agent
+    var path: String?
+}
+
 extension HostConnection {
     /// One page of the directories `agent` was used in, newest first.
     func candidates(agent: Agent, query: String?, cursor: String?) async throws -> LaunchCandidates {
@@ -239,6 +245,40 @@ extension HostConnection {
         if resumes != resumeAgents.contains(agent) {
             if resumes { resumeAgents.insert(agent) } else { resumeAgents.remove(agent) }
         }
+    }
+
+    /// Asks the Mac what `agent` runs with in `path` when nothing is chosen; `path` nil: wherever.
+    /// What it said before is dropped first, as it may have changed; a Mac that can't say (an older
+    /// one) has none.
+    func loadDefaults(_ agent: Agent, path: String? = nil) async {
+        guard state == .online else { return }
+        let key = DefaultsFor(agent: agent, path: path)
+        launchDefaults[key] = nil
+        do {
+            let result = try await send(.launchDefaults(agent: agent, path: path))
+            launchDefaults[key] = .some(LaunchSettings.defaults(data: result.data))
+        } catch {
+            if !Task.isCancelled { launchDefaults[key] = .some(nil) }
+        }
+    }
+
+    /// What `agent` runs with in `path` when nothing is chosen, as the Mac said. Never what it
+    /// said of another place: a project may be set up to ask about more.
+    func defaults(_ agent: Agent, path: String? = nil) -> LaunchSettings? {
+        launchDefaults[DefaultsFor(agent: agent, path: path)] ?? nil
+    }
+
+    /// Remembers what of `settings`, launched with in `path`, isn't the Mac's default there: the
+    /// next New session for `agent` starts from it.
+    func remember(_ settings: LaunchSettings, for agent: Agent, path: String) {
+        var draft = SettingsDraft(agent: agent, settings: settings, catalog: models[agent] ?? [])
+        draft.use(defaultsOf: self, path: path)
+        LaunchSettings.remember(draft.own, for: agent)
+    }
+
+    /// Whether the Mac is still to say what `agent` runs with in `path`, and may.
+    func awaitsDefaults(_ agent: Agent, path: String? = nil) -> Bool {
+        state == .online && launchDefaults[DefaultsFor(agent: agent, path: path)] == nil
     }
 
     /// The Mac said what it takes for `agent`, and doesn't resume its conversations (denrei for
@@ -701,6 +741,15 @@ struct SettingsDraft: Equatable {
     var listedModes: [String]?
     /// What a running session has now; nil for a launch.
     var current: LaunchSettings?
+    /// ...and what it runs with, chosen or not.
+    var runs = LaunchSettings()
+    /// What the agent runs with when nothing is chosen; nil when the Mac hasn't said, or can't.
+    var defaults: LaunchSettings?
+    /// The Mac is still to say.
+    var awaitsDefaults = false
+    /// A past conversation goes on: with none chosen, in the model it last ran with (`runs`, as far
+    /// as it is known), and for Codex with its effort.
+    var continues = false
     /// The models of the agent's catalog, as the Mac gave them (`use(_:)`).
     private(set) var catalog: [AgentModel]
 
@@ -739,7 +788,7 @@ struct SettingsDraft: Equatable {
     /// or where Default isn't offered, to the model's default or its first level. Other…
     /// keeps the effort: the model isn't typed in yet.
     mutating func pick(_ model: Model) {
-        guard model != self.model else { return }
+        guard model != shownModel else { return }
         self.model = model
         edited = true
         guard let effort, model != .other else { return }
@@ -749,6 +798,67 @@ struct SettingsDraft: Equatable {
         self.effort = effortDefaultOffered ? nil : (fallback ?? offered.first ?? effort)
     }
 
+    /// The model that runs with none chosen: the running session's, or the Mac's default, by its id
+    /// in the catalog; nil when the Mac doesn't say.
+    var standardModel: String? {
+        let runs = continues || current != nil && current?.model == nil ? self.runs.model : nil
+        guard let model = runs ?? (continues ? nil : defaults?.model) else { return nil }
+        return AgentModel.entry(ofReplying: model, in: catalog)?.model ?? model
+    }
+
+    /// The effort that runs with none chosen, with the model picked; nil when it isn't known.
+    var standardEffort: String? {
+        if let current, current.effort == nil, let effort = runs.effort, resolved(model) == resolved(current.model) {
+            return effort
+        }
+        if continues {
+            guard model == .standard || resolved(model) == standardModel else { return nil }
+            return agent == .codex ? runs.effort : defaults?.effort
+        }
+        // The Mac's is of its default model, left to it: Codex keeps the effort it has with another.
+        guard modelDefaultOffered, let model = resolved(model), model == standardModel, let own = defaults?.model,
+              model == (AgentModel.entry(ofReplying: own, in: catalog)?.model ?? own)
+        else { return nil }
+        return defaults?.effort
+    }
+
+    /// The effort sent for a model other than the one that runs with none chosen, or than the
+    /// session's, while none is chosen: the level that runs otherwise, if the model takes it, else
+    /// the model's own. nil when the Mac doesn't say.
+    private var effortForModel: String? {
+        let runs = continues || current != nil && current?.effort == nil ? self.runs.effort : nil
+        // Unchanged, the session's stays what it is, known or not.
+        guard current == nil || resolved(model) != resolved(current?.model), !(continues && model == .standard), let level = runs ?? defaults?.effort else { return nil }
+        let offered = offeredEfforts(model: model, typed: otherModel)
+        return offered.contains(level) ? level : defaultEffort ?? offered.first
+    }
+
+    /// The permission mode that runs with none chosen; nil when it isn't known, or is none denrei
+    /// has a name for.
+    var standardMode: String? { (current != nil && current?.mode == nil ? runs.mode : nil) ?? defaults?.mode }
+
+    /// The id of the model that is `picked`: one chosen, or the one that runs with none.
+    private func resolved(_ picked: Model) -> String? {
+        switch picked {
+        case .standard: standardModel
+        case .named(let name): name
+        case .other: typedModel
+        }
+    }
+
+    private func resolved(_ model: String?) -> String? { model ?? standardModel }
+
+    /// What the pickers show: what is chosen, else what runs then; Default only when that isn't
+    /// known.
+    var shownModel: Model { model == .standard ? standardModel.map(Model.named) ?? .standard : model }
+    var shownEffort: String? { effort ?? standardEffort ?? effortForModel }
+    var shownMode: String? { mode ?? standardMode }
+
+    /// Whether the pickers have a Default: only where the Mac doesn't say what that is.
+    var modelDefaultListed: Bool { modelDefaultOffered && standardModel == nil }
+    var effortDefaultListed: Bool { effortDefaultOffered && (shownEffort == nil || defaults?.effort == nil && standardEffort == nil) }
+    var modeDefaultListed: Bool { modeDefaultOffered && standardMode == nil }
+
     /// Default for the model is offered: Codex can't take a running session back to its own
     /// default once one is set.
     var modelDefaultOffered: Bool { agent != .codex || current?.model == nil }
@@ -757,7 +867,7 @@ struct SettingsDraft: Equatable {
     /// The models offered by name: the catalog's, and one picked that isn't among them.
     var models: [String] {
         let offered = catalog.map(\.model)
-        guard case .named(let name) = model, !offered.contains(name) else { return offered }
+        guard case .named(let name) = shownModel, !offered.contains(name) else { return offered }
         return offered + [name]
     }
 
@@ -770,7 +880,7 @@ struct SettingsDraft: Equatable {
     /// The catalog's entry for `model` (picked, or typed in), if it has one.
     private func entry(model: Model, typed: String) -> AgentModel? {
         switch model {
-        case .standard: nil
+        case .standard: standardModel.flatMap { name in catalog.first { $0.model == name } }
         case .named(let name): catalog.first { $0.model == name }
         case .other:
             catalog.first { $0.model == typed.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -782,7 +892,7 @@ struct SettingsDraft: Equatable {
     /// Mac names another, and for Claude Code its fixed list. Without a catalog entry, the
     /// agent's fixed list.
     private func offeredEfforts(model: Model, typed: String) -> [String] {
-        if case .standard = model {
+        if case .standard = model, standardModel == nil {
             if agent == .codex, let first = catalog.first { return first.efforts }
             return LaunchSettings.efforts(agent)
         }
@@ -792,8 +902,8 @@ struct SettingsDraft: Equatable {
     /// The effort levels offered, with one set that isn't among them (set at the Mac, say).
     var efforts: [String] {
         let offered = offeredEfforts(model: model, typed: otherModel)
-        guard let effort, !offered.contains(effort) else { return offered }
-        return offered + [effort]
+        guard let shownEffort, !offered.contains(shownEffort) else { return offered }
+        return offered + [shownEffort]
     }
 
     /// The effort the model picked runs with when none is chosen, as its catalog entry says.
@@ -811,14 +921,16 @@ struct SettingsDraft: Equatable {
 
     /// A model's name as shown: the catalog's name for one of its models.
     func modelName(_ model: String) -> String {
-        catalog.first { $0.model == model }?.name ?? Self.modelName(model)
+        catalog.first { $0.model == model }?.name
+            ?? (model == standardModel ? AgentModel.name(ofReplying: model, in: catalog) : Self.modelName(model))
     }
 
     /// The permission modes offered, with one set that isn't among them.
     var modes: [String] {
         let offered = PermissionModes.offered(agent, listed: listedModes)
-        guard let mode, !offered.contains(mode) else { return offered }
-        return offered + [mode]
+        // Without modes to offer (an older Mac's Codex), none is picked.
+        guard let shown = offered.isEmpty ? mode : shownMode, !offered.contains(shown) else { return offered }
+        return offered + [shown]
     }
 
     /// Whether Default is offered for the mode (`PermissionModes.defaultOffered`).
@@ -847,8 +959,23 @@ struct SettingsDraft: Equatable {
             name = typedModel
         }
         if name == nil, !modelDefaultOffered { return nil }
+        var effort = effort
+        if effort == nil, standardEffort == nil { effort = effortForModel }
         if effort == nil, !effortDefaultOffered { return nil }
-        return LaunchSettings(model: name, effort: effort, mode: mode)
+        // A launch names the mode shown, so that it never runs in another.
+        var settings = LaunchSettings(model: name, effort: effort, mode: current == nil && !modes.isEmpty ? shownMode : mode)
+        // A model or an effort that is the default anyway stays the Mac's, unless it is what the
+        // session has.
+        if modelDefaultOffered, name == standardModel, name != current?.model { settings.model = nil }
+        if effortDefaultOffered, settings.model == nil, effort == standardEffort, effort != current?.effort { settings.effort = nil }
+        return settings
+    }
+
+    /// What of `settings` isn't the Mac's default.
+    var own: LaunchSettings {
+        var own = settings ?? LaunchSettings()
+        if own.mode == standardMode { own.mode = nil }
+        return own
     }
 
     /// The running session's settings changed from `before` to `now` meanwhile, from another device,
@@ -856,7 +983,9 @@ struct SettingsDraft: Equatable {
     /// takes the rest, as the Mac will (`kept`).
     mutating func follow(_ now: LaunchSettings, from before: LaunchSettings) {
         if settings == before {
-            self = SettingsDraft(agent: agent, settings: now, current: now, catalog: catalog, modes: listedModes)
+            (model, otherModel) = Self.picked(now.model, in: catalog)
+            (effort, mode, current) = (now.effort, now.mode, now)
+            edited = false
         } else {
             let kept = kept
             current = now
@@ -883,8 +1012,34 @@ struct SettingsDraft: Equatable {
         return current == nil || settings != current
     }
 
-    /// One line for the settings: "Default" when all are the agent's.
-    var summary: String { Self.summary(settings ?? current ?? LaunchSettings(), agent: agent, catalog: catalog) }
+    /// One line for the settings, as the pickers show them: "Default" when they are the agent's and
+    /// the Mac doesn't say what those are.
+    var summary: String {
+        guard settings != nil || current == nil else { return Self.summary(current ?? LaunchSettings(), agent: agent, catalog: catalog) }
+        var parts: [String] = []
+        switch shownModel {
+        case .standard: break
+        case .named(let name): parts.append(modelName(name))
+        case .other where LaunchSettings.validModel(typedModel): parts.append(modelName(typedModel))
+        case .other: break
+        }
+        if let shownEffort { parts.append(Self.effortName(shownEffort)) }
+        if let shownMode, !modes.isEmpty { parts.append(PermissionModes.name(shownMode, agent: agent)) }
+        return parts.isEmpty ? Self.defaultName(awaited: awaitsDefaults) : parts.joined(separator: " · ")
+    }
+
+    /// Default, as the pickers name it: while the Mac is still to say what it is, "…".
+    var defaultName: String { Self.defaultName(awaited: awaitsDefaults) }
+
+    private static func defaultName(awaited: Bool) -> String {
+        awaited ? "…" : String(localized: "Default", comment: "Launch settings")
+    }
+
+    /// Takes what `host` says the agent runs with in `path` when nothing is chosen.
+    @MainActor mutating func use(defaultsOf host: HostConnection, path: String?) {
+        defaults = host.defaults(agent, path: path)
+        awaitsDefaults = host.awaitsDefaults(agent, path: path)
+    }
 
     static func summary(_ settings: LaunchSettings, agent: Agent, catalog: [AgentModel] = []) -> String {
         guard !settings.isDefault else { return String(localized: "Default", comment: "Launch settings") }

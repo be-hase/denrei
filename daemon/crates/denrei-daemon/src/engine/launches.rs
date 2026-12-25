@@ -77,7 +77,10 @@ pub(super) struct Launch {
     pub unread_tries: u8,
     /// Claude Code: the model its last reply came from, as devices are told (in memory).
     pub model: Option<String>,
-    /// ...which is to be looked for in the transcript (`Engine::models_wanted`), with how many
+    /// The effort it runs with, as its process or thread said, and a Codex thread's mode.
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    /// ...the model, which is to be looked for in the transcript (`Engine::models_wanted`), with how many
     /// reads left for it: after a restart, for a conversation gone on with, and after a catch-up.
     pub model_reads: u8,
     /// The run a catch-up was applied for: where reading goes on is where it stopped.
@@ -249,6 +252,8 @@ pub(super) fn launch_ref(rec: &LaunchRec, held: super::Held) -> LaunchRef {
         mac: None,
         archived: false,
         model: None,
+        effort: None,
+        mode: None,
     }
 }
 
@@ -277,9 +282,17 @@ impl Launch {
 
     /// What its session's summary says of it.
     pub(super) fn shown_ref(&self) -> LaunchRef {
+        let place = self.shown_place();
+        // What has it at the Mac has settings of its own.
+        let ours = place.mac.is_none() && self.shown_held() != super::Held::Mac;
         LaunchRef {
             model: self.model.clone(),
-            ..self.shown_place()
+            effort: self.effort.clone().filter(|_| ours),
+            // One chosen is what it runs in.
+            mode: (self.rec.settings.mode.clone())
+                .or(self.mode.clone())
+                .filter(|_| ours),
+            ..place
         }
     }
 
@@ -342,6 +355,8 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         catch_up_start: false,
         unread_tries: 0,
         model: None,
+        effort: None,
+        mode: None,
         model_reads: super::owned::MAX_UNREAD_TRIES,
         caught_up_run: 0,
         mac_open: false,

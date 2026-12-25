@@ -42,13 +42,14 @@ struct ModeRow: View {
 struct ModeList: View {
     let agent: Agent
     let modes: [String]
-    let defaultOffered: Bool
+    /// Default is among them: the Mac doesn't say which one it is.
+    let defaultListed: Bool
     @Binding var selection: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
-            if defaultOffered { row(nil) }
+            if defaultListed { row(nil) }
             ForEach(modes, id: \.self) { row($0) }
         }
         .navigationTitle("Permission Mode")
@@ -100,7 +101,8 @@ struct ModeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var agent: Agent { session.summary.agent }
-    private var current: String? { session.summary.launchSettings.mode }
+    /// The one chosen, or the one it runs in with none.
+    private var current: String? { session.summary.launchSettings.mode ?? session.summary.launchRuns.mode }
 
     var body: some View {
         let blocked = session.settingsBlocked(in: host)
@@ -109,7 +111,9 @@ struct ModeSheet: View {
         NavigationStack {
             List {
                 Section {
-                    if PermissionModes.defaultOffered(agent, current: current, running: true) { row(nil) }
+                    // Only where the Mac doesn't say which one it is.
+                    if current == nil || host.defaults(agent)?.mode == nil && !host.awaitsDefaults(agent),
+                       PermissionModes.defaultOffered(agent, current: current, running: true) { row(nil) }
                     ForEach(shown, id: \.self) { row($0) }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -140,6 +144,9 @@ struct ModeSheet: View {
         .presentationDetents(shown.count > 3 ? [.fraction(0.8), .large] : [.medium, .large])
         .task(id: host.state == .online) {
             if host.state == .online, host.models[agent] == nil { await host.loadModels(agent) }
+        }
+        .task(id: host.state == .online) {
+            if host.awaitsDefaults(agent) { await host.loadDefaults(agent) }
         }
     }
 

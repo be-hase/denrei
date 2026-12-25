@@ -3720,6 +3720,7 @@ impl Engine {
             }
             // Run with work off the lock (`control.rs`).
             CommandOp::LaunchModels { .. }
+            | CommandOp::LaunchDefaults { .. }
             | CommandOp::CommandsList { .. }
             | CommandOp::SessionUnarchive { .. }
             | CommandOp::TasksList { .. }

@@ -272,8 +272,11 @@ extension SessionModel {
     /// to the agent. Never another session's: one may allow more than this one did.
     func resumeSettings(in host: HostConnection) -> SettingsDraft {
         let agent = summary.agent
-        return SettingsDraft(agent: agent, settings: summary.launchSettings, catalog: host.models[agent] ?? [],
-                             modes: host.permissionModes[agent])
+        var draft = SettingsDraft(agent: agent, settings: summary.launchSettings, catalog: host.models[agent] ?? [],
+                                  modes: host.permissionModes[agent])
+        draft.use(defaultsOf: host, path: summary.cwd)
+        (draft.continues, draft.runs) = (true, summary.launchRuns)
+        return draft
     }
 
     /// What a resumption of it sends: its agent and directory, with `settings`.

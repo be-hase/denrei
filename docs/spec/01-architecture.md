@@ -147,6 +147,7 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 ```
 [Device] launch.candidates → the daemon returns recent working directories
 [Device] launch.models → the agent's models, cached for an hour: Codex's catalog (codex debug models), Claude Code's (its answer to initialize, or the daemon's list when it can't be read; the config's, if set)
+[Device] launch.defaults → the model, effort and permission mode the agent runs with there when nothing is chosen, as its own command says
 [Device] commands.list → the session's slash commands: Claude Code's (its answer to initialize, in the session's directory) or Codex's skills (codex app-server skills/list), cached for 10 minutes
 [Device] launch.start {agent, path, worktree, prompt?, attachments, model?, effort?, mode?}
   → Claude: the session is created rc on at once; the daemon runs claude -p --session-id <id> (or --resume <id>)

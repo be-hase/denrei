@@ -953,6 +953,10 @@ enum Demo: String {
                 return m
             }, "permission_modes": ["manual", "acceptEdits", "plan", "auto", "dontAsk"], "resume": true]
         }
+        if case .launchDefaults(let agent, _) = op {
+            data = ["defaults": agent == .codex ? ["model": "gpt-5.2-codex", "effort": "medium", "mode": "manual"]
+                                                : ["model": "claude-opus-5-5", "effort": "high", "mode": "auto"]]
+        }
         if case .launchModels(.codex) = op {
             data = ["models": [
                 ["model": "gpt-5.2-codex", "name": "GPT-5.2-Codex", "default_effort": "medium",

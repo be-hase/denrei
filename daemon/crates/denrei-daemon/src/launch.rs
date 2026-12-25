@@ -33,6 +33,7 @@ const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 pub mod agents;
 pub mod app_log;
 pub mod codex;
+pub mod defaults;
 pub mod git;
 pub mod history;
 pub mod models;

@@ -26,6 +26,27 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
         if case .string(let v)? = fields["mode"] { mode = v }
     }
 
+    /// From a `launch.defaults` result's `data`: what the agent runs with when nothing is chosen.
+    /// What the Mac can't tell is left out.
+    public static func defaults(data: JSONValue?) -> LaunchSettings {
+        guard case .object(let fields)? = data else { return LaunchSettings() }
+        return LaunchSettings(checked: fields["defaults"])
+    }
+
+    /// As `init(json:)`, without a value that isn't one.
+    init(checked json: JSONValue?) {
+        self.init(json: json)
+        model = model.flatMap { Self.validModel($0) ? $0 : nil }
+        effort = effort.flatMap { Self.validEffort($0) ? $0 : nil }
+        mode = mode.flatMap { Self.validMode($0) ? $0 : nil }
+    }
+
+    /// Whether `mode` is a name a permission mode may have: 1 to 32 ASCII letters.
+    static func validMode(_ mode: String) -> Bool {
+        !mode.isEmpty && mode.utf8.count <= 32
+            && mode.unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.letters.contains($0) }
+    }
+
     /// All of them the agent's defaults.
     public var isDefault: Bool { model == nil && effort == nil && mode == nil }
 
@@ -68,8 +89,7 @@ public struct LaunchSettings: Sendable, Equatable, Hashable, Codable {
         }
         var out: [String] = []
         for case .string(let m) in list
-        where m != "bypassPermissions" && !m.isEmpty && m.utf8.count <= 32
-            && m.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.letters.contains($0) }) && !out.contains(m) {
+        where m != "bypassPermissions" && validMode(m) && !out.contains(m) {
             out.append(m)
         }
         return out
@@ -149,11 +169,15 @@ public struct AgentModel: Sendable, Equatable, Hashable {
     /// The name of the model a reply came from (`SessionSummary.launchModel`): the agent may name
     /// it there without what the catalog's id has around it (`[1m]`, a cloud provider's prefix).
     public static func name(ofReplying id: String, in models: [AgentModel]) -> String {
+        entry(ofReplying: id, in: models)?.name ?? claudeName(id) ?? id
+    }
+
+    /// The entry of `models` that the model a reply came from is.
+    public static func entry(ofReplying id: String, in models: [AgentModel]) -> AgentModel? {
         func bare(_ id: String) -> Substring { id.prefix { $0 != "[" } }
-        let entry = models.first { $0.model == id }
+        return models.first { $0.model == id }
             ?? models.first { bare($0.model) == bare(id) }
             ?? models.first { bare($0.model).hasSuffix("." + bare(id)) }
-        return entry?.name ?? claudeName(id) ?? id
     }
 
     /// The name in a Claude model's id, for one the catalog doesn't have, or before it is read:

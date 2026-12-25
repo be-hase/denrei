@@ -2015,6 +2015,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
     matches!(
         op,
         denrei_proto::CommandOp::LaunchModels { .. }
+            | denrei_proto::CommandOp::LaunchDefaults { .. }
             | denrei_proto::CommandOp::CommandsList { .. }
             | denrei_proto::CommandOp::SessionUnarchive { .. }
             | denrei_proto::CommandOp::AttachChunk { .. }
@@ -2041,14 +2042,7 @@ async fn offlock_command(
             let (catalog, claude, configured) = {
                 let e = lock(engine);
                 if local && !e.local_launches_allowed() {
-                    return denrei_proto::CommandResult::err(
-                        id,
-                        "not_allowed",
-                        Text::plain(
-                            "launch commands come from paired devices (local clients need \
-                         [launch] dev_local_clients = true)",
-                        ),
-                    );
+                    return launches_of_devices(id);
                 }
                 (e.codex_models(), e.claude_catalog(), e.claude_models())
             };
@@ -2080,6 +2074,50 @@ async fn offlock_command(
             let mut r = denrei_proto::CommandResult::ok(id, None);
             r.data = serde_json::to_value(data).ok();
             r
+        }
+        CommandOp::LaunchDefaults { agent, path } => {
+            let (locations, bins, catalog) = {
+                let e = lock(engine);
+                if local && !e.local_launches_allowed() {
+                    return launches_of_devices(id);
+                }
+                (e.launch_locations(), e.launch_bins(), e.codex_models())
+            };
+            let err = |code: &str, why: &str| {
+                denrei_proto::CommandResult::err(id, code, Text::plain(why))
+            };
+            let dir = match path {
+                None => "/".to_owned(),
+                Some(path) => match candidate(&[*agent], path.clone(), locations).await {
+                    Some(dir) => dir,
+                    None => return err("not_found", "not a directory this agent was used in"),
+                },
+            };
+            let models = match agent {
+                Agent::Codex => catalog.get().await,
+                Agent::Claude => None,
+            };
+            let Some(bins) = bins else {
+                return err("unavailable", "no agent command");
+            };
+            match crate::launch::defaults::read(
+                *agent,
+                &bins,
+                &dir,
+                models.as_deref().map(|m| &m[..]),
+            )
+            .await
+            {
+                Ok(defaults) => {
+                    let mut r = denrei_proto::CommandResult::ok(id, None);
+                    r.data = Some(json!({"defaults": defaults}));
+                    r
+                }
+                Err(why) => {
+                    tracing::warn!(agent = agent.as_str(), %why, "an agent's defaults couldn't be read");
+                    err("unavailable", "the agent's defaults couldn't be read")
+                }
+            }
         }
         CommandOp::SessionUnarchive { s } => {
             let (thread, locations, bins) = {
@@ -2239,7 +2277,7 @@ async fn offlock_command(
             };
             let dir = match &plan.candidate {
                 None => plan.dir.clone(),
-                Some(path) => match vocab_candidate(path.clone(), plan.locations.clone()).await {
+                Some(path) => match candidate(&BOTH, path.clone(), plan.locations.clone()).await {
                     Some(dir) => Some(dir),
                     None => {
                         return denrei_proto::CommandResult::err(
@@ -2265,9 +2303,27 @@ async fn offlock_command(
     }
 }
 
-/// `path`, resolved, if it is a launch candidate of either agent.
-async fn vocab_candidate(path: String, loc: crate::launch::Locations) -> Option<String> {
-    for agent in [denrei_proto::Agent::Claude, denrei_proto::Agent::Codex] {
+/// The refusal of a launch command of a local client.
+fn launches_of_devices(id: &str) -> denrei_proto::CommandResult {
+    denrei_proto::CommandResult::err(
+        id,
+        "not_allowed",
+        Text::plain(
+            "launch commands come from paired devices (local clients need \
+             [launch] dev_local_clients = true)",
+        ),
+    )
+}
+
+const BOTH: [denrei_proto::Agent; 2] = [denrei_proto::Agent::Claude, denrei_proto::Agent::Codex];
+
+/// `path`, resolved, if it is a launch candidate of one of `agents`.
+async fn candidate(
+    agents: &[denrei_proto::Agent],
+    path: String,
+    loc: crate::launch::Locations,
+) -> Option<String> {
+    for &agent in agents {
         let (path, loc) = (path.clone(), loc.clone());
         let reads = bounded_read(
             format!("history:{}", agent.as_str()),
@@ -2292,6 +2348,7 @@ fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
     match op {
         denrei_proto::CommandOp::LaunchCandidates { .. }
         | denrei_proto::CommandOp::LaunchModels { .. }
+        | denrei_proto::CommandOp::LaunchDefaults { .. }
         | denrei_proto::CommandOp::LaunchStart { .. }
         | denrei_proto::CommandOp::LaunchHistory { .. }
         | denrei_proto::CommandOp::LaunchSettings { .. }

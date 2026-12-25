@@ -1172,6 +1172,14 @@ fn message_vectors() -> Value {
         "launch_models": cmd(CommandOp::LaunchModels {
             agent: Agent::Codex,
         }),
+        "launch_defaults": cmd(CommandOp::LaunchDefaults {
+            agent: Agent::Claude,
+            path: Some("/Users/u/src/my-repo".into()),
+        }),
+        "launch_defaults_anywhere": cmd(CommandOp::LaunchDefaults {
+            agent: Agent::Codex,
+            path: None,
+        }),
         // Its answer: the first model with all its fields, the second without a default,
         // the third with no effort levels.
         "launch_models_result": models_result(LaunchModels {
@@ -1264,6 +1272,8 @@ fn message_vectors() -> Value {
             mac: None,
             archived: false,
             model: None,
+            effort: None,
+            mode: None,
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1275,6 +1285,8 @@ fn message_vectors() -> Value {
             mac: None,
             archived: false,
             model: None,
+            effort: None,
+            mode: None,
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1285,7 +1297,9 @@ fn message_vectors() -> Value {
             held: Some("released".into()),
             mac: None,
             archived: false,
-            model: None,
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("high".into()),
+            mode: Some("auto".into()),
         }),
         "session_at_mac": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1305,6 +1319,8 @@ fn message_vectors() -> Value {
             })),
             archived: false,
             model: Some("claude-opus-5-6".into()),
+            effort: None,
+            mode: None,
         }),
         "session_archived": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1316,6 +1332,8 @@ fn message_vectors() -> Value {
             mac: None,
             archived: true,
             model: None,
+            effort: None,
+            mode: None,
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.

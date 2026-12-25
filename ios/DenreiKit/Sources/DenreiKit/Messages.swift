@@ -464,6 +464,9 @@ public struct Command: Encodable, Sendable {
         /// The models of `agent`'s own catalog: `data` reads with `AgentModel.list(data:)`
         /// (an empty list when the Mac has none).
         case launchModels(agent: Agent)
+        /// What the agent runs with in `path` (a candidate), or wherever, when nothing is chosen:
+        /// `data` has `defaults` (`LaunchSettings.defaults`).
+        case launchDefaults(agent: Agent, path: String?)
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it. With
         /// `resume` (a `launch.history` entry's `id`), the session continues that
         /// conversation instead of starting a new one, and with `takeOver` the Mac closes the
@@ -560,7 +563,7 @@ public struct Command: Encodable, Sendable {
         /// images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchModels, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
+            case .launchCandidates, .launchModels, .launchDefaults, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
                  .sideAsk, .sideCancel, .sideClear,
@@ -575,7 +578,8 @@ public struct Command: Encodable, Sendable {
     /// The ops of the commands that go only over a channel (`Op.channelOnly`; a
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
-        "launch.candidates", "launch.models", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
+        "launch.candidates", "launch.models", "launch.defaults", "launch.start", "launch.settings", "session.end",
+        "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
         "session.release", "session.take_over", "session.unarchive", "side.ask", "side.cancel", "side.clear",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
@@ -653,6 +657,10 @@ public struct Command: Encodable, Sendable {
         case .launchModels(let agent):
             try c.put("launch.models", "op")
             try c.put(agent, "agent")
+        case .launchDefaults(let agent, let path):
+            try c.put("launch.defaults", "op")
+            try c.put(agent, "agent")
+            try c.put(path, "path")
         case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings, let resume, let takeOver, let copy,
                           let read):
             try c.put("launch.start", "op")
@@ -1101,9 +1109,13 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
     public var launchSettings = LaunchSettings()
-    /// For launched Claude Code sessions: the model the last reply came from, wherever it was
-    /// written. Nil before one, and from a Mac that doesn't say.
+    /// For launched sessions: the model it runs with, chosen or not; while Claude Code's
+    /// conversation is open at the Mac, the one the last reply came from. Nil until the agent says,
+    /// and from a Mac that doesn't.
     public var launchModel: String?
+    /// ...and its effort and permission mode, while the Mac's denrei runs it.
+    public var launchEffort: String?
+    public var launchMode: String?
     /// For launched sessions: Claude Code is restarting with new settings.
     public var launchRestarting = false
     /// While `launchRestarting`, why: `settings` (new settings) or `compact` (compacting the
@@ -1115,6 +1127,12 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var subagents: [Subagent] = []
     /// The turn that runs was started at the Mac.
     public var turnAtMac = false
+
+    /// What a launched session runs with, chosen or not (`launchModel`, `launchEffort`,
+    /// `launchMode`); nothing while its conversation is open at the Mac, which has settings of its own.
+    public var launchRuns: LaunchSettings {
+        launchHeld == "mac" || launchMac != nil ? LaunchSettings() : LaunchSettings(model: launchModel, effort: launchEffort, mode: launchMode)
+    }
 
     /// A background subagent runs: the agent goes on by itself when it finishes, and an
     /// instruction sent meanwhile waits for that turn to end.
@@ -1143,7 +1161,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         launchMac = AtMac(launch?["mac"])
         if case .bool(true) = launch?["archived"] { launchArchived = true }
         launchSettings = LaunchSettings(json: launch?["settings"])
-        if case .string(let model) = launch?["model"], LaunchSettings.validModel(model) { launchModel = model }
+        let runs = LaunchSettings(checked: launch.map(JSONValue.object))
+        (launchModel, launchEffort, launchMode) = (runs.model, runs.effort, runs.mode)
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }
         background = c.get("background", [])

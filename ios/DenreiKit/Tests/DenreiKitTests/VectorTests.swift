@@ -392,6 +392,20 @@ import Testing
             "launch_settings_keep")
     }
 
+    @Test func launchDefaults() throws {
+        try expectCommand(.launchDefaults(agent: .claude, path: "/Users/u/src/my-repo"), "launch_defaults")
+        try expectCommand(.launchDefaults(agent: .codex, path: nil), "launch_defaults_anywhere")
+        #expect(Command.Op.launchDefaults(agent: .codex, path: nil).channelOnly && Command.channelOnlyOps.contains("launch.defaults"))
+        // What isn't a value denrei takes is left out.
+        let data = try JSONDecoder().decode(JSONValue.self, from: Data(
+            #"{"defaults": {"model": "claude-opus-5-6", "effort": "Not this", "mode": "auto"}}"#.utf8))
+        #expect(LaunchSettings.defaults(data: data) == LaunchSettings(model: "claude-opus-5-6", mode: "auto"))
+        #expect(LaunchSettings.defaults(data: nil) == LaunchSettings())
+        guard case .event(let event) = try ServerMessage(json: message("session_defaults")), case .sessionUpdated(let s) = event.body
+        else { Issue.record("session_defaults isn't a session.updated event"); return }
+        #expect(s.launchRuns == LaunchSettings(model: "claude-opus-5-6", effort: "high", mode: "auto"))
+    }
+
     @Test func launchModels() throws {
         try expectCommand(.launchModels(agent: .codex), "launch_models")
         guard case .result(let result) = try ServerMessage(json: message("launch_models_result"))

@@ -26,6 +26,9 @@ final class HostConnection: Identifiable {
     /// (`LaunchSettings.permissionModes`: an older Mac's are Claude Code's five and none for
     /// Codex); none until then.
     var permissionModes: [Agent: [String]] = [:]
+    /// What an agent runs with in a directory (`path` nil: wherever) when nothing is chosen, as
+    /// the Mac last said (`loadDefaults`); `.some(nil)` when it couldn't.
+    var launchDefaults: [DefaultsFor: LaunchSettings?] = [:]
     /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
     /// `launch.models` said; none until it was asked, and none on an older Mac.
     var resumeAgents: Set<Agent> = []

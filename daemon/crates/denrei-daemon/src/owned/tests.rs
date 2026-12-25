@@ -529,6 +529,15 @@ async fn stop_and_settings_are_control_requests() {
         subtypes[2],
         json!({"subtype": "set_permission_mode", "mode": "acceptEdits"})
     );
+    // Then what it runs with, which devices are told.
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "get_settings");
+    p.write(set_up(&m, json!({}))).await;
+    rig.until("the effort is known", |e| {
+        let l = e.session(SID).unwrap().launch.unwrap();
+        l.effort.as_deref() == Some("medium") && l.mode.as_deref() == Some("acceptEdits")
+    })
+    .await;
     let r = rig.command(CommandOp::TurnStop {
         s: SID.into(),
         generation: None,
@@ -566,6 +575,15 @@ async fn stop_and_settings_are_control_requests() {
             .model
             .as_deref()
             == Some("opus")
+    })
+    .await;
+    // What it runs with is told again.
+    let m = p.read().await.unwrap();
+    assert_eq!(m["request"]["subtype"], "get_settings");
+    p.write(set_up(&m, json!({}))).await;
+    rig.until("the effort is known again", |e| {
+        let l = e.session(SID).unwrap().launch.unwrap();
+        l.effort.as_deref() == Some("medium")
     })
     .await;
     // Back to its default: it is asked which that is.
@@ -2480,7 +2498,8 @@ async fn a_model_set_while_it_starts_isnt_named_the_one_before() {
         if !taken_first {
             p.write(taken(&set, true)).await;
         }
-        assert_eq!(user_text(&p.read().await.unwrap()), Some("go"));
+        // (it is asked again once it took the other)
+        while user_text(&p.read().await.unwrap()) != Some("go") {}
         let l = rig.launch_ref();
         assert_eq!(l.settings.model.as_deref(), Some("claude-sonnet-5-6"));
         assert_eq!(l.model, None);

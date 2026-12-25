@@ -444,8 +444,15 @@ pub struct LaunchRef {
     pub settings: LaunchSettings,
     /// Claude Code: the model its last reply came from, wherever it was written. It may be
     /// another than the one in `settings`: chosen at the Mac, or by its configuration there.
+    /// Codex: the one its thread has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The effort it runs with, as its process or thread says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Codex: the permission mode its thread has, when it is one denrei has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// The session is restarting with new settings (`launch.settings`), or compacting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarting: bool,
@@ -1233,6 +1240,13 @@ pub enum CommandOp {
     /// The models the agent's catalog offers (an empty list when there is none).
     #[serde(rename = "launch.models")]
     LaunchModels { agent: Agent },
+    /// What the agent runs with in a directory when nothing is chosen.
+    #[serde(rename = "launch.defaults")]
+    LaunchDefaults {
+        agent: Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     #[serde(rename = "launch.start")]
     LaunchStart {
         agent: Agent,
@@ -1409,6 +1423,7 @@ impl CommandOp {
         "session.end",
         "launch.candidates",
         "launch.models",
+        "launch.defaults",
         "launch.start",
         "launch.history",
         "launch.settings",

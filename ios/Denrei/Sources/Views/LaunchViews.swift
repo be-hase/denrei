@@ -288,6 +288,12 @@ struct NewSessionView: View {
             // The agent's models, from its catalog on the Mac: asked again once connected.
             await host.loadModels(agent)
         }
+        // What it runs with when nothing is chosen, wherever and in the directory picked.
+        .task(id: ModelsFor(agent: agent, online: host.state == .online)) { await host.loadDefaults(agent) }
+        .task(id: VocabularyFor(path: selectedAgent == agent ? selected?.path : nil, online: host.state == .online)) {
+            guard selectedAgent == agent, let path = selected?.path else { return }
+            await host.loadDefaults(agent, path: path)
+        }
         .onChange(of: host.models) { _, catalogs in
             // Drafts made before the catalog came take it.
             for (key, draft) in settings {
@@ -564,7 +570,7 @@ struct NewSessionView: View {
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
         // The next New session for this agent starts from these.
-        LaunchSettings.remember(attempt.request.settings, for: attempt.request.agent)
+        host.remember(attempt.request.settings, for: attempt.request.agent, path: attempt.request.candidate.path)
         launching = true
         Task { await send(attempt, resent: resent, previous: previous, editing: wasEditing) }
     }
@@ -714,9 +720,13 @@ struct NewSessionView: View {
     private var settingsDraft: Binding<SettingsDraft> {
         let agent = agent
         return Binding {
-            settings[agent.rawValue]
+            var draft = settings[agent.rawValue]
                 ?? SettingsDraft(agent: agent, settings: .remembered(for: agent), catalog: host.models[agent] ?? [],
                               modes: host.permissionModes[agent])
+            draft.use(defaultsOf: host, path: selectedAgent == agent ? selected?.path : nil)
+            // What it last ran with isn't known here.
+            draft.continues = conversation.picked != nil
+            return draft
         } set: {
             settings[agent.rawValue] = $0
         }
@@ -1208,9 +1218,9 @@ struct LaunchSettingsFields: View {
 
     var body: some View {
         // Picked through `pick`, which fits the effort to the model.
-        Picker("AI Model", selection: Binding(get: { draft.model }, set: { draft.pick($0) })) {
-            if draft.modelDefaultOffered {
-                Text("Default", comment: "Launch settings").tag(SettingsDraft.Model.standard)
+        Picker("AI Model", selection: Binding(get: { draft.shownModel }, set: { draft.pick($0) })) {
+            if draft.modelDefaultListed {
+                Text(verbatim: draft.defaultName).tag(SettingsDraft.Model.standard)
             }
             ForEach(draft.models(older: false), id: \.self) { model in
                 Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
@@ -1236,9 +1246,9 @@ struct LaunchSettingsFields: View {
                 }
             }
         }
-        Picker("Effort", selection: $draft.effort) {
-            if draft.effortDefaultOffered {
-                Text("Default", comment: "Launch settings").tag(String?.none)
+        Picker("Effort", selection: Binding(get: { draft.shownEffort }, set: { draft.effort = $0 })) {
+            if draft.effortDefaultListed {
+                Text(verbatim: draft.defaultName).tag(String?.none)
             }
             ForEach(draft.efforts, id: \.self) { effort in
                 Text(verbatim: draft.effortLabel(effort)).tag(String?.some(effort))
@@ -1246,19 +1256,18 @@ struct LaunchSettingsFields: View {
         }
         if !modeless, !draft.modes.isEmpty {
             NavigationLink {
-                ModeList(agent: draft.agent, modes: draft.modes, defaultOffered: draft.modeDefaultOffered,
-                         selection: $draft.mode)
+                ModeList(agent: draft.agent, modes: draft.modes, defaultListed: draft.modeDefaultListed,
+                         selection: Binding(get: { draft.shownMode }, set: { draft.mode = $0 }))
             } label: {
                 LabeledContent("Permission Mode") {
-                    Text(draft.mode.map { PermissionModes.name($0, agent: draft.agent) }
-                         ?? String(localized: "Default", comment: "Launch settings"))
+                    Text(draft.shownMode.map { PermissionModes.name($0, agent: draft.agent) } ?? draft.defaultName)
                 }
             }
-            if let about = PermissionModes.about(draft.mode, agent: draft.agent) {
+            if let about = PermissionModes.about(draft.shownMode, agent: draft.agent) {
                 Text(about).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        if !draft.modelDefaultOffered || !draft.effortDefaultOffered {
+        if draft.defaults == nil, !draft.modelDefaultOffered || !draft.effortDefaultOffered {
             Text("Codex can't take a running session back to its default model or effort.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -1280,8 +1289,11 @@ struct LaunchSettingsSheet: View {
         self.session = session
         let current = session.summary.launchSettings
         let catalog = host.models[session.summary.agent] ?? []
-        _draft = State(initialValue: SettingsDraft(agent: session.summary.agent, settings: current, current: current,
-                                                   catalog: catalog, modes: host.permissionModes[session.summary.agent]))
+        var draft = SettingsDraft(agent: session.summary.agent, settings: current, current: current,
+                                  catalog: catalog, modes: host.permissionModes[session.summary.agent])
+        draft.use(defaultsOf: host, path: session.summary.cwd)
+        draft.runs = session.summary.launchRuns
+        _draft = State(initialValue: draft)
     }
 
     var body: some View {
@@ -1327,6 +1339,10 @@ struct LaunchSettingsSheet: View {
             }
             // The agent's models, from its catalog on the Mac.
             .task(id: host.state == .online) { await host.loadModels(session.summary.agent) }
+            // What it runs with when nothing is chosen.
+            .task(id: host.state == .online) { await host.loadDefaults(session.summary.agent, path: session.summary.cwd) }
+            .onChange(of: host.launchDefaults, initial: true) { _, _ in draft.use(defaultsOf: host, path: session.summary.cwd) }
+            .onChange(of: session.summary.launchRuns) { _, runs in draft.runs = runs }
             .onChange(of: host.models[session.summary.agent] ?? [], initial: true) { _, catalog in
                 draft.use(catalog)
                 draft.listedModes = host.permissionModes[session.summary.agent] ?? draft.listedModes

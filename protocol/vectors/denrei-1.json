@@ -417,6 +417,23 @@
         "history": 200
       }
     },
+    "launch_defaults": {
+      "agent": "claude",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.defaults",
+      "path": "/Users/u/src/my-repo",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_defaults_anywhere": {
+      "agent": "codex",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.defaults",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
     "launch_failed": {
       "agent": "codex",
       "at": 1765700000800,
@@ -1032,8 +1049,11 @@
       "last_seq": 12,
       "launch": {
         "attach_hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+        "effort": "high",
         "held": "released",
-        "id": "k3v7q2xa"
+        "id": "k3v7q2xa",
+        "mode": "auto",
+        "model": "claude-opus-5-6"
       },
       "queue": 1,
       "rc": true,

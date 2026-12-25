@@ -110,6 +110,8 @@ struct ResumeSheet: View {
                 await host.loadModels(s.agent)
                 await followAtMac()
             }
+            .task(id: host.state == .online) { await host.loadDefaults(s.agent, path: s.cwd) }
+            .onChange(of: host.launchDefaults, initial: true) { _, _ in draft.use(defaultsOf: host, path: s.cwd) }
             .onChange(of: host.models[s.agent] ?? [], initial: true) { _, catalog in
                 draft.use(catalog)
                 draft.listedModes = host.permissionModes[s.agent] ?? draft.listedModes
@@ -173,7 +175,7 @@ struct ResumeSheet: View {
     private func start(taking takeOver: TakeOver?) {
         guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver, read: opened?.read == true) else { return }
         let commandID = attempts.commandID(for: request)
-        if !keepsItsSettings { LaunchSettings.remember(settings, for: request.agent) }
+        if !keepsItsSettings { host.remember(settings, for: request.agent, path: request.candidate.path) }
         sending = true
         Task {
             defer { sending = false }

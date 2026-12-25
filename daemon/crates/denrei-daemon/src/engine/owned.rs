@@ -2212,13 +2212,41 @@ impl Engine {
             return;
         }
         l.model = Some(model);
-        let shown = l.shown_ref();
+        self.show_runs(sid);
+    }
+
+    /// Owned session `sid`'s summary says what it runs with.
+    fn show_runs(&mut self, sid: &str) {
+        let Some(shown) = self.owned_launch(sid).map(|l| l.shown_ref()) else {
+            return;
+        };
         if let Some(s) = self.sessions.get_mut(sid)
-            && s.launch.as_ref().is_some_and(|r| r.id == shown.id)
+            && s.launch
+                .as_ref()
+                .is_some_and(|r| r.id == shown.id && *r != shown)
         {
             s.launch = Some(shown);
             self.dirty.insert(sid.to_owned());
         }
+    }
+
+    /// Run `run`'s process, or thread, says that it runs with `runs`: what it leaves out isn't
+    /// known.
+    pub fn owned_runs(&mut self, sid: &str, run: u64, runs: LaunchSettings) {
+        let Some(l) = self
+            .owned_launch_mut(sid)
+            .filter(|l| l.run == run && l.held == Held::Daemon)
+        else {
+            return;
+        };
+        l.effort = runs.effort;
+        l.mode = runs.mode;
+        if runs.model.is_some() {
+            l.model = runs.model;
+            l.model_reads = 0;
+        }
+        self.show_runs(sid);
+        self.commit();
     }
 
     /// A reply of run `run`'s process came from `model`.
@@ -2394,6 +2422,14 @@ impl Engine {
         if held != Held::Mac && new.model != prev.model {
             // The next reply says which one it is.
             (l.model, l.model_reads) = (None, 0);
+        }
+        if held != Held::Mac {
+            if new.model != prev.model || new.effort != prev.effort {
+                l.effort = None;
+            }
+            if new.mode != prev.mode {
+                l.mode = None;
+            }
         }
         self.launch_changed(lid);
         if held == Held::Daemon {

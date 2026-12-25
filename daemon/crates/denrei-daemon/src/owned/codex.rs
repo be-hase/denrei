@@ -1748,6 +1748,26 @@ impl Thread {
             self.path = Some(p.to_owned());
         }
         self.note_environments(r);
+        self.tell_runs();
+    }
+
+    /// Devices are told what the thread runs with.
+    fn tell_runs(&self) {
+        let of = |k: &str| self.reported.as_ref().and_then(|r| r.get(k));
+        // One chosen is in the launch's settings; else it is the thread's own, unless that is a
+        // profile of the user's.
+        let own = self.settings.mode.is_none() && self.active.is_none() && self.own.is_none();
+        let policy = of("approvalPolicy").and_then(Value::as_str);
+        let mode = crate::launch::defaults::codex_mode(policy, of("sandboxPolicy")).filter(|_| own);
+        let runs = LaunchSettings {
+            model: Some(self.model.clone()).filter(|m| crate::launch::settings::valid_model(m)),
+            effort: self
+                .effort
+                .clone()
+                .filter(|e| crate::launch::models::valid_effort(e)),
+            mode,
+        };
+        self.e().owned_runs(&self.sid, self.run, runs);
     }
 
     /// What a `thread/read` says the thread runs with now: its model, effort and
@@ -1760,6 +1780,7 @@ impl Thread {
             self.effort = e.as_str().map(str::to_owned);
         }
         self.note_environments(r);
+        self.tell_runs();
     }
 
     /// The thread's environments in `r` (a `thread/read`, `thread/start` or `thread/resume`
@@ -1956,6 +1977,7 @@ impl Thread {
                 tracing::info!(sid, run = self.run, "Codex started the thread");
                 self.sid = sid;
                 self.bound = true;
+                self.tell_runs();
                 if let Some(title) = title {
                     self.call(
                         "thread/name/set",
@@ -3627,6 +3649,7 @@ impl Thread {
                 self.effort = s.get("effort").and_then(Value::as_str).map(str::to_owned);
                 self.reported_since = true;
                 self.reported = Some(s);
+                self.tell_runs();
             }
             "thread/closed" if !self.closing => {
                 // Codex unloaded the thread: lost, as a connection is.

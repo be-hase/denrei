@@ -66,6 +66,8 @@ commands:
   /rename <label>     set the session's label
   /candidates <claude|codex> [query]
                       list directories a session can be launched in
+  /defaults <claude|codex> [path]
+                      what the agent runs with (there) when nothing is chosen
   /models <claude|codex>
                       list the models the agent's catalog offers, with their effort levels
   /launch <claude|codex> <n|path> [-w] [model=..] [effort=..] [mode=..] [prompt]
@@ -257,9 +259,12 @@ impl State {
                         }
                     ));
                 }
-                // The model that replies, as it changes.
+                // The model that replies, and what else it runs with, as it changes.
                 let model = |s: &denrei_proto::SessionSummary| {
-                    s.launch.as_ref().and_then(|l| l.model.clone())
+                    let l = s.launch.as_ref()?;
+                    let of = [&l.model, &l.effort, &l.mode];
+                    let said: Vec<&str> = of.into_iter().flatten().map(String::as_str).collect();
+                    (!said.is_empty()).then(|| said.join(" "))
                 };
                 if let Some(now) = model(s)
                     && self.sessions.get(&s.id).and_then(model).as_ref() != Some(&now)
@@ -1001,6 +1006,9 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (more: cursor {c})");
         }
     }
+    if let Some(d) = data.get("defaults") {
+        println!("  defaults: {d}");
+    }
     if let Some(list) = data.get("models").and_then(|m| m.as_array()) {
         for m in list {
             let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("");
@@ -1260,6 +1268,13 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 agent,
                 query: (!query.trim().is_empty()).then(|| query.trim().to_owned()),
                 cursor: None,
+            }))
+        }
+        "/defaults" => {
+            let (agent, path) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some(Op::Cmd(CommandOp::LaunchDefaults {
+                agent: agent_arg(agent.trim())?,
+                path: Some(path.trim().to_owned()).filter(|p| !p.is_empty()),
             }))
         }
         "/models" => agent_arg(rest.trim()).map(|agent| Op::Cmd(CommandOp::LaunchModels { agent })),

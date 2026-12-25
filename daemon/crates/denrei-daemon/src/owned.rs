@@ -367,6 +367,12 @@ pub(crate) fn terminal_mode(answer: &Value) -> &'static str {
     mode
 }
 
+/// A `get_settings` sent: its id, and the last change of the model or the effort before it.
+struct Asked {
+    id: String,
+    after: u64,
+}
+
 /// How far a process is with its start: nothing is given to it before it is through.
 enum Starting {
     /// `initialize` was sent.
@@ -1076,9 +1082,9 @@ struct Driver {
     /// The mode Claude Code starts in at a terminal, once it said.
     terminal_mode: &'static str,
     /// The request that asks which model it runs with, set back to its default.
-    model_asked: Option<String>,
-    /// The last change of the model as its settings were last asked for (`ask_settings`).
-    model_change: u64,
+    model_asked: Option<Asked>,
+    /// ...and what it was started with, asked as it starts.
+    start_asked: Option<Asked>,
     init_by: Option<Instant>,
     /// Claude Code's permission mode, as it last said.
     mode: Option<String>,
@@ -1290,7 +1296,7 @@ async fn drive(
         mode_given: spec.settings.mode.is_some(),
         terminal_mode: "manual",
         model_asked: None,
-        model_change: 0,
+        start_asked: None,
         init_by: Some(Instant::now() + INIT_WAIT),
         mode: spec.settings.mode.clone(),
         cwd: spec.cwd.clone(),
@@ -1801,7 +1807,9 @@ impl Driver {
         match self.starting {
             Starting::Initialize => self.initialized(r).await,
             Starting::Settings => {
-                self.runs_with(r);
+                if let Some(asked) = self.start_asked.take() {
+                    self.runs_with(r, asked.after);
+                }
                 let answer = r.get("response").filter(|_| !failed);
                 self.terminal_mode = answer.map_or("manual", terminal_mode);
                 if self.mode_open && (self.terminal_mode != "manual" || self.mode_given) {
@@ -1845,6 +1853,13 @@ impl Driver {
         self.init_request = Some(self.control(set, None).await);
     }
 
+    /// Whether a change of the model or the effort is still to be answered.
+    fn changing_runs(&self) -> bool {
+        self.pending
+            .values()
+            .any(|(s, _, _, _)| *s != Setting::Mode)
+    }
+
     /// A change of a setting was answered, or given up on: a start that waited for the mode a
     /// device chose goes on.
     async fn setting_settled(&mut self) {
@@ -1855,25 +1870,30 @@ impl Driver {
     }
 
     /// Asks what Claude Code is set up with, and runs with.
-    async fn ask_settings(&mut self) -> String {
-        self.model_change = lock(&self.engine).owned_change(&self.sid, Setting::Model);
-        self.control(json!({"subtype": "get_settings"}), None).await
+    async fn ask_settings(&mut self) -> Asked {
+        let after = {
+            let e = lock(&self.engine);
+            let of = |s| e.owned_change(&self.sid, s);
+            of(Setting::Model).max(of(Setting::Effort))
+        };
+        let id = self.control(json!({"subtype": "get_settings"}), None).await;
+        Asked { id, after }
     }
 
-    /// `get_settings` was answered: devices are told the model, before it replies.
-    fn runs_with(&self, r: &Value) {
-        if let Some(model) = r
-            .pointer("/response/applied/model")
-            .and_then(Value::as_str)
-            .filter(|m| crate::launch::settings::valid_model(m))
-        {
-            let mut e = lock(&self.engine);
-            // Unless another was set since it was asked, taken or not.
-            if e.owned_change(&self.sid, Setting::Model) == self.model_change
-                && !e.owned_changing(&self.sid, self.run, Setting::Model, None)
-            {
-                e.owned_model(&self.sid, self.run, model.to_owned());
-            }
+    /// `get_settings` was answered: devices are told the model and the effort, before it replies.
+    fn runs_with(&self, r: &Value, after: u64) {
+        let Some(answer) = r.get("response") else {
+            return;
+        };
+        let runs = crate::launch::defaults::of_claude(answer);
+        let mut e = lock(&self.engine);
+        // Unless another was set since it was asked, taken or not.
+        let stale = [Setting::Model, Setting::Effort].into_iter().any(|s| {
+            e.owned_change(&self.sid, s) > after || e.owned_changing(&self.sid, self.run, s, None)
+        });
+        if !stale {
+            // (its mode is the launch's, once it has one)
+            e.owned_runs(&self.sid, self.run, LaunchSettings { mode: None, ..runs });
         }
     }
 
@@ -1942,7 +1962,9 @@ impl Driver {
         // A resumed conversation's schedules, before its first turn.
         self.note_schedules(Some(&answer));
         self.starting = Starting::Settings;
-        self.init_request = Some(self.ask_settings().await);
+        let asked = self.ask_settings().await;
+        self.init_request = Some(asked.id.clone());
+        self.start_asked = Some(asked);
     }
 
     /// Whether Claude Code says it runs in `bypassPermissions` without the daemon allowing
@@ -2377,11 +2399,8 @@ impl Driver {
                     self.side_over();
                 } else if self.init_request.as_deref() == Some(id) {
                     self.start_answered(&r).await;
-                } else if self.model_asked.as_deref() == Some(id) {
-                    self.model_asked = None;
-                    if self.running.model.is_none() {
-                        self.runs_with(&r);
-                    }
+                } else if let Some(asked) = self.model_asked.take_if(|a| a.id == id) {
+                    self.runs_with(&r, asked.after);
                 } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
                     self.asked = None;
                     self.said(r.get("response").filter(|_| !failed));
@@ -2395,13 +2414,14 @@ impl Driver {
                     if failed {
                         self.setting_refused(setting, seq, why());
                     } else {
-                        if setting == Setting::Model && value.is_none() {
-                            // Its own default: it says which that is.
-                            self.model_asked = Some(self.ask_settings().await);
-                        }
                         setting.set(&mut self.running, value.clone());
                         lock(&self.engine)
                             .owned_settings_taken(&self.sid, self.run, setting, seq, value);
+                    }
+                    if setting != Setting::Mode && !self.changing_runs() {
+                        // The effort may go with the model, and a default is its own: it says what
+                        // it runs with. So it does after a change it refused.
+                        self.model_asked = Some(self.ask_settings().await);
                     }
                     self.setting_settled().await;
                 }
