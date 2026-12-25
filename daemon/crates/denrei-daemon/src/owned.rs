@@ -385,12 +385,13 @@ impl Spawner for ClaudeSpawner {
             // Its own process group, so that its tools end with it.
             .process_group(0)
             .kill_on_drop(true);
-        crate::agent_env::give(&mut cmd);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(inherited_from_claude) {
                 cmd.env_remove(&name);
             }
         }
+        // After that: the user's shell may set such a variable (Amazon Bedrock's, say).
+        crate::agent_env::give(&mut cmd);
         crate::paths::user_umask(&mut cmd);
         let mut child = cmd
             .spawn()

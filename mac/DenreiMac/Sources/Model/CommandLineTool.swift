@@ -112,6 +112,7 @@ enum CommandLineTool {
         let p = Process()
         p.executableURL = URL(filePath: shell)
         p.arguments = ["-l", "-i", "-c", ShellEnvironment.command]
+        p.environment = ShellEnvironment.clean(ProcessInfo.processInfo.environment)
         p.standardInput = FileHandle.nullDevice
         let out = Pipe()
         p.standardOutput = out

@@ -46,12 +46,15 @@ fn parse(all: &[u8]) -> Vec<(OsString, OsString)> {
 }
 
 /// Whether the agents get variable `name` of the shell's. Not what is about the shell itself or
-/// its terminal, what the daemon has better (`PATH`), denrei's own, or what chooses the agents'
-/// account, models or directory: which of these the user's terminal has would change under a
-/// conversation, and what it costs.
+/// its terminal, what the daemon has itself (`PATH`, and where the agents keep what is theirs),
+/// denrei's own, or what marks a child of another Claude Code session.
 fn passed(name: &str) -> bool {
-    const ONES: [&str; 15] = [
+    const ONES: [&str; 19] = [
         "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "CLAUDECODE",
+        "CLAUDE_PID",
         "PWD",
         "OLDPWD",
         "SHLVL",
@@ -67,18 +70,7 @@ fn passed(name: &str) -> bool {
         "LINES",
         "TTY",
     ];
-    const KINDS: [&str; 10] = [
-        "DENREI_",
-        "CLAUDE",
-        "ANTHROPIC_",
-        "CODEX_",
-        "OPENAI_",
-        "TERM_",
-        "XPC_",
-        "__CF",
-        "DYLD_",
-        "BASH_FUNC_",
-    ];
+    const KINDS: [&str; 6] = ["DENREI_", "TERM_", "XPC_", "__CF", "DYLD_", "BASH_FUNC_"];
     !name.is_empty() && !ONES.contains(&name) && !KINDS.iter().any(|k| name.starts_with(k))
 }
 
@@ -95,13 +87,15 @@ mod tests {
 
     #[test]
     fn the_agents_get_what_the_user_set_and_not_what_is_the_shells_or_denreis() {
-        let all = b"GRAFANA_TOKEN=a=b\nc\0PATH=/x\0PWD=/y\0ANTHROPIC_API_KEY=k\0CLAUDE_CONFIG_DIR=/z\0CODEX_HOME=/w\0DENREI_HOME=/v\0TERM_PROGRAM=t\0HTTPS_PROXY=http://p\0EMPTY=\0broken\0=x\0";
+        let all = b"GRAFANA_TOKEN=a=b\nc\0PATH=/x\0PWD=/y\0ANTHROPIC_API_KEY=k\0CLAUDE_CONFIG_DIR=/z\0CLAUDECODE=1\0CLAUDE_CODE_USE_BEDROCK=1\0CODEX_HOME=/w\0DENREI_HOME=/v\0TERM_PROGRAM=t\0HTTPS_PROXY=http://p\0EMPTY=\0broken\0=x\0";
         let got: Vec<(String, String)> = parse(all)
             .into_iter()
             .map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap()))
             .collect();
         let want = [
             ("GRAFANA_TOKEN", "a=b\nc"),
+            ("ANTHROPIC_API_KEY", "k"),
+            ("CLAUDE_CODE_USE_BEDROCK", "1"),
             ("HTTPS_PROXY", "http://p"),
             ("EMPTY", ""),
         ];

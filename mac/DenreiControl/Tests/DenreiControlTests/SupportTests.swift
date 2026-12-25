@@ -162,6 +162,16 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) 
             ShellPath.merged(shell: "/Users/u/.local/share/mise/shims:/usr/bin:relative:~/bin", inherited: "/usr/bin:/bin")
                 == "/Users/u/.local/share/mise/shims:/usr/bin:/bin")
         #expect(ShellPath.merged(shell: nil, inherited: "/usr/bin:/bin") == "/usr/bin:/bin")
+        // With where the agents keep what is theirs, and nothing else of the shell's.
+        #expect(
+            ShellEnvironment.daemon(
+                inherited: ["HOME": "/h", "PATH": "/bin", "CODEX_HOME": "/old", "CLAUDECODE": "1"],
+                said: ["PATH": "/x", "CLAUDE_CONFIG_DIR": "/c", "CODEX_HOME": "work", "TOKEN": "t"])
+                == ["HOME": "/h", "PATH": "/x:/bin", "CLAUDE_CONFIG_DIR": "/c"])
+        #expect(ShellEnvironment.clean(["CLAUDECODE": "1", "CLAUDE_CODE_X": "1", "HOME": "/h"]) == ["HOME": "/h"])
+        #expect(
+            ShellEnvironment.daemon(inherited: ["PATH": "/bin", "CODEX_HOME": "/old"], said: nil)
+                == ["PATH": "/bin", "CODEX_HOME": "/old"])
         #expect(ShellPath.merged(shell: "", inherited: ".:bin") == "/usr/bin:/bin:/usr/sbin:/sbin")
     }
 

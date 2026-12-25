@@ -38,7 +38,7 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 
 An app started from the Finder or at login has `launchd`'s `PATH`, without what the user's shell profile adds (Homebrew, mise, nvm), and none of the variables it sets, such as the tokens MCP servers use. So the app asks the user's shell for its variables at each start of the daemon (`$SHELL -l -i`, about 5 seconds at most).
 
-- **`PATH`** becomes the daemon's, followed by the app's own directories. When the shell doesn't answer, it is what the shell said last.
+- **`PATH`**, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` become the daemon's, `PATH` followed by the app's own directories. When the shell doesn't answer, they are what the shell said last.
 - **The others** go to the daemon on its input (`--agent-env`), for the agents alone ([02-agent-adapters](../docs/spec/02-agent-adapters.md#the-shells-variables)). They may be secrets, so the app keeps them nowhere: when the shell doesn't answer, the agents go without them until the daemon starts again.
 
 A change of the profile reaches Claude Code when the daemon starts again, and Codex when its resident app-server, which outlives the daemon, starts again too (`codex app-server daemon stop`, or a restart of the Mac).

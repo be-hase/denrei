@@ -90,7 +90,7 @@ The app can be started so that it uses the resident app-server instead. Then the
 ```sh
 codex app-server daemon start     # unless it runs already
 # Quit the ChatGPT app first: a running one doesn't take the setting.
-open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT
+open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock:/rpc" -a ChatGPT
 ```
 
 - **What it does.** `CODEX_APP_SERVER_WS_URL` tells the app which app-server to connect to, in place of starting one. The address is the resident app-server's control socket, a file, and `/rpc` on it. No port is opened and nothing else is installed. With `CODEX_HOME` set, the socket is in that directory; the menu refuses a path with a space or another character that an address can't have as it is.
