@@ -6,7 +6,7 @@ Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](htt
 
 > **Status: early release.**
 >
-> - **Released:** denrei for Mac 0.2.2, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
+> - **Released:** denrei for Mac 0.2.3, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
 > - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)).
 > - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through the relay of a deployed gateway. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/09-roadmap.md)).
 

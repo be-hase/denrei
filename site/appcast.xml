@@ -7,6 +7,37 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.3</title>
+      <pubDate>Fri, 25 Dec 2026 06:50:33 GMT</pubDate>
+      <sparkle:version>9</sparkle:version>
+      <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.3</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+What runs in a terminal at the Mac shows on the iPhone again. Without the plugins, 0.2.0 to 0.2.2 showed little of it.
+
+- **Claude Code open in a terminal, or in the Claude app:** the iPhone shows that it works or waits for your answer, for how long, the tools it calls with their diffs and output, and the images it reads.
+- **Its subagents and background commands** are listed under Background Tasks, each with what it does or writes. They can't be stopped from the iPhone.
+- **Codex in a terminal:** a conversation can be opened while the terminal works in it, and is followed again after it was idle for long.
+- Images Codex looks at show in the conversation.
+
+Moving between the iPhone and the Mac loses nothing without a word:
+
+- **Quitting, updating or changing the hub setting** in denrei for Mac asks first when that would stop something started from the iPhone, and lists it.
+- **`denrei resume`** also asks when something runs in the background, and what is queued waits until the terminal is closed.
+- **Opening a conversation in a terminal** during a turn from the iPhone: the iPhone and a notification at the Mac say that the terminal doesn't have that turn, and to open it again once it ends.
+- **Queued instructions** show what they say, also after the app was closed, and can be sent again when they are dropped.
+- **Ending a session** that is open at the Mac says that the conversation stays open there. An idle one ends without a question.
+- `/clear` ends a session only once the new one has started, and works in a worktree.
+- Settings changed while the conversation is at the Mac say when they apply; Stop asks before it ends a turn started in a terminal; menus no longer offer what can't work.
+
+To approve or send while a Claude Code conversation is open in a terminal, tap Continue Here, which closes it there. The new screens need an iPhone app of the same version.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.3/denrei-mac-0.2.3.zip" length="18633080" type="application/octet-stream" sparkle:edSignature="+C56yMGDPRDoc+r2uc547FNNDLnd9DbYoPJEzJMVeQlh+BTKv8CfSM3roWU1isyJF7IPo9vGk66eFQATojeUBg=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.2</title>
       <pubDate>Thu, 24 Dec 2026 12:20:38 GMT</pubDate>
       <sparkle:version>8</sparkle:version>
