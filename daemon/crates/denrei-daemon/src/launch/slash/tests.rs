@@ -990,3 +990,43 @@ async fn the_cache_is_bounded() {
             .is_some()
     );
 }
+
+/// With an API key or a gateway, Claude Code names a model without its version and puts that
+/// in the description.
+#[test]
+fn a_claude_model_is_named_with_its_version() {
+    let name = |display: &str, description: Value| {
+        let m = json!({"value": "m", "resolvedModel": "m", "displayName": display, "description": description});
+        parse_claude_models(&json!({ "models": [m] })).unwrap()[0]
+            .name
+            .clone()
+    };
+    for (display, description, shown) in [
+        (
+            "Opus",
+            "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+            "Opus 5.6",
+        ),
+        ("Sonnet", "Sonnet 5 · Legacy", "Sonnet 5"),
+        ("Haiku", "Haiku 5.5", "Haiku 5.5"),
+        // It has one, or the description says something else.
+        (
+            "Opus 5.6",
+            "For complex work and everyday tasks",
+            "Opus 5.6",
+        ),
+        (
+            "Opus (1M context)",
+            "Opus with 1M context · For complex work",
+            "Opus (1M context)",
+        ),
+        ("Opus", "Opus with 1M context · For complex work", "Opus"),
+        ("Opus", "Opus 5.6 for long sessions", "Opus"),
+        ("Opus", "Opus 5. · Odd", "Opus"),
+        ("Opus", "Opusculum 5 · Odd", "Opus"),
+        ("Opus", "Custom Opus model", "Opus"),
+    ] {
+        assert_eq!(name(display, json!(description)), shown, "{description}");
+    }
+    assert_eq!(name("Opus", Value::Null), "Opus");
+}

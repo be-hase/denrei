@@ -504,8 +504,21 @@ pub fn parse_claude(
     Some(out)
 }
 
+/// The name with its version, when only the description has it. With an API key, a gateway or
+/// a cloud provider, Claude Code names a model "Opus" and describes it as
+/// "Opus 5.6 · For complex work and everyday tasks".
+fn versioned_name(name: &str, description: Option<&str>) -> Option<String> {
+    let first = description?.split(" · ").next()?.trim();
+    let version = first.strip_prefix(name)?.strip_prefix(' ')?;
+    let numbers = version
+        .split('.')
+        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (numbers && version.len() <= 8).then(|| first.to_owned())
+}
+
 /// Claude Code's models in its `initialize` answer (`response.response.models`), for
-/// `launch.models`: each one's full model id (`resolvedModel`), its name, and the effort
+/// `launch.models`: each one's full model id (`resolvedModel`), its name with the version
+/// (`versioned_name`), and the effort
 /// levels it takes among those denrei passes. Its `default` entry isn't a model of its own:
 /// the model it resolves to is marked as the default. Older models it lists apart
 /// (`overflow`) are left out. `None`: no list of models.
@@ -533,6 +546,8 @@ pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
         let name = text("displayName")
             .map(super::models::shown_name)
             .filter(|n| !n.is_empty())
+            .map(|n| versioned_name(&n, text("description")).unwrap_or(n))
+            .map(|n| super::models::shown_name(&n))
             .unwrap_or_else(|| model.to_owned());
         let efforts: Vec<String> = m
             .get("supportedEffortLevels")
