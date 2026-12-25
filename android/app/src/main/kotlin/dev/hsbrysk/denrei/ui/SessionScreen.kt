@@ -459,7 +459,7 @@ private fun Overflow(ui: SessionUi) {
 @Composable
 private fun Timeline(ui: SessionUi, composer: ComposerState, modifier: Modifier) {
     val tools = rememberOpenTools(ui.session.id)
-    OpensTools(tools) { Timeline(ui, composer, tools, modifier) }
+    OpensTools(tools, ui.session.summary.cwd, { ui.session.items }) { Timeline(ui, composer, tools, modifier) }
 }
 
 @Composable

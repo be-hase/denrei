@@ -280,28 +280,31 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
     val tools = rememberOpenTools(task.id)
     val state = rememberLazyListState()
     Following(state, log.items.lastOrNull(), null)
-    LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
-        items(parts.asReversed(), { if (it is SubagentLog.Part.Told) it.id else (it as SubagentLog.Part.Entry).entry.id }) { part ->
-            when (part) {
-                is SubagentLog.Part.Told -> Told(part.text)
-                is SubagentLog.Part.Entry -> when (val entry = part.entry) {
-                    is TimelineEntry.Tools -> OpensTools(tools) { ToolGroup(entry.items, session.summary.cwd, host) }
-                    is TimelineEntry.Item -> TimelineRow(entry.item, host)
-                    is TimelineEntry.Notice -> NoticeRow(entry.item.kind as TimelineItem.Notice, entry.times)
-                    is TimelineEntry.Folded -> {}
+    val calls = { parts.flatMap { ((it as? SubagentLog.Part.Entry)?.entry as? TimelineEntry.Tools)?.items.orEmpty() } }
+    OpensTools(tools, session.summary.cwd, calls) {
+        LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+            items(parts.asReversed(), { if (it is SubagentLog.Part.Told) it.id else (it as SubagentLog.Part.Entry).entry.id }) { part ->
+                when (part) {
+                    is SubagentLog.Part.Told -> Told(part.text)
+                    is SubagentLog.Part.Entry -> when (val entry = part.entry) {
+                        is TimelineEntry.Tools -> ToolGroup(entry.items, session.summary.cwd, host)
+                        is TimelineEntry.Item -> TimelineRow(entry.item, host)
+                        is TimelineEntry.Notice -> NoticeRow(entry.item.kind as TimelineItem.Notice, entry.times)
+                        is TimelineEntry.Folded -> {}
+                    }
                 }
             }
-        }
-        if (log.items.isEmpty()) item("empty") { Quiet(if (task.running) tr("It hasn't written anything yet.") else tr("It wrote nothing.")) }
-        if (log.earlier) {
-            item("earlier") {
-                SmallButton(tr("Show Earlier"), !reading && host.online) {
-                    reading = true
-                    scope.launch {
-                        try {
-                            tasks.readLog(task, true)
-                        } finally {
-                            reading = false
+            if (log.items.isEmpty()) item("empty") { Quiet(if (task.running) tr("It hasn't written anything yet.") else tr("It wrote nothing.")) }
+            if (log.earlier) {
+                item("earlier") {
+                    SmallButton(tr("Show Earlier"), !reading && host.online) {
+                        reading = true
+                        scope.launch {
+                            try {
+                                tasks.readLog(task, true)
+                            } finally {
+                                reading = false
+                            }
                         }
                     }
                 }

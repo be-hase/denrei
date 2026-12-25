@@ -210,27 +210,26 @@ private fun Caption(text: String, color: Color = MaterialTheme.colorScheme.onSur
 // Tools
 
 /**
- * Which tool calls show their details, and the diff shown on the whole screen: kept for the screen,
+ * Which tool calls show their details, and the one whose diff is on the whole screen, by id: kept for the screen,
  * not by each row, because a row is made anew as the calls before it fold.
  */
-class OpenTools(rows: List<String> = emptyList()) {
-    class Diff(val title: String, val diff: String, val detail: JsonObject?)
-
+class OpenTools(rows: List<String> = emptyList(), full: String? = null) {
     var rows by mutableStateOf(rows.toSet())
-    var full by mutableStateOf<Diff?>(null)
+    var full by mutableStateOf(full)
 }
 
 private val LocalOpenTools = compositionLocalOf<OpenTools> { error("no tools") }
 
 @Composable
 fun rememberOpenTools(vararg of: Any?): OpenTools =
-    rememberSaveable(*of, saver = listSaver({ it.rows.toList() }, { OpenTools(it) })) { OpenTools() }
+    rememberSaveable(*of, saver = listSaver({ listOf(it.full) + it.rows }, { OpenTools(it.drop(1).filterNotNull(), it.first()) })) { OpenTools() }
 
-/** The tool calls in [content] open as [tools] says. */
+/** The tool calls in [content], a whole screen's, open as [tools] says. [items] has them all. */
 @Composable
-fun OpensTools(tools: OpenTools, content: @Composable () -> Unit) {
+fun OpensTools(tools: OpenTools, cwd: String, items: () -> List<TimelineItem>, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalOpenTools provides tools, content)
-    tools.full?.let { DiffSheet(it.title, it.diff, it.detail) { tools.full = null } }
+    val tool = tools.full?.let { id -> items().find { it.id == id }?.kind } as? TimelineItem.Tool
+    if (tool?.diff != null) DiffSheet(tool.about(cwd), tool.diff, tool.diffDetail) { tools.full = null }
 }
 
 /** Tool calls next to each other: one box, a line between them. */
@@ -294,7 +293,7 @@ private fun ToolRow(id: String, tool: TimelineItem.Tool, cwd: String, host: Host
             Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
                 if (tool.diff != null) {
                     DiffView(tool.diff, tool.diffDetail)
-                    FullScreenButton(Modifier.align(Alignment.End)) { tools.full = OpenTools.Diff(about, tool.diff, tool.diffDetail) }
+                    FullScreenButton(Modifier.align(Alignment.End)) { tools.full = id }
                 } else {
                     CodeBlock(tr("Input"), tool.input.pretty)
                 }
