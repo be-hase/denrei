@@ -314,6 +314,19 @@ struct SessionModelTests {
         #expect(model.failures["c2"]?.images == 2)
     }
 
+    /// The Mac's answer and its notice say the same, and so does the next change.
+    @Test func settingsChangedAFewTimesAreSaidOnce() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let taken = MacText("Claude Code runs with the new settings.", detail: .object(["code": .string("claude_settings_taken")]))
+        for seq in 1...4 {
+            model.settingsAnswered(taken)
+            try model.apply(event(Int64(seq), at: Int64(seq), #""kind":"notice","level":"info","code":"launch.settings_changed","text":"Claude Code runs with the new settings.","detail":{"code":"claude_settings_taken"}"#), live: true)
+        }
+        #expect(notices(model).count == 1)
+        model.settingsAnswered(MacText("unchanged", detail: .object(["code": .string("unchanged")])))
+        #expect(notices(model).count == 2)
+    }
+
     @Test func aCallAtTheMacWhoseResultWasNeverReadIsNoFailure() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         try model.apply(event(1, at: 1, #""kind":"tool.started","tool_use_id":"t","name":"Bash","summary":"make""#), live: true)

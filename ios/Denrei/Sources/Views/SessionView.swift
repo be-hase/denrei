@@ -501,7 +501,7 @@ struct SessionView: View {
         let current = session.summary.launchSettings
         let settings = LaunchSettings(model: current.model, effort: current.effort, mode: mode)
         let message = try await host.change(settings: settings, keep: [.model, .effort], of: session.id)
-        if let message { session.localNotice(message.userText) }
+        session.settingsAnswered(message)
     }
 
     /// Stops the turn that runs: at once, or after a confirmation when it was started at the Mac.

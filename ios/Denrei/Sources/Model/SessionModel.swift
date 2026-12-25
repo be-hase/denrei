@@ -656,6 +656,13 @@ final class SessionModel: Identifiable {
         pending.removeAll()
     }
 
+    /// What the Mac answered to new settings: said here only when no notice of the Mac's says it
+    /// (they were the same already, say).
+    func settingsAnswered(_ message: MacText?) {
+        guard let message, !["claude_settings_taken", "claude_settings_later", "next_turn"].contains(message.code) else { return }
+        localNotice(message.userText)
+    }
+
     func localNotice(_ text: String, level: NoticeLevel = .info) {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }
@@ -954,6 +961,9 @@ final class SessionModel: Identifiable {
             }
         case let .notice(level, code, text, _, command):
             if code == "turn.stopped" { turnStopped = true }
+            // Settings changed a few times in a row are said once: the composer shows what they are.
+            if code == "launch.settings_changed", let last = items.last, case .notice(let said, _) = last.kind,
+               said == text.userText { items.removeLast() }
             // A command that failed says so itself.
             if code == "command.failed" {
                 if case .object(let d)? = text.detail, case .string(let name)? = d["name"] {

@@ -1339,7 +1339,7 @@ struct LaunchSettingsSheet: View {
             do {
                 // What happens next ("restarting", say); how it went comes as a notice.
                 let message = try await host.change(settings: settings, keep: draft.kept, of: session.id)
-                if let message { session.localNotice(message.userText) }
+                session.settingsAnswered(message)
                 dismiss()
             } catch {
                 self.error = LaunchRefusal.text(error, for: .settings)
