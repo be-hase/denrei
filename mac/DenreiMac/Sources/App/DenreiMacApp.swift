@@ -15,12 +15,14 @@ struct DenreiMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
+        // Always inserted, as the app sees it: without that, macOS quits the app, and the daemon with
+        // it, once its item is hidden in System Settings. The menu then opens as the app is opened
+        // again (`AppDelegate.applicationShouldHandleReopen`).
+        MenuBarExtra(isInserted: .constant(true)) {
             MenuContent()
                 .environment(delegate.model)
         } label: {
-            Image(systemName: delegate.model.menuBarSymbol)
-                .accessibilityLabel("denrei for Mac")
+            MenuBarLabel(delegate: delegate)
         }
         .menuBarExtraStyle(.menu)
 
@@ -46,6 +48,18 @@ struct DenreiMacApp: App {
         .defaultSize(width: 640, height: 560)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
+    }
+}
+
+private struct MenuBarLabel: View {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: delegate.model.menuBarSymbol)
+            .accessibilityLabel("denrei for Mac")
+            // For the menu outside the menu bar, which belongs to no scene.
+            .onAppear { delegate.openWindow = openWindow }
     }
 }
 

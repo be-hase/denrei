@@ -1,11 +1,16 @@
 import AppKit
 import Dispatch
+import SwiftUI
 
 /// The AppKit side: starting, and stopping the daemon before the app quits.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var signalSources: [any DispatchSourceSignal] = []
     private var terminating = false
+    /// Opens the app's windows (`WindowID`), once the menu bar item is up.
+    var openWindow: OpenWindowAction?
+    /// The menu, at the pointer.
+    private var menu: NSMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOnSignals()
@@ -15,6 +20,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .milliseconds(500))
             await model.loginItem.askOnce()
         }
+    }
+
+    /// Opened again while it runs: its menu, at the pointer, as its item may be hidden in System
+    /// Settings, or behind the notch.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, !terminating, menu == nil else { return true }
+        // In the app's language, which only a scene has by itself.
+        let language = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+        let menu = NSHostingMenu(
+            rootView: MenuContent(opened: openWindow).environment(model).environment(\.locale, language))
+        self.menu = menu
+        // After the event that opened it, which the menu would hold up.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+                self.menu = nil
+            }
+        }
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

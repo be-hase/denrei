@@ -4,6 +4,8 @@ import SwiftUI
 /// devices, the devices, and the rest in submenus, so its height doesn't grow with the
 /// conversations.
 struct MenuContent: View {
+    /// How windows are opened from outside the app's scenes.
+    var opened: OpenWindowAction?
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
@@ -57,7 +59,7 @@ struct MenuContent: View {
     }
 
     private func open(_ id: String) {
-        openWindow(id: id)
+        (opened ?? openWindow)(id: id)
         NSApp.activate()
     }
 }
