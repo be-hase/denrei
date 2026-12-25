@@ -2678,3 +2678,81 @@ fn an_instruction_queued_says_what_it_is() {
     assert!(texts[0].starts_with("then use [REDACTED"), "{}", texts[0]);
     assert!(texts[1].len() < MESSAGE_WITH_PREVIEWS);
 }
+
+/// Devices are told the model the conversation's replies come from, wherever it was chosen.
+#[test]
+fn the_model_shown_is_the_one_that_replies() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let (id, _w) = idle_owned(&lab, &mut e);
+    let model = |e: &Engine| e.session(LSID).unwrap().launch.unwrap().model;
+    let run = e.launches[&id].run;
+    let read = |e: &mut Engine| {
+        for (sid, path, conversation) in e.models_wanted() {
+            let m = crate::transcript::last_model(&path, &conversation);
+            e.model_read(&sid, Some(m));
+        }
+    };
+    let write = |e: &Engine, lines: &[Value]| {
+        use std::io::Write;
+        let path = e.sessions[LSID].rec.transcript_path.clone().unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        for v in lines {
+            writeln!(f, "{v}").unwrap();
+        }
+    };
+    let said = |by: &str| {
+        json!({"type": "assistant", "sessionId": UUID, "message": {"model": by,
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}})
+    };
+    write_transcript(&e);
+    let mut subagent = said("claude-haiku-5-5");
+    subagent["isSidechain"] = json!(true);
+    write(
+        &e,
+        &[
+            said("claude-sonnet-5-6"),
+            said("claude-opus-5-6"),
+            subagent,
+            said("<synthetic>"),
+        ],
+    );
+    // As after a restart: from the transcript, once.
+    assert_eq!(model(&e), None);
+    assert!(e.any_tail_followed());
+    // A read that didn't finish in time is made again.
+    e.model_read(LSID, None);
+    read(&mut e);
+    assert_eq!(model(&e).as_deref(), Some("claude-opus-5-6"));
+    assert!(e.models_wanted().is_empty());
+
+    // The daemon's process says it with each reply.
+    e.owned_model(LSID, run, "claude-sonnet-5-6".into());
+    assert_eq!(model(&e).as_deref(), Some("claude-sonnet-5-6"));
+    // Another one set: not known until it replies.
+    let set = LaunchSettings {
+        model: Some("claude-haiku-5-5".into()),
+        ..Default::default()
+    };
+    e.owned_settings("c", &id, LSID, set);
+    assert_eq!(model(&e), None);
+    assert!(e.models_wanted().is_empty());
+
+    // Open at the Mac: what replies there, whatever is set here.
+    e.owned_mac(LSID, Some(MacHold::TERMINAL));
+    e.owned_exited(LSID, run, None);
+    write(
+        &e,
+        &[
+            json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
+            said("claude-opus-5-6"),
+        ],
+    );
+    for (sid, want) in e.tails_wanted() {
+        let tail = want.read();
+        e.apply_tail(&sid, tail, std::time::Instant::now());
+    }
+    assert_eq!(model(&e).as_deref(), Some("claude-opus-5-6"));
+    e.owned_settings("d", &id, LSID, LaunchSettings::default());
+    assert_eq!(model(&e).as_deref(), Some("claude-opus-5-6"));
+}

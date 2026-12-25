@@ -520,8 +520,8 @@ fn versioned_name(name: &str, description: Option<&str>) -> Option<String> {
 /// `launch.models`: each one's full model id (`resolvedModel`), its name with the version
 /// (`versioned_name`), and the effort
 /// levels it takes among those denrei passes. Its `default` entry isn't a model of its own:
-/// the model it resolves to is marked as the default. Older models it lists apart
-/// (`overflow`) are left out. `None`: no list of models.
+/// the model it resolves to is marked as the default. The older models it lists apart
+/// (`overflow`) are marked so. `None`: no list of models.
 pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
     let list = answer.get("models")?.as_array()?;
     let mut out: Vec<AgentModel> = Vec::new();
@@ -534,9 +534,7 @@ pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
             continue;
         }
         // Past the cap, only the default is looked for.
-        if out.len() >= super::models::MAX_MODELS
-            || m.get("overflow").and_then(Value::as_bool) == Some(true)
-        {
+        if out.len() >= super::models::MAX_MODELS {
             continue;
         }
         let model = text("resolvedModel").unwrap_or(value);
@@ -564,6 +562,7 @@ pub fn parse_claude_models(answer: &Value) -> Option<Vec<AgentModel>> {
             default_effort: None,
             efforts,
             default: false,
+            older: m.get("overflow").and_then(Value::as_bool) == Some(true),
         });
     }
     if let Some(m) = default.and_then(|d| out.iter_mut().find(|m| m.model == d)) {

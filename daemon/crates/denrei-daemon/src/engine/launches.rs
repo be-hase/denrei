@@ -75,6 +75,11 @@ pub(super) struct Launch {
     pub catch_up_start: bool,
     /// How many reads of it from its start found nothing (`Engine::at_mac_unread`).
     pub unread_tries: u8,
+    /// Claude Code: the model its last reply came from, as devices are told (in memory).
+    pub model: Option<String>,
+    /// ...which is to be looked for in the transcript (`Engine::models_wanted`), with how many
+    /// reads left for it: after a restart, for a conversation gone on with, and after a catch-up.
+    pub model_reads: u8,
     /// The run a catch-up was applied for: where reading goes on is where it stopped.
     pub caught_up_run: u64,
     /// Opened at the Mac during a turn: the process goes when it ends.
@@ -243,6 +248,7 @@ pub(super) fn launch_ref(rec: &LaunchRec, held: super::Held) -> LaunchRef {
         held: (rec.owned && rec.agent == Agent::Claude).then(|| held.as_str().to_owned()),
         mac: None,
         archived: false,
+        model: None,
     }
 }
 
@@ -271,6 +277,14 @@ impl Launch {
 
     /// What its session's summary says of it.
     pub(super) fn shown_ref(&self) -> LaunchRef {
+        LaunchRef {
+            model: self.model.clone(),
+            ..self.shown_place()
+        }
+    }
+
+    /// ...but for its model.
+    fn shown_place(&self) -> LaunchRef {
         let held = self.shown_held();
         if let Some(e) = self.elsewhere() {
             return LaunchRef {
@@ -327,6 +341,8 @@ fn new_launch(rec: LaunchRec, prompt_queued: bool) -> Launch {
         release_after_turn: false,
         catch_up_start: false,
         unread_tries: 0,
+        model: None,
+        model_reads: super::owned::MAX_UNREAD_TRIES,
         caught_up_run: 0,
         mac_open: false,
         mac: None,

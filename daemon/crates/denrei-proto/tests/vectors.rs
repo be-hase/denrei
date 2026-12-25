@@ -1188,6 +1188,7 @@ fn message_vectors() -> Value {
                             "persistent".into(),
                         ],
                         default: false,
+                        older: false,
                     },
                     AgentModel {
                         model: "gpt-5.2".into(),
@@ -1195,6 +1196,7 @@ fn message_vectors() -> Value {
                         default_effort: None,
                         efforts: vec!["low".into(), "high".into()],
                         default: false,
+                        older: false,
                     },
                     AgentModel {
                         model: "gpt-5.2-mini".into(),
@@ -1202,6 +1204,7 @@ fn message_vectors() -> Value {
                         default_effort: None,
                         efforts: vec![],
                         default: false,
+                        older: false,
                     },
                 ],
             permission_modes: ["manual", "plan", "auto"].map(String::from).to_vec(),
@@ -1218,6 +1221,7 @@ fn message_vectors() -> Value {
                     .map(String::from)
                     .to_vec(),
                 default: false,
+                older: false,
             }],
             permission_modes: ["manual", "acceptEdits", "plan", "auto", "dontAsk"]
                 .map(String::from)
@@ -1225,7 +1229,8 @@ fn message_vectors() -> Value {
             resume: true,
             copy: false,
         }),
-        // Claude Code's own list, with the model its `default` entry resolves to marked.
+        // Claude Code's own list, with the model its `default` entry resolves to marked, and an
+        // earlier one.
         "launch_models_claude_default_result": models_result(LaunchModels {
             models: vec![
                 AgentModel {
@@ -1234,6 +1239,7 @@ fn message_vectors() -> Value {
                     default_effort: None,
                     efforts: vec!["low".into(), "high".into()],
                     default: true,
+                    older: false,
                 },
                 AgentModel {
                     model: "claude-sonnet-5-5".into(),
@@ -1241,6 +1247,7 @@ fn message_vectors() -> Value {
                     default_effort: None,
                     efforts: vec!["low".into()],
                     default: false,
+                    older: true,
                 },
             ],
             permission_modes: vec![],
@@ -1256,6 +1263,7 @@ fn message_vectors() -> Value {
             held: Some("daemon".into()),
             mac: None,
             archived: false,
+            model: None,
         }),
         "session_compacting": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1266,6 +1274,7 @@ fn message_vectors() -> Value {
             held: Some("daemon".into()),
             mac: None,
             archived: false,
+            model: None,
         }),
         "session_defaults": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1276,6 +1285,7 @@ fn message_vectors() -> Value {
             held: Some("released".into()),
             mac: None,
             archived: false,
+            model: None,
         }),
         "session_at_mac": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1294,6 +1304,7 @@ fn message_vectors() -> Value {
                 ..Default::default()
             })),
             archived: false,
+            model: Some("claude-opus-5-6".into()),
         }),
         "session_archived": session(LaunchRef {
             id: "k3v7q2xa".into(),
@@ -1304,6 +1315,7 @@ fn message_vectors() -> Value {
             held: None,
             mac: None,
             archived: true,
+            model: None,
         }),
         // A session with a background subagent and a background shell running, after its turn
         // ended.

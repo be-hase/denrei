@@ -244,7 +244,8 @@ struct Composer: View {
     /// settings. Its mode is the button beside it.
     private var modelChip: some View {
         let s = session.summary
-        let label = Self.modelLabel(settings: s.launchSettings, agent: s.agent, catalog: host.models[s.agent] ?? [])
+        let label = Self.modelLabel(settings: s.launchSettings, replying: s.launchModel, atMac: s.launchHeld == "mac",
+                                    agent: s.agent, catalog: host.models[s.agent] ?? [])
         return Button(action: openSettings) {
             // The effort goes first when the row is narrow, then the name is shortened.
             ViewThatFits(in: .horizontal) {
@@ -275,15 +276,24 @@ struct Composer: View {
     }
 
     /// What the chip says: the model set, by its catalog name (its id until the catalog is
-    /// loaded); none set, the one the agent runs by default when the catalog marks it (for
-    /// Codex, else its first, which Codex runs unless its configuration on the Mac names
-    /// another), or "Default". The effort set, or the model's default one when known.
-    static func modelLabel(settings: LaunchSettings, agent: Agent, catalog: [AgentModel]) -> (name: String, effort: String?) {
+    /// loaded). None set, or while the conversation is open at the Mac, which has settings of its
+    /// own: the model the last reply came from (`replying`), or "Default" until there is one. The
+    /// catalog's default isn't it: Claude Code's configuration on the Mac may name another. For
+    /// Codex with none set, the catalog's default or first, which it runs unless its
+    /// configuration names another. An alias set (`opus`) isn't in the catalog, and is shown as
+    /// the model it stands for. The effort set, or the model's default one when known.
+    static func modelLabel(settings: LaunchSettings, replying: String? = nil, atMac: Bool = false, agent: Agent,
+                           catalog: [AgentModel]) -> (name: String, effort: String?) {
         let entry: AgentModel?
         if let model = settings.model {
             entry = catalog.first { $0.model == model }
         } else {
-            entry = AgentModel.defaultModel(in: catalog) ?? (agent == .codex ? catalog.first : nil)
+            entry = agent == .codex ? AgentModel.defaultModel(in: catalog) ?? catalog.first : nil
+        }
+        let alias = entry == nil && settings.model.map { replying?.contains($0) == true } == true
+        if let replying, atMac || settings.model == nil && agent == .claude || alias {
+            // Its effort there isn't known.
+            return (AgentModel.name(ofReplying: replying, in: catalog), atMac ? nil : settings.effort.map(SettingsDraft.effortName))
         }
         let name = entry?.name ?? settings.model ?? String(localized: "Default", comment: "Launch settings")
         return (name, (settings.effort ?? entry?.defaultEffort).map(SettingsDraft.effortName))

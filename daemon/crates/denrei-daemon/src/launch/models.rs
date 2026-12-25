@@ -59,6 +59,7 @@ pub fn claude_model(id: &str, name: &str) -> AgentModel {
             .map(|e| e.to_string())
             .collect(),
         default: false,
+        older: false,
     }
 }
 
@@ -163,6 +164,7 @@ pub fn parse(out: &[u8]) -> Option<Vec<AgentModel>> {
                 default_effort,
                 efforts,
                 default: false,
+                older: false,
             },
         ));
     }
@@ -500,6 +502,7 @@ mod tests {
                     "persistent".into()
                 ],
                 default: false,
+                older: false,
             }
         );
         assert_eq!(got[1].efforts, ["low", "medium", "high"]);

@@ -1101,6 +1101,9 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
     public var launchSettings = LaunchSettings()
+    /// For launched Claude Code sessions: the model the last reply came from, wherever it was
+    /// written. Nil before one, and from a Mac that doesn't say.
+    public var launchModel: String?
     /// For launched sessions: Claude Code is restarting with new settings.
     public var launchRestarting = false
     /// While `launchRestarting`, why: `settings` (new settings) or `compact` (compacting the
@@ -1140,6 +1143,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         launchMac = AtMac(launch?["mac"])
         if case .bool(true) = launch?["archived"] { launchArchived = true }
         launchSettings = LaunchSettings(json: launch?["settings"])
+        if case .string(let model) = launch?["model"], LaunchSettings.validModel(model) { launchModel = model }
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }
         background = c.get("background", [])

@@ -221,6 +221,7 @@ fn catalog_model(model: &str, efforts: &[&str]) -> denrei_proto::AgentModel {
         default_effort: None,
         efforts: efforts.iter().map(|e| e.to_string()).collect(),
         default: false,
+        older: false,
     }
 }
 

@@ -438,8 +438,12 @@ fn claudes_models() {
             ("claude-opus-5-5", "Opus 5.5"),
             ("claude-fable-5-2", "Fable 5.2"),
             ("sonnet", "Sonnet5.5"),
+            ("claude-opus-4-8", "Opus 4.8"),
         ]
     );
+    // The last one is an older model, which Claude Code lists apart.
+    let older: Vec<bool> = got.iter().map(|m| m.older).collect();
+    assert_eq!(older, [false, false, false, true]);
     assert_eq!(got[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
     // Only the levels denrei passes.
     assert_eq!(got[1].efforts, ["low", "max"]);
@@ -457,14 +461,21 @@ fn claudes_models() {
 #[test]
 fn the_default_entry_marks_the_model_it_resolves_to() {
     let entry = |value: &str, resolved: &str| json!({"value": value, "resolvedModel": resolved, "displayName": value});
-    // Resolved to a model left out (overflow), or to none: no model is marked.
+    // Resolved to an older model (overflow): marked as any.
     let mut overflow = entry("claude-opus-4-8", "claude-opus-4-8");
     overflow["overflow"] = json!(true);
+    let got = parse_claude_models(&json!({"models": [
+        entry("default", "claude-opus-4-8"),
+        entry("opus", "claude-opus-5-5"),
+        overflow
+    ]}))
+    .unwrap();
+    assert!(!got[0].default && got[1].default && got[1].older);
+    // To one not listed, or to none: no model is marked.
     for models in [
         json!([
             entry("default", "claude-opus-4-8"),
-            entry("opus", "claude-opus-5-5"),
-            overflow
+            entry("opus", "claude-opus-5-5")
         ]),
         json!([{"value": "default"}, entry("opus", "claude-opus-5-5")]),
     ] {

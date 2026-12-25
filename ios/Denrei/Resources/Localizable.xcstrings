@@ -2443,6 +2443,16 @@
         }
       }
     },
+    "Earlier Models" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のモデル"
+          }
+        }
+      }
+    },
     "Edits and deletes files in the project without asking." : {
       "localizations" : {
         "ja" : {

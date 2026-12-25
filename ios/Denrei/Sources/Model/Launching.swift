@@ -756,6 +756,12 @@ struct SettingsDraft: Equatable {
         return offered + [name]
     }
 
+    /// ...those the agent recommends, or the earlier ones it lists apart.
+    func models(older: Bool) -> [String] {
+        let apart = Set(catalog.filter(\.isOlder).map(\.model))
+        return models.filter { apart.contains($0) == older }
+    }
+
     /// The catalog's entry for `model` (picked, or typed in), if it has one.
     private func entry(model: Model, typed: String) -> AgentModel? {
         switch model {

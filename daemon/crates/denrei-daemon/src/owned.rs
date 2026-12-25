@@ -2260,6 +2260,9 @@ impl Driver {
     }
 
     async fn assistant(&mut self, msg: &Value) {
+        if let Some(model) = crate::transcript::model_of(msg) {
+            lock(&self.engine).owned_model(&self.sid, self.run, model);
+        }
         let Some(content) = msg.pointer("/message/content").and_then(Value::as_array) else {
             return;
         };

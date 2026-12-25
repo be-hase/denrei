@@ -1685,6 +1685,7 @@ impl Engine {
             .iter()
             .any(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
             || !self.at_mac_unread().is_empty()
+            || !self.models_wanted().is_empty()
     }
 
     /// Applies a read of a conversation open at the Mac made off the lock, if it still fits
@@ -1708,13 +1709,14 @@ impl Engine {
         }
         // Whether a reply whose prompt was mirrored goes on from where the read started.
         let mut open_reply = s.rec.transcript_reply_at == Some(tail.offset) && !s.mac_echo;
-        let (items, end, mark, whole) = match tail.found {
+        let (model, items, end, mark, whole) = match tail.found {
             transcript::TailFound::Mac {
+                model,
                 items,
                 end,
                 mark,
                 whole,
-            } => (items, end, mark, whole),
+            } => (model, items, end, mark, whole),
             // Rewritten: read on from its last complete line (checked to be the
             // conversation's, as a read with no place known is), with nothing open there.
             transcript::TailFound::Rewritten(len) => {
@@ -1724,7 +1726,7 @@ impl Engine {
                 );
                 s.mac_echo = false;
                 open_reply = false;
-                (Vec::new(), len, None, false)
+                (None, Vec::new(), len, None, false)
             }
             _ => return,
         };
@@ -1732,6 +1734,9 @@ impl Engine {
             s.rec.transcript_offset = end;
             s.rec.transcript_file = mark;
             self.dirty.insert(sid.to_owned());
+        }
+        if let Some(m) = model {
+            self.note_model(sid, m);
         }
         let open_reply = self.mirror_mac_items(sid, items, open_reply);
         if let Some(s) = self.sessions.get_mut(sid) {
@@ -1947,7 +1952,9 @@ impl Engine {
             .iter()
             .filter(|(sid, s)| s.tail_followed() || self.mac_followed(sid))
             .collect();
-        self.tails_followed = !followed.is_empty() || !self.at_mac_unread().is_empty();
+        self.tails_followed = !followed.is_empty()
+            || !self.at_mac_unread().is_empty()
+            || !self.models_wanted().is_empty();
         followed.sort_by(|a, b| a.0.cmp(b.0));
         let n = followed.len();
         let start = if n == 0 { 0 } else { self.tails_next % n };

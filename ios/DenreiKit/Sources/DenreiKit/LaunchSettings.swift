@@ -91,14 +91,17 @@ public struct AgentModel: Sendable, Equatable, Hashable {
     /// Whether the agent runs this model when none is chosen, as far as its catalog says
     /// (`default`). At most one model of a list has it.
     public var isDefault: Bool
+    /// An earlier model, which the agent lists apart from those it recommends (`older`).
+    public var isOlder: Bool
 
     public init(model: String, name: String, defaultEffort: String? = nil, efforts: [String] = [],
-                isDefault: Bool = false) {
+                isDefault: Bool = false, isOlder: Bool = false) {
         self.model = model
         self.name = name
         self.defaultEffort = defaultEffort
         self.efforts = efforts
         self.isDefault = isDefault
+        self.isOlder = isOlder
     }
 
     /// From an entry of `data.models`: nil without a model name the Mac takes. Effort levels
@@ -121,6 +124,7 @@ public struct AgentModel: Sendable, Equatable, Hashable {
         self.efforts = efforts
         if case .string(let d)? = fields["default_effort"], efforts.contains(d) { defaultEffort = d }
         if case .bool(true)? = fields["default"] { isDefault = true } else { isDefault = false }
+        if case .bool(true)? = fields["older"] { isOlder = true } else { isOlder = false }
     }
 
     /// The models of a `launch.models` result's `data`, in its order; an entry that can't be
@@ -140,5 +144,15 @@ public struct AgentModel: Sendable, Equatable, Hashable {
     /// The model of `models` the agent runs when none is chosen, if its catalog says.
     public static func defaultModel(in models: [AgentModel]) -> AgentModel? {
         models.first(where: \.isDefault)
+    }
+
+    /// The name of the model a reply came from (`SessionSummary.launchModel`): the agent may name
+    /// it there without what the catalog's id has around it (`[1m]`, a cloud provider's prefix).
+    public static func name(ofReplying id: String, in models: [AgentModel]) -> String {
+        func bare(_ id: String) -> Substring { id.prefix { $0 != "[" } }
+        let entry = models.first { $0.model == id }
+            ?? models.first { bare($0.model) == bare(id) }
+            ?? models.first { bare($0.model).hasSuffix("." + bare(id)) }
+        return entry?.name ?? id
     }
 }

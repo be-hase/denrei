@@ -513,7 +513,8 @@
               "low"
             ],
             "model": "claude-sonnet-5-5",
-            "name": "Sonnet 5.5"
+            "name": "Sonnet 5.5",
+            "older": true
           }
         ]
       },
@@ -937,7 +938,8 @@
           "since": 1765700000000,
           "state": "waiting",
           "take_over": true
-        }
+        },
+        "model": "claude-opus-5-6"
       },
       "queue": 1,
       "rc": true,

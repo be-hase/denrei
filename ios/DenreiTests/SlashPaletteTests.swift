@@ -263,13 +263,50 @@ struct ModelLabelTests {
         #expect(Composer.modelLabel(settings: LaunchSettings(model: "x-1"), agent: .claude, catalog: claude).name == "x-1")
     }
 
-    @Test func noneSetIsTheDefaultModel() {
-        #expect(Composer.modelLabel(settings: LaunchSettings(), agent: .claude, catalog: claude).name == "Opus 5.5")
-        #expect(Composer.modelLabel(settings: LaunchSettings(), agent: .claude, catalog: [claude[0]]).name
-            == String(localized: "Default", comment: "Launch settings"), "no model marked")
+    @Test func noneSetIsTheModelThatReplies() {
+        let none = LaunchSettings()
+        // Not the catalog's default: the Mac's configuration may name another.
+        #expect(Composer.modelLabel(settings: none, agent: .claude, catalog: claude).name
+            == String(localized: "Default", comment: "Launch settings"))
+        #expect(Composer.modelLabel(settings: none, replying: "claude-fable-5-2", agent: .claude, catalog: claude).name == "Fable 5.2")
+        #expect(Composer.modelLabel(settings: LaunchSettings(effort: "high"), replying: "claude-fable-5-2", agent: .claude,
+                                    catalog: claude).effort == SettingsDraft.effortName("high"))
+        // An alias is no model of the catalog.
+        #expect(Composer.modelLabel(settings: LaunchSettings(model: "opus"), replying: "claude-opus-5-5", agent: .claude,
+                                    catalog: claude).name == "Opus 5.5")
+        // Another model set by its id is what runs next, listed or not.
+        #expect(Composer.modelLabel(settings: LaunchSettings(model: "x-1"), replying: "claude-opus-5-5", agent: .claude,
+                                    catalog: claude).name == "x-1")
         let first = Composer.modelLabel(settings: LaunchSettings(), agent: .codex, catalog: codex)
         #expect(first.name == "GPT-5.2-Codex")
         #expect(first.effort == SettingsDraft.effortName("medium"))
+    }
+
+    @Test func atTheMacItIsWhatRepliesThere() {
+        let set = LaunchSettings(model: "claude-fable-5-2", effort: "high")
+        let there = Composer.modelLabel(settings: set, replying: "claude-opus-5-5", atMac: true, agent: .claude, catalog: claude)
+        #expect(there.name == "Opus 5.5")
+        #expect(there.effort == nil)
+        #expect(Composer.modelLabel(settings: set, replying: "claude-opus-5-5", agent: .claude, catalog: claude).name == "Fable 5.2")
+        #expect(Composer.modelLabel(settings: set, atMac: true, agent: .claude, catalog: claude).name == "Fable 5.2", "an older Mac")
+    }
+
+    @Test func aReplysModelIsFoundWhateverSurroundsItsID() {
+        let catalog = [AgentModel(model: "us.anthropic.claude-opus-5-6", name: "Opus 5.6"),
+                       AgentModel(model: "claude-sonnet-5-6[1m]", name: "Sonnet 5.6")]
+        #expect(AgentModel.name(ofReplying: "claude-opus-5-6", in: catalog) == "Opus 5.6")
+        #expect(AgentModel.name(ofReplying: "claude-sonnet-5-6", in: catalog) == "Sonnet 5.6")
+        #expect(AgentModel.name(ofReplying: "claude-opus-5", in: catalog) == "claude-opus-5")
+    }
+
+    @Test func earlierModelsAreListedApart() {
+        let draft = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-opus-5-5"), catalog: [
+            AgentModel(model: "claude-opus-5-6", name: "Opus 5.6"),
+            AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", isOlder: true),
+        ])
+        #expect(draft.models(older: false) == ["claude-opus-5-6"])
+        #expect(draft.models(older: true) == ["claude-opus-5-5"])
+        #expect(draft.model == .named("claude-opus-5-5"))
     }
 }
 

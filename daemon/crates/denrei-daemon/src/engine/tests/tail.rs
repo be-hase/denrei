@@ -90,6 +90,10 @@ fn text_between_hooks_reaches_devices() {
     let mut changes = e.watch_tails();
     // Nothing to read while no turn runs.
     let mut w = lab.waiting(&mut e);
+    // (but for the model of its last reply, once)
+    for (sid, ..) in e.models_wanted() {
+        e.model_read(&sid, Some(None));
+    }
     assert!(e.tails_wanted().is_empty());
     changes.borrow_and_update();
     deliver(&mut e, &mut w, "fix the tests");

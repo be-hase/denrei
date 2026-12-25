@@ -416,7 +416,7 @@ import Testing
         let models = AgentModel.list(data: marked.data)
         #expect(models == [
             AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "high"], isDefault: true),
-            AgentModel(model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low"]),
+            AgentModel(model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low"], isOlder: true),
         ])
         #expect(AgentModel.defaultModel(in: models)?.model == "claude-opus-5-5")
         // Without the list (an older Mac): Claude Code's own, none for Codex.
@@ -702,6 +702,7 @@ import Testing
               case .sessionUpdated(let atMac) = event.body
         else { Issue.record("session_at_mac isn't a session.updated event"); return }
         #expect(atMac.launchHeld == "mac" && atMac.attachHint == nil)
+        #expect(atMac.launchModel == "claude-opus-5-6")
         var terminal = AtMac(place: .terminal, state: .waiting, hold: "q3ZkX0pXb1mY2tq0b1cJ5g")
         terminal.remote = true
         terminal.since = Date(timeIntervalSince1970: 1_765_700_000)

@@ -907,10 +907,18 @@ pub async fn follow_transcripts(engine: SharedEngine) {
             let read = bounded_read(key, TRANSCRIPT_TIMEOUT, move || read.read()).await;
             lock(&engine).caught_up(&sid, run, want, read);
         }
+        let models = lock(&engine).models_wanted();
+        for (sid, path, id) in models {
+            let key = format!("transcript:{path}");
+            let read = move || crate::transcript::last_model(&path, &id);
+            let model = bounded_read(key, TRANSCRIPT_TIMEOUT, read).await;
+            lock(&engine).model_read(&sid, model);
+        }
         // Asked at once: while either has something, no change is told (`Engine::commit`).
         let (wants, unread) = {
             let mut e = lock(&engine);
-            (e.tails_wanted(), !e.at_mac_unread().is_empty())
+            let unread = !e.at_mac_unread().is_empty() || !e.models_wanted().is_empty();
+            (e.tails_wanted(), unread)
         };
         if wants.is_empty() && !unread {
             if changes.changed().await.is_err() {

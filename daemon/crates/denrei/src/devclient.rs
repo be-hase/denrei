@@ -257,6 +257,15 @@ impl State {
                         }
                     ));
                 }
+                // The model that replies, as it changes.
+                let model = |s: &denrei_proto::SessionSummary| {
+                    s.launch.as_ref().and_then(|l| l.model.clone())
+                };
+                if let Some(now) = model(s)
+                    && self.sessions.get(&s.id).and_then(model).as_ref() != Some(&now)
+                {
+                    p(format!("model: {now}"));
+                }
                 // Where a Claude Code conversation the daemon runs is, as it changes.
                 let held = |l: Option<&denrei_proto::LaunchRef>| {
                     let l = l?;

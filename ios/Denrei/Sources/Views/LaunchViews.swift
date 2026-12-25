@@ -1212,8 +1212,16 @@ struct LaunchSettingsFields: View {
             if draft.modelDefaultOffered {
                 Text("Default", comment: "Launch settings").tag(SettingsDraft.Model.standard)
             }
-            ForEach(draft.models, id: \.self) { model in
+            ForEach(draft.models(older: false), id: \.self) { model in
                 Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
+            }
+            let older = draft.models(older: true)
+            if !older.isEmpty {
+                Section("Earlier Models") {
+                    ForEach(older, id: \.self) { model in
+                        Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
+                    }
+                }
             }
             Text("Other…", comment: "A model name to type in").tag(SettingsDraft.Model.other)
         }

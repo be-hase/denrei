@@ -68,7 +68,7 @@ pub(super) fn resume_hint(sid: &str) -> Option<String> {
 }
 
 /// How often a conversation opened to be read is tried to be read from its start.
-const MAX_UNREAD_TRIES: u8 = 20;
+pub(super) const MAX_UNREAD_TRIES: u8 = 20;
 
 impl Engine {
     /// Hands the engine the queue of the owned processes' driver (`crate::owned`).
@@ -707,6 +707,12 @@ impl Engine {
                 return Vec::new();
             }
         };
+        // One of these may have come from another model.
+        if !(exchanges.is_empty() && rest.is_empty())
+            && let Some(l) = self.owned_launch_mut(sid)
+        {
+            l.model_reads = MAX_UNREAD_TRIES;
+        }
         let latest = exchanges.last().cloned();
         let exchanges = self.drop_echoes(sid, exchanges);
         // The tools are the last one's, if it is shown here.
@@ -2114,6 +2120,71 @@ impl Engine {
         self.commit();
     }
 
+    /// The Claude Code sessions whose last reply's model is to be looked for in the transcript:
+    /// each with the transcript and the conversation's id.
+    pub fn models_wanted(&self) -> Vec<(String, String, String)> {
+        self.sessions
+            .iter()
+            .filter_map(|(sid, s)| {
+                self.owned_launch(sid).filter(|l| {
+                    l.model_reads > 0
+                        && l.rec.agent == Agent::Claude
+                        && l.rec.state == LaunchState::Bound
+                })?;
+                let path = s.rec.transcript_path.clone()?;
+                Some((sid.clone(), path, s.rec.agent_session_id.clone()))
+            })
+            .collect()
+    }
+
+    /// Applies a read of `models_wanted`, unless a reply came meanwhile. `None`: it didn't
+    /// finish in time, and is made again a few times.
+    pub fn model_read(&mut self, sid: &str, read: Option<Option<String>>) {
+        let Some(l) = self.owned_launch_mut(sid).filter(|l| l.model_reads > 0) else {
+            return;
+        };
+        match read {
+            Some(model) => {
+                l.model_reads = 0;
+                if let Some(m) = model {
+                    self.note_model(sid, m);
+                }
+            }
+            None => l.model_reads -= 1,
+        }
+        self.commit();
+    }
+
+    /// A reply in owned session `sid`'s conversation came from `model`.
+    pub(super) fn note_model(&mut self, sid: &str, model: String) {
+        let Some(l) = self.owned_launch_mut(sid) else {
+            return;
+        };
+        l.model_reads = 0;
+        if l.model.as_ref() == Some(&model) {
+            return;
+        }
+        l.model = Some(model);
+        let shown = l.shown_ref();
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.launch.as_ref().is_some_and(|r| r.id == shown.id)
+        {
+            s.launch = Some(shown);
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    /// A reply of run `run`'s process came from `model`.
+    pub fn owned_model(&mut self, sid: &str, run: u64, model: String) {
+        if self
+            .owned_launch(sid)
+            .is_some_and(|l| l.run == run && l.held == Held::Daemon)
+        {
+            self.note_model(sid, model);
+            self.commit();
+        }
+    }
+
     /// Assistant text the process wrote outside the transcript's mirror (an
     /// `AskUserQuestion`'s questions, put as text).
     pub fn owned_text(&mut self, sid: &str, text: &str) {
@@ -2272,6 +2343,10 @@ impl Engine {
                     l.setting_sent[s.index()] = seq;
                 }
             }
+        }
+        if held != Held::Mac && new.model != prev.model {
+            // The next reply says which one it is.
+            (l.model, l.model_reads) = (None, 0);
         }
         self.launch_changed(lid);
         if held == Held::Daemon {

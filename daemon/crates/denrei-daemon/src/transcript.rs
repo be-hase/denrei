@@ -188,6 +188,8 @@ struct Record {
     from_mac: bool,
     /// Claude Code: the tool calls in it, and the results.
     tools: Vec<MacItem>,
+    /// Claude Code: the model it came from.
+    by_model: Option<String>,
 }
 
 /// Whether a record of a Claude Code transcript was written by a process at the Mac: each
@@ -232,6 +234,7 @@ impl Record {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             from_mac: from_mac(&v),
+            by_model: model_of(&v),
             tools: tools_of(v),
         }
     }
@@ -385,6 +388,42 @@ pub fn end_of(path: &str) -> Option<(u64, String)> {
     Some((end, mark_of(&meta, &before)))
 }
 
+/// How much of a transcript's end is looked at for the model of its last reply.
+const MODEL_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// The model Claude Code conversation `id`'s last reply in transcript `path` came from
+/// (`None`: none in its last 4 MiB, or not the conversation's). Blocking file I/O.
+pub fn last_model(path: &str, id: &str) -> Option<String> {
+    let mut f = open(path)?;
+    let len = f.metadata().ok()?.len();
+    if !belongs(&mut f, id) {
+        return None;
+    }
+    let from = len.saturating_sub(MODEL_WINDOW);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(len - from).read_to_end(&mut buf).ok()?;
+    // A line cut off at either end doesn't parse.
+    buf.rsplit(|b| *b == b'\n').find_map(|line| {
+        let v = serde_json::from_slice::<Value>(line).ok()?;
+        shown_record(&v).then(|| model_of(&v)).flatten()
+    })
+}
+
+/// The model a Claude Code message (a record of the transcript, or of its stream) came from:
+/// none for one Claude Code wrote itself, nor for a subagent's in the stream.
+pub fn model_of(v: &Value) -> Option<String> {
+    if v.get("type").and_then(Value::as_str) != Some("assistant")
+        || v.get("parent_tool_use_id").is_some_and(Value::is_string)
+    {
+        return None;
+    }
+    v.pointer("/message/model")
+        .and_then(Value::as_str)
+        .filter(|m| crate::launch::settings::valid_model(m))
+        .map(str::to_owned)
+}
+
 /// Where the last complete line of `f` (of length `len`) ends: reading goes on from there,
 /// never inside a line still being written. Looked for back from the end, at most
 /// `READ_MAX`; `len` when no line ends there.
@@ -509,8 +548,10 @@ pub enum TailFound {
         file: Option<Known>,
     },
     /// New complete lines of a conversation open at the Mac, up to `end` (at `mark`).
-    /// `whole`: read to the file's end (but for a line still being written).
+    /// `whole`: read to the file's end (but for a line still being written). `model`: the one
+    /// its last reply came from.
     Mac {
+        model: Option<String>,
         items: Vec<MacItem>,
         end: u64,
         mark: Option<String>,
@@ -549,7 +590,9 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
     let end = records.last().map_or(offset, |r| r.end);
     let mark = records.last().map(|r| r.mark.clone());
     let mut items = Vec::new();
+    let mut model = None;
     for r in records.into_iter().filter(|r| r.shown) {
+        model = r.by_model.or(model);
         if let Some(p) = r.prompt {
             items.push(MacItem::Prompt(p));
             continue;
@@ -562,6 +605,7 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
         items.extend(r.tools);
     }
     TailFound::Mac {
+        model,
         items,
         end,
         mark,
@@ -1970,6 +2014,7 @@ mod tests {
         assert_eq!(
             tail.found,
             TailFound::Mac {
+                model: None,
                 items: vec![
                     MacItem::Prompt("look".to_owned()),
                     MacItem::Text {

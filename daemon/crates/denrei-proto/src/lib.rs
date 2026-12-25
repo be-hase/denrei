@@ -442,6 +442,10 @@ pub struct LaunchRef {
     /// the agent's defaults.
     #[serde(default, skip_serializing_if = "LaunchSettings::is_default")]
     pub settings: LaunchSettings,
+    /// Claude Code: the model its last reply came from, wherever it was written. It may be
+    /// another than the one in `settings`: chosen at the Mac, or by its configuration there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The session is restarting with new settings (`launch.settings`), or compacting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarting: bool,
@@ -564,6 +568,9 @@ pub struct AgentModel {
     /// model of a list has it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// An earlier model, which the agent lists apart from those it recommends.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub older: bool,
 }
 
 fn is_false(b: &bool) -> bool {
