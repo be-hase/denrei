@@ -10,6 +10,11 @@ configFiles:
 packages:
   DenreiKit:
     path: DenreiKit
+  # The colors of code in replies. Pinned to one release: its licenses are in the app's
+  # ThirdPartyNotices.txt (scripts/third-party-notices.py checks the version).
+  HighlightSwift:
+    url: https://github.com/appstefan/HighlightSwift
+    exactVersion: 1.2.0
 settings:
   base:
     # One version for the app and its extensions, which the App Store requires to match.
@@ -32,6 +37,7 @@ targets:
       - Denrei/Resources
     dependencies:
       - package: DenreiKit
+      - package: HighlightSwift
       - target: DenreiWidgets
       - target: DenreiShare
     settings:

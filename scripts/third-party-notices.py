@@ -87,6 +87,8 @@ OUTPUTS = [
         "package": "denrei-rtc",
         "targets": ["aarch64-apple-ios"],
         "title": "denrei",
+        "swift_intro": "The app is built from denrei's own code and, for the colors of code in "
+                       "replies, the Swift package below.",
         "intro": "This app and its extensions are built from denrei's own code and, for the "
                  "connection over the internet, the Rust crates below.",
     },
@@ -107,7 +109,21 @@ SWIFT_PACKAGES = {
             "file": "scripts/licenses/swift/Sparkle-2.11.0/LICENSE",
         },
     ],
-    "ios": [],
+    "ios": [
+        {
+            "name": "HighlightSwift",
+            "url": "https://github.com/appstefan/HighlightSwift",
+            "version": "1.2.0",
+            "license": "MIT AND BSD-3-Clause",
+            "note": "The colors of code in replies. It includes highlight.js 11.12.0, under the "
+                    "BSD 3-Clause license.",
+            "file": "scripts/licenses/swift/HighlightSwift-1.2.0/LICENSE",
+            "includes": {
+                "LICENSE of highlight.js": "scripts/licenses/swift/HighlightSwift-1.2.0/LICENSE-highlight.js",
+                "NOTICE of highlight.js": "scripts/licenses/swift/HighlightSwift-1.2.0/NOTICE-highlight.js",
+            },
+        },
+    ],
 }
 
 # Crates whose package has no license file, by name and version: the license the package
@@ -503,8 +519,9 @@ def check_swift_packages(apps):
             problems.append(f"SWIFT_PACKAGES lists {name} for the {app} app, which no project.yml "
                             "names: remove it")
         for entry in listed.values():
-            if not os.path.isfile(os.path.join(ROOT, entry["file"])):
-                problems.append(f"{entry['name']}'s license file {entry['file']} is missing")
+            for file in [entry["file"], *entry.get("includes", {}).values()]:
+                if not os.path.isfile(os.path.join(ROOT, file)):
+                    problems.append(f"{entry['name']}'s license file {file} is missing")
         used[app] = [listed[n] for n in sorted(listed)]
     if problems:
         raise Failure("the Swift packages and SWIFT_PACKAGES differ:\n  " + "\n  ".join(problems))
@@ -514,9 +531,10 @@ def check_swift_packages(apps):
 def swift_entries(packages):
     entries = []
     for p in packages:
-        copyright, body = split_copyright(read_text(os.path.join(ROOT, p["file"])))
+        files = [(name, *split_copyright(read_text(os.path.join(ROOT, file))))
+                 for name, file in [("LICENSE", p["file"]), *p.get("includes", {}).items()]]
         entries.append({"name": p["name"], "version": p["version"], "license": p["license"],
-                        "note": p["note"], "files": [("LICENSE", copyright, body)]})
+                        "note": p["note"], "files": files})
     return entries
 
 

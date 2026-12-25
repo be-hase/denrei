@@ -95,7 +95,7 @@ private struct BlockView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case let .code(language, text):
-            CodeBlockView(language: language, code: text)
+            CodeBlockView(language: language, code: text, highlighted: true)
         case let .list(ordered, start, items):
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
@@ -130,7 +130,11 @@ private struct BlockView: View {
 struct CodeBlockView: View {
     let language: String?
     let code: String
+    /// Colored by its language, not a tool's input or output.
+    var highlighted = false
     @State private var expanded = false
+    @State private var colored: (block: CodeColors.Block, text: AttributedString)?
+    @Environment(\.colorScheme) private var scheme
 
     private static let collapsedLines = 30
 
@@ -173,7 +177,7 @@ struct CodeBlockView: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
             ScrollView(.horizontal) {
-                (["diff", "patch"].contains(language?.lowercased()) ? Text(Self.diff(shown)) : Text(shown))
+                Text(text(shown))
                     .font(.system(.footnote, design: .monospaced))
                     .lineSpacing(2)
                     .textSelection(.enabled)
@@ -189,6 +193,27 @@ struct CodeBlockView: View {
             }
         }
         .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 8))
+        .task(id: block(shown)) {
+            guard let block = block(shown) else { return }
+            colored = await CodeColors.shared.color(block).map { (block, $0) }
+        }
+    }
+
+    private var isDiff: Bool { ["diff", "patch"].contains(language?.lowercased()) }
+
+    /// What is to be colored, if it is.
+    private func block(_ shown: String) -> CodeColors.Block? {
+        guard highlighted, !isDiff, let language else { return nil }
+        return .init(code: shown, language: language, dark: scheme == .dark)
+    }
+
+    private func text(_ shown: String) -> AttributedString {
+        if highlighted, isDiff { return Self.diff(shown) }
+        guard let block = block(shown) else { return AttributedString(shown) }
+        if let known = CodeColors.shared.known(block) { return known }
+        // (before it was expanded, or in the other appearance)
+        guard let colored, colored.block == block else { return AttributedString(shown) }
+        return colored.text
     }
 }
 

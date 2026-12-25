@@ -105,7 +105,7 @@ A third-party Markdown renderer on iOS, or a small in-house one?
 
 - **Impact:** M3.
 - **How to check:** prototype with real replies (tables, long code blocks).
-- **Status: Resolved, 2026-12-14.** In-house: a small block parser (headings, lists, tasks, quotes, code, tables, rules) with inline styles from `AttributedString`, and no dependency ([07-ios-app](spec/07-ios-app.md#rendering)). To be revisited if real replies render badly.
+- **Status: Resolved, 2026-12-14.** In-house: a small block parser (headings, lists, tasks, quotes, code, tables, rules) with inline styles from `AttributedString`, and no dependency ([07-ios-app](spec/07-ios-app.md#rendering)). To be revisited if real replies render badly. Since 2026-12-25 the colors of code blocks come from a package, HighlightSwift.
 
 ### Q10. Speech recognition of code terms
 
