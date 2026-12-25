@@ -294,6 +294,7 @@ pub(crate) async fn start_local(bin: &Path, cwd: &str) -> Result<(), Text> {
     start
         .args(["app-server", "daemon", "start"])
         .current_dir(cwd);
+    crate::agent_env::give(&mut start);
     match super::run_command(start).await {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => {
@@ -317,6 +318,7 @@ pub(crate) async fn start_local(bin: &Path, cwd: &str) -> Result<(), Text> {
 async fn version(bin: &Path) -> Option<String> {
     let mut asked = tokio::process::Command::new(bin);
     asked.arg("--version");
+    crate::agent_env::give(&mut asked);
     let (_, out, _) = super::run_command(asked).await.ok()?;
     let v = out.split_whitespace().last()?;
     v.starts_with(|c: char| c.is_ascii_digit())

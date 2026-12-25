@@ -178,7 +178,7 @@ import os
             setState(.notBundled)
             return
         }
-        async let shell = CommandLineTool.loginShellPath()
+        async let shell = CommandLineTool.loginShell()
         let initFailure = await runInit()
         let said = await shell
         guard gen == generation, !stopping else { return }
@@ -186,7 +186,8 @@ import os
             setState(.failed(reason: initFailure))
             return
         }
-        spawn(gen, path: Self.path(shell: said))
+        if said == nil { log.error("the login shell didn't say its variables") }
+        spawn(gen, shell: said)
     }
 
     /// The `PATH` for the daemon, and so for the agents it runs. `shell`: what the user's login
@@ -275,15 +276,19 @@ import os
         }
     }
 
-    private func spawn(_ gen: Int, path: String) {
+    private func spawn(_ gen: Int, shell: ShellEnvironment?) {
         let p = Process()
         p.executableURL = helper
-        p.environment = ProcessInfo.processInfo.environment.merging(["PATH": path]) { _, new in new }
+        p.environment = ProcessInfo.processInfo.environment.merging(["PATH": Self.path(shell: shell?.path)]) { _, new in new }
         // The build's gateway, for the relay; the daemon's config may name another. The hub
         // role is the menu's setting, over the config's (docs/spec/04-transport.md#through-a-hub).
         p.arguments = ["daemon"] + (BuildInfo.gateway.isEmpty ? [] : ["--gateway", BuildInfo.gateway])
             + [Self.hub ? "--hub" : "--no-hub"]
-        p.standardInput = FileHandle.nullDevice
+        // The rest of the shell's variables are for the agents alone, and may be secrets: not in
+        // the daemon's own environment, and in no file.
+        let input = shell == nil ? nil : Pipe()
+        if input != nil { p.arguments?.append("--agent-env") }
+        p.standardInput = input ?? FileHandle.nullDevice
         if let output = openLog() {
             p.standardOutput = output
             p.standardError = output
@@ -298,6 +303,14 @@ import os
         } catch {
             setState(.failed(reason: String(localized: "Cannot start the daemon: \(error.localizedDescription)")))
             return
+        }
+        if let input, let shell {
+            let (writer, bytes) = (input.fileHandleForWriting, shell.encoded)
+            // More than a pipe holds waits for the daemon to read.
+            Task.detached {
+                try? writer.write(contentsOf: bytes)
+                try? writer.close()
+            }
         }
         process = p
         // Taken at once: the child is ours, and can't have exited and been reaped yet

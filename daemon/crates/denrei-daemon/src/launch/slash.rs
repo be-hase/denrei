@@ -1399,6 +1399,7 @@ pub async fn run_lines(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    crate::agent_env::give(&mut cmd);
     crate::paths::user_umask(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     // Armed until the child is reaped: dropped before it (on any early return), it kills

@@ -40,6 +40,7 @@ impl Connector for Server {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .process_group(0);
+            crate::agent_env::give(&mut cmd);
             crate::paths::user_umask(&mut cmd);
             let mut child = cmd
                 .spawn()

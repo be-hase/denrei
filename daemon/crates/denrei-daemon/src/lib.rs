@@ -2,6 +2,7 @@
 //!
 //! See docs/spec/01-architecture.md for how the parts fit together.
 
+pub mod agent_env;
 pub mod attach;
 pub mod bonjour;
 pub mod channels;

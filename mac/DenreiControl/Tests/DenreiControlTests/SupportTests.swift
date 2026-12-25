@@ -164,4 +164,20 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) 
         #expect(ShellPath.merged(shell: nil, inherited: "/usr/bin:/bin") == "/usr/bin:/bin")
         #expect(ShellPath.merged(shell: "", inherited: ".:bin") == "/usr/bin:/bin:/usr/sbin:/sbin")
     }
+
+    @Test func theShellsVariablesAreReadBetweenTheMarks() async throws {
+        let p = Process()
+        p.executableURL = URL(filePath: "/bin/sh")
+        p.arguments = ["-c", "echo hello from the profile; " + ShellEnvironment.command + "; echo bye"]
+        p.environment = ["PATH": "/a:/b", "TOKEN": "x=y\nz", "EMPTY": "", "SCRIPT": "a\n__DENREI_ENVIRONMENT__\nb"]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        let shell = try #require(ShellEnvironment(output: out.fileHandleForReading.readDataToEndOfFile()))
+        #expect(shell.path == "/a:/b" && shell.variables["TOKEN"] == "x=y\nz" && shell.variables["EMPTY"] == "")
+        #expect(shell.variables["SCRIPT"] == "a\n__DENREI_ENVIRONMENT__\nb")
+        #expect(ShellEnvironment(variables: ["A": "1"]).encoded == Data("A=1\0".utf8))
+        // Cut short, or nothing of it.
+        #expect(ShellEnvironment(output: Data("\n__DENREI_ENVIRONMENT__\nA=1\0".utf8)) == nil)
+    }
 }

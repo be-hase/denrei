@@ -34,9 +34,14 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 - **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
 - **Disabled items.** A conversation open at the Mac already, being opened in a terminal, held by a Claude Code process from before the daemon restarted, or, for Codex, open in another app or archived, says so and can't be chosen.
 
-## The daemon's PATH
+## The shell's variables
 
-An app started from the Finder or at login has `launchd`'s `PATH`, without what the user's shell profile adds (Homebrew, mise, nvm). So the app asks the user's shell for its `PATH` at each start of the daemon (`$SHELL -l -i`, about 5 seconds at most) and starts the daemon with it, followed by the app's own directories. A shell that doesn't answer counts as having said what it did last. A change of the profile reaches the daemon when it starts again. No other variable is taken from the shell.
+An app started from the Finder or at login has `launchd`'s `PATH`, without what the user's shell profile adds (Homebrew, mise, nvm), and none of the variables it sets, such as the tokens MCP servers use. So the app asks the user's shell for its variables at each start of the daemon (`$SHELL -l -i`, about 5 seconds at most).
+
+- **`PATH`** becomes the daemon's, followed by the app's own directories. When the shell doesn't answer, it is what the shell said last.
+- **The others** go to the daemon on its input (`--agent-env`), for the agents alone ([02-agent-adapters](../docs/spec/02-agent-adapters.md#the-shells-variables)). They may be secrets, so the app keeps them nowhere: when the shell doesn't answer, the agents go without them until the daemon starts again.
+
+A change of the profile reaches Claude Code when the daemon starts again, and Codex when its resident app-server, which outlives the daemon, starts again too (`codex app-server daemon stop`, or a restart of the Mac).
 
 ## Quitting
 

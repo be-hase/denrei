@@ -73,7 +73,7 @@ enum CommandLineTool {
             return
         }
         Task {
-            let path = await loginShellPath()
+            let path = await loginShell()?.path
             report(directory: directory, onPath: path.map { onPath(directory, $0) })
         }
     }
@@ -105,14 +105,13 @@ enum CommandLineTool {
         return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
     }
 
-    /// The PATH an interactive login shell of the user's sets up (apps started from the
-    /// Finder get a minimal one). `nil` if the shell doesn't answer within a few seconds.
-    static func loginShellPath() async -> String? {
+    /// The variables an interactive login shell of the user's sets up (apps started from the
+    /// Finder lack them). `nil` if the shell doesn't answer within a few seconds.
+    static func loginShell() async -> ShellEnvironment? {
         let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
-        let marker = "__DENREI_PATH__"
         let p = Process()
         p.executableURL = URL(filePath: shell)
-        p.arguments = ["-l", "-i", "-c", "printf '\\n\(marker)'; /usr/bin/printenv PATH"]
+        p.arguments = ["-l", "-i", "-c", ShellEnvironment.command]
         p.standardInput = FileHandle.nullDevice
         let out = Pipe()
         p.standardOutput = out
@@ -140,11 +139,12 @@ enum CommandLineTool {
             if p.isRunning { kill(pid, SIGKILL) }
             return nil
         }
-        try? await Task.sleep(for: .milliseconds(50))
-        let text = String(decoding: collected.data, as: UTF8.self)
-        return text.split(whereSeparator: \.isNewline)
-            .last { $0.hasPrefix(marker) }
-            .map { String($0.dropFirst(marker.count)) }
+        // What it wrote last may still be on its way.
+        for _ in 0..<20 {
+            if let said = ShellEnvironment(output: collected.data) { return said }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
     }
 }
 
@@ -156,7 +156,7 @@ private nonisolated final class Collected: Sendable {
     func append(_ d: Data) {
         bytes.withLock {
             $0.append(d)
-            if $0.count > 1 << 20 { $0 = Data($0.suffix(1 << 16)) }
+            if $0.count > 4 << 20 { $0 = Data($0.suffix(2 << 20)) }
         }
     }
     var data: Data { bytes.withLock { $0 } }

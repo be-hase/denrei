@@ -49,6 +49,10 @@ enum Cmd {
         /// Don't be a hub, whatever `transport.hub` says.
         #[arg(long, overrides_with = "hub")]
         no_hub: bool,
+        /// Read the variables of the user's shell, for the agents, from the input (`NAME=value`,
+        /// each ended by a NUL), as the Mac app gives them.
+        #[arg(long)]
+        agent_env: bool,
     },
     /// Show the daemon and its sessions.
     Status,
@@ -194,8 +198,13 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             gateway,
             hub,
             no_hub,
+            agent_env,
         } => {
             init_daemon_log(&paths);
+            if agent_env {
+                let wait = std::time::Duration::from_secs(5);
+                denrei_daemon::agent_env::read(std::io::stdin(), wait);
+            }
             write_default_config(&paths);
             let mut cfg = Config::load(&paths.config_file)?;
             if hub || no_hub {

@@ -75,6 +75,7 @@ impl Connector for AppServer {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
+            crate::agent_env::give(&mut proxy);
             crate::paths::user_umask(&mut proxy);
             let mut child = proxy.spawn().map_err(|e| Text::plain(e.to_string()))?;
             let (Some(out), Some(input)) = (child.stdout.take(), child.stdin.take()) else {

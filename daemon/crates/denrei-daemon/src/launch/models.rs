@@ -389,6 +389,7 @@ async fn output(bin: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .stderr(Stdio::null())
         .process_group(0)
         .kill_on_drop(true);
+    crate::agent_env::give(&mut cmd);
     crate::paths::user_umask(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     // Dropped before `child`, while its leader is still there to reap.
