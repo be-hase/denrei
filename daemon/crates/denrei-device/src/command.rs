@@ -44,7 +44,8 @@ enum Command {
         host: String,
         on: bool,
     },
-    /// The hub each Mac that has one is reached through: ids by id.
+    /// The hub each Mac that has one is reached through, or would be if the user hadn't turned
+    /// that off: ids by id.
     Hubs,
     Remove {
         host: String,
@@ -94,7 +95,11 @@ impl Device {
             Command::Hubs => {
                 let hosts = self.hosts();
                 let hubs = hosts.iter().filter_map(|h| {
-                    let hub = h.find_hub(&hosts)?;
+                    let on = PairedHost {
+                        hub_link_off: false,
+                        ..h.clone()
+                    };
+                    let hub = on.find_hub(&hosts)?;
                     Some((h.id.clone(), Value::from(hub.id.as_str())))
                 });
                 return Ok(Value::Object(hubs.collect()));
