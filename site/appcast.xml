@@ -7,6 +7,24 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.6</title>
+      <pubDate>Fri, 25 Dec 2026 12:43:25 GMT</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>0.2.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.6</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **A new Claude Code session starts in the same permission mode as at the Mac's terminal** when the mode is left at Default: the one your Claude Code settings name, or auto mode, Claude Code's own default at a terminal. It was always manual ("Ask") before. In auto mode Claude Code decides on most commands itself and rarely asks you; to be asked, pick Ask in New session, or set `permissions.defaultMode` in `~/.claude/settings.json`. Sessions already under way keep the mode they had.
+- **Fixed: a session could be shown with a model it didn't use.** With no model chosen on the iPhone, or with the conversation open at the Mac, the app named your account's default model, not the one your settings or `/model` picked. It now names the model Claude Code really runs.
+- **Earlier models** (Opus 5.5 and others) can be picked from the list, below the current ones.
+
+The second and third need the iPhone app's newest build too.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.6/denrei-mac-0.2.6.zip" length="18713901" type="application/octet-stream" sparkle:edSignature="i9iKjTodmGBVHutkqhEbTT8Z7BUE9klsoyax2cS6TkEg/8hvVdwyGN/0OD/5az6oQBbfwI7JEdh/Q7E9LhMEDw=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.5</title>
       <pubDate>Fri, 25 Dec 2026 08:57:50 GMT</pubDate>
       <sparkle:version>11</sparkle:version>

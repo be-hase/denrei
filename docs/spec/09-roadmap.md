@@ -22,7 +22,7 @@ The order puts the riskiest parts first: hook behavior (M1), then the crypto (M2
 
 ## Where things stand
 
-As of 2026-12-25, M0 to M11 are built and M12 is in progress. denrei for Mac 0.2.5 is released, signed with Developer ID and notarized, and the production gateway with the relay is deployed. The iOS app isn't on the App Store.
+As of 2026-12-25, M0 to M11 are built and M12 is in progress. denrei for Mac 0.2.6 is released, signed with Developer ID and notarized, and the production gateway with the relay is deployed. The iOS app isn't on the App Store.
 
 Most end-to-end checks run on one machine: the scripts in `scripts/` play the devices or the agents where needed, and run the gateway Worker locally ([End-to-end checks](08-setup-and-operations.md#end-to-end-checks)). On real hardware so far, development builds of the iOS app and denrei for Mac, signed with a real Apple Developer team, run on a real iPhone and Mac, and the two paired and connected over the internet path through the relay of a deployed sandbox gateway, directly and through a hub. denrei for Mac 0.2.0 is the Developer ID build.
 
