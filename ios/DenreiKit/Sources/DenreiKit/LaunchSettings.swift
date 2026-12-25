@@ -153,6 +153,14 @@ public struct AgentModel: Sendable, Equatable, Hashable {
         let entry = models.first { $0.model == id }
             ?? models.first { bare($0.model) == bare(id) }
             ?? models.first { bare($0.model).hasSuffix("." + bare(id)) }
-        return entry?.name ?? id
+        return entry?.name ?? claudeName(id) ?? id
+    }
+
+    /// The name in a Claude model's id, for one the catalog doesn't have, or before it is read:
+    /// "Opus 5.6" for `claude-opus-5-6`, whatever surrounds it (a provider's prefix, a date, `[1m]`).
+    static func claudeName(_ id: String) -> String? {
+        guard let match = id.firstMatch(of: /(?:^|\.)claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?=$|[-@:\[])/) else { return nil }
+        let version = [match.2, match.3].compactMap { $0 }.joined(separator: ".")
+        return "\(match.1.capitalized) \(version)"
     }
 }

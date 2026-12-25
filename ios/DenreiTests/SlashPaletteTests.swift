@@ -296,7 +296,13 @@ struct ModelLabelTests {
                        AgentModel(model: "claude-sonnet-5-6[1m]", name: "Sonnet 5.6")]
         #expect(AgentModel.name(ofReplying: "claude-opus-5-6", in: catalog) == "Opus 5.6")
         #expect(AgentModel.name(ofReplying: "claude-sonnet-5-6", in: catalog) == "Sonnet 5.6")
-        #expect(AgentModel.name(ofReplying: "claude-opus-5", in: catalog) == "claude-opus-5")
+        // Not in the catalog, or before it is read.
+        for (id, name) in [("claude-opus-5", "Opus 5"), ("claude-opus-5-6", "Opus 5.6"), ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+                           ("claude-opus-5-20270101", "Opus 5"), ("claude-opus-5-6[1m]", "Opus 5.6"),
+                           ("us.anthropic.claude-sonnet-5-6-v1:0", "Sonnet 5.6"), ("claude-haiku-4-5@20251001", "Haiku 4.5"),
+                           ("my-opus-large", "my-opus-large"), ("claude-next", "claude-next")] {
+            #expect(AgentModel.name(ofReplying: id, in: []) == name)
+        }
     }
 
     @Test func earlierModelsAreListedApart() {
