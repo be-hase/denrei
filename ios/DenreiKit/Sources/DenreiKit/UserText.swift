@@ -302,7 +302,7 @@ public struct MacText: Hashable, Sendable {
                 "denrei on the Mac restarted, which stopped what ran in the background: \(what)", bundle: kit)
         case "launches_full":
             guard let n = count("running") else { return nil }
-            return LocalizedStringResource("denrei keeps \(n) sessions at most; end one or take it off the list first", bundle: kit)
+            return LocalizedStringResource("denrei keeps \(n) sessions at most; end one first", bundle: kit)
         case "command_not_found":
             guard let agent = string("agent"), ["claude", "codex"].contains(agent) else { return nil }
             return LocalizedStringResource("the \(agent) command wasn't found", bundle: kit)

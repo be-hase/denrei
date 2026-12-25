@@ -210,14 +210,8 @@ struct SessionView: View {
             }
             if session.endable(in: host) {
                 ToolbarItem(placement: .secondaryAction) {
-                    Group {
-                        if session.leaves(in: host) {
-                            Button("Remove from List", systemImage: "minus.circle") { end() }
-                        } else {
-                            Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
-                        }
-                    }
-                    .disabled(host.state != .online)
+                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
+                        .disabled(host.state != .online)
                 }
             }
             if session.resumable(in: host) {
@@ -311,10 +305,10 @@ struct SessionView: View {
             reader.read(reply.markdown)
         }
         .modifier(commandDialogs)
-        .confirmationDialog(session.leaves(in: host) ? "Remove this session from the list?" : "End this session?",
+        .confirmationDialog("End this session?",
                             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
                             titleVisibility: .visible, presenting: ending) { end in
-            Button(session.leaves(in: host) ? "Remove from List" : "End", role: .destructive) { run(end.command, quiet: true) }
+            Button("End", role: .destructive) { run(end.command, quiet: true) }
         } message: { _ in
             Text(session.endMessage(in: host))
         }

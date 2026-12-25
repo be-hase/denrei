@@ -979,8 +979,8 @@ struct EndSessionsView: View {
         var title: String
         var agent: Agent
         var path: String
-        /// Its conversation is open at the Mac, where it stays (`SessionModel.openAtMac`).
-        var openAtMac = false
+        /// Its conversation goes on at the Mac (`SessionModel.staysAtMac`).
+        var staysAtMac = false
         /// Instructions wait in it, and something is scheduled in it that ending it stops.
         var queued = false
         var scheduled = false
@@ -1000,7 +1000,7 @@ struct EndSessionsView: View {
             let path = session?.summary.cwd ?? launch.path
             items.append((
                 Item(target: .launch(launch.id), title: session?.title ?? URL(fileURLWithPath: path).lastPathComponent,
-                     agent: launch.agent, path: path, openAtMac: session?.openAtMac ?? false,
+                     agent: launch.agent, path: path, staysAtMac: session?.staysAtMac(in: host) ?? false,
                      queued: (session?.summary.queue ?? 0) > 0, scheduled: session?.endsSchedule ?? false,
                      asks: session?.endAsks(in: host) ?? true),
                 launch.state == .starting ? .starting : session?.openAtMac == true ? .openAtMac : nil))
@@ -1016,7 +1016,7 @@ struct EndSessionsView: View {
             }
             if covered.contains(target) { continue }
             items.append((
-                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, openAtMac: s.openAtMac,
+                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, staysAtMac: s.staysAtMac(in: host),
                      queued: s.summary.queue > 0, scheduled: s.endsSchedule,
                      asks: s.endAsks(in: host)),
                 s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
@@ -1136,7 +1136,7 @@ struct EndSessionsView: View {
     /// What ending `items` does. Those open at the Mac go on there.
     static func endMessage(_ items: [Item], in host: HostConnection) -> String {
         var lines: [String]
-        if !items.isEmpty, items.allSatisfy(\.openAtMac) {
+        if !items.isEmpty, items.allSatisfy(\.staysAtMac) {
             lines = [String(localized: "These sessions end here, and their conversations stay open at the Mac.")]
         } else {
             lines = [
@@ -1145,7 +1145,7 @@ struct EndSessionsView: View {
                     ? String(localized: "The conversations stay, and you can continue them at the Mac.")
                     : String(localized: "The conversations stay, and you can resume them at any time."),
             ]
-            if items.contains(where: \.openAtMac) {
+            if items.contains(where: \.staysAtMac) {
                 lines.append(String(localized: "The ones open at the Mac stay open there."))
             }
         }

@@ -4424,32 +4424,12 @@
         }
       }
     },
-    "Remove from List" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一覧から外す"
-          }
-        }
-      }
-    },
     "Remove image" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像を削除"
-          }
-        }
-      }
-    },
-    "Remove this session from the list?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションを一覧から外しますか？"
           }
         }
       }
@@ -5433,12 +5413,12 @@
         }
       }
     },
-    "The list of sessions is full. End one or take it off the list first." : {
+    "The list of sessions is full. End one first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションの一覧がいっぱいです。先にどれかを終了するか、一覧から外してください。"
+            "value" : "セッションの一覧がいっぱいです。先にどれかを終了してください。"
           }
         }
       }

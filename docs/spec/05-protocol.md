@@ -905,7 +905,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `background_done` | `what` (the agent's summary) | A background task finished: {what} |
 | `background_stopped_for_mac` | `what` (titles) | The conversation was opened at the Mac, which stopped what ran in the background here: {what} |
 | `background_stopped_by_restart` | `what` (titles) | denrei on the Mac restarted, which stopped what ran in the background: {what} |
-| `launches_full` | `running` | denrei keeps {running} sessions at most; end one or take it off the list first |
+| `launches_full` | `running` | denrei keeps {running} sessions at most; end one first |
 | `command_not_found` | `agent` (claude, codex) | the {agent} command wasn't found |
 | `leftover_running` | `pid` | a Claude Code process denrei ran before it restarted may still run this conversation (pid {pid}), and denrei couldn't end it; end it at the Mac, then send again |
 | `session_unsafe` | `mode` (below) | the session {mode} |

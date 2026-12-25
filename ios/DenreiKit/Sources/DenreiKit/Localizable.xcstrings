@@ -1262,12 +1262,12 @@
         }
       }
     },
-    "denrei keeps %lld sessions at most; end one or take it off the list first" : {
+    "denrei keeps %lld sessions at most; end one first" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションは%lld件までです。先にどれかを終了するか、一覧から外してください"
+            "value" : "セッションは%lld件までです。先にどれかを終了してください"
           }
         }
       }

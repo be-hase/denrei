@@ -539,9 +539,7 @@ impl Text {
     pub fn launches_full(running: usize) -> Self {
         Self::coded(
             "launches_full",
-            format!(
-                "denrei keeps {running} sessions at most; end one or take it off the list first"
-            ),
+            format!("denrei keeps {running} sessions at most; end one first"),
         )
         .with("running", running)
     }

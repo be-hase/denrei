@@ -266,11 +266,7 @@ struct SessionsView: View {
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
             case .end:
-                if s.leaves(in: host) {
-                    Button("Remove from List") { end(s) }.tint(.gray)
-                } else {
-                    Button("End") { end(s) }.tint(.red)
-                }
+                Button("End") { end(s) }.tint(.red)
             case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.orange)
             case .rename: Button("Rename") { rename(s) }
             }
@@ -289,11 +285,7 @@ struct SessionsView: View {
             Button("Disconnect", systemImage: "bolt.horizontal.circle") { disconnecting = s }
         }
         if actions.contains(.end) {
-            if s.leaves(in: host) {
-                Button("Remove from List", systemImage: "minus.circle") { end(s) }
-            } else {
-                Button("End", systemImage: "xmark.circle", role: .destructive) { end(s) }
-            }
+            Button("End", systemImage: "xmark.circle", role: .destructive) { end(s) }
         }
     }
 
@@ -397,10 +389,10 @@ private struct RowConfirmations: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .confirmationDialog(session.leaves(in: host) ? "Remove this session from the list?" : "End this session?",
+            .confirmationDialog("End this session?",
                                 isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
                                 titleVisibility: .visible, presenting: ending) { request in
-                Button(session.leaves(in: host) ? "Remove from List" : "End", role: .destructive) { end(request) }
+                Button("End", role: .destructive) { end(request) }
             } message: { _ in
                 Text(session.endMessage(in: host))
             }

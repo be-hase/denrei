@@ -120,7 +120,7 @@ struct SessionListTests {
         let waiting = try session(fields + #""idle","queue":1"#)
         #expect(waiting.endMessage(in: host).hasSuffix(String(localized: "Instructions still waiting are discarded.")))
         // It asks only when something is lost: an idle session can be resumed at any time.
-        #expect(!idle.endAsks(in: host) && !idle.leaves(in: host))
+        #expect(!idle.endAsks(in: host) && !idle.staysAtMac(in: host))
         #expect(scheduled.endAsks(in: host) && waiting.endAsks(in: host))
         for busy in [#""running""#, #""awaiting_approval""#, #""idle","background":[{"id":"b","kind":"shell"}]"#,
                      #""idle","subagents":[{"id":"s","agent_type":"Explore"}]"#] {
@@ -132,21 +132,24 @@ struct SessionListTests {
         #expect(idle.endAsks(in: host))
     }
 
-    /// What was started at the Mac goes on there: nothing is lost by leaving it.
-    @Test func leavingWhatTheMacRunsAsksNothing() throws {
+    /// What was started at the Mac goes on there: End says so, whatever runs.
+    @Test func endingWhatTheMacRunsSaysThatItStays() throws {
         let host = FakeHosts().connection
         let on = #""surface":"launched","rc":true,"status":"active","turn":"#
-        #expect(try !session(on + #""running","turn_at_mac":true,"background":[{"id":"k","kind":"subagent","by":"mac"}]"#).endAsks(in: host))
+        let stays = String(localized: "This session ends here, and its conversation stays open at the Mac.")
+        let there = try session(on + #""running","turn_at_mac":true,"background":[{"id":"k","kind":"subagent","by":"mac"}]"#)
+        #expect(there.endAsks(in: host) && there.endMessage(in: host) == stays)
         // One that may be the session's, or a turn of its own, is.
         #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"unsure"}]"#).endAsks(in: host))
         #expect(try session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).endAsks(in: host))
-        // Off the list only where something at the Mac goes on with it; the device's own is ended.
-        #expect(try session(on + #""running","turn_at_mac":true"#).leaves(in: host))
-        #expect(try !session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).leaves(in: host))
-        #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"mac"}]"#).leaves(in: host))
+        #expect(try session(on + #""running","turn_at_mac":true"#).staysAtMac(in: host))
+        #expect(try !session(on + #""running","background":[{"id":"k","kind":"shell","by":"mac"}]"#).staysAtMac(in: host))
+        #expect(try session(on + #""idle","background":[{"id":"k","kind":"shell","by":"mac"}]"#).staysAtMac(in: host))
         let atMac = #""held":"mac","mac":{"place":"terminal","state":"busy"}"#
-        #expect(try session(on + #""idle","queue":1"#, launch: atMac).leaves(in: host))
-        #expect(try !session(on + #""idle","background":[{"id":"b","kind":"schedule"}]"#, launch: atMac).endAsks(in: host))
+        #expect(try session(on + #""idle","queue":1"#, launch: atMac).staysAtMac(in: host))
+        // Its schedule goes on there too.
+        let scheduled = try session(on + #""idle","background":[{"id":"b","kind":"schedule"}]"#, launch: atMac)
+        #expect(scheduled.endAsks(in: host) && scheduled.endMessage(in: host) == stays)
         #expect(try session(on + #""idle","queue":1"#, launch: atMac).endAsks(in: host))
     }
 
@@ -175,7 +178,7 @@ struct SessionListTests {
         let on = #""surface":"launched","rc":true,"status":"active","turn":"idle""#
         let atMac = try session(on, launch: #""held":"mac""#)
         let stays = String(localized: "This session ends here, and its conversation stays open at the Mac.")
-        #expect(atMac.endMessage(in: host) == stays && !atMac.endAsks(in: host))
+        #expect(atMac.endMessage(in: host) == stays && atMac.endAsks(in: host))
         // Ended: until the Mac says it was closed there.
         let ended = try session(#""surface":"launched","rc":false,"status":"active","turn":"idle""#, launch: #""held":"mac""#)
         #expect(ended.maybeOpenAtMac && ended.actions(in: host) == [.resume, .rename])
@@ -184,7 +187,7 @@ struct SessionListTests {
         #expect(!ended.maybeOpenAtMac && ended.endedText(in: host) == String(localized: "This session has ended."))
 
         func item(_ open: Bool) -> EndSessionsView.Item {
-            .init(target: .launch("k\(open)"), title: "a", agent: .claude, path: "/w/a", openAtMac: open)
+            .init(target: .launch("k\(open)"), title: "a", agent: .claude, path: "/w/a", staysAtMac: open)
         }
         let some = EndSessionsView.endMessage([item(true), item(false)], in: host)
         #expect(some.hasPrefix(String(localized: "Their agents stop on the Mac, and work under way is interrupted.")))
