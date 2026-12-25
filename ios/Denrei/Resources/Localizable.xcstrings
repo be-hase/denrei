@@ -3172,12 +3172,12 @@
         }
       }
     },
-    "It waits for your answer in the terminal. What you send here waits too." : {
+    "It waits for your answer in the terminal. What you send here is queued, and delivered once the conversation is closed there." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ターミナルであなたの応答を待っています。ここで送った指示も待機します。"
+            "value" : "ターミナルであなたの応答を待っています。ここで送った指示はキューに入り、ターミナルで会話を閉じると届きます。"
           }
         }
       }
@@ -5031,12 +5031,12 @@
         }
       }
     },
-    "Something it started still runs there. What you send here waits." : {
+    "Something it started still runs there. What you send here is queued, and delivered once the conversation is closed in the terminal." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開始したものがまだMacで動いています。ここで送った指示は待機します。"
+            "value" : "開始したものがまだMacで動いています。ここで送った指示はキューに入り、ターミナルで会話を閉じると届きます。"
           }
         }
       }
@@ -6910,12 +6910,12 @@
         }
       }
     },
-    "What you send here waits." : {
+    "What you send here is queued, and delivered once the conversation is closed in the terminal." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ここで送った指示は待機します。"
+            "value" : "ここで送った指示はキューに入り、ターミナルで会話を閉じると届きます。"
           }
         }
       }

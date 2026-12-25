@@ -239,9 +239,9 @@ The Mac's denrei runs a launched Claude Code conversation in a process of its ow
   | `claude_app`, `busy` or `waiting` | Working at the Mac, or Waiting at the Mac | The Claude app is answering. What you send here is delivered once it's done. |
   | `claude_app`, `background` | Open in the Claude App | Something still runs or is scheduled there. What you send here is delivered once that is over. |
   | `terminal`, `idle` | Open at the Mac | To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost. |
-  | `terminal`, `busy` | Working at the Mac | What you send here waits. |
-  | `terminal`, `waiting` | Waiting at the Mac | It waits for your answer in the terminal. What you send here waits too. |
-  | `terminal`, `background` | Open at the Mac | Something it started still runs there. What you send here waits. |
+  | `terminal`, `busy` | Working at the Mac | What you send here is queued, and delivered once the conversation is closed in the terminal. |
+  | `terminal`, `waiting` | Waiting at the Mac | It waits for your answer in the terminal. What you send here is queued, and delivered once the conversation is closed there. |
+  | `terminal`, `background` | Open at the Mac | Something it started still runs there. What you send here is queued, and delivered once the conversation is closed in the terminal. |
   | `terminal`, to be closed once idle (`when_idle`) | Continues Here Once the Mac Is Done | The terminal at the Mac is closed then, and what you send here is delivered. |
   | `terminal`, `suspended` | Open at the Mac | It's suspended in the terminal (Ctrl-Z). To continue here, bring it back with fg and close it there. |
   | `terminal` the Mac can't close (no `take_over`) | Open at the Mac | It can't be closed from here. It may be open in more than one terminal. Close it there to continue here. |

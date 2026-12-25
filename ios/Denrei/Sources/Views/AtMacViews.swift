@@ -42,11 +42,11 @@ struct AtMacBanner: View {
         case (.terminal, .idle):
             return "To continue here, it is closed in the terminal at the Mac. Anything typed there but not sent is lost."
         case (.terminal, .waiting):
-            return "It waits for your answer in the terminal. What you send here waits too."
+            return "It waits for your answer in the terminal. What you send here is queued, and delivered once the conversation is closed there."
         case (.terminal, .background):
-            return "Something it started still runs there. What you send here waits."
+            return "Something it started still runs there. What you send here is queued, and delivered once the conversation is closed in the terminal."
         case (.terminal, .busy):
-            return "What you send here waits."
+            return "What you send here is queued, and delivered once the conversation is closed in the terminal."
         default:
             return "What you send here is delivered once it's closed there."
         }
