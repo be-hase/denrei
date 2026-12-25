@@ -7,6 +7,25 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.4</title>
+      <pubDate>Fri, 25 Dec 2026 08:23:47 GMT</pubDate>
+      <sparkle:version>10</sparkle:version>
+      <sparkle:shortVersionString>0.2.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.4</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Fixed: MCP servers and tools that work in the Mac's terminal didn't from the iPhone.** When denrei for Mac was opened from the Finder or at login, Claude Code and Codex didn't get what your shell sets up. They now get its variables as in a terminal: its `PATH`, so commands installed with Homebrew, mise or nvm (`npx`, `uvx`, `node`) are found, and the others, such as the tokens MCP servers use.
+- **`CLAUDE_CONFIG_DIR` and `CODEX_HOME`** set in your shell are followed too, so denrei finds the conversations your terminal has.
+- If your shell's profile sets an API key (`ANTHROPIC_API_KEY`), Claude Code uses it from the iPhone too, without asking.
+- After a change of your shell's profile, quit denrei for Mac and open it again. For Codex, run `codex app-server daemon restart` too.
+
+Nothing else changed. The iPhone app of 0.2.3 works as before.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.4/denrei-mac-0.2.4.zip" length="18682001" type="application/octet-stream" sparkle:edSignature="0kBGuHLTI8tXU1xrTL+u19OaqgrKUXq7qszMVLz9p+WGaVK/N0RucED//caXQuzTWUgNRv4kBDGC6kMMHDGSBw=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.3</title>
       <pubDate>Fri, 25 Dec 2026 06:50:33 GMT</pubDate>
       <sparkle:version>9</sparkle:version>
