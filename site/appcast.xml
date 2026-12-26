@@ -7,6 +7,21 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>Denrei for Mac 0.2.10</title>
+      <pubDate>Sat, 26 Dec 2026 14:15:02 GMT</pubDate>
+      <sparkle:version>16</sparkle:version>
+      <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.10</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **The app is named Denrei.** The menu, the windows and macOS's own questions say so, and Homebrew installs it as `Denrei.app`. The `denrei` command keeps its name, and a link made with **Install Command Line Tool…** keeps working. An app that updates itself keeps the file name it has.
+- **An instruction that waits in the queue can be cancelled** from the phone, in the versions of the app that have **Cancel** beside "Queued". The other instructions keep their order.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.10/denrei-mac-0.2.10.zip" length="18847970" type="application/octet-stream" sparkle:edSignature="WlhLIifUj4KryJMji6K6DQ1JQLSnkJI6H/36XRba9GOtk4QNHrJ0CRokcxjNz1dA5/Pu9hzRl+3g97eoVtZ6AA=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.9</title>
       <pubDate>Sat, 26 Dec 2026 01:51:37 GMT</pubDate>
       <sparkle:version>15</sparkle:version>
