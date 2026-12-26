@@ -715,7 +715,14 @@ struct TimelineRow: View {
         case let .user(text, origin, attachments):
             UserBubble(text: text, origin: origin, delivery: nil, attachments: attachments)
         case let .assistant(markdown, _):
-            MarkdownView(markdown)
+            if let files = item.files {
+                VStack(alignment: .leading, spacing: 12) {
+                    MarkdownView(markdown)
+                    FileCards(reply: files)
+                }
+            } else {
+                MarkdownView(markdown)
+            }
         case .tool:
             // Laid out in a group.
             EmptyView()

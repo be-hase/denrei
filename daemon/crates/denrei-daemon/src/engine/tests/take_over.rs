@@ -404,7 +404,9 @@ fn a_past_conversation_open_at_the_mac_is_opened_to_be_read() {
         evs.into_iter()
             .filter_map(|b| match b {
                 EventBody::MessageUser { text, .. } => Some((false, text)),
-                EventBody::MessageAssistant { is_final, markdown } => Some((is_final, markdown)),
+                EventBody::MessageAssistant {
+                    is_final, markdown, ..
+                } => Some((is_final, markdown)),
                 _ => None,
             })
             .collect()

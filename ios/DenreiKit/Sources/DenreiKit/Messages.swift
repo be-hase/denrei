@@ -504,6 +504,9 @@ public struct Command: Encodable, Sendable {
         case attachDiscard(id: String)
         /// Up to `AttachmentTransfer.chunkSize` bytes of attachment `id` from `offset`.
         case attachGet(id: String, offset: Int = 0)
+        /// Part of the file at `path`, which event `seq` of the session names, from `offset`; with
+        /// `asset`, of one its page needs (`FileTransfer`).
+        case fileGet(session: String, seq: Int64, path: String, asset: String? = nil, offset: Int = 0)
         /// Words for speech recognition, for a session or a launch candidate's path.
         case vocabGet(VocabSource)
         /// The slash commands a session offers: `data` reads with `SlashCommand.list(data:)`.
@@ -568,7 +571,7 @@ public struct Command: Encodable, Sendable {
             switch self {
             case .launchCandidates, .launchModels, .launchDefaults, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
-                 .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
+                 .attachEnd, .attachDiscard, .attachGet, .fileGet, .vocabGet, .commandsList, .sessionCommand,
                  .promptCancel, .sideAsk, .sideCancel, .sideClear,
                  .tasksList, .taskOutput, .taskLog, .taskStop, .scheduleCancel:
                 true
@@ -583,7 +586,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.defaults", "launch.start", "launch.settings", "session.end",
         "attach.begin", "attach.chunk", "attach.end",
-        "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
+        "attach.discard", "attach.get", "file.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
         "session.release", "session.take_over", "session.unarchive", "prompt.cancel", "side.ask", "side.cancel",
         "side.clear",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
@@ -711,6 +714,13 @@ public struct Command: Encodable, Sendable {
         case .attachGet(let id, let offset):
             try c.put("attach.get", "op")
             try c.put(id, "attachment_id")
+            if offset > 0 { try c.put(offset, "offset") }
+        case .fileGet(let session, let seq, let path, let asset, let offset):
+            try c.put("file.get", "op")
+            try c.put(session, "s")
+            try c.put(seq, "seq")
+            try c.put(path, "path")
+            if let asset { try c.put(asset, "asset") }
             if offset > 0 { try c.put(offset, "offset") }
         case .vocabGet(let source):
             try c.put("vocab.get", "op")
@@ -1258,7 +1268,8 @@ public struct Event: Decodable, Sendable {
         /// instruction's command, which its `prompt.state` events name too.
         case messageUser(
             origin: Origin, device: String?, commandID: String? = nil, text: String, attachments: [Attachment] = [])
-        case messageAssistant(final: Bool, markdown: String)
+        /// `files`: the pages and images on the Mac that the text names.
+        case messageAssistant(final: Bool, markdown: String, files: [NamedFile])
         case toolStarted(ToolStarted)
         /// `image`: one the agent read, or a tool returned.
         case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: Attachment? = nil)
@@ -1355,7 +1366,9 @@ public struct Event: Decodable, Sendable {
                 origin: c.get("origin", ""), device: c.opt("device"), commandID: c.opt("command_id"),
                 text: try c.req("text"), attachments: attachments.compactMap(\.attachment))
         case "message.assistant":
-            return .messageAssistant(final: c.get("final", false), markdown: try c.req("markdown"))
+            let files: [NamedFile.Lenient] = c.get("files", [])
+            return .messageAssistant(
+                final: c.get("final", false), markdown: try c.req("markdown"), files: files.compactMap(\.file))
         case "tool.started":
             return .toolStarted(ToolStarted(
                 toolUseID: c.opt("tool_use_id"), name: c.get("name", ""), summary: c.get("summary", ""),

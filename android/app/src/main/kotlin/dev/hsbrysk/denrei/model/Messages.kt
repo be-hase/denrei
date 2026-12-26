@@ -177,6 +177,15 @@ class Op internal constructor(val name: String, internal val fields: JsonObjectB
             if (offset > 0) put("offset", offset)
         }
 
+        /** Part of a file that event [seq] of [session] names; with [asset], of one its page needs. */
+        fun fileGet(session: String, seq: Long, path: String, asset: String?, offset: Int) = Op("file.get") {
+            put("s", session)
+            put("seq", seq)
+            put("path", path)
+            some("asset", asset)
+            if (offset > 0) put("offset", offset)
+        }
+
         /** Words for speech recognition, for a session or a candidate's path. */
         fun vocabGet(session: String? = null, path: String? = null) = Op("vocab.get") {
             some("s", session)
@@ -525,7 +534,7 @@ data class Event(val s: String, val seq: Long, val at: Long, val body: Body) {
         val command: PromptCommand?,
     ) : Body
 
-    data class MessageAssistant(val final: Boolean, val markdown: String) : Body
+    data class MessageAssistant(val final: Boolean, val markdown: String, val files: List<NamedFile>) : Body
 
     data class ToolStarted(
         val id: String?,
@@ -600,7 +609,9 @@ data class Event(val s: String, val seq: Long, val at: Long, val body: Body) {
                 o.str("origin").orEmpty(), o.str("command_id"), o.str("text")!!,
                 o.objects("attachments").mapNotNull(Attachment::of), PromptCommand.of(o.obj("command")),
             )
-            "message.assistant" -> MessageAssistant(o.isOn("final"), o.str("markdown")!!)
+            "message.assistant" -> MessageAssistant(
+                o.isOn("final"), o.str("markdown")!!, o.objects("files").mapNotNull(NamedFile::of),
+            )
             "tool.started" -> ToolStarted(
                 o.str("tool_use_id"), o.str("name").orEmpty(), o.str("summary").orEmpty(), o["input"] ?: JsonNull,
                 o.str("diff"), o.obj("diff_detail"),

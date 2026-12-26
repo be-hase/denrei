@@ -15,6 +15,7 @@ Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](htt
 From the native Denrei iPhone app, you start a Claude Code or Codex session in one of your recent project directories on the Mac, or resume a conversation you began at your desk. Then you can:
 
 - Follow the conversation: the agent's replies, the tools it runs, and the diffs it makes
+- Open the HTML pages and images on the Mac that a reply names
 - Send the next instruction by typing, by voice (the words show as you say them), or with images and screenshots
 - Approve or deny tool calls
 - Ask about the conversation in a side chat, without adding to it

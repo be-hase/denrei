@@ -125,7 +125,9 @@ fn a_thread_an_app_has_opens_to_be_read_and_follows_it() {
         while let Ok(ev) = events.try_recv() {
             match ev.body {
                 EventBody::MessageUser { text, .. } => out.push(format!("> {text}")),
-                EventBody::MessageAssistant { markdown, is_final } => {
+                EventBody::MessageAssistant {
+                    markdown, is_final, ..
+                } => {
                     out.push(format!("{markdown}{}", if is_final { "." } else { "" }));
                 }
                 _ => {}

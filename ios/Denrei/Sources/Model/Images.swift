@@ -417,6 +417,14 @@ extension HostConnection {
         return got.data
     }
 
+    /// A file that a reply names, from the Mac as it is now; with `asset`, one its page needs.
+    func file(_ path: String, of reply: ReplyFiles, asset: String? = nil) async throws -> (data: Data, mime: String) {
+        try await FileTransfer.download(session: reply.session, seq: reply.seq, path: path, asset: asset) { [weak self] op in
+            guard let self else { throw ConnectionError.closed }
+            return try await self.result(of: op)
+        }
+    }
+
     /// Words for speech recognition about a session, or a launch candidate's directory.
     func vocabulary(_ source: Command.Op.VocabSource) async throws -> Vocabulary {
         Vocabulary(data: try await send(.vocabGet(source)).data)

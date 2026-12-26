@@ -968,3 +968,71 @@ fn attachments_are_kept_across_a_restart() {
     let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     assert!(e.attachment_files().contains(&format!("{aid}.png")));
 }
+
+/// A reply's files go with it, and only those can be read.
+#[test]
+fn a_device_gets_only_files_a_reply_names() {
+    let (mut e, dir, _) = with_dir();
+    let mut events = e.subscribe();
+    let project = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(project.join("out")).unwrap();
+    for name in ["out/page.html", "out/other.html"] {
+        std::fs::write(project.join(name), "<p>hi").unwrap();
+    }
+    let mut w = launched(&mut e);
+    deliver(&mut e, &mut w, "go");
+    e.sessions.get_mut(SID).unwrap().rec.cwd = project.to_str().unwrap().to_owned();
+    hook(
+        &mut e,
+        "PreToolUse",
+        json!({"cwd": project, "tool_name": "Bash", "tool_input": {"command": "make > out/page.html"}, "tool_use_id": "t1"}),
+    );
+    hook(
+        &mut e,
+        "Stop",
+        json!({"cwd": project, "last_assistant_message": "Made `page.html`."}),
+    );
+    let mut named = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let EventBody::MessageAssistant { files, .. } = &ev.body {
+            named.push((ev.seq, files.clone()));
+        }
+    }
+    let path = project.join("out/page.html").to_str().unwrap().to_owned();
+    let [(seq, files)] = named.as_slice() else {
+        panic!("{named:?}");
+    };
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        (
+            files[0].path.as_str(),
+            files[0].mime.as_str(),
+            files[0].bytes
+        ),
+        (path.as_str(), "text/html", 5)
+    );
+    let get = |s: &str, seq: i64, path: &str| {
+        e.file_get_plan(&cmd(CommandOp::FileGet {
+            s: s.into(),
+            seq,
+            path: path.into(),
+            asset: None,
+            offset: 0,
+        }))
+        .map_err(|r| r.code.unwrap())
+    };
+    assert_eq!(get(SID, *seq, &path), Ok(path.clone().into()));
+    let other = path.replace("page", "other");
+    for (s, seq, path) in [
+        (SID, *seq, &other),
+        (SID, seq - 1, &path),
+        (SID, seq + 1, &path),
+        ("claude:s2", *seq, &path),
+    ] {
+        assert_eq!(
+            get(s, seq, path),
+            Err("not_found".to_owned()),
+            "{s} {seq} {path}"
+        );
+    }
+}

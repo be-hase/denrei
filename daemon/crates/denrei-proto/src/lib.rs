@@ -779,6 +779,17 @@ pub struct AttachmentRef {
     pub thumb: Option<String>,
 }
 
+/// A file on the Mac that a reply names: a page or an image
+/// (docs/spec/05-protocol.md#files-a-reply-names).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileRef {
+    /// Absolute.
+    pub path: String,
+    pub mime: String,
+    /// Its size when the reply was written.
+    pub bytes: u64,
+}
+
 /// One entry of a session's event log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
@@ -834,6 +845,9 @@ pub enum EventBody {
         #[serde(rename = "final")]
         is_final: bool,
         markdown: String,
+        /// The pages and images on the Mac that the text names, which a device can open.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileRef>,
     },
     #[serde(rename = "tool.started")]
     ToolStarted {
@@ -1350,6 +1364,18 @@ pub enum CommandOp {
         #[serde(default)]
         offset: u64,
     },
+    /// Part of a file that event `seq` of session `s` names (`message.assistant.files`), from
+    /// `offset`; with `asset`, of a file its page needs, by its path from the page's directory.
+    #[serde(rename = "file.get")]
+    FileGet {
+        s: String,
+        seq: i64,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<String>,
+        #[serde(default)]
+        offset: u64,
+    },
     /// The slash commands session `s` offers.
     #[serde(rename = "commands.list")]
     CommandsList { s: String },
@@ -1447,6 +1473,7 @@ impl CommandOp {
         "attach.end",
         "attach.discard",
         "attach.get",
+        "file.get",
         "commands.list",
         "session.command",
         "side.ask",
@@ -1551,6 +1578,7 @@ mod tests {
             body: EventBody::MessageAssistant {
                 is_final: true,
                 markdown: "done".into(),
+                files: vec![],
             },
         };
         let v = serde_json::to_value(ServerMessage::Event(ev.clone())).unwrap();

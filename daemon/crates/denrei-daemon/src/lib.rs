@@ -12,6 +12,7 @@ pub mod config;
 pub mod control;
 pub mod diff;
 pub mod engine;
+pub mod files;
 pub mod internet;
 pub mod keychain;
 pub mod keys;

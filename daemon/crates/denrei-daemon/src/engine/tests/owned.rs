@@ -2260,7 +2260,9 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
         .into_iter()
         .filter_map(|b| match b {
             EventBody::MessageUser { origin, text, .. } => Some(format!("{origin:?}: {text}")),
-            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some(format!(
                 "{}: {markdown}",
                 if is_final { "final" } else { "text" }
             )),
@@ -2465,7 +2467,9 @@ fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed(
         .into_iter()
         .filter_map(|b| match b {
             EventBody::MessageUser { origin, text, .. } => Some(format!("{origin:?}: {text}")),
-            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some(format!(
                 "{}: {markdown}",
                 if is_final { "final" } else { "text" }
             )),

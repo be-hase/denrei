@@ -814,7 +814,14 @@ impl Engine {
                 }
                 let is_final = at < over && i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
-                self.emit(sid, EventBody::MessageAssistant { is_final, markdown });
+                self.emit(
+                    sid,
+                    EventBody::MessageAssistant {
+                        is_final,
+                        markdown,
+                        files: vec![],
+                    },
+                );
                 if is_final && let Some(s) = self.sessions.get_mut(sid) {
                     s.last_final = Some(t);
                 }
@@ -2272,6 +2279,7 @@ impl Engine {
             EventBody::MessageAssistant {
                 is_final: false,
                 markdown,
+                files: vec![],
             },
         );
         self.commit();

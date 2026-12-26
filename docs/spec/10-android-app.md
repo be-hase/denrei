@@ -35,6 +35,7 @@ If the keys or the list of Macs can't be read, the app says so and starts nothin
 - **Voice.** Dictation uses the recognizer on the device (`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 12 or later). Where there is none there is no mic button, and the settings say why: audio never goes over the network. The recognizer stops at each pause; the app goes on listening until the user stops. The project's vocabulary is passed on Android 13 or later. Replies are read by the system's text-to-speech. Hands-free sends at the recognizer's own pause, and listens only while a headset is connected.
 - **Code** in replies isn't coloured by its language; diffs are.
 - **Images** come from the system's photo picker, which needs no permission, from the camera app, which needs the camera permission because the app has it for the QR scanner, and from the clipboard.
+- **Files a reply names** open as on iOS, a page in the system's `WebView` under an address that is nowhere on the web (`https://<random>.invalid`), another one each time, so that no page sees what another stored. What a page stored is deleted when it closes, or, if the app ended before that, when the next page opens. There are no cookies. Safe Browsing is off in it, so that the addresses it loads aren't sent to Google.
 - **Debug builds** can be told where a Mac is, for an emulator whose network doesn't show it: `scripts/android-emulator.py` tells them where it is.
 
 ## Sharing to a session

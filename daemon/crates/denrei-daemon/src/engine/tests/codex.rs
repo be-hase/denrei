@@ -121,7 +121,7 @@ fn a_codex_turn_shows_its_calls_and_requests() {
     let end = t.hook("Stop", json!({"last_assistant_message": "done"}));
     assert!(matches!(end, HookReply::StopWait(_)));
     assert!(drain(&mut events).iter().any(|b| matches!(b,
-        EventBody::MessageAssistant { is_final: true, markdown } if markdown == "done")));
+        EventBody::MessageAssistant { is_final: true, markdown, .. } if markdown == "done")));
     assert_eq!(t.turn(), TurnState::Idle);
 }
 

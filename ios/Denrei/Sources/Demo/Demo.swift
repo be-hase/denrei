@@ -29,6 +29,8 @@ enum Demo: String {
     /// Slash commands in the shop session: one sent from here, what `/context` said, and
     /// `/compact` under way.
     case commands
+    /// Replies that name a page and an image on the Mac.
+    case files
     /// Side chats: one answered while its sheet was closed (shop), one being written (the Codex
     /// notes), one that failed (docs); none yet in the others.
     case side
@@ -135,6 +137,8 @@ enum Demo: String {
             ], path: .local)
         case .commands:
             studio.demo(commandsMessages())
+        case .files:
+            studio.demo(filesMessages())
         case .side:
             studio.demo(sideMessages())
         case .tasks:
@@ -1033,6 +1037,10 @@ enum Demo: String {
         case .taskStop(let session, let task, _):
             ended.formUnion(task.map { [$0] } ?? tasks(session).filter { $0["can_stop"] != nil && $0["by"] == nil }.compactMap { $0["id"] as? String })
             data = [:]
+        case .fileGet(_, _, let path, _, _):
+            let file = path.hasSuffix(".html") ? Data(page.utf8) : picture()
+            data = ["mime": path.hasSuffix(".html") ? "text/html" : "image/jpeg", "bytes": file.count, "version": "1",
+                    "offset": 0, "data": file.base64EncodedString()]
         case .scheduleCancel(_, let task):
             ended.formUnion(task.hasPrefix("w") ? ["w1", "w2"] : [task])
             data = [:]
@@ -1113,6 +1121,51 @@ enum Demo: String {
     }
 
     /// A picture drawn here: a phone's screen with a button cut off.
+    /// A session whose replies name a page, then an image.
+    private static func filesMessages() -> [Data] {
+        let s = "claude:sales"
+        func event(_ seq: Int, _ kind: String, minutes: Double, _ fields: [String: Any]) -> Data {
+            json(fields.merging(["t": "event", "s": s, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind]) { a, _ in a })
+        }
+        return [
+            event(1, "session.updated", minutes: 9, summary(s, "claude", "sales")),
+            event(2, "message.user", minutes: 9, ["origin": "device", "text": say(
+                "Sum up last month's sales in an HTML report that's easy to read.", "先月の売上をまとめて、見やすいHTMLのレポートにして。")]),
+            event(3, "tool.started", minutes: 7, [
+                "tool_use_id": "p1", "name": "Bash", "summary": "Bash: python3 make_report.py", "input": ["command": "python3 make_report.py"],
+            ]),
+            event(4, "tool.finished", minutes: 6, ["tool_use_id": "p1", "ok": true]),
+            event(5, "message.assistant", minutes: 5, [
+                "final": true,
+                "markdown": say(
+                    "The report for November is in `reports/november.html`, and its chart in `reports/chart.png`.\n\n- Sales were **¥4.82M**, 12% up on the month before\n- Subscriptions grew the most",
+                    "11月の売上レポートを`reports/november.html`に、グラフの画像を`reports/chart.png`に作りました。\n\n- 売上は**482万円**で、前の月より12%増えました\n- いちばん伸びたのは定期購入です"),
+                "files": [
+                    ["path": "/Users/me/src/sales/reports/november.html", "mime": "text/html", "bytes": 6120],
+                    ["path": "/Users/me/src/sales/reports/chart.png", "mime": "image/png", "bytes": 240_000],
+                ],
+            ]),
+        ]
+    }
+
+    /// The page of `filesMessages`.
+    private static var page: String {
+        let rows = [(say("Subscriptions", "定期購入"), "214"), (say("Single items", "単品"), "168"), (say("Gifts", "ギフト"), "71"), (say("Other", "その他"), "29")]
+        return """
+            <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>body{font:16px -apple-system;margin:0;background:#f6f5f1;color:#23302b}main{padding:24px 20px}
+            small{color:#5f6d66}h1{font-size:26px;margin:4px 0 20px}h2{font-size:17px;margin:28px 0 12px}
+            .c{background:#fff;border-radius:14px;padding:16px}.bars{display:flex;align-items:flex-end;gap:14px;height:150px}
+            .bars div{flex:1;text-align:center;font-size:12px}.bars span{display:block;background:#1c7c54;border-radius:6px 6px 0 0;margin-bottom:6px}
+            table{width:100%}td{padding:9px 0}td+td{text-align:right}</style>
+            <main><small>\(say("November 2026", "2026年11月"))</small><h1>\(say("Sales Report", "売上レポート"))</h1>
+            <h2>\(say("By week", "週ごとの推移"))</h2><div class="c bars">
+            \([78, 92, 88, 122].enumerated().map { "<div><span style='height:\($1)px'></span>\($0 + 1)</div>" }.joined())</div>
+            <h2>\(say("By product, in ¥10,000", "商品別（万円）"))</h2><div class="c"><table>
+            \(rows.map { "<tr><td>\($0)<td>\($1)" }.joined())</table></div></main>
+            """
+    }
+
     private static func picture() -> Data {
         let size = CGSize(width: 240, height: 320)
         return UIGraphicsImageRenderer(size: size).jpegData(withCompressionQuality: 0.8) { context in

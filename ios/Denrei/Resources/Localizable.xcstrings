@@ -2168,6 +2168,16 @@
         }
       }
     },
+    "Couldn't open the file" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルを開けませんでした"
+          }
+        }
+      }
+    },
     "Couldn't open the image" : {
       "localizations" : {
         "ja" : {
@@ -2249,12 +2259,35 @@
         }
       }
     },
+    "Denrei" : {
+      "shouldTranslate" : false
+    },
+    "Denrei couldn't stop what this launch started on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この起動で開始したものを、Macで停止できませんでした。"
+          }
+        }
+      }
+    },
     "Denrei keeps %lld sessions at most. End one first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションは%lld件までです。先にどれかを終了してください。"
+          }
+        }
+      }
+    },
+    "Denrei may not use the microphone. Allow it in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denreiにマイクの使用が許可されていません。「設定」で許可してください。"
           }
         }
       }
@@ -2440,22 +2473,22 @@
         }
       }
     },
-    "Earlier history is no longer available." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "これより前の履歴は残っていません。"
-          }
-        }
-      }
-    },
     "Earlier Models" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "以前のモデル"
+          }
+        }
+      }
+    },
+    "Earlier history is no longer available." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これより前の履歴は残っていません。"
           }
         }
       }
@@ -3820,16 +3853,6 @@
         }
       }
     },
-    "New settings apply once the conversation goes on here." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しい設定は、会話がここで続くときに適用されます。"
-          }
-        }
-      }
-    },
     "New Side Chat" : {
       "localizations" : {
         "ja" : {
@@ -3846,6 +3869,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新しい設定は、Codexの次のターンから適用されます。"
+          }
+        }
+      }
+    },
+    "New settings apply once the conversation goes on here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、会話がここで続くときに適用されます。"
           }
         }
       }
@@ -4237,6 +4270,16 @@
         }
       }
     },
+    "Or choose it in the Denrei menu on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacのDenreiメニューから選んで開くこともできます。"
+          }
+        }
+      }
+    },
     "Or paste the link" : {
       "localizations" : {
         "ja" : {
@@ -4437,6 +4480,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "理由（任意）"
+          }
+        }
+      }
+    },
+    "Reload" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再読み込み"
           }
         }
       }
@@ -5430,16 +5483,6 @@
         }
       }
     },
-    "The list of sessions is full. End one first." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションの一覧がいっぱいです。先にどれかを終了してください。"
-          }
-        }
-      }
-    },
     "The Mac answered. Connecting directly…" : {
       "localizations" : {
         "ja" : {
@@ -5466,6 +5509,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで画像を保存できませんでした。もう一度送信してください。"
+          }
+        }
+      }
+    },
+    "The Mac couldn't read the file. It may be asking at the Mac for access to it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでファイルを読み込めませんでした。Macの画面に、アクセスの許可を求める表示が出ているかもしれません。"
           }
         }
       }
@@ -5656,6 +5709,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macにこの会話はもうありません。"
+          }
+        }
+      }
+    },
+    "The Mac no longer has this file." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このファイルは、もうMacにありません。"
           }
         }
       }
@@ -5932,6 +5995,16 @@
         }
       }
     },
+    "The file is too large to open here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルが大きすぎて、ここでは開けません。"
+          }
+        }
+      }
+    },
     "The first prompt is too long to send. Shorten it and launch again." : {
       "localizations" : {
         "ja" : {
@@ -5958,6 +6031,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このビルドにはライセンスが含まれていません。"
+          }
+        }
+      }
+    },
+    "The list of sessions is full. End one first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの一覧がいっぱいです。先にどれかを終了してください。"
           }
         }
       }
@@ -5998,6 +6081,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで使用中の会話は、Macで開いたままになります。"
+          }
+        }
+      }
+    },
+    "The page stopped. It may be too heavy for this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ページの表示が止まりました。このデバイスには重すぎるのかもしれません。"
           }
         }
       }
@@ -7149,29 +7242,6 @@
         }
       }
     },
-    "Denrei" : {
-      "shouldTranslate" : false
-    },
-    "Denrei couldn't stop what this launch started on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この起動で開始したものを、Macで停止できませんでした。"
-          }
-        }
-      }
-    },
-    "Denrei may not use the microphone. Allow it in Settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Denreiにマイクの使用が許可されていません。「設定」で許可してください。"
-          }
-        }
-      }
-    },
     "denrei://pair?…" : {
       "shouldTranslate" : false
     },
@@ -7229,16 +7299,6 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
-    },
-    "Or choose it in the Denrei menu on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MacのDenreiメニューから選んで開くこともできます。"
-          }
-        }
-      }
     }
   },
   "version" : "1.0"

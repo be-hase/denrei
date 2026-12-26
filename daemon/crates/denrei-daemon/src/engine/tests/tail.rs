@@ -16,9 +16,9 @@ pub(super) fn follow(e: &mut Engine, now: Instant) {
 pub(super) fn texts(evs: &[EventBody]) -> Vec<(bool, String)> {
     evs.iter()
         .filter_map(|b| match b {
-            EventBody::MessageAssistant { is_final, markdown } => {
-                Some((*is_final, markdown.clone()))
-            }
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some((*is_final, markdown.clone())),
             _ => None,
         })
         .collect()

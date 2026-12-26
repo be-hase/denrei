@@ -143,6 +143,24 @@ final class Screens: XCTestCase {
     }
 
     /// Scrolled up in a timeline: the button that goes to its end, until it is there.
+    /// The files a reply names, a page and an image, opened.
+    @MainActor func test40Files() throws {
+        let app = launch("files")
+        open(app, "sales")
+        let page = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'november.html'")).firstMatch
+        XCTAssert(page.waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "40-files")
+        page.tap()
+        XCTAssert(app.webViews.staticTexts[japanese ? "売上レポート" : "Sales Report"].waitForExistence(timeout: 10))
+        sleep(1)
+        try check(app, "40b-page")
+        app.buttons[japanese ? "閉じる" : "Close"].firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'chart.png'")).firstMatch.tap()
+        sleep(2)
+        try check(app, "40c-image")
+    }
+
     @MainActor func test18eToTheEnd() throws {
         var app = launch("sessions")
         open(app, "shop")

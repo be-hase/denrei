@@ -21,7 +21,7 @@ class TransferRefused(val code: String, val answer: MacText?) : Trouble(answer?.
         }
 }
 
-private class BadAnswer(what: String) : Trouble("the Mac's answer didn't read as expected ($what)") {
+internal class BadAnswer(what: String) : Trouble("the Mac's answer didn't read as expected ($what)") {
     override val said get() = tr("The Mac's answer couldn't be read.")
 }
 

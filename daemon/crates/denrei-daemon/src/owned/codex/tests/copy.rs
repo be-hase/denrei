@@ -240,7 +240,9 @@ async fn a_copy_has_what_was_said_and_takes_the_instruction() {
         .into_iter()
         .filter_map(|b| match b {
             EventBody::MessageUser { text, .. } => Some(format!("> {text}")),
-            EventBody::MessageAssistant { markdown, is_final } => {
+            EventBody::MessageAssistant {
+                markdown, is_final, ..
+            } => {
                 assert!(is_final);
                 Some(markdown)
             }

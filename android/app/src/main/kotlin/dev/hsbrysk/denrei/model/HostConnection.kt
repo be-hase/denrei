@@ -408,6 +408,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         return Transfer.download(attachment, ::result).also { cache.store(it, attachment, id, epoch) }
     }
 
+    /** A file that [reply] names, from the Mac as it is now; with [asset], one its page needs. */
+    suspend fun file(reply: ReplyFiles, path: String, asset: String? = null): FileData =
+        FileTransfer.download(reply, path, asset, ::result)
+
     // What the Mac offers
 
     /** One page of the directories [agent] was used in, newest first. */

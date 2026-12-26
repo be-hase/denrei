@@ -1011,8 +1011,9 @@ async fn a_scheduled_turn_of_text_alone_ends_before_the_mac_gets_the_conversatio
     p.write(result("The build is green.")).await;
     let reply = tokio::time::timeout(WAIT, async {
         loop {
-            if let EventBody::MessageAssistant { is_final, markdown } =
-                events.recv().await.unwrap().body
+            if let EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } = events.recv().await.unwrap().body
             {
                 return (is_final, markdown);
             }
@@ -1860,7 +1861,9 @@ async fn heard(
                         };
                         format!("{who}: {text}")
                     }
-                    EventBody::MessageAssistant { is_final, markdown } => {
+                    EventBody::MessageAssistant {
+                        is_final, markdown, ..
+                    } => {
                         format!("{}: {markdown}", if is_final { "final" } else { "text" })
                     }
                     EventBody::Notice { code, text, .. } if code == "session.caught_up" => text,

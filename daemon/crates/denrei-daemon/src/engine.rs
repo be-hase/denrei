@@ -315,6 +315,8 @@ pub struct Session {
     /// ...the tool calls shown of it whose results are still to come (in memory).
     /// By id, with the name, and the id devices know it by.
     mac_calls: Vec<(String, String, String)>,
+    /// The pages and images its tools were called with (in memory).
+    recent_files: crate::files::Recent,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -342,6 +344,7 @@ impl Session {
             waiter: None,
             approvals: Vec::new(),
             last_final: None,
+            recent_files: Default::default(),
             sent_summary: None,
             allowing: Vec::new(),
             pc_turn_seq,
@@ -548,6 +551,7 @@ pub struct Engine {
     attachments_dir: Option<std::path::PathBuf>,
     /// Which directory that is.
     attachments_dir_id: Option<crate::attach::FileId>,
+    file_finder: crate::files::Finder,
     /// The file the `PreToolUse` being handled reads, checked off the lock.
     hook_read: Option<crate::attach::ReadCheck>,
     /// The image of the `PostToolUse` being handled, read off the lock.
@@ -792,6 +796,7 @@ impl Engine {
             attachments: attachments::Attachments::default(),
             attachments_dir: None,
             attachments_dir_id: None,
+            file_finder: Default::default(),
             hook_read: None,
             hook_image: None,
             mac_images: HashMap::new(),
@@ -1121,6 +1126,7 @@ impl Engine {
                     EventBody::ToolFinished { image, .. } => *image = images.1,
                     _ => {}
                 }
+                self.find_files(sid, &mut m);
                 ev.body = m
             }
             None => {
@@ -1135,6 +1141,48 @@ impl Engine {
         }
         self.ops.push(StoreOp::Event(Box::new(ev.clone())));
         self.pending_events.push(ev);
+    }
+
+    /// Notes the files a tool of session `sid` is called with, and finds those a reply names,
+    /// from what devices are shown of them (docs/spec/05-protocol.md#files-a-reply-names).
+    fn find_files(&mut self, sid: &str, masked: &mut EventBody) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let cwd = Some(s.rec.cwd.as_str());
+        match masked {
+            EventBody::ToolStarted { input, .. } => s.recent_files.note(input, cwd),
+            EventBody::MessageAssistant {
+                markdown, files, ..
+            } => {
+                let except = self.attachments_dir.as_deref();
+                *files = self
+                    .file_finder
+                    .named(markdown, cwd, &s.recent_files, except);
+            }
+            _ => {}
+        }
+    }
+
+    /// The file a `file.get` asks a part of, which event `seq` of the session must name.
+    #[allow(clippy::result_large_err)]
+    pub fn file_get_plan(&self, cmd: &Command) -> Result<std::path::PathBuf, CommandResult> {
+        let id = cmd.command_id.as_str();
+        let not_found =
+            || CommandResult::err(id, "not_found", Text::plain("no such file in a reply"));
+        let CommandOp::FileGet { s, seq, path, .. } = &cmd.op else {
+            return Err(not_found());
+        };
+        let (events, _) = self
+            .store
+            .events_after(s, seq.saturating_sub(1), 1)
+            .map_err(|_| not_found())?;
+        let named = events.iter().any(|e| {
+            e.seq == *seq
+                && matches!(&e.body, EventBody::MessageAssistant { files, .. }
+                    if files.iter().any(|f| f.path == *path))
+        });
+        named.then(|| path.into()).ok_or_else(not_found)
     }
 
     /// A text masked: its English and every value of its detail.
@@ -1630,6 +1678,7 @@ impl Engine {
                 EventBody::MessageAssistant {
                     is_final: false,
                     markdown: self.clip(&t, MAX_EVENT_TEXT),
+                    files: vec![],
                 },
             );
         }
@@ -1809,6 +1858,7 @@ impl Engine {
                         EventBody::MessageAssistant {
                             is_final: last,
                             markdown,
+                            files: vec![],
                         },
                     );
                     if last {
@@ -2877,6 +2927,7 @@ impl Engine {
                 EventBody::MessageAssistant {
                     is_final: true,
                     markdown: self.clip(&text, MAX_EVENT_TEXT),
+                    files: vec![],
                 },
             );
         }
@@ -3757,6 +3808,7 @@ impl Engine {
             | CommandOp::AttachEnd { .. }
             | CommandOp::AttachDiscard { .. }
             | CommandOp::AttachGet { .. }
+            | CommandOp::FileGet { .. }
             | CommandOp::VocabGet { .. } => CommandResult::err(
                 id,
                 "not_allowed",

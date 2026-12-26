@@ -346,6 +346,20 @@ import Testing
         #expect(sent == vector, "\(name)")
     }
 
+    @Test func filesAReplyNames() throws {
+        guard case .event(let event) = try ServerMessage(json: message("message_assistant_files")),
+              case .messageAssistant(true, _, let files) = event.body
+        else { Issue.record("message_assistant_files"); return }
+        #expect(files == [
+            NamedFile(path: "/Users/u/src/my-repo/reports/november.html", mime: "text/html", bytes: 6120),
+            NamedFile(path: "/Users/u/src/my-repo/reports/chart.png", mime: "image/png", bytes: 240_000),
+        ])
+        #expect(files.map(\.kind) == [.page, .image] && files.map(\.name) == ["november.html", "chart.png"])
+        let get = Command.Op.fileGet(session: event.s, seq: event.seq, path: files[0].path, asset: "img/logo.svg", offset: 131_072)
+        try expectCommand(get, "file_get")
+        #expect(get.channelOnly && Command.channelOnlyOps.contains("file.get"))
+    }
+
     @Test func launchCommandsWithSettings() throws {
         try expectCommand(
             .launchStart(

@@ -198,7 +198,7 @@ fn an_instruction_is_given_to_the_waiting_process() {
         panic!()
     };
     let evs = drain(&mut events);
-    assert!(evs.iter().any(|b| matches!(b, EventBody::MessageAssistant { is_final: true, markdown } if markdown == "All green.")));
+    assert!(evs.iter().any(|b| matches!(b, EventBody::MessageAssistant { is_final: true, markdown, .. } if markdown == "All green.")));
 }
 
 #[test]

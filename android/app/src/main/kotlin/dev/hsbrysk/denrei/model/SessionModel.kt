@@ -655,7 +655,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
                     seen(body.commandId, true)
                 }
             }
-            is Event.MessageAssistant -> said(id, event.at, body, live)
+            is Event.MessageAssistant -> said(event, body, live)
             is Event.ToolStarted -> {
                 val tool = TimelineItem.Tool(body.id, body.name, body.summary, body.input, body.diff, body.diffDetail)
                 append(TimelineItem(id, event.at, tool))
@@ -690,16 +690,18 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         if (gone) close()
     }
 
-    private fun said(id: String, at: Long, body: Event.MessageAssistant, live: Boolean) {
+    private fun said(event: Event, body: Event.MessageAssistant, live: Boolean) {
+        val row = event.seq.toString()
+        val files = ReplyFiles.of(id, event.seq, body.files)
         val last = rows.indexOfLast { it.kind !is TimelineItem.Notice }
         val shown = rows.getOrNull(last)?.kind as? TimelineItem.Assistant
         if (body.final && shown != null && !shown.final && shown.markdown.trim() == body.markdown.trim()) {
             // Read from the transcript before Stop brought it as the reply: shown once.
-            rows[last] = rows[last].copy(kind = TimelineItem.Assistant(body.markdown, true))
+            rows[last] = rows[last].copy(kind = TimelineItem.Assistant(body.markdown, true), files = files)
         } else {
-            append(TimelineItem(id, at, TimelineItem.Assistant(body.markdown, body.final)))
+            append(TimelineItem(row, event.at, TimelineItem.Assistant(body.markdown, body.final), files = files))
         }
-        if (live && body.final) latestReply = id to body.markdown
+        if (live && body.final) latestReply = row to body.markdown
         body.markdown.lineSequence().lastOrNull { it.isNotBlank() }?.let { lastLine = it }
     }
 

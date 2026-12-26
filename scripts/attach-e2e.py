@@ -196,6 +196,26 @@ def main(work):
         assert os.path.exists(path)
         print("an upload not sent was discarded")
 
+        # A page that a reply names, and an image beside it that it shows.
+        report = os.path.join(project, "report.html")
+        with open(report, "w") as f:
+            f.write('<img src="chart.png">' + "x" * 300_000)
+        png(os.path.join(project, "chart.png"), 40, 30)
+        out = os.path.join(work, "fetched")
+        send("made report.html, not gone.html")
+        until(lambda l: "done: made report.html" in l, "the reply that names a page")
+        line = until(lambda l: l.startswith("  file "), "its file")
+        n, file = line.strip().removeprefix("file ").split(": ", 1)
+        assert file == f"{report} (text/html, {os.path.getsize(report)} bytes)", line
+        for asset, name in (("", report), (" chart.png", os.path.join(project, "chart.png"))):
+            send(f"/file {n} {out}{asset}")
+            until(lambda l: l.startswith("  saved "), "the file")
+            with open(out, "rb") as a, open(name, "rb") as b:
+                assert a.read() == b.read(), name
+        send(f"/file {n} {out} render_chart.py")
+        until(lambda l: "fetching the file failed" in l, "a file a page doesn't need refused")
+        print("the device opened a page, with its image")
+
         # Words of the project.
         send("/vocab")
         line = until(lambda l: re.match(r"  \d+ terms", l), "the words")

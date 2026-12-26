@@ -426,7 +426,7 @@ import Testing
             }
             return e
         }
-        guard case .messageAssistant(true, "done") = try event(#""kind":"message.assistant","final":true,"markdown":"done""#).body
+        guard case .messageAssistant(true, "done", []) = try event(#""kind":"message.assistant","final":true,"markdown":"done""#).body
         else { Issue.record("message.assistant"); return }
         guard case .sessionUpdated(let s) = try event(#""kind":"session.updated","id":"claude:a","agent":"codex","turn":"new_state""#).body,
               s.agent == .codex, s.turn.rawValue == "new_state"

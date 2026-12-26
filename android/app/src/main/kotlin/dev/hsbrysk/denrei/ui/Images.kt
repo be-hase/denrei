@@ -232,7 +232,9 @@ fun Thumbnails(attachments: List<Attachment>, host: HostConnection) {
             }
         }
     }
-    viewing?.let { ImageViewer(it, host) { viewing = null } }
+    viewing?.let {
+        ImageViewer(it.id, tr("Image, %lld by %lld", it.width, it.height), thumbnail(it), { host.image(it.id) }) { viewing = null }
+    }
 }
 
 @Composable
@@ -240,16 +242,16 @@ private fun thumbnail(attachment: Attachment): Bitmap? = remember(attachment.id,
     runCatching { ImagePreparation.small(Base64.decode(attachment.thumb, Base64.DEFAULT), 400) }.getOrNull()
 }
 
-/** One image, zoomable: from the cache, or fetched from the Mac. */
+/** Image [id], called [name], zoomable, as [fetch] gets it (from the cache, or the Mac), and [preview] until then. */
 @Composable
-private fun ImageViewer(attachment: Attachment, host: HostConnection, onDismiss: () -> Unit) {
+fun ImageViewer(id: String, name: String, preview: Bitmap?, fetch: suspend () -> ByteArray, onDismiss: () -> Unit) {
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(attachment.id) {
+    LaunchedEffect(id) {
         try {
-            val data = host.image(attachment.id)
+            val data = fetch()
             image = withContext(Dispatchers.Default) { ImagePreparation.small(data, Transfer.MAX_SIDE) }
             if (image == null) error = tr("This image can't be read.")
         } catch (e: Trouble) {
@@ -276,7 +278,6 @@ private fun ImageViewer(attachment: Attachment, host: HostConnection, onDismiss:
         ) {
             val full = image
             val why = error
-            val name = tr("Image, %lld by %lld", attachment.width, attachment.height)
             if (full != null) {
                 Image(
                     full.asImageBitmap(), name,
@@ -288,8 +289,7 @@ private fun ImageViewer(attachment: Attachment, host: HostConnection, onDismiss:
                     Text(why, color = Color.LightGray)
                 }
             } else {
-                // The preview, until the full image is here.
-                thumbnail(attachment)?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().blur(4.dp), contentScale = ContentScale.Fit) }
+                preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().blur(4.dp), contentScale = ContentScale.Fit) }
                 CircularProgressIndicator(color = Color.White)
             }
             IconButton(

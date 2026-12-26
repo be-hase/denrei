@@ -84,7 +84,10 @@ import kotlinx.serialization.json.JsonObject
 fun TimelineRow(item: TimelineItem, host: HostConnection) {
     when (val kind = item.kind) {
         is TimelineItem.User -> UserBubble(kind.text, kind.fromDevice, null, host, kind.attachments)
-        is TimelineItem.Assistant -> Markdown(kind.markdown)
+        is TimelineItem.Assistant -> Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+            Markdown(kind.markdown)
+            item.files?.let { FileCards(it, host) }
+        }
         is TimelineItem.Notice -> NoticeRow(kind, 1)
         is TimelineItem.Output -> if (kind.format == "diff") DiffOutput(kind) else OutputCard(kind)
         // Laid out in a group.

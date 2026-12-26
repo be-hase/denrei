@@ -901,7 +901,9 @@ fn a_conversation_the_session_didnt_mirror_is_caught_up_from_its_start_once() {
                 assert_eq!(origin, Origin::Pc);
                 Some(format!("pc: {text}"))
             }
-            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some(format!(
                 "{}: {markdown}",
                 if is_final { "final" } else { "text" }
             )),
@@ -941,7 +943,9 @@ fn messages_after(e: &Engine, sid: &str, after: i64) -> Vec<String> {
         .into_iter()
         .filter_map(|ev| match ev.body {
             EventBody::MessageUser { text, .. } => Some(format!("pc: {text}")),
-            EventBody::MessageAssistant { is_final, markdown } => Some(format!(
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some(format!(
                 "{}: {markdown}",
                 if is_final { "final" } else { "text" }
             )),

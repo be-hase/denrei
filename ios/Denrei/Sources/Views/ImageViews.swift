@@ -308,7 +308,7 @@ struct AttachmentThumbnails: View {
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fullScreenCover(item: $viewing) { attachment in
-            ImageViewer(attachment: attachment)
+            ImageViewer(preview: attachment.thumb.flatMap(UIImage.init(data:))) { try await $0.image(attachment.id) }
         }
     }
 }
@@ -332,9 +332,11 @@ private struct AttachmentThumbnail: View {
     }
 }
 
-/// One image, full size and zoomable: from the cache, or fetched from the Mac.
+/// One image, full size and zoomable, as `fetch` gets it (from the cache, or the Mac).
 struct ImageViewer: View {
-    let attachment: Attachment
+    /// Shown until the full image is here.
+    var preview: UIImage?
+    let fetch: (HostConnection) async throws -> Data
     @Environment(HostConnection.self) private var host
     @Environment(AppLock.self) private var lock
     @Environment(\.dismiss) private var dismiss
@@ -350,8 +352,7 @@ struct ImageViewer: View {
                 } else if let error {
                     ContentUnavailableView("Couldn't open the image", systemImage: "photo", description: Text(error))
                 } else {
-                    // The preview, until the full image is here.
-                    if let thumb = attachment.thumb, let preview = UIImage(data: thumb) {
+                    if let preview {
                         Image(uiImage: preview).resizable().scaledToFit().blur(radius: 4)
                     }
                     ProgressView().tint(.white)
@@ -372,8 +373,8 @@ struct ImageViewer: View {
 
     private func load() async {
         do {
-            let data = try await host.image(attachment.id)
-            guard let full = UIImage(data: data) else {
+            let data = try await fetch(host)
+            guard let full = await Self.decoded(data) else {
                 error = String(localized: "This image can't be read.")
                 return
             }
@@ -385,6 +386,20 @@ struct ImageViewer: View {
         } catch {
             self.error = error.userText
         }
+    }
+}
+
+extension ImageViewer {
+    /// The image, no larger than a screen can use: one of the Mac's own may be of any size.
+    private nonisolated static func decoded(_ data: Data) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 8192,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 }
 

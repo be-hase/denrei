@@ -67,6 +67,21 @@ class HostConnectionTest {
     }
 
     @Test
+    fun `a reply keeps the files it names that can be opened here`() {
+        host.welcome(summary("a"))
+        event("a", """"kind":"message.assistant","final":false,"markdown":"see a.html"""")
+        event(
+            "a",
+            """"kind":"message.assistant","final":true,"markdown":"see a.html","files":[""" +
+                """{"path":"/x/a.html","mime":"text/html","bytes":5},{"path":"/x/a.pdf","mime":"application/pdf","bytes":5},{"later":1}]""",
+        )
+        val item = host.sessions.getValue("a").items.single()
+        assertEquals(listOf("a.html"), item.files?.files?.map { it.name })
+        // The event that names them, not the one its row began with.
+        assertEquals(item.id.toLong() + 1, item.files?.seq)
+    }
+
+    @Test
     fun `an approval opens, and closes once it is answered anywhere`() {
         host.welcome(summary("a"))
         update("a", "awaiting_approval")

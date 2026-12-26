@@ -654,6 +654,7 @@ dependencies = [
  "image",
  "libc",
  "p256 0.13.2",
+ "percent-encoding",
  "proptest",
  "rand_core 0.6.4",
  "regex",

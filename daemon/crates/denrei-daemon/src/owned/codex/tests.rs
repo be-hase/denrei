@@ -5689,7 +5689,9 @@ async fn timeline(
                         };
                         format!("{who}: {text}")
                     }
-                    EventBody::MessageAssistant { is_final, markdown } => {
+                    EventBody::MessageAssistant {
+                        is_final, markdown, ..
+                    } => {
                         format!("{}: {markdown}", if is_final { "final" } else { "text" })
                     }
                     EventBody::Notice { code, text, .. } if code == "session.caught_up" => text,

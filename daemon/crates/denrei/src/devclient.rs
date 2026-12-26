@@ -100,6 +100,8 @@ commands:
   /send               send the uploaded images without text
   /discard <id>       discard an uploaded image not sent yet
   /image <id> <file>  save an image (an attachment or one the agent read) to a file
+  /file <n> <file> [asset]
+                      save file n that a reply names (or one its page needs) to a file
   /vocab              words of the selected session's project, for speech recognition
   /unpaired           unpair this device from the host; the Mac forgets it
   /help, /quit
@@ -128,6 +130,8 @@ struct State {
     side_asked: HashMap<String, String>,
     /// Uploads that go with the next instruction or launch.
     staged: Vec<String>,
+    /// The files the replies named: the session, the event and the path.
+    files: Vec<(String, i64, String)>,
     raw: bool,
     /// The paired device's identity, over the local path.
     device: Option<Box<crate::devdevice::Identity>>,
@@ -328,12 +332,21 @@ impl State {
                 }
                 p(line)
             }
-            EventBody::MessageAssistant { is_final, markdown } => {
-                p(format!(
-                    "{} {}",
-                    if *is_final { "◆" } else { "·" },
-                    markdown
-                ));
+            EventBody::MessageAssistant {
+                is_final,
+                markdown,
+                files,
+            } => {
+                let mut line = format!("{} {}", if *is_final { "◆" } else { "·" }, markdown);
+                for f in files {
+                    self.files.push((ev.s.clone(), ev.seq, f.path.clone()));
+                    let n = self.files.len();
+                    line.push_str(&format!(
+                        "\n  file {n}: {} ({}, {} bytes)",
+                        f.path, f.mime, f.bytes
+                    ));
+                }
+                p(line);
             }
             EventBody::ToolStarted {
                 summary,
@@ -657,6 +670,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         sides: HashMap::new(),
         side_asked: HashMap::new(),
         staged: Vec::new(),
+        files: Vec::new(),
         raw: opts.raw,
         device,
     };
@@ -738,6 +752,14 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                         }
                         Err(e) => println!("  fetching {id} failed: {e:#}"),
                     },
+                    Op::File(named, asset, file) => {
+                        match fetch(&mut conn, &mut st, named, asset, &file).await {
+                            Ok((mime, bytes)) => {
+                                println!("  saved {} ({mime}, {bytes} bytes)", file.display());
+                            }
+                            Err(e) => println!("  fetching the file failed: {e:#}"),
+                        }
+                    }
                 }
             }
         }
@@ -877,6 +899,42 @@ async fn upload(
 }
 
 /// Fetches an image into `file`, checking it against its checksum.
+/// Fetches a file a reply names, or one its page needs, part by part.
+async fn fetch(
+    conn: &mut Conn,
+    st: &mut State,
+    (s, seq, path): (String, i64, String),
+    asset: Option<String>,
+    file: &std::path::Path,
+) -> anyhow::Result<(String, u64)> {
+    let mut bytes = Vec::new();
+    let mut version = None;
+    loop {
+        let op = CommandOp::FileGet {
+            s: s.clone(),
+            seq,
+            path: path.clone(),
+            asset: asset.clone(),
+            offset: bytes.len() as u64,
+        };
+        let data = request(conn, st, op).await?.data.unwrap_or_default();
+        let part = data_encoding::BASE64.decode(data["data"].as_str().unwrap_or("").as_bytes())?;
+        let total = data["bytes"].as_u64().context("no size")?;
+        let of = data["version"].as_str().unwrap_or("").to_owned();
+        if version.get_or_insert_with(|| of.clone()) != &of {
+            bail!("the file changed while it was read");
+        }
+        bytes.extend_from_slice(&part);
+        if bytes.len() as u64 >= total {
+            std::fs::write(file, &bytes).with_context(|| format!("writing {}", file.display()))?;
+            return Ok((data["mime"].as_str().unwrap_or("").to_owned(), total));
+        }
+        if part.is_empty() {
+            bail!("the daemon sent no data");
+        }
+    }
+}
+
 async fn download(
     conn: &mut Conn,
     st: &mut State,
@@ -1151,6 +1209,8 @@ enum Op {
     Unpair,
     Attach(std::path::PathBuf),
     Image(String, std::path::PathBuf),
+    /// Its session, event and path, the asset, and where to save it.
+    File((String, i64, String), Option<String>, std::path::PathBuf),
     Quit,
 }
 
@@ -1522,6 +1582,21 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 None
             }
         },
+        "/file" => {
+            let mut words = rest.splitn(3, ' ');
+            let n = words.next().and_then(|n| n.parse::<usize>().ok());
+            let named = n.and_then(|n| st.files.get(n.checked_sub(1)?));
+            match (named, words.next()) {
+                (Some(named), Some(file)) => {
+                    let asset = words.next().map(str::to_owned);
+                    Some(Op::File(named.clone(), asset, file.into()))
+                }
+                _ => {
+                    println!("usage: /file <n> <file> [asset]");
+                    None
+                }
+            }
+        }
         "/discard" if !rest.is_empty() => {
             st.staged.retain(|a| a != rest);
             Some(Op::Cmd(CommandOp::AttachDiscard {

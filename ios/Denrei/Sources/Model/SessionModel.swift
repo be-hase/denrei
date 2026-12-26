@@ -42,6 +42,23 @@ struct TimelineItem: Identifiable {
     /// An instruction that runs a slash command: its name and arguments (its text is what the
     /// agent got).
     var command: PromptCommand? = nil
+    /// The files a reply names, which open from its row.
+    var files: ReplyFiles? = nil
+}
+
+/// The pages and images on the Mac that a reply names, and the event that says so.
+struct ReplyFiles: Equatable {
+    var session: String
+    var seq: Int64
+    var files: [NamedFile]
+
+    init?(session: String, seq: Int64, files: [NamedFile]) {
+        let files = files.filter { $0.kind != nil }
+        guard !files.isEmpty else { return nil }
+        self.session = session
+        self.seq = seq
+        self.files = files
+    }
 }
 
 /// How far an instruction sent from a device got, as its `prompt.state` events say
@@ -894,15 +911,17 @@ final class SessionModel: Identifiable {
                 pending.removeAll { $0.commandID == commandID }
                 promptSeen(commandID, gone: true)
             }
-        case let .messageAssistant(final, markdown):
+        case let .messageAssistant(final, markdown, named):
+            let files = ReplyFiles(session: self.id, seq: event.seq, files: named)
             // The latest row that isn't a notice.
             let last = items.lastIndex { if case .notice = $0.kind { false } else { true } }
             if final, let last, case .assistant(let shown, false) = items[last].kind,
                shown.trimmingCharacters(in: .whitespacesAndNewlines) == markdown.trimmingCharacters(in: .whitespacesAndNewlines) {
                 // Read from the transcript before Stop brought it as the reply: shown once.
                 items[last].kind = .assistant(markdown: markdown, final: true)
+                items[last].files = files
             } else {
-                append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final)))
+                append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final), files: files))
             }
             if live, final { latestReply = Reply(id: id, markdown: markdown) }
             if let line = markdown.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {

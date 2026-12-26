@@ -15,6 +15,8 @@ data class TimelineItem(
     val commandId: String? = null,
     /** An instruction that runs a slash command (its text is what the agent got). */
     val command: PromptCommand? = null,
+    /** The files a reply names, which open from its row. */
+    val files: ReplyFiles? = null,
 ) {
     sealed interface Kind
 

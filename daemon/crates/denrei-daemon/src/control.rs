@@ -692,6 +692,26 @@ async fn image_work<T: Send + 'static>(
     }
 }
 
+/// Files read for devices at once.
+static FILE_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(8)));
+
+/// Runs a blocking read for a device. `None`: it didn't end in time. It keeps its slot until it
+/// ends, so reads that hang never pile up.
+async fn file_work<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let deadline = tokio::time::Instant::now() + crate::files::READ_TIME;
+    let permit = tokio::time::timeout_at(deadline, FILE_SLOTS.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let out = f();
+        drop(permit);
+        out
+    });
+    tokio::time::timeout_at(deadline, task).await.ok()?.ok()
+}
+
 /// The image of a `PostToolUse` (`Engine::image_wanted`): which file it read, and a copy
 /// made and written to `dir` under a new id, unless that file is in denrei's attachments
 /// directory (`dir_id`). The copy is made of the image in the tool's result; only without
@@ -2022,6 +2042,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
             | denrei_proto::CommandOp::AttachEnd { .. }
             | denrei_proto::CommandOp::AttachDiscard { .. }
             | denrei_proto::CommandOp::AttachGet { .. }
+            | denrei_proto::CommandOp::FileGet { .. }
             | denrei_proto::CommandOp::VocabGet { .. }
     ) || crate::tasks::is_command(op)
 }
@@ -2268,6 +2289,43 @@ async fn offlock_command(
                     tracing::warn!(error = %e, "reading an attachment failed");
                     denrei_proto::CommandResult::err(id, "not_found", Text::unknown_attachment())
                 }
+            }
+        }
+        CommandOp::FileGet { asset, offset, .. } => {
+            let path = match lock(engine).file_get_plan(cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (asset, offset) = (asset.clone(), *offset);
+            let refused = |code: &str, text: &str| {
+                denrei_proto::CommandResult::err(id, code, Text::plain(text))
+            };
+            let read = file_work(move || {
+                crate::files::read(&path, asset.as_deref(), offset, crate::attach::MAX_CHUNK)
+            });
+            match read.await {
+                Some(Ok(part)) => {
+                    let mut r = denrei_proto::CommandResult::ok(id, None);
+                    r.data = Some(json!({
+                        "mime": part.mime,
+                        "bytes": part.bytes,
+                        "version": part.version,
+                        "offset": offset,
+                        "data": data_encoding::BASE64.encode(&part.data),
+                    }));
+                    r
+                }
+                Some(Err(crate::files::ReadError::NotFound)) => refused(
+                    "not_found",
+                    "the file isn't there, or can't be opened from a device",
+                ),
+                Some(Err(crate::files::ReadError::TooLarge)) => {
+                    refused("too_large", "the file is over 20 MiB")
+                }
+                Some(Err(crate::files::ReadError::BadOffset)) => {
+                    refused("bad_offset", "offset is past the end")
+                }
+                None => refused("busy", "the Mac couldn't read the file in time"),
             }
         }
         CommandOp::VocabGet { .. } => {

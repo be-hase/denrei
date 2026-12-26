@@ -325,7 +325,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
-| `message.assistant` | `final` (bool), `markdown` |
+| `message.assistant` | `final` (bool), `markdown`, `files?` (the pages and images on the Mac that the text names, [Files a reply names](#files-a-reply-names)) |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `diff_detail?` (as in [approval.requested](#approvalrequested)), `subagent?` (true for a subagent's tool; absent when false) |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)), `lost?` (`true`, with `ok` false: how it went isn't known, for a call at the Mac whose result was never read) |
 | `approval.requested` | See [approval.requested](#approvalrequested) |
@@ -436,7 +436,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get`, `file.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
@@ -472,6 +472,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` and the image. Returns `data.attachment` (an [attachment object](#attachment-object)) |
 | `attach.discard` | `attachment_id` | Drops an upload of this device that no instruction or launch has used: its record and file go, and it no longer counts toward the limits. An unknown id (also one already discarded, or another device's) is ok too; a used one is `bad_attachment` |
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
+| `file.get` | `s`, `seq`, `path`, `asset?`, `offset?` | Up to 131,072 bytes of a file that a reply names, or of one its page needs, from `offset` (default 0) ([Files a reply names](#files-a-reply-names)) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
 
 #### session.close
@@ -1320,6 +1321,35 @@ A device that won't send an upload after all (the user removed it, or dropped th
 - `message.user` lists the attachments of a device's instruction when it is delivered. `tool.finished.image` is an image the agent read or a tool returned, stored by the daemon ([02](02-agent-adapters.md#mirroring)).
 
 **Download.** `attach.get` returns `{"attachment_id", "mime", "bytes", "sha256", "offset", "data"}` with up to 131,072 bytes from `offset` (`bad_offset` at or past `bytes`). A device repeats it with `offset` + the number of bytes `data` decodes to, until it has `bytes`, and checks `sha256`. Any paired device can get an attachment that a session's events name, and a device can get its own uploads. Others, and deleted ones, are `not_found`.
+
+### Files a reply names
+
+Agents make pages and images on the Mac and say so in their reply. The daemon looks for them when it writes the `message.assistant`, and lists in `files` those that are there, so a device can open them:
+
+```json
+{"path": "/Users/me/src/sales/reports/november.html", "mime": "text/html", "bytes": 6120}
+```
+
+**What is listed.** Files the text names, in its order, at most 6 of them, each once.
+
+- **Types**, by the name's ending: pages (`text/html`, `image/svg+xml`) and images (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`). A device leaves out a type it doesn't know.
+- **Names**: the target of a link (`file://` too), what is set as code, or a word with such an ending, in Japanese text without spaces too; not a part of a web address. A line number after the name is ignored. At most 60 names of a text are looked for, in the text as devices get it, masked.
+- **Where**: an absolute path, one from `~`, or one from the session's directory. A relative name that isn't there is looked for among the last 60 pages and images that the session's tools were called with since the daemon started (a file's path, or a word of a command), the latest first: a reply often gives only the name of a file made in another directory.
+- **Not listed**: a file that is empty, or over 20 MiB; Denrei's own copies of images; and one in a network directory (`/net`, `/home`, `/Network`), or on a volume (`/Volumes`) that isn't the session's own, since looking there may hang. When looking takes over half a second, as when a link leads to such a place, none is listed.
+- `bytes` is the size at that time. The file may change or go later.
+
+**Reading.** `file.get` names the event (`s`, `seq`) and the `path` as its `files` gives it. It returns `{"mime", "bytes", "version", "offset", "data"}`, with up to 131,072 bytes from `offset`, base64. The file is read as it is on the Mac now. A device repeats it with `offset` + the number of bytes it got until it has `bytes`. `version` changes when the file does, so a device that gets another `version`, or `bad_offset` on the way, starts again from 0.
+
+With `asset`, it reads a file that a `text/html` page at `path` needs to look right: a relative path from the page's directory. The file must be in that directory or below it, links followed, with nothing hidden (`.git`) on the way. It must be an image (also `ico`, `avif`, `bmp`), a style sheet, a script, a font (`woff`, `woff2`, `ttf`, `otf`), or sound or video (`mp4`, `webm`, `mp3`, `m4a`, `wav`), by its ending; not data (JSON) and not another page.
+
+| Refusal | When |
+| --- | --- |
+| `not_found` | The event isn't in the log any more or doesn't name `path`, the file is gone or leads to another type, or `asset` isn't one a page may have |
+| `too_large` | The file is over 20 MiB now |
+| `bad_offset` | `offset` is at or past the end (0 never is) |
+| `busy` | The file couldn't be read within 15 seconds. macOS may be asking at the Mac whether Denrei may read that folder |
+
+Files aren't masked ([06-security](06-security.md#masking)), and the daemon keeps no copy.
 
 ### Vocabulary
 

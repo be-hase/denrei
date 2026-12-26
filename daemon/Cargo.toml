@@ -26,6 +26,7 @@ humantime = "2"
 # Decoding and downscaling images (attachments, the agents' images): pure Rust, a few formats.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 libc = "0.2"
+percent-encoding = "2"
 regex = "1"
 # The relay's WebSocket to the gateway (docs/spec/04-transport.md#relay).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }

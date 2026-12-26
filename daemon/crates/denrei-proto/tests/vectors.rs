@@ -870,7 +870,7 @@ fn relay_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
-        CommandResult, CommandsList, Conversation, Event, EventBody, Fit, Hello, HostInfo,
+        CommandResult, CommandsList, Conversation, Event, EventBody, FileRef, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, LogItem,
         MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
         ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState, SlashCommand,
@@ -1658,6 +1658,36 @@ fn message_vectors() -> Value {
             },
         }))
         .unwrap(),
+        // A reply that names a page and an image on the Mac, and a part of what the page needs.
+        "message_assistant_files": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 16,
+            at: 1_765_700_000_800,
+            body: EventBody::MessageAssistant {
+                is_final: true,
+                markdown: "The report is in `reports/november.html`, its chart in `chart.png`.".into(),
+                files: vec![
+                    FileRef {
+                        path: "/Users/u/src/my-repo/reports/november.html".into(),
+                        mime: "text/html".into(),
+                        bytes: 6_120,
+                    },
+                    FileRef {
+                        path: "/Users/u/src/my-repo/reports/chart.png".into(),
+                        mime: "image/png".into(),
+                        bytes: 240_000,
+                    },
+                ],
+            },
+        }))
+        .unwrap(),
+        "file_get": cmd(CommandOp::FileGet {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 16,
+            path: "/Users/u/src/my-repo/reports/november.html".into(),
+            asset: Some("img/logo.svg".into()),
+            offset: 131_072,
+        }),
         // Takes a disconnected session off the list; refused while its launch runs.
         "session_take_over": cmd(CommandOp::SessionTakeOver {
             s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),

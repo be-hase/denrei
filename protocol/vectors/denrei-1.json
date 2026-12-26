@@ -401,6 +401,18 @@
       "ok": true,
       "t": "result"
     },
+    "file_get": {
+      "asset": "img/logo.svg",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "offset": 131072,
+      "op": "file.get",
+      "path": "/Users/u/src/my-repo/reports/november.html",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "sent_at": 1765700000123,
+      "seq": 16,
+      "t": "cmd"
+    },
     "hello_revisions": {
       "app": {
         "build": 12,
@@ -727,6 +739,27 @@
       "state": "bound",
       "t": "event",
       "worktree": false
+    },
+    "message_assistant_files": {
+      "at": 1765700000800,
+      "files": [
+        {
+          "bytes": 6120,
+          "mime": "text/html",
+          "path": "/Users/u/src/my-repo/reports/november.html"
+        },
+        {
+          "bytes": 240000,
+          "mime": "image/png",
+          "path": "/Users/u/src/my-repo/reports/chart.png"
+        }
+      ],
+      "final": true,
+      "kind": "message.assistant",
+      "markdown": "The report is in `reports/november.html`, its chart in `chart.png`.",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 16,
+      "t": "event"
     },
     "message_user_command": {
       "at": 1765700000600,
