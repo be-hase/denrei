@@ -170,6 +170,15 @@ private struct ToEndButton: View {
             scroll.contentOffset.y = scroll.contentSize.height - below
         }
     }
+
+    /// At its end again, if it is to be there: by the offset, as rows may be on their way above.
+    fileprivate func returnToEnd() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, atEnd, let scroll, !scroll.isTracking, !scroll.isDecelerating else { return }
+            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            scroll.contentOffset.y = max(-scroll.adjustedContentInset.top, end)
+        }
+    }
 }
 
 /// Lays out more of a list before its first row as the reader gets near that. On the scroll view, whose
@@ -192,6 +201,8 @@ struct LaysOutEarlier: ViewModifier {
             laidOut.atEnd = now.end
             if now.top, laidOut.start > 0 { laidOut.extendInPlace() }
         }
+        // The bar above it comes as it is opened, and moves it up from its end by as much.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in laidOut.returnToEnd() }
     }
 }
 

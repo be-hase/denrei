@@ -146,6 +146,10 @@ final class Screens: XCTestCase {
         sleep(2)
         let button = app.buttons[japanese ? "一番下へ" : "Go to the End"].firstMatch
         XCTAssertFalse(button.exists)
+        // Opened at its end: the last line is above the composer.
+        let last = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", japanese ? "テストは14件" : "All 14 tests")).firstMatch
+        XCTAssert(last.exists)
+        XCTAssertLessThan(last.frame.maxY, composerField(app).frame.minY)
         app.swipeDown(velocity: .slow)
         XCTAssert(button.waitForExistence(timeout: 3))
         sleep(1)
