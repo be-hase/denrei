@@ -33,7 +33,7 @@ The locales are `en-US` (the primary language) and `ja`. The texts follow the we
 | Secondary category | Productivity |
 | Content rights | No third-party content: the app shows only what the user's own Mac sends, their own sessions, and fetches content from no service of its own |
 | Price | Free, no in-app purchases |
-| Availability | Every country or region except France and China mainland. France needs a French encryption declaration ([Export compliance](../../docs/spec/08-setup-and-operations.md#export-compliance)), China mainland an ICP filing number; add either once it exists |
+| Availability | Every country or region except France and China mainland. France needs a French encryption declaration ([Export compliance](../../docs/spec/08-setup-and-operations.md#export-compliance)), China mainland an ICP filing number; add either once it exists. Not on Apple silicon Macs, where the app is untried |
 | Version release | Manually, after approval |
 
 ### Age rating
@@ -59,7 +59,7 @@ scripts/build-rtc-xcframework.sh
 ios/scripts/app-store-screenshots.sh          # ios/build/app-store/screenshots/<device>/<en|ja>/
 ```
 
-The script runs the `DenreiScreens` UI tests, which show the app's screens with made-up data, on an iPhone with a 6.9-inch display (1320 × 2868) and an iPad with a 13-inch display (2064 × 2752), in English and Japanese, light, with the status bar at 9:41. App Store Connect scales them for the smaller displays. It copies the ones to upload into `ios/build/app-store/screenshots/upload/<device>/<en|ja>/`, numbered from 1 in the order below, the same on both:
+The script runs the `DenreiScreens` UI tests, which show the app's screens with made-up data, on an iPhone with a 6.3-inch display (1206 × 2622, for the 6.1- and 6.3-inch slot that App Store Connect requires) and an iPad with a 13-inch display (2064 × 2752), in English and Japanese, light, with the status bar at 9:41. App Store Connect scales them for the other displays. It copies the ones to upload into `ios/build/app-store/screenshots/upload/<device>/<en|ja>/`, numbered from 1 in the order below, the same on both:
 
 | # | Screen | Shows |
 | --- | --- | --- |

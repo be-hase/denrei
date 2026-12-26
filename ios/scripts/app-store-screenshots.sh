@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Takes the App Store screenshots: runs the DenreiScreens UI tests (made-up data, Debug build)
-# on an iPhone with a 6.9-inch display and an iPad with a 13-inch display, in English and
+# on an iPhone with a 6.3-inch display and an iPad with a 13-inch display, in English and
 # Japanese, light, with a clean status bar.
 #
 #   ios/scripts/app-store-screenshots.sh [output directory]   # default: ios/build/app-store/screenshots
@@ -17,7 +17,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$root/ios/build/app-store/screenshots}
 mkdir -p "$out"; out=$(cd "$out" && pwd)
-iphone=${DENREI_SCREENSHOT_IPHONE-iPhone 17 Pro Max}
+iphone=${DENREI_SCREENSHOT_IPHONE-iPhone 17 Pro}
 ipad=${DENREI_SCREENSHOT_IPAD-iPad Pro 13-inch (M4)}
 failed=0
 dd=$root/ios/build/dd-screens
