@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Denrei
 
 @MainActor
@@ -70,6 +72,112 @@ struct MarkdownParserTests {
     @Test func aBreakInACellIsOneButNotInCode() {
         #expect(String(inlineMarkdown("a<br>b<br/>c `<br>`").characters) == "a\nb\nc <br>")
         #expect(String(inlineMarkdown("**a<br />b** ``x`<br>``").characters) == "a\nb x`<br>")
+    }
+
+    @Test func blocksOfTextAreOneToSelectIn() {
+        let text = "# Title\n\nOne\nand more\n\n1. first\n2. second\n   - inner\n\n```\ncode\n```\n\nafter\n\n- [x] done\n\n> quoted"
+        let pieces = MarkdownBlock.pieces(MarkdownParser.parse(text))
+        #expect(pieces.map(\.count) == [3, 1, 1, 1, 1])
+        let shown = TextStyles(size: .large).text(.blocks(pieces[0], secondary: false))
+        #expect(shown.string == "Title\nOne\nand more\n1.\tfirst\n2.\tsecond\n•\tinner")
+        #expect(SelectableTextView.words(shown) == "Title\nOne\nand more\n1. first\n2. second\n• inner")
+        // A tab of the text's own stays one.
+        #expect(SelectableTextView.words(TextStyles(size: .large).text(.plain("a\tb"))) == "a\tb")
+    }
+
+    @Test func whatIsInAListIsIndented() {
+        let text = TextStyles(size: .large).text(.blocks(MarkdownParser.parse("before\n\n- one\n\n  more\n  - inner\n- - both\n\nafter"), secondary: false))
+        #expect(text.string == "before\n•\tone\nmore\n•\tinner\n•\t•\tboth\nafter")
+        var lines: [String: NSParagraphStyle] = [:]
+        (text.string as NSString).enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { line, range, _, _ in
+            lines[line ?? ""] = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+        }
+        func indents(_ line: String) -> [CGFloat] { lines[line].map { [$0.firstLineHeadIndent, $0.headIndent] } ?? [] }
+        let inner = indents("•\tone").last ?? 0
+        #expect(inner > 0)
+        #expect(indents("before") == [0, 0] && indents("after") == [0, 0])
+        #expect(indents("•\tone") == [0, inner])
+        #expect(indents("more") == [inner, inner])
+        #expect(indents("•\tinner") == [inner, 2 * inner])
+        #expect(indents("•\t•\tboth") == [0, 2 * inner])
+        #expect(lines["•\t•\tboth"]?.tabStops.map(\.location) == [inner, 2 * inner])
+    }
+
+    /// New colors, or more at the end, leave what is selected.
+    @Test func aSelectionStaysAsTheTextIsShownAgain() {
+        let view = SelectableTextView()
+        view.show(.code(AttributedString("let x = 1")), size: .large)
+        view.selectedRange = NSRange(location: 4, length: 1)
+        var colored = AttributedString("let x = 1")
+        colored.foregroundColor = .red
+        view.show(.code(colored), size: .large)
+        #expect(view.selectedRange == NSRange(location: 4, length: 1))
+        view.show(.code(AttributedString("let x = 1\nlet y = 2")), size: .large)
+        #expect(view.selectedRange == NSRange(location: 4, length: 1))
+        view.show(.code(AttributedString("var y = 1")), size: .large)
+        #expect(view.selectedRange.length == 0)
+    }
+
+    /// As tall and as wide as `Text` makes the same.
+    @Test func textToSelectInIsSetAsTextIs() {
+        func size(_ view: some View, _ width: CGFloat) -> CGSize {
+            UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: 5000))
+        }
+        let texts = ["One line", "The quick brown fox jumps over the lazy dog, and then goes on to the next line.",
+                     "商品の個数が計算に入っていませんでした。修正後は次のようになります。\nつぎの行"]
+        for text in texts {
+            for width in [180.0, 276, 370] {
+                for (old, new) in [(size(Text(text), width), size(SelectableText(content: .plain(text)), width)),
+                                   (size(Text(text).lineSpacing(5), width), size(MarkdownView(text).fixedSize(horizontal: false, vertical: true), width))] {
+                    #expect(abs(old.height - new.height) < 1, "\(text) in \(width): \(old) \(new)")
+                }
+            }
+        }
+        struct Stacked: View {
+            var body: some View {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: "one")
+                    VStack(spacing: 10) { Text(verbatim: "a"); Text(verbatim: "b") }
+                    Text(verbatim: "h").font(.title3.bold()).padding(.top, 6)
+                    Text(verbatim: "two")
+                }
+                .lineSpacing(5)
+            }
+        }
+        #expect(abs(size(Stacked(), 370).height - size(MarkdownView("one\n\n- a\n- b\n\n## h\n\ntwo"), 370).height) < 1)
+    }
+
+    /// The last line is drawn, though the view ends right under its letters.
+    @Test func textToSelectInIsDrawnToItsEnd() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for text in ["One line", "The quick brown fox jumps over the lazy dog, and then goes on to the next line.",
+                     "商品の個数が計算に入っていませんでした。修正後は次のようになります。"] {
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: SelectableText(content: .plain(text)).frame(width: 200))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            func find(_ view: UIView) -> UIView? { view is SelectableTextView ? view : view.subviews.lazy.compactMap(find).first }
+            let view = try #require(find(window))
+            let rect = view.convert(view.bounds, to: nil)
+            #expect(await eventually(.seconds(3)) { hasInk(window, in: CGRect(x: rect.minX, y: rect.maxY - 18, width: rect.width, height: 12)) },
+                    "\(text) ends without its last line")
+        }
+    }
+
+    /// Whether `window` has anything but its background in `rect`.
+    private func hasInk(_ window: UIWindow, in rect: CGRect) -> Bool {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: rect.integral, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        guard let drawn = image.cgImage else { return false }
+        var pixels = [UInt8](repeating: 0, count: drawn.width * drawn.height)
+        let context = CGContext(data: &pixels, width: drawn.width, height: drawn.height, bitsPerComponent: 8, bytesPerRow: drawn.width,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        context?.draw(drawn, in: CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height))
+        return Int(pixels.max() ?? 0) - Int(pixels.min() ?? 0) > 100
     }
 
     @Test func aDiffsFileNamesAreNoLinesOfIt() {

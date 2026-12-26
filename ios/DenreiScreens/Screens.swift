@@ -169,6 +169,36 @@ final class Screens: XCTestCase {
         XCTAssert(button.waitForNonExistence(timeout: 3))
     }
 
+    /// A part of a reply selected, from one paragraph into the next, with the menu to copy it.
+    @MainActor func test18hSelect() throws {
+        let app = launch("sessions")
+        open(app, "shop")
+        sleep(1)
+        app.swipeDown(velocity: .slow)
+        sleep(1)
+        let reply = app.textViews.matching(NSPredicate(
+            format: "value CONTAINS %@", japanese ? "合計を修正しました" : "Fixed the total")).firstMatch
+        XCTAssert(reply.waitForExistence(timeout: 3))
+        reply.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+            .press(forDuration: 1, thenDragTo: reply.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.96)))
+        let copy = app.menuItems[japanese ? "コピー" : "Copy"].firstMatch
+        XCTAssert(copy.waitForExistence(timeout: 3))
+        try check(app, "18i-selected")
+        copy.tap()
+        // A tap elsewhere ends the selection.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        sleep(1)
+        try check(app, "18j-selection-ended")
+        // It leaves the keyboard to the field, and takes it away by being selected.
+        composerField(app).tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", japanese ? "テストは14件" : "All 14 tests")).firstMatch
+            .press(forDuration: 1.2)
+        XCTAssert(copy.waitForExistence(timeout: 3))
+        try check(app, "18k-selected-while-writing")
+    }
+
     /// Something typed while a turn runs: Stop becomes Add to Queue.
     @MainActor func test18dTurnAddToQueue() throws {
         let app = launch("thinking")

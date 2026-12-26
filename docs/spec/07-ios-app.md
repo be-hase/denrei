@@ -350,6 +350,7 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 ## Rendering
 
 - Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`: a small in-house block parser ([Q9](../open-questions.md)).
+  - Any part of a reply, an instruction or a code block can be selected and copied (`SelectableText`, a `UITextView`: SwiftUI's `Text` offers only all of it). Headings, paragraphs and lists next to each other are one text, so a selection goes from one to the next; it ends at a code block, a quote, a table or a task list. A table's cell is copied whole. What is copied is the words alone.
   - A table is fitted to the screen, its cells wrapped and its columns aligned as the Markdown says, with a line between the rows; one with too many columns for that scrolls sideways. `<br>` is a line break.
   - Code in a sentence has a tint behind it. A link to a file on the Mac, which Codex writes for each file it names, can't be opened from a device: it is shown as code, with its line (`price.swift:42`), and isn't a link.
   - A code block whose language the Markdown names is colored by it, with highlight.js on the device (the HighlightSwift package), in Xcode's colors for light and dark; its text shows at once and gets its colors a moment later. No language is guessed for one without a name, which is as often a drawing or an output. One in `diff` has the added and removed lines in their colors.

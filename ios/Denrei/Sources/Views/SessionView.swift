@@ -85,7 +85,8 @@ struct SessionView: View {
             .modifier(LaysOutEarlier(laidOut: laidOut))
             // The keyboard goes with a drag down the timeline, or a tap on it.
             .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(TapGesture().onEnded {
+            .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
+                guard !SelectableTextView.selects(at: tap.location) else { return }
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
             .modifier(FollowsEnd(shown: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
@@ -1008,14 +1009,6 @@ private struct UserBubble: View {
         return delivery
     }
 
-    /// A command's instruction as typed, its name in a monospaced face: `/review-pr 42`. Not
-    /// in the accent color, which is too faint on the bubble's.
-    static func commandLine(_ command: PromptCommand, agent: Agent) -> AttributedString {
-        var name = AttributedString((agent == .codex ? "$" : "/") + command.name)
-        name.font = .body.monospaced().weight(.semibold)
-        return command.args.isEmpty ? name : name + AttributedString(" " + command.args)
-    }
-
     var body: some View {
         // At the largest text sizes, the parts of its caption go one below the other.
         let large = typeSize.isAccessibilitySize
@@ -1029,14 +1022,12 @@ private struct UserBubble: View {
                         .defaultScrollAnchor(.trailing, for: .alignment)
                 }
                 if let command {
-                    Text(Self.commandLine(command, agent: agent))
-                        .textSelection(.enabled)
+                    SelectableText(content: .command((agent == .codex ? "$" : "/") + command.name, args: command.args))
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(10)
                         .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
                 } else if !text.isEmpty {
-                    Text(text)
-                        .textSelection(.enabled)
+                    SelectableText(content: .plain(text))
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(10)
                         .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))

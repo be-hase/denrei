@@ -178,8 +178,7 @@ private struct SideExchangeRow: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Spacer(minLength: 40)
-                Text(exchange.question)
-                    .textSelection(.enabled)
+                SelectableText(content: .plain(exchange.question))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(10)
                     .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))

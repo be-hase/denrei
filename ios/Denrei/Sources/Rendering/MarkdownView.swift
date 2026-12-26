@@ -18,13 +18,16 @@ struct MarkdownView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                BlockView(block: block, secondary: secondary)
+        VStack(alignment: .leading, spacing: TextStyles.blockSpacing) {
+            ForEach(Array(MarkdownBlock.pieces(blocks).enumerated()), id: \.offset) { _, piece in
+                if piece[0].isText {
+                    ProseView(blocks: piece, secondary: secondary)
+                } else {
+                    BlockView(block: piece[0], secondary: secondary)
+                }
             }
         }
-        // Room between the lines: Japanese text fills its lines from top to bottom.
-        .lineSpacing(5)
+        .lineSpacing(TextStyles.lineSpacing)
         .foregroundStyle(secondary ? .secondary : .primary)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -80,24 +83,36 @@ private func parsedInline(_ text: String) -> AttributedString {
     return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
 }
 
+/// Blocks of nothing but text.
+private struct ProseView: View {
+    let blocks: [MarkdownBlock]
+    let secondary: Bool
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let styles = TextStyles(size: size)
+        let heading: Int? = if case let .heading(level, _) = blocks[0] { level } else { nil }
+        let baseline = (heading.map { styles.heading($0) } ?? styles.font(.body)).ascender
+        SelectableText(content: .blocks(blocks, secondary: secondary))
+            // A list's mark beside it is on its first line.
+            .alignmentGuide(.firstTextBaseline) { _ in baseline }
+            .padding(.top, heading == nil ? 0 : TextStyles.aboveHeading)
+    }
+}
+
+/// A block that is more than text (`MarkdownBlock.isText`).
 private struct BlockView: View {
     let block: MarkdownBlock
     var secondary = false
 
     var body: some View {
         switch block {
-        case let .heading(level, text):
-            Text(inlineMarkdown(text))
-                .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
-                .padding(.top, 6)
-        case let .paragraph(text):
-            Text(inlineMarkdown(text))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+        case .heading, .paragraph:
+            ProseView(blocks: [block], secondary: secondary)
         case let .code(language, text):
             CodeBlockView(language: language, code: text, highlighted: true)
         case let .list(ordered, start, items):
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: TextStyles.itemSpacing) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Group {
@@ -177,10 +192,7 @@ struct CodeBlockView: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
             ScrollView(.horizontal) {
-                Text(text(shown))
-                    .font(.system(.footnote, design: .monospaced))
-                    .lineSpacing(2)
-                    .textSelection(.enabled)
+                SelectableText(content: .code(text(shown)))
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(10)
             }
