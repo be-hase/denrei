@@ -192,7 +192,7 @@ private struct TaskPage: View {
     /// A subagent whose log the Mac doesn't have: its page shows its output, as a command's.
     @State private var noLog = false
     @State private var readingEarlier = false
-    /// Which rows of a subagent's log are always laid out.
+    /// Which rows of a subagent's log there are.
     @State private var laidOut = LaidOutEnd()
     /// The tool calls in it whose details show.
     @State private var openTools = OpenTools()
@@ -219,9 +219,12 @@ private struct TaskPage: View {
     }
 
     private func page(_ proxy: ScrollViewProxy) -> some View {
-        ScrollView {
+        let parts = tasks.logs[id]?.parts ?? []
+        let start = laidOut.start(of: parts.map(\.first)) { id in parts.lastIndex { $0.holds(id) } }
+        return ScrollView {
             if let task, showsLog(task) {
-                log(task, proxy)
+                log(task, parts[start...], all: start == 0, proxy)
+                    .background(ScrollViewFinder(laidOut: laidOut))
             } else if let task {
                 VStack(alignment: .leading, spacing: 16) {
                     if task.kind != .schedule {
@@ -238,6 +241,7 @@ private struct TaskPage: View {
         // The end of the output, as it grows; a short page starts at its top.
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
+        .modifier(LaysOutEarlier(laidOut: laidOut))
         .navigationTitle(task?.kindText ?? "")
         .navigationBarTitleDisplayMode(.inline)
         // What it is and how it goes stays in sight over a long output.
@@ -350,13 +354,13 @@ private struct TaskPage: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// What a subagent was told, did and said, as a conversation shows it.
+    /// What a subagent was told, did and said, as a conversation shows it. `all`: `parts` are all that
+    /// was read.
     @ViewBuilder
-    private func log(_ task: SessionTask, _ proxy: ScrollViewProxy) -> some View {
+    private func log(_ task: SessionTask, _ parts: ArraySlice<SubagentLog.Part>, all: Bool, _ proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let log = tasks.logs[task.id] {
-                let parts = log.parts, start = laidOut.start(of: parts.map(\.id))
-                if log.earlier {
+                if log.earlier, all {
                     Button {
                         readEarlier(task, proxy)
                     } label: {
@@ -369,12 +373,7 @@ private struct TaskPage: View {
                 if log.items.isEmpty {
                     note(task.state == .running ? "It hasn't written anything yet." : "It wrote nothing.")
                 }
-                if start > 0 {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(parts[..<start]) { row($0) }
-                    }
-                }
-                ForEach(parts[start...]) { row($0) }
+                ForEach(parts) { row($0) }
             } else if tasks.host.state == .online {
                 ProgressView().frame(maxWidth: .infinity)
             }
@@ -402,6 +401,7 @@ private struct TaskPage: View {
             _ = await tasks.readLog(task, .earlier)
             readingEarlier = false
             if let top { proxy.scrollTo(top, anchor: .top) }
+            laidOut.extendInPlace()
         }
     }
 

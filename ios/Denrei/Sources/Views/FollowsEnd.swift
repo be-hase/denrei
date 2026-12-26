@@ -60,25 +60,120 @@ struct FollowsEnd<Shown: Equatable>: ViewModifier {
     }
 }
 
-/// Where the end of a long list starts whose rows are always laid out, the rows before it being made
-/// only as they are scrolled to.
+/// Which rows of a long list there are: its last ones, all laid out, and more before them as the reader
+/// gets near the first (`LaysOutEarlier`).
 ///
-/// The heights of rows not made yet are guessed at. A scroll view opened at the end of such rows alone
-/// moves as the guesses are corrected, and may come to rest where no row was made: it shows nothing
-/// until it is scrolled.
-@MainActor final class LaidOutEnd {
+/// A lazy stack guesses at the heights of the rows it hasn't made. Each guess differs from the one
+/// before by many screens, and what is on the screen moves with it.
+@MainActor @Observable final class LaidOutEnd {
     /// Enough to fill any screen, also with rows of one line.
     static let least = 40
-    /// So many are laid out at most.
+    /// More than these at the end of the list, and the first ones go again.
     static let most = 300
-    private var first: String?
+    /// So many more at a time.
+    static let more = 20
 
-    /// The index in `ids` where it starts: it stays at the same row as more come, so that none on the
-    /// screen is made anew, until there are too many.
-    func start(of ids: [String]) -> Int {
-        if let first, let index = ids.lastIndex(of: first), (Self.least...Self.most).contains(ids.count - index) { return index }
-        let index = max(0, ids.count - Self.least)
-        first = index < ids.count ? ids[index] : nil
-        return index
+    /// The rows as last laid out, and where they started.
+    @ObservationIgnored private var ids: [String] = []
+    @ObservationIgnored private(set) var start = 0
+    /// The reader is at the end: what goes or comes above isn't seen.
+    @ObservationIgnored var atEnd = true
+    @ObservationIgnored fileprivate weak var scroll: UIScrollView?
+    @ObservationIgnored private var extending = false
+    private var extended = 0
+
+    /// The index in `ids` where it starts: it stays at the same row as more come. `folded`: where a row
+    /// is that isn't in `ids` any more, as it is now part of another.
+    func start(of ids: [String], folded: (String) -> Int? = { _ in nil }) -> Int {
+        _ = extended
+        // Its row, or the next one that is still there: a row goes when what it waited for came.
+        var index: Int?
+        for id in self.ids[start...] where index == nil { index = ids.lastIndex(of: id) ?? folded(id) }
+        self.ids = ids
+        // A reader further up keeps what they read.
+        if let index, !atEnd || ids.count - index <= Self.most && (index == 0 || ids.count - index >= Self.least) {
+            start = index
+        } else {
+            start = max(0, ids.count - Self.least)
+        }
+        return start
     }
+
+    /// Starts further up.
+    func extend() {
+        start = max(0, start - Self.more)
+        extended += 1
+    }
+
+    /// Starts further up, with what is on the screen where it was.
+    func extendInPlace() {
+        guard !extending else { return }
+        extending = true
+        // Not while SwiftUI lays out.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            extending = false
+            guard let scroll, let window = scroll.window else { return }
+            // SwiftUI brings its views up to date as it is asked to lay out.
+            func layOut() {
+                for view in sequence(first: scroll as UIView, next: { $0.superview }) { view.setNeedsLayout() }
+                window.layoutIfNeeded()
+            }
+            // What else changed is laid out first, so that the difference is these rows alone. The offset
+            // is moved before a frame shows them, and by itself, which doesn't stop a flick.
+            layOut()
+            guard start > 0 else { return }
+            let below = scroll.contentSize.height - scroll.contentOffset.y
+            extend()
+            layOut()
+            scroll.contentOffset.y = scroll.contentSize.height - below
+        }
+    }
+}
+
+/// Lays out more of a list before its first row as the reader gets near that. On the scroll view, whose
+/// content has a `ScrollViewFinder` behind it.
+struct LaysOutEarlier: ViewModifier {
+    let laidOut: LaidOutEnd
+
+    private struct Near: Equatable {
+        var top: Bool
+        var end: Bool
+        /// In steps, looked at again at each: the rows that came may not have been enough.
+        var step: Int
+    }
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: Near.self) {
+            let place = EndFollower.Place($0)
+            return Near(top: place.top < 2 * $0.containerSize.height, end: place.below <= EndFollower.near, step: Int(place.top / 100))
+        } action: { _, now in
+            laidOut.atEnd = now.end
+            if now.top, laidOut.start > 0 { laidOut.extendInPlace() }
+        }
+    }
+}
+
+/// Tells `laidOut` the scroll view it is in.
+struct ScrollViewFinder: UIViewRepresentable {
+    let laidOut: LaidOutEnd
+
+    final class Finder: UIView {
+        var laidOut: LaidOutEnd?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            laidOut?.scroll = sequence(first: self as UIView, next: \.superview).lazy.compactMap { $0 as? UIScrollView }.first
+        }
+    }
+
+    func makeUIView(context: Context) -> Finder {
+        let view = Finder()
+        view.isUserInteractionEnabled = false
+        view.laidOut = laidOut
+        return view
+    }
+
+    func updateUIView(_ view: Finder, context: Context) {}
 }

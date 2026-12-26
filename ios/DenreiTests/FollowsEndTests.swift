@@ -35,6 +35,14 @@ struct FollowsEndTests {
         return (host, try #require(host.sessions["codex:a"]))
     }
 
+    private func model() throws -> AppModel {
+        let directory = URL.temporaryDirectory.appending(path: "follows-end-\(UUID().uuidString)")
+        return AppModel(
+            store: HostStore(url: directory.appending(path: "hosts.json"), secrets: MemorySecrets()),
+            outbox: Outbox(url: directory.appending(path: "outbox.json")), unpairings: Unpairings(secrets: MemorySecrets()),
+            relay: nil, identity: { SoftwareDeviceKeys().deviceKeys })
+    }
+
     /// Shows `view` in a window of its own.
     private func show(_ view: some View) throws -> UIWindow {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -87,6 +95,45 @@ struct FollowsEndTests {
         #expect(await eventually(.seconds(3)) { below(scroll) < 20 }, "what is sent from here shows: \(below(scroll))")
     }
 
+    /// The rows before the first come as the reader gets near it, and what they see stays.
+    @Test func earlierRowsComeAsTheReaderNearsThem() async throws {
+        let (host, session) = try connected()
+        // One line each, so that the first rows there are don't fill much more than the screen.
+        func reply(_ seq: Int) -> Data {
+            Data(#"{"t":"event","s":"codex:a","seq":\#(seq),"at":\#(seq),"kind":"message.assistant","markdown":"Line \#(seq).","final":true}"#.utf8)
+        }
+        host.demo((1...149).map(reply))
+        let window = try show(NavigationStack { SessionView(host: host, session: session) }.environment(try model()).environment(AppLock()))
+        defer { window.isHidden = true }
+        #expect(await eventually { scrollView(in: window).map { $0.contentSize.height > $0.bounds.height && below($0) < 20 } ?? false })
+        let scroll = try #require(scrollView(in: window))
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(below(scroll) < 20, "it stays at the end as more come before it: \(below(scroll))")
+        let one = scroll.contentSize.height
+        host.demo([reply(150)])
+        try await Task.sleep(for: .milliseconds(800))
+        let row = scroll.contentSize.height - one
+        // Away from the end.
+        scroll.contentOffset.y -= 400
+        try await Task.sleep(for: .milliseconds(200))
+        var grew = 0
+        for n in 0..<80 where scroll.contentOffset.y > 0 {
+            let before = below(scroll), height = scroll.contentSize.height
+            scroll.contentOffset.y -= 200
+            // More at the end, also as earlier ones come: what is read stays all the same.
+            let grown = session.items.count
+            if n % 3 == 0 { host.demo([reply(200 + n)]) }
+            try await Task.sleep(for: .milliseconds(60))
+            let more = CGFloat(session.items.count - grown) * row
+            #expect(abs(below(scroll) - before - 200 - more) < 1, "moved by \(below(scroll) - before - more)")
+            if scroll.contentSize.height > height { grew += 1 }
+        }
+        #expect(grew >= 3)
+        // From the first row to the last, all are there.
+        #expect(scroll.contentOffset.y <= 0)
+        #expect(scroll.contentSize.height > 150 * 30)
+    }
+
     @Test func aSideAnswerBeingWritten() async throws {
         let (host, session) = try connected()
         func update(_ id: String, _ state: String, _ more: String) throws {
@@ -112,12 +159,7 @@ struct FollowsEndTests {
             return Data(#"{"t":"event","s":"codex:a","seq":\#(seq),"at":\#(seq),"kind":"message.assistant","markdown":"\#(text)","final":true}"#.utf8)
         }
         host.demo((1...12).map(reply))
-        let directory = URL.temporaryDirectory.appending(path: "follows-end-\(UUID().uuidString)")
-        let model = AppModel(
-            store: HostStore(url: directory.appending(path: "hosts.json"), secrets: MemorySecrets()),
-            outbox: Outbox(url: directory.appending(path: "outbox.json")), unpairings: Unpairings(secrets: MemorySecrets()),
-            relay: nil, identity: { SoftwareDeviceKeys().deviceKeys })
-        try await check(NavigationStack { SessionView(host: host, session: session) }.environment(model).environment(AppLock())) { i in
+        try await check(NavigationStack { SessionView(host: host, session: session) }.environment(try model()).environment(AppLock())) { i in
             host.demo([reply(20 + i)])
         } own: {
             session.promptHanded(session.promptAttempt(text: "go on", attachments: []))
@@ -125,7 +167,7 @@ struct FollowsEndTests {
     }
 }
 
-/// Which rows of a long list are always laid out.
+/// Which rows of a long list there are.
 @MainActor
 struct LaidOutEndTests {
     private func ids(_ range: Range<Int>) -> [String] { range.map(String.init) }
@@ -146,6 +188,38 @@ struct LaidOutEndTests {
         #expect(end.start(of: ids(0..<361)) == 321)
         #expect(end.start(of: ids(0..<362)) == 321)
         // Its row is gone.
+        #expect(end.start(of: ids(1000..<1100)) == 60)
+    }
+
+    @Test func moreComeBeforeIt() {
+        let end = LaidOutEnd()
+        let all = ids(0..<70)
+        #expect(end.start(of: all) == 30)
+        end.extend()
+        #expect(end.start(of: all) == 10)
+        end.extend()
+        #expect(end.start(of: all) == 0)
+        // All of them, until there are too many.
+        #expect(end.start(of: ids(0..<300)) == 0)
+        #expect(end.start(of: ids(0..<301)) == 261)
+    }
+
+    @Test func aReaderFurtherUpKeepsTheirs() {
+        let end = LaidOutEnd()
+        #expect(end.start(of: ids(0..<100)) == 60)
+        end.atEnd = false
+        #expect(end.start(of: ids(0..<500)) == 60)
+        // Its row became part of the one before it, and few are left.
+        #expect(end.start(of: ids(0..<60)) { $0 == "60" ? 59 : nil } == 59)
+        #expect(end.start(of: ids(0..<500)) == 59)
+        // Its row alone went, as one that says a command runs.
+        #expect(end.start(of: ids(0..<500).filter { $0 != "59" }) == 59)
+        // The oldest rows went, it and those before it with them.
+        #expect(end.start(of: ids(80..<580)) == 0)
+        end.atEnd = true
+        #expect(end.start(of: ids(80..<580)) == 460)
+        // Another conversation altogether.
+        end.atEnd = false
         #expect(end.start(of: ids(1000..<1100)) == 60)
     }
 }

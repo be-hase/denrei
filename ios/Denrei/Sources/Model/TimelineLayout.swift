@@ -24,6 +24,24 @@ enum TimelineEntry: Identifiable {
         }
     }
 
+    /// The first item it shows: the same however the calls after it fold.
+    var first: String {
+        switch self {
+        case .item(let item), .notice(let item, _): item.id
+        case .tools(let items): items.first?.id ?? ""
+        case .folded(let fold): fold.items.first?.id ?? ""
+        }
+    }
+
+    /// Whether the item `id` is among those it shows.
+    func holds(_ id: String) -> Bool {
+        switch self {
+        case .item(let item), .notice(let item, _): item.id == id
+        case .tools(let items): items.contains { $0.id == id }
+        case .folded(let fold): fold.items.contains { $0.id == id }
+        }
+    }
+
     /// Tool calls, folded: what their line says.
     struct Fold {
         var id: String

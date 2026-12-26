@@ -32,7 +32,7 @@ struct SessionView: View {
     @State private var exported: ExportedFile?
     /// A short confirmation at the top (`/copy`), gone after a moment.
     @State private var toast: String?
-    /// Which of the timeline's entries are always laid out.
+    /// Which of the timeline's entries there are.
     @State private var laidOut = LaidOutEnd()
     /// The folded turns opened.
     @State private var openFolds: Set<String> = []
@@ -54,18 +54,10 @@ struct SessionView: View {
         // something went otherwise.
         let latest = session.pending.isEmpty
             ? session.items.last { if case .user(_, .device, _) = $0.kind { true } else { false } }?.id : nil
-        let start = laidOut.start(of: entries.map(\.id))
+        let start = laidOut.start(of: entries.map(\.first)) { id in entries.lastIndex { $0.holds(id) } }
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    // What came before is made as it is scrolled to; the end always is (`LaidOutEnd`).
-                    if start > 0 {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(entries[..<start]) { entry in
-                                entryView(entry, latest: latest).id(entry.id)
-                            }
-                        }
-                    }
                     ForEach(entries[start...]) { entry in
                         entryView(entry, latest: latest).id(entry.id)
                     }
@@ -85,19 +77,15 @@ struct SessionView: View {
                     Color.clear.frame(height: 0).id(Self.end)
                 }
                 .padding()
+                .background(ScrollViewFinder(laidOut: laidOut))
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(LaysOutEarlier(laidOut: laidOut))
             // The keyboard goes with a drag down the timeline, or a tap on it.
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
-            // The lazy rows' heights are only guessed at first, which at large text sizes can
-            // leave the end short of the bottom: once they are laid out, go to the end.
-            .task {
-                try? await Task.sleep(for: .milliseconds(300))
-                proxy.scrollTo(Self.end, anchor: .bottom)
-            }
             .modifier(FollowsEnd(shown: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
                                                     activity: session.activity != nil),
                                  end: Self.end, proxy: proxy) { before, now in

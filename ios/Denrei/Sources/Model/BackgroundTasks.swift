@@ -220,6 +220,21 @@ extension SubagentLog {
             case .entry(let entry): entry.id
             }
         }
+
+        /// The first item it shows.
+        var first: String {
+            switch self {
+            case .prompt(let id, _): id
+            case .entry(let entry): entry.first
+            }
+        }
+
+        func holds(_ id: String) -> Bool {
+            switch self {
+            case .prompt(let prompt, _): prompt == id
+            case .entry(let entry): entry.holds(id)
+            }
+        }
     }
 
     var parts: [Part] {
