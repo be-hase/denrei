@@ -25,6 +25,8 @@ struct Composer: View {
 
     @State private var sending = false
     @State private var error: String?
+    /// The instruction whose answer `error` says didn't come: once the Mac is seen to have it, that is over.
+    @State private var errorOf: String?
     /// Why dictation wasn't sent by itself.
     @State private var note: String?
     /// The composer was empty when dictation started: only then may it be sent by itself.
@@ -96,6 +98,11 @@ struct Composer: View {
         .onChange(of: voice.leftover) { _, _ in
             // Cut short: what was heard, to review.
             if let heard = voice.takeLeftover() { session.draft = session.draft.appending(dictation: heard) }
+        }
+        .onChange(of: session.unansweredPrompts) { _, waiting in
+            guard let errorOf, !waiting.contains(where: { $0.commandID == errorOf }) else { return }
+            self.errorOf = nil
+            error = nil
         }
         .onChange(of: session.resendRequest) { _, request in
             guard let request else { return }
@@ -460,16 +467,25 @@ struct Composer: View {
         // The keyboard makes room for what comes of it.
         focused = false
         error = nil
+        errorOf = nil
         note = nil
+        let before = session.unansweredPrompts
+        let pictured = !images.isEmpty
         Task {
             defer { sending = false }
+            // Its images can only have gone since the tap: the Mac was seen to have it.
+            if pictured, images.isEmpty { return }
             var attempt: SessionModel.UnansweredPrompt?
             // An attempt made now (not one sent before whose answer is unknown).
             var fresh = false
             var handed = false
+            var uploaded: ImageDraft.Uploaded?
             do {
-                let uploaded = images.isEmpty || automatic ? nil : try await images.upload(to: host)
+                uploaded = images.isEmpty || automatic ? nil : try await images.upload(to: host)
                 let ids = uploaded?.ids ?? []
+                if let seen = session.promptSeen(since: before, text: text, attachments: ids, command: slash) {
+                    return sent(seen, raw, uploaded)
+                }
                 fresh = session.unansweredPrompt(text: text, attachments: ids, command: slash) == nil
                 let command = session.promptAttempt(text: text, attachments: ids, command: slash)
                 attempt = command
@@ -485,10 +501,7 @@ struct Composer: View {
                         return shown.valid(token) && eligible() && images.isEmpty && session.draft == raw
                     })
                 session.promptSettled(command)
-                // The field is locked while sending, so the draft is what was sent (unless the
-                // Mac dropped it meanwhile, which put its words back).
-                if session.draft == raw, !session.dropped(command.commandID) { session.draft = "" }
-                if let uploaded, !session.imagesBack(command.commandID) { images.clear(uploaded) }
+                sent(command, raw, uploaded)
             } catch is HostConnection.NotSent {
                 if let attempt, fresh { session.promptSettled(attempt) }
                 note = String(localized: "Not sent by itself: look it over, then Send.")
@@ -512,10 +525,22 @@ struct Composer: View {
                 // Never handed to the channel: nothing the Mac could have run, unless an
                 // earlier try of the same command was.
                 if let attempt, fresh, !handed { session.promptSettled(attempt) }
-                if let attempt, handed { session.promptUnanswered(attempt) }
+                if let attempt, handed {
+                    guard session.promptUnanswered(attempt, draft: raw, images: uploaded) else {
+                        return sent(attempt, raw, uploaded)
+                    }
+                    errorOf = attempt.commandID
+                }
                 self.error = error.userText
             }
         }
+    }
+
+    /// The Mac has it. The field is locked while sending, so the draft is what was sent (unless
+    /// the Mac dropped it meanwhile, which put its words back).
+    private func sent(_ attempt: SessionModel.UnansweredPrompt, _ raw: String, _ uploaded: ImageDraft.Uploaded?) {
+        if session.draft == raw, !session.dropped(attempt.commandID) { session.draft = "" }
+        if let uploaded, !session.imagesBack(attempt.commandID) { images.clear(uploaded) }
     }
 }
 

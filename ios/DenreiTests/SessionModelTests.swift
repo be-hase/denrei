@@ -149,6 +149,85 @@ struct SessionModelTests {
         #expect(model.unansweredPrompts == [current])
     }
 
+    @Test func anInstructionTheMacIsSeenToHaveIsAnotherOneWhenWrittenAgain() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let lost = model.promptAttempt(text: "go on", attachments: [])
+        model.promptHanded(lost)
+        model.promptUnanswered(lost)
+        #expect(model.promptAttempt(text: "go on", attachments: []) == lost, "it may not have arrived")
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"\#(lost.commandID)","state":"delivered""#), live: false)
+        #expect(model.promptAttempt(text: "go on", attachments: []).commandID != lost.commandID)
+    }
+
+    @Test func theWordsOfALostAnswerLeaveTheComposerOnceTheMacIsSeenToHaveThem() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        var seq: Int64 = 0
+        func lose(_ text: String) -> SessionModel.UnansweredPrompt {
+            model.draft = text
+            let attempt = model.promptAttempt(text: text, attachments: [])
+            model.promptHanded(attempt)
+            #expect(model.promptUnanswered(attempt, draft: text))
+            return attempt
+        }
+        func say(_ attempt: SessionModel.UnansweredPrompt, _ state: String) throws {
+            seq += 1
+            try model.apply(event(seq, at: seq, #""kind":"prompt.state","command_id":"\#(attempt.commandID)",\#(state)"#), live: true)
+        }
+        // Queued is enough: the Mac has it.
+        var lost = lose("go on")
+        #expect(model.draft == "go on")
+        try say(lost, #""state":"queued","position":1"#)
+        #expect(model.draft == "" && model.unansweredPrompts.isEmpty)
+        // Something was written since: it stays.
+        lost = lose("go on")
+        model.draft = "go on, but slowly"
+        try say(lost, #""state":"delivered""#)
+        #expect(model.draft == "go on, but slowly")
+        // So do the same words, about an image added since.
+        lost = lose("go on")
+        let chip = model.images.reserve()
+        try say(lost, #""state":"delivered""#)
+        #expect(model.draft == "go on")
+        model.images.remove(chip)
+        // Send was tapped again before the Mac was seen to have it: not another one.
+        lost = lose("go on")
+        let before = model.unansweredPrompts
+        #expect(model.promptSeen(since: before, text: "go on", attachments: []) == nil)
+        try say(lost, #""state":"delivered""#)
+        #expect(model.promptSeen(since: before, text: "go on", attachments: []) == lost)
+        #expect(model.promptSeen(since: before, text: "go on", attachments: ["a1"]) == nil)
+        // Discarded: its row has the words.
+        lost = lose("go on")
+        try say(lost, #""state":"discarded","reason":"stopped""#)
+        #expect(model.draft == "" && model.items.last?.id == "failed-\(lost.commandID)")
+        // Put back into the composer: there once.
+        lost = lose("look")
+        try say(lost, #""state":"rejected","reason":"gone","detail":{"code":"attachment_gone"}"#)
+        #expect(model.draft == "look" && model.dropped(lost.commandID))
+        #expect(model.promptAttempt(text: "look", attachments: []).commandID != lost.commandID)
+        // Said while the answer was still waited for: nothing is left to find out.
+        let early = model.promptAttempt(text: "and this", attachments: [])
+        model.promptHanded(early)
+        try say(early, #""state":"delivered""#)
+        #expect(!model.promptUnanswered(early, draft: "and this"))
+        #expect(!model.pending.contains { $0.commandID == early.commandID })
+    }
+
+    @Test func anInstructionDiscardedAfterItsAnswerWasLostCanBeSentAgain() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let lost = model.promptAttempt(text: "go on", attachments: [])
+        model.promptHanded(lost)
+        model.promptUnanswered(lost)
+        try model.apply(event(1, at: 1, #""kind":"prompt.state","command_id":"\#(lost.commandID)","state":"discarded","reason":"stopped""#), live: true)
+        let row = try #require(model.items.last)
+        model.requestResend(row)
+        model.resending(try #require(model.resendRequest))
+        let again = model.promptAttempt(text: "go on", attachments: [])
+        #expect(again.commandID != lost.commandID, "the Mac doesn't run the same command twice")
+        model.promptHanded(again)
+        #expect(model.pending.map(\.commandID) == [again.commandID])
+    }
+
     @Test func anInstructionDroppedForAGoneImageComesBackToTheComposer() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         let sent = model.promptAttempt(text: "what is in this photo?", attachments: ["a1"])

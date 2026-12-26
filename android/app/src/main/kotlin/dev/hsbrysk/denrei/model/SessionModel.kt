@@ -133,7 +133,13 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         private set
 
     /** Sent or about to be, with no answer yet: any may have reached the Mac. */
-    private var unanswered = listOf<PromptAttempt>()
+    var unanswered by mutableStateOf(listOf<PromptAttempt>())
+        private set
+
+    /** The composer as an unanswered instruction left it: its words stay there, to be sent again. */
+    private class Left(val commandId: String, val draft: String, val images: ImageDraft.Uploaded?)
+
+    private var left = listOf<Left>()
 
     /** Instructions refused or discarded after they were handed over, by command. */
     private val failures = mutableStateMapOf<String, FailedPrompt>()
@@ -270,12 +276,36 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         unanswered = unanswered - attempt
     }
 
+    fun awaits(attempt: PromptAttempt) = attempt in unanswered
+
+    /**
+     * The same instruction among those that were unanswered ([before]) as Send was tapped, if the Mac
+     * has been seen to have it since: sending it now would run it twice.
+     */
+    fun seenSince(before: List<PromptAttempt>, text: String, attachments: List<String>, command: PromptCommand? = null) =
+        before.find { it.text == text && it.attachments == attachments && it.command == command && !awaits(it) }
+
+    /**
+     * What the Mac says of instruction [commandId] shows that it has it, which is as good as its answer:
+     * the same words are a new instruction from now on. With [gone], those left in the composer go, as
+     * with the answer, unless the composer was changed since.
+     */
+    private fun seen(commandId: String, gone: Boolean) {
+        unanswered = unanswered.filter { it.commandId != commandId }
+        val was = left.find { it.commandId == commandId } ?: return
+        left = left - was
+        if (!gone || draft != was.draft || !images.unchangedSince(was.images)) return
+        draft = ""
+        was.images?.let(images::clear)
+    }
+
     /**
      * Handed to the channel. Until it is delivered, it shows at the end of the timeline; its text is
      * kept a while, for the composer to have it back if the Mac drops it.
      */
     fun handedOver(attempt: PromptAttempt) {
         val id = attempt.commandId
+        left = left.filter { it.commandId != id }
         if (pending.any { it.commandId == id }) {
             // Sent again after an unknown outcome.
             deliver(id, Delivery.Sending) { it == Delivery.Unconfirmed }
@@ -316,9 +346,16 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         refused += attempt.commandId
     }
 
-    /** Whether the Mac got it isn't known. */
-    fun unanswered(attempt: PromptAttempt) =
+    /**
+     * Whether the Mac got it isn't known. [draft] and [images] are what the composer sent. False when what
+     * the Mac said of it came first: it has it, and this changes nothing.
+     */
+    fun unanswered(attempt: PromptAttempt, draft: String = "", images: ImageDraft.Uploaded? = null): Boolean {
+        if (!awaits(attempt)) return false
+        left = left + Left(attempt.commandId, draft, images)
         deliver(attempt.commandId, Delivery.Unconfirmed) { it == Delivery.Sending }
+        return true
+    }
 
     /** The Mac dropped it: its words went back into the composer. */
     fun wasDropped(commandId: String) = commandId in dropped
@@ -575,7 +612,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
                 append(TimelineItem(id, event.at, kind, body.commandId, body.command))
                 name(text, body.command)?.let { lastPrompt = it }
                 // Its `prompt.state` came just before it, and says how far it got.
-                if (body.commandId != null) pending = pending.filter { it.commandId != body.commandId }
+                if (body.commandId != null) {
+                    pending = pending.filter { it.commandId != body.commandId }
+                    seen(body.commandId, true)
+                }
             }
             is Event.MessageAssistant -> said(id, event.at, body, live)
             is Event.ToolStarted -> {
@@ -707,6 +747,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
                 }
             }
         }
+        // Not delivered, its words stay in the composer unless its row has them.
+        seen(command, !back && (kept || !over))
         // `sent` and `delivered` come right before the instruction's own row.
         val quiet = kept || command in refused || body.state == "sent" || body.state == "delivered" ||
             shown && (body.state == "queued" || body.state == "unknown") || back && body.state == "discarded"

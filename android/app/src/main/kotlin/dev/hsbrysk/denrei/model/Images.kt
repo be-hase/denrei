@@ -193,6 +193,9 @@ class ImageDraft {
     /** What [upload] gave: the ids to send, and the chips they came from. */
     class Uploaded(val ids: List<String>, internal val chips: Set<String>)
 
+    /** The draft has the images [sent] has (without it, none), and no other. */
+    fun unchangedSince(sent: Uploaded?) = list.map { it.id }.toSet() == sent?.chips.orEmpty()
+
     /** Reads an image with [load] and prepares it. Its chip holds the instruction back meanwhile. */
     fun add(settings: ImageSettings, load: suspend () -> ByteArray?) {
         val chip = ImageChip()

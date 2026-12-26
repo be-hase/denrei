@@ -258,6 +258,16 @@ final class SessionModel: Identifiable {
         unansweredPrompts.first { $0.text == text && $0.attachments == attachments && $0.command == command }
     }
 
+    /// The same instruction among those that were unanswered (`before`) as Send was tapped, if the
+    /// Mac has been seen to have it since: sending it now would run it twice.
+    func promptSeen(
+        since before: [UnansweredPrompt], text: String, attachments: [String], command: PromptCommand? = nil
+    ) -> UnansweredPrompt? {
+        before.first {
+            $0.text == text && $0.attachments == attachments && $0.command == command && !unansweredPrompts.contains($0)
+        }
+    }
+
     /// The command for this instruction: the unanswered one if it is the same, else a new one.
     func promptAttempt(
         text: String, attachments: [String], command: PromptCommand? = nil, now: Date = .now
@@ -269,6 +279,26 @@ final class SessionModel: Identifiable {
         return attempt
     }
 
+    /// The composer as an unanswered instruction left it: its words stay there, to be sent again.
+    private struct LeftPrompt {
+        var commandID: String
+        var draft: String
+        var images: ImageDraft.Uploaded?
+    }
+    private var leftPrompts: [LeftPrompt] = []
+
+    /// What the Mac says of instruction `commandID` shows that it has it, which is as good as its
+    /// answer: the same words are a new instruction from now on. `gone`: those left in the composer
+    /// go, as with the answer, unless the composer was changed since.
+    private func promptSeen(_ commandID: String, gone: Bool) {
+        unansweredPrompts.removeAll { $0.commandID == commandID }
+        guard let i = leftPrompts.firstIndex(where: { $0.commandID == commandID }) else { return }
+        let left = leftPrompts.remove(at: i)
+        guard gone, draft == left.draft, images.unchanged(since: left.images) else { return }
+        draft = ""
+        if let sent = left.images { images.clear(sent) }
+    }
+
     /// Answered (or never handed to the channel): a new instruction from now on.
     func promptSettled(_ attempt: UnansweredPrompt) {
         unansweredPrompts.removeAll { $0 == attempt }
@@ -278,6 +308,7 @@ final class SessionModel: Identifiable {
     /// the Mac drops it (`attachment_gone`), which may be said before or after its result.
     /// Until it is delivered, it shows at the end of the timeline.
     func promptHanded(_ attempt: UnansweredPrompt) {
+        leftPrompts.removeAll { $0.commandID == attempt.commandID }
         if let i = pending.firstIndex(where: { $0.commandID == attempt.commandID }) {
             // Sent again after an unknown outcome.
             if pending[i].delivery == .unconfirmed { pending[i].delivery = .sending }
@@ -457,11 +488,16 @@ final class SessionModel: Identifiable {
     private(set) var noticeDetails: [String: JSONValue] = [:]
 
     /// Whether the Mac got the instruction isn't known (the connection dropped before its
-    /// answer): sent again, it keeps its command.
-    func promptUnanswered(_ attempt: UnansweredPrompt) {
+    /// answer): sent again, it keeps its command. `draft` and `images` are what the composer sent.
+    /// False when what the Mac said of it came first: it has it, and this changes nothing.
+    @discardableResult
+    func promptUnanswered(_ attempt: UnansweredPrompt, draft: String = "", images: ImageDraft.Uploaded? = nil) -> Bool {
+        guard unansweredPrompts.contains(attempt) else { return false }
+        leftPrompts.append(LeftPrompt(commandID: attempt.commandID, draft: draft, images: images))
         if let i = pending.firstIndex(where: { $0.commandID == attempt.commandID }), pending[i].delivery == .sending {
             pending[i].delivery = .unconfirmed
         }
+        return true
     }
 
     /// The Mac dropped the instruction (its words went back into the composer).
@@ -818,7 +854,10 @@ final class SessionModel: Identifiable {
                                 commandID: commandID, command: event.command))
             if let name = Self.name(of: text, command: event.command, agent: summary.agent) { lastPrompt = name }
             // Its `prompt.state` came just before it, and says how far it got.
-            if let commandID { pending.removeAll { $0.commandID == commandID } }
+            if let commandID {
+                pending.removeAll { $0.commandID == commandID }
+                promptSeen(commandID, gone: true)
+            }
         case let .messageAssistant(final, markdown):
             // The latest row that isn't a notice.
             let last = items.lastIndex { if case .notice = $0.kind { false } else { true } }
@@ -960,6 +999,8 @@ final class SessionModel: Identifiable {
                     }
                 }
             }
+            // Not delivered, its words stay in the composer unless its row has them.
+            promptSeen(commandID, gone: !back && (kept || state != .discarded && state != .rejected))
             // `sent` and `delivered` come right before the instruction's own row.
             let quiet = kept || refusedIDs.contains(commandID) || state == .sent || state == .delivered
                 || (shown && (state == .queued || state == .unknown))

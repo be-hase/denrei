@@ -132,6 +132,9 @@ final class ImageDraft {
         fileprivate let chips: Set<UUID>
     }
 
+    /// The draft has the images `sent` has (without it, none), and no other.
+    func unchanged(since sent: Uploaded?) -> Bool { Set(chips.map(\.id)) == sent?.chips ?? [] }
+
     /// Prepares `data` (from Photos, the camera, the pasteboard) as the settings say.
     func add(_ data: Data) {
         prepare(data, into: reserve())

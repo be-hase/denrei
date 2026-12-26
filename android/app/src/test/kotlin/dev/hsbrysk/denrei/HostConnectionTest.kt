@@ -2,6 +2,7 @@ package dev.hsbrysk.denrei
 
 import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.HostConnection
+import dev.hsbrysk.denrei.model.PromptAttempt
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.number
@@ -117,6 +118,83 @@ class HostConnectionTest {
         session.settled(first)
         assertNotEquals(first.commandId, session.attempt("one", emptyList()).commandId)
         assertEquals(second.commandId, session.attempt("two", emptyList()).commandId)
+    }
+
+    @Test
+    fun `an instruction the Mac is seen to have is another one when written again`() {
+        host.welcome(summary("a"))
+        val session = host.sessions.getValue("a")
+        val lost = session.attempt("go on", emptyList())
+        session.handedOver(lost)
+        session.unanswered(lost)
+        assertEquals(lost.commandId, session.attempt("go on", emptyList()).commandId)
+        event("a", """"kind":"prompt.state","command_id":"${lost.commandId}","state":"delivered"""")
+        assertNotEquals(lost.commandId, session.attempt("go on", emptyList()).commandId)
+    }
+
+    @Test
+    fun `the words of a lost answer leave the composer once the Mac is seen to have them`() {
+        host.welcome(summary("a"))
+        val session = host.sessions.getValue("a")
+        fun lose(text: String): PromptAttempt {
+            session.draft = text
+            return session.attempt(text, emptyList()).also {
+                session.handedOver(it)
+                assertTrue(session.unanswered(it, text))
+            }
+        }
+        fun say(attempt: PromptAttempt, state: String) =
+            event("a", """"kind":"prompt.state","command_id":"${attempt.commandId}",$state""")
+        // Queued is enough: the Mac has it.
+        var lost = lose("go on")
+        assertEquals("go on", session.draft)
+        say(lost, """"state":"queued","position":1""")
+        assertEquals("", session.draft)
+        assertFalse(session.awaits(lost))
+        // Something was written since: it stays.
+        lost = lose("go on")
+        session.draft = "go on, but slowly"
+        say(lost, """"state":"delivered"""")
+        assertEquals("go on, but slowly", session.draft)
+        // Send was tapped again before the Mac was seen to have it: not another one.
+        lost = lose("go on")
+        val before = session.unanswered
+        assertNull(session.seenSince(before, "go on", emptyList()))
+        say(lost, """"state":"delivered"""")
+        assertEquals(lost, session.seenSince(before, "go on", emptyList()))
+        assertNull(session.seenSince(before, "go on", listOf("a1")))
+        // Discarded: its row has the words.
+        lost = lose("go on")
+        say(lost, """"state":"discarded","reason":"stopped"""")
+        assertEquals("", session.draft)
+        assertEquals("failed-${lost.commandId}", session.items.last().id)
+        // Put back into the composer: there once.
+        lost = lose("look")
+        say(lost, """"state":"rejected","reason":"gone","detail":{"code":"attachment_gone"}""")
+        assertEquals("look", session.draft)
+        assertNotEquals(lost.commandId, session.attempt("look", emptyList()).commandId)
+        // Said while the answer was still waited for: nothing is left to find out.
+        val early = session.attempt("and this", emptyList())
+        session.handedOver(early)
+        say(early, """"state":"delivered"""")
+        assertFalse(session.unanswered(early, "and this"))
+        assertTrue(session.pending.none { it.commandId == early.commandId })
+    }
+
+    @Test
+    fun `an instruction discarded after its answer was lost can be sent again`() {
+        host.welcome(summary("a"))
+        val session = host.sessions.getValue("a")
+        val lost = session.attempt("go on", emptyList())
+        session.handedOver(lost)
+        session.unanswered(lost)
+        event("a", """"kind":"prompt.state","command_id":"${lost.commandId}","state":"discarded","reason":"stopped"""")
+        session.requestResend(session.items.last())
+        session.resending(session.resendRequest!!)
+        val again = session.attempt("go on", emptyList())
+        assertNotEquals(lost.commandId, again.commandId)
+        session.handedOver(again)
+        assertEquals(listOf(again.commandId), session.pending.map { it.commandId })
     }
 
     @Test

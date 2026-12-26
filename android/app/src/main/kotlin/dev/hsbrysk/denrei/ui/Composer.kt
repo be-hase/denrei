@@ -51,6 +51,7 @@ import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.AgentModel
 import dev.hsbrysk.denrei.model.CommandFailed
 import dev.hsbrysk.denrei.model.HostConnection
+import dev.hsbrysk.denrei.model.ImageDraft
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.NotUploaded
@@ -85,8 +86,16 @@ class ComposerState(
 ) {
     var sending by mutableStateOf(false)
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    private var told by mutableStateOf<String?>(null)
+
+    /** The instruction whose answer [error] says didn't come: once the Mac is seen to have it, that is over. */
+    private var lost by mutableStateOf<PromptAttempt?>(null)
+    var error: String?
+        get() = told.takeIf { lost?.let(session::awaits) != false }
+        private set(value) {
+            told = value
+            lost = null
+        }
 
     /** Why dictation wasn't sent by itself. */
     var note by mutableStateOf<String?>(null)
@@ -198,15 +207,18 @@ class ComposerState(
         sending = true
         error = null
         note = null
+        val before = session.unanswered
         main.launch {
             var attempt: PromptAttempt? = null
             var handed = false
             var fresh = true
+            val images = session.images
+            var uploaded: ImageDraft.Uploaded? = null
             try {
                 val began = System.currentTimeMillis()
-                val images = session.images
-                val uploaded = if (images.isEmpty) null else images.upload(host)
+                uploaded = if (images.isEmpty) null else images.upload(host)
                 val ids = uploaded?.ids.orEmpty()
+                session.seenSince(before, text, ids, command)?.let { return@launch sent(it, raw, uploaded) }
                 val now = session.attempt(text, ids, command).also { attempt = it }
                 fresh = now.sentAt >= began
                 host.send(Op.promptSend(session.id, text, ids, command), now.commandId, now.sentAt) {
@@ -214,9 +226,7 @@ class ComposerState(
                     session.handedOver(now)
                 }
                 session.settled(now)
-                // The Mac may have dropped it meanwhile, which put its words back.
-                if (session.draft == raw && !session.wasDropped(now.commandId)) session.draft = ""
-                if (uploaded != null && !session.hasImagesBack(now.commandId)) images.clear(uploaded)
+                sent(now, raw, uploaded)
             } catch (e: CommandFailed) {
                 // Answered: a new instruction from now on.
                 attempt?.let {
@@ -234,12 +244,28 @@ class ComposerState(
                 // The image says which, and why.
                 error = tr("An image couldn't be sent.")
             } catch (e: Trouble) {
-                attempt?.let { if (handed) session.unanswered(it) else if (fresh) session.settled(it) }
-                error = e.userText
+                val tried = attempt
+                if (tried != null && handed) {
+                    if (session.unanswered(tried, raw, uploaded)) {
+                        error = e.userText
+                        lost = tried
+                    } else {
+                        sent(tried, raw, uploaded)
+                    }
+                } else {
+                    if (tried != null && fresh) session.settled(tried)
+                    error = e.userText
+                }
             } finally {
                 sending = false
             }
         }
+    }
+
+    /** The Mac has it. It may have dropped it meanwhile, which put its words back. */
+    private fun sent(attempt: PromptAttempt, raw: String, uploaded: ImageDraft.Uploaded?) {
+        if (session.draft == raw && !session.wasDropped(attempt.commandId)) session.draft = ""
+        if (uploaded != null && !session.hasImagesBack(attempt.commandId)) session.images.clear(uploaded)
     }
 }
 
