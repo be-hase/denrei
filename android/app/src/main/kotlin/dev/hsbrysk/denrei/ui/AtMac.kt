@@ -1,11 +1,15 @@
 package dev.hsbrysk.denrei.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -13,7 +17,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.HostConnection
@@ -63,6 +71,56 @@ private fun Banner(icon: ImageVector, title: String, lines: List<String>, action
         }
         Box(Modifier.align(Alignment.End)) { action() }
     }
+}
+
+/**
+ * A card in one line, to leave the conversation its room: who has it at the Mac, with the rest
+ * ([about]) on a tap, and what can be done. [note]: what the button does besides, in a line of its own.
+ */
+@Composable
+private fun SlimBanner(title: String, about: String, note: String? = null, action: @Composable () -> Unit) = Surface(
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
+) {
+    var showing by remember { mutableStateOf(false) }
+    val status = @Composable { modifier: Modifier ->
+        Box(modifier) {
+            Row(
+                Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { showing = true },
+                Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Computer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall)
+                Icon(Icons.Outlined.Info, tr("Details"), Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(showing, { showing = false }) {
+                Text(about, Modifier.widthIn(max = 280.dp).padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    Column(Modifier.padding(horizontal = 14.dp)) {
+        // Large text needs the whole width.
+        if (LocalDensity.current.fontScale > 1.3f) {
+            status(Modifier.fillMaxWidth())
+            Box(Modifier.align(Alignment.End).padding(bottom = 8.dp)) { action() }
+        } else {
+            Row(Modifier.heightIn(min = 48.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                status(Modifier.weight(1f))
+                action()
+            }
+        }
+        note?.let { Box(Modifier.padding(bottom = 10.dp)) { Quiet(it) } }
+    }
+}
+
+/**
+ * Whether its card is in one line: the composer says that what is sent is queued, and Continue Here
+ * asks before it closes anything. An idle terminal's button closes it at once, so what is lost stays
+ * in view, and so does what only the user can do at the Mac.
+ */
+private fun slim(mac: AtMac) = when (mac.place) {
+    "claude_app" -> true
+    "terminal" -> mac.state != "suspended" && (mac.whenIdle || mac.hold != null && mac.state != "idle")
+    else -> false
 }
 
 private fun about(mac: AtMac?, queued: Boolean): String = when {
@@ -114,7 +172,7 @@ fun AtMacBanner(host: HostConnection, session: SessionModel) {
         mac?.place == "claude_app" && mac.state == "background" -> tr("Open in the Claude App")
         else -> atMacLabel(mac)
     }
-    Banner(Icons.Default.Computer, title, listOf(about(mac, session.summary.queue > 0))) {
+    val action = @Composable {
         val hold = mac?.hold.orEmpty()
         when {
             mac == null || mac.hold == null && !mac.whenIdle -> {}
@@ -124,6 +182,8 @@ fun AtMacBanner(host: HostConnection, session: SessionModel) {
             else -> Button({ asking = mac }, enabled = host.online) { Text(tr("Continue Here…")) }
         }
     }
+    val about = about(mac, session.summary.queue > 0)
+    if (mac != null && slim(mac)) SlimBanner(title, about, action = action) else Banner(Icons.Default.Computer, title, listOf(about), action)
     asking?.let { TakeOverQuestion(it, { asking = null }) { how -> take(how) } }
     error?.let { Told(tr("Couldn't do that"), it) { error = null } }
 }
@@ -156,7 +216,7 @@ fun ArchivedBanner(host: HostConnection, session: SessionModel) {
 @Composable
 fun ElsewhereBanner(host: HostConnection, session: SessionModel, mac: AtMac, dictating: Boolean) {
     val app = mac.app
-    val lines = listOfNotNull(
+    val about = listOf(
         // Why, before what can be done about it.
         if (app != null) {
             tr("Because of a limit in Codex, nothing can be sent from here while it's open in the %@ app.", app)
@@ -169,9 +229,14 @@ fun ElsewhereBanner(host: HostConnection, session: SessionModel, mac: AtMac, dic
             app != null -> tr("To go on, quit the %@ app on the Mac, or continue in a copy.", app)
             else -> tr("To go on, close it on the Mac, or continue in a copy.")
         },
-        if (session.draft.isNotBlank() || !session.images.isEmpty) tr("What you've written is sent to the copy.") else null,
-    )
-    Banner(Icons.Default.Computer, atMacLabel(mac), lines) {
+    ).joinToString("\n")
+    val written = session.draft.isNotBlank() || !session.images.isEmpty
+    val note = when {
+        !written -> null
+        mac.working -> tr("What you've written is sent to the copy. The turn that is running won't be in it.")
+        else -> tr("What you've written is sent to the copy.")
+    }
+    SlimBanner(atMacLabel(mac), about, note) {
         if (session.copy.starting) {
             Spinner()
         } else {

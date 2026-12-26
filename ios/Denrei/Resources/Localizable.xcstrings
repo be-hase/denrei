@@ -6920,6 +6920,16 @@
         }
       }
     },
+    "What you've written is sent to the copy. The turn that is running won't be in it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力した指示は、分岐先に送信します。実行中のターンは含まれません。"
+          }
+        }
+      }
+    },
     "What you've written isn't sent. It waits in the composer." : {
       "localizations" : {
         "ja" : {

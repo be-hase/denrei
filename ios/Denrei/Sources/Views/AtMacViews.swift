@@ -1,6 +1,79 @@
 import DenreiKit
 import SwiftUI
 
+/// The background of a card above the composer.
+private struct MacCard<Content: View>: View {
+    var vertical: CGFloat = 10
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, vertical)
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal)
+            .padding(.top, 8)
+    }
+}
+
+/// A card above the composer in one line, to leave the conversation its room: who has it at the
+/// Mac, with the rest (`about`) in a popover on a tap, and what can be done. `note`: what the
+/// button does besides, in a line of its own.
+private struct SlimCard<Action: View>: View {
+    let title: String
+    let about: Text
+    var note: Text?
+    @ViewBuilder let action: Action
+    @State private var showing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        MacCard(vertical: 6) {
+            VStack(alignment: .leading, spacing: 4) {
+                let row = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+                row {
+                    Button { showing = true } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Image(systemName: "info.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Details")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(about)
+                    .popover(isPresented: $showing) {
+                        // It scrolls where large text doesn't fit.
+                        ScrollView {
+                            about
+                                .font(.footnote)
+                                .frame(width: 248, alignment: .leading)
+                                .padding()
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .presentationCompactAdaptation(.popover)
+                    }
+                    action
+                        .controlSize(.small)
+                        .fixedSize()
+                }
+                if let note { note.font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+    }
+}
+
 /// Above the composer while something at the Mac has a launched Claude Code conversation: what
 /// it does there, what the instructions sent here wait for, and Continue Here, which has the Mac
 /// close a terminal that has it (docs/spec/07-ios-app.md#opening-it-at-the-mac).
@@ -52,7 +125,36 @@ struct AtMacBanner: View {
         }
     }
 
+    /// In one line, with its text behind the mark: the composer says that what is sent is queued, and
+    /// Continue Here asks before it closes anything. An idle terminal's button closes it at once, so
+    /// what is lost stays in view, and so does what only the user can do at the Mac.
+    private var slim: Bool {
+        guard let mac else { return false }
+        switch mac.place {
+        case .claudeApp: return true
+        case .terminal: return mac.state != .suspended && (mac.whenIdle || (mac.hold != nil && mac.state != .idle))
+        default: return false
+        }
+    }
+
     var body: some View {
+        // Not a Group: the question stays when what the Mac does changes the card.
+        VStack(spacing: 0) {
+            if slim {
+                SlimCard(title: title, about: Text(text)) { action }
+            } else {
+                MacCard { full }
+            }
+        }
+        .takeOverQuestion($asking) { take($0) }
+        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(error ?? "")
+        }
+    }
+
+    private var full: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: "desktopcomputer")
@@ -66,23 +168,13 @@ struct AtMacBanner: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            if let mac, mac.hold != nil || mac.whenIdle {
-                button(mac, mac.hold ?? "")
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+            action.frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal)
-        .padding(.top, 8)
-        .takeOverQuestion($asking) { take($0) }
-        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(error ?? "")
-        }
+    }
+
+    @ViewBuilder
+    private var action: some View {
+        if let mac, mac.hold != nil || mac.whenIdle { button(mac, mac.hold ?? "") }
     }
 
     @ViewBuilder
@@ -213,54 +305,41 @@ struct ElsewhereBanner: View {
     let dictating: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "desktopcomputer")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(AtMac.label(mac)).font(.subheadline.weight(.semibold))
-                    Group {
-                        // Why, before what can be done about it.
-                        if let app = mac.app {
-                            Text("Because of a limit in Codex, nothing can be sent from here while it's open in the \(app) app.")
-                        } else {
-                            Text("Because of a limit in Codex, nothing can be sent from here while it's open in another Codex.")
-                        }
-                        if mac.working {
-                            // Quitting the app would stop what runs there.
-                            Text("To go on now, continue in a copy. The turn that is running won't be in it.")
-                        } else if let app = mac.app {
-                            Text("To go on, quit the \(app) app on the Mac, or continue in a copy.")
-                        } else {
-                            Text("To go on, close it on the Mac, or continue in a copy.")
-                        }
-                        if written {
-                            Text("What you've written is sent to the copy.")
-                        }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                }
+        SlimCard(title: AtMac.label(mac), about: about, note: note) {
+            if session.startingCopy {
+                ProgressView().accessibilityLabel("Making the copy")
+            } else {
+                Button("Continue in a Copy") { Task { await host.continueInCopy(session) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(host.state != .online || !session.images.sendable || dictating)
             }
-            .accessibilityElement(children: .combine)
-            Group {
-                if session.startingCopy {
-                    ProgressView().accessibilityLabel("Making the copy")
-                } else {
-                    Button("Continue in a Copy") { Task { await host.continueInCopy(session) } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(host.state != .online || !session.images.sendable || dictating)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal)
-        .padding(.top, 8)
+    }
+
+    /// What the button does with what is written, and what the copy lacks.
+    private var note: Text? {
+        guard written else { return nil }
+        return mac.working
+            ? Text("What you've written is sent to the copy. The turn that is running won't be in it.")
+            : Text("What you've written is sent to the copy.")
+    }
+
+    /// Why nothing can be sent from here, before what can be done about it.
+    private var about: Text {
+        let why = if let app = mac.app {
+            String(localized: "Because of a limit in Codex, nothing can be sent from here while it's open in the \(app) app.")
+        } else {
+            String(localized: "Because of a limit in Codex, nothing can be sent from here while it's open in another Codex.")
+        }
+        let next = if mac.working {
+            // Quitting the app would stop what runs there.
+            String(localized: "To go on now, continue in a copy. The turn that is running won't be in it.")
+        } else if let app = mac.app {
+            String(localized: "To go on, quit the \(app) app on the Mac, or continue in a copy.")
+        } else {
+            String(localized: "To go on, close it on the Mac, or continue in a copy.")
+        }
+        return Text(verbatim: why + "\n" + next)
     }
 
     private var written: Bool {
