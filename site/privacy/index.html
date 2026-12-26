@@ -126,7 +126,7 @@
   <p>While it runs, Denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Settings &gt; Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
   <ul>
     <li>To check, the app downloads the list of releases, <code>https://denrei.hsbrysk.dev/appcast.xml</code>, from this website on GitHub Pages. When you install an update, or when it finds one if you let it download and install updates by itself, it downloads the update from GitHub Releases.</li>
-    <li>Like any web request, these give GitHub your IP address. Besides the usual HTTP headers, such as the formats and compression the app accepts, their headers name the app and its version (such as <code>denrei for Mac/1.0 Sparkle/2.11.0</code>) and your preferred languages. The app adds no identifier of its own, and no system profile: Sparkle's optional report of the Mac's model, processor and macOS version is turned off.</li>
+    <li>Like any web request, these give GitHub your IP address. Besides the usual HTTP headers, such as the formats and compression the app accepts, their headers name the app and its version (such as <code>Denrei/0.2.10 Sparkle/2.11.0</code>) and your preferred languages. The app adds no identifier of its own, and no system profile: Sparkle's optional report of the Mac's model, processor and macOS version is turned off.</li>
     <li>GitHub tells us only how many times each release has been downloaded. What GitHub itself keeps is described in GitHub's privacy statement.</li>
   </ul>
 
