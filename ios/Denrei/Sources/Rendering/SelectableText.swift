@@ -119,12 +119,15 @@ struct TextStyles {
         traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
     }
 
+    /// The room at the sides of a session's texts, and of what else is on its screen.
+    static let side: CGFloat = 20
     /// Room between the lines: Japanese text fills its lines from top to bottom.
-    static let lineSpacing: CGFloat = 5
-    static let blockSpacing: CGFloat = 14
+    static let lineSpacing: CGFloat = 4
+    static let blockSpacing: CGFloat = 22
     static let itemSpacing: CGFloat = 10
-    static let aboveHeading: CGFloat = 6
-    private static let afterMark: CGFloat = 6
+    /// How far in a list's marks are, and the room after them.
+    static let beforeMark: CGFloat = 8
+    static let afterMark: CGFloat = 8
     private static let tint = UIColor { UIColor.label.resolvedColor(with: $0).withAlphaComponent(0.12) }
 
     func font(_ style: UIFont.TextStyle, bold: Bool = false, italic: Bool = false, design: UIFontDescriptor.SystemDesign = .default) -> UIFont {
@@ -141,6 +144,24 @@ struct TextStyles {
 
     func heading(_ level: Int) -> UIFont {
         level == 1 ? font(.title2, bold: true) : level == 2 ? font(.title3, bold: true) : font(.headline)
+    }
+
+    /// The room between two blocks: what belongs together is closer. In a list's item (`inItem`) all are
+    /// as close as the items.
+    static func space(from above: MarkdownBlock, to below: MarkdownBlock, inItem: Bool) -> CGFloat {
+        if inItem { return itemSpacing }
+        if above.isTitle { return 10 }
+        if below.isTitle { return 30 }
+        if case .paragraph = above, case .list = below { return 12 }
+        return blockSpacing
+    }
+
+    /// A list's bullet or number.
+    func mark(_ index: Int, ordered: Bool, start: Int) -> NSAttributedString {
+        let size = font(.body).pointSize
+        return NSAttributedString(string: ordered ? "\(start + index)." : "•", attributes: [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: ordered ? .regular : .black),
+            .foregroundColor: ordered ? UIColor.secondaryLabel : .label])
     }
 
     /// The font of the last line of `content`.
@@ -173,7 +194,7 @@ struct TextStyles {
         switch content {
         case let .blocks(blocks, secondary):
             let out = NSMutableAttributedString()
-            add(blocks, to: out, color: secondary ? .secondaryLabel : .label, indent: 0, marks: [], before: 0)
+            add(blocks, to: out, color: secondary ? .secondaryLabel : .label, indent: 0, marks: [], before: 0, inItem: false)
             return out
         case let .plain(text):
             let body = font(.body)
@@ -197,28 +218,28 @@ struct TextStyles {
 
     /// Adds `blocks`, `indent` in, the first of them after `marks` and with `before` above it.
     private func add(_ blocks: [MarkdownBlock], to out: NSMutableAttributedString, color: UIColor, indent: CGFloat,
-                     marks: [Mark], before: CGFloat) {
-        var marks = marks, before = before
+                     marks: [Mark], before: CGFloat, inItem: Bool) {
+        var marks = marks, above: MarkdownBlock?
         for block in blocks.isEmpty ? [.paragraph("")] : blocks {
+            let before = above.map { Self.space(from: $0, to: block, inItem: inItem) } ?? before
             switch block {
             case let .heading(level, text):
-                add(text, heading(level), to: out, color: color, indent: indent, marks: marks, before: before + Self.aboveHeading, heading: level)
+                add(text, heading(level), to: out, color: color, indent: indent, marks: marks, before: before, heading: level)
             case let .paragraph(text):
                 add(text, font(.body), to: out, color: color, indent: indent, marks: marks, before: before)
             case let .list(ordered, start, items):
                 for (index, item) in items.enumerated() {
-                    let mark = NSAttributedString(string: ordered ? "\(start + index)." : "•", attributes: [
-                        .font: UIFont.monospacedDigitSystemFont(ofSize: font(.body).pointSize, weight: .regular),
-                        .foregroundColor: UIColor.secondaryLabel])
+                    let mark = mark(index, ordered: ordered, start: start)
+                    let at = indent + Self.beforeMark
                     // A list right at the start of an item is on the line of that one's mark.
-                    add(item.blocks, to: out, color: color, indent: indent + (mark.size().width + Self.afterMark).rounded(.up),
-                        marks: (index == 0 ? marks : []) + [(mark, indent)], before: index == 0 ? before : Self.itemSpacing)
+                    add(item.blocks, to: out, color: color, indent: at + (mark.size().width + Self.afterMark).rounded(.up),
+                        marks: (index == 0 ? marks : []) + [(mark, at)], before: index == 0 ? before : Self.itemSpacing, inItem: true)
                 }
             case .code, .quote, .table, .rule:
                 break // Not text (`MarkdownBlock.isText`).
             }
             marks = []
-            before = Self.blockSpacing
+            above = block
         }
     }
 
@@ -278,6 +299,16 @@ extension MarkdownBlock {
         case .heading, .paragraph: true
         case let .list(_, _, items): items.allSatisfy { $0.checked == nil && $0.blocks.allSatisfy(\.isText) }
         case .code, .quote, .table, .rule: false
+        }
+    }
+
+    /// A heading, or a paragraph all in bold, which agents write for one.
+    var isTitle: Bool {
+        switch self {
+        case .heading: true
+        case let .paragraph(text):
+            ["**", "__"].contains { text.count > 4 && text.hasPrefix($0) && text.hasSuffix($0) && !text.dropFirst(2).dropLast(2).contains($0) }
+        case .code, .list, .quote, .table, .rule: false
         }
     }
 

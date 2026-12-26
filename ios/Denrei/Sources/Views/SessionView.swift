@@ -57,7 +57,7 @@ struct SessionView: View {
         let start = laidOut.start(of: entries.map(\.first)) { id in entries.lastIndex { $0.holds(id) } }
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: TextStyles.blockSpacing) {
                     ForEach(entries[start...]) { entry in
                         entryView(entry, latest: latest).id(entry.id)
                     }
@@ -78,7 +78,8 @@ struct SessionView: View {
                     }
                     Color.clear.frame(height: 0).id(Self.end)
                 }
-                .padding()
+                .padding(.horizontal, TextStyles.side)
+                .padding(.vertical)
                 .background(ScrollViewFinder(laidOut: laidOut))
             }
             .defaultScrollAnchor(.bottom)
@@ -108,7 +109,7 @@ struct SessionView: View {
                         await decide(approval, decision, reason)
                     }
                     .id(approval.n)
-                    .padding(.horizontal)
+                    .padding(.horizontal, TextStyles.side)
                     .padding(.top, 8)
                 }
                 if session.side.unread {
@@ -132,7 +133,7 @@ struct SessionView: View {
                     // Ended: in place of the composer, what goes on with its conversation.
                     ProminentButton("Resume") { resuming = true }
                         .disabled(host.state != .online)
-                        .padding(.horizontal)
+                        .padding(.horizontal, TextStyles.side)
                         .padding(.vertical, 8)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 } else {
@@ -1188,7 +1189,7 @@ private struct StatusLine: View {
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
-        .padding(.horizontal)
+        .padding(.horizontal, TextStyles.side)
         .padding(.top, 8)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -1224,7 +1225,7 @@ private struct StatusLine: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
-            .padding(.horizontal)
+            .padding(.horizontal, TextStyles.side)
             .padding(.top, 8)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)

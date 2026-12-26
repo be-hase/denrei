@@ -74,7 +74,7 @@ struct Composer: View {
             box
         }
         .animation(.easeOut(duration: 0.15), value: paletteQuery == nil)
-        .padding(.horizontal)
+        .padding(.horizontal, TextStyles.side)
         .padding(.top, 6)
         // Above the home indicator's safe area, which the bar keeps: a small margin only.
         .padding(.bottom, 4)

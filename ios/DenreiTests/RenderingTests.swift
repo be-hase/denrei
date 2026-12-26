@@ -94,13 +94,27 @@ struct MarkdownParserTests {
         }
         func indents(_ line: String) -> [CGFloat] { lines[line].map { [$0.firstLineHeadIndent, $0.headIndent] } ?? [] }
         let inner = indents("•\tone").last ?? 0
-        #expect(inner > 0)
+        let mark = indents("•\tone").first ?? 0
+        #expect(inner > mark && mark > 0)
         #expect(indents("before") == [0, 0] && indents("after") == [0, 0])
-        #expect(indents("•\tone") == [0, inner])
+        #expect(indents("•\tone") == [mark, inner])
         #expect(indents("more") == [inner, inner])
-        #expect(indents("•\tinner") == [inner, 2 * inner])
-        #expect(indents("•\t•\tboth") == [0, 2 * inner])
-        #expect(lines["•\t•\tboth"]?.tabStops.map(\.location) == [inner, 2 * inner])
+        #expect(indents("•\tinner") == [inner + mark, 2 * inner])
+        #expect(indents("•\t•\tboth") == [mark, 2 * inner])
+        #expect(lines["•\t•\tboth"]?.tabStops.map(\.location) == [inner + mark, 2 * inner])
+    }
+
+    /// A heading is nearer to what it is over than to what is above it, also one that is a line in bold.
+    @Test func whatBelongsTogetherIsCloser() {
+        func spaces(_ text: String) -> [CGFloat] {
+            let blocks = MarkdownParser.parse(text)
+            return zip(blocks, blocks.dropFirst()).map { TextStyles.space(from: $0, to: $1, inItem: false) }
+        }
+        #expect(spaces("one\n\n## h\n\ntwo\n\nthree\n\n- a") == [30, 10, 22, 12])
+        #expect(spaces("- a\n\n**h**\n\n- b") == [30, 10])
+        #expect(spaces("one\n\n__h__\n\ntwo") == [30, 10])
+        #expect(spaces("one\n\n**a** and **b**\n\ntwo") == [22, 22])
+        #expect(spaces("one\n\n****\n\ntwo").allSatisfy { $0 != 30 })
     }
 
     /// New colors, or more at the end, leave what is selected.
@@ -128,23 +142,24 @@ struct MarkdownParserTests {
         for text in texts {
             for width in [180.0, 276, 370] {
                 for (old, new) in [(size(Text(text), width), size(SelectableText(content: .plain(text)), width)),
-                                   (size(Text(text).lineSpacing(5), width), size(MarkdownView(text).fixedSize(horizontal: false, vertical: true), width))] {
+                                   (size(Text(text).lineSpacing(4), width), size(MarkdownView(text).fixedSize(horizontal: false, vertical: true), width))] {
                     #expect(abs(old.height - new.height) < 1, "\(text) in \(width): \(old) \(new)")
                 }
             }
         }
         struct Stacked: View {
             var body: some View {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: "one")
-                    VStack(spacing: 10) { Text(verbatim: "a"); Text(verbatim: "b") }
-                    Text(verbatim: "h").font(.title3.bold()).padding(.top, 6)
-                    Text(verbatim: "two")
+                    VStack(spacing: 10) { Text(verbatim: "a"); Text(verbatim: "b") }.padding(.top, 12)
+                    Text(verbatim: "h").font(.title3.bold()).padding(.top, 30)
+                    Text(verbatim: "two").padding(.top, 10)
+                    Text(verbatim: "three").padding(.top, 22)
                 }
-                .lineSpacing(5)
+                .lineSpacing(4)
             }
         }
-        #expect(abs(size(Stacked(), 370).height - size(MarkdownView("one\n\n- a\n- b\n\n## h\n\ntwo"), 370).height) < 1)
+        #expect(abs(size(Stacked(), 370).height - size(MarkdownView("one\n\n- a\n- b\n\n## h\n\ntwo\n\nthree"), 370).height) < 1)
     }
 
     /// The last line is drawn, though the view ends right under its letters.

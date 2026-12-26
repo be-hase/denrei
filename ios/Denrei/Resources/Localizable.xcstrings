@@ -511,9 +511,6 @@
         }
       }
     },
-    "%lld." : {
-      "shouldTranslate" : false
-    },
     "(%lld images)" : {
       "localizations" : {
         "en" : {
@@ -7229,9 +7226,6 @@
           }
         }
       }
-    },
-    "•" : {
-      "shouldTranslate" : false
     },
     "−%lld" : {
       "shouldTranslate" : false

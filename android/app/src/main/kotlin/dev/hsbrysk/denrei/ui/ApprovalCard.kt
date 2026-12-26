@@ -90,7 +90,7 @@ fun ApprovalCard(
         }
     }
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics { contentDescription = name },
+        Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 8.dp).semantics { contentDescription = name },
         RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.warning.copy(alpha = 0.6f)),
     ) {
         // Not while a reason is being written here: its keyboard takes the room.

@@ -76,6 +76,7 @@ import org.commonmark.node.HtmlInline
 import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
+import org.commonmark.node.ListBlock
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -97,18 +98,33 @@ fun Markdown(markdown: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Blocks(parent: Node, space: Dp = 14.dp) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(space)) {
-    parent.children.forEach { Block(it) }
+private fun Blocks(parent: Node) = Column(Modifier.fillMaxWidth()) {
+    parent.children.forEach { Box(Modifier.padding(top = it.previous?.space(it) ?: 0.dp)) { Block(it) } }
 }
 
+/** The room between two blocks: what belongs together is closer. */
+private fun Node.space(below: Node) = when {
+    isTitle -> 8.dp
+    below.isTitle -> 26.dp
+    this is Paragraph && below is ListBlock -> 10.dp
+    else -> blockSpace
+}
+
+/** A heading, or a paragraph all in bold, which agents write for one. */
+private val Node.isTitle get() = this is Heading || this is Paragraph && firstChild is StrongEmphasis && firstChild === lastChild
+
+/** Between paragraphs, and between the rows of a timeline. A line has some room of its own. */
+val blockSpace = 20.dp
+private val itemSpace = 8.dp
+
 /** Room between the lines: Japanese text fills its lines from top to bottom. */
-private val body: TextStyle @Composable get() = MaterialTheme.typography.bodyLarge.copy(lineHeight = 1.6.em)
+private val body: TextStyle @Composable get() = MaterialTheme.typography.bodyLarge.copy(lineHeight = 1.5.em)
 
 @Composable
 private fun Block(node: Node) {
     when (node) {
         is Heading -> Text(
-            inline(node), Modifier.padding(top = 6.dp).semantics { heading() }, fontWeight = FontWeight.Bold,
+            inline(node), Modifier.semantics { heading() }, fontWeight = FontWeight.Bold,
             style = when (node.level) {
                 1 -> MaterialTheme.typography.titleLarge
                 2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 1.15.em)
@@ -119,7 +135,7 @@ private fun Block(node: Node) {
         is FencedCodeBlock -> CodeBlock(node.info.trim().substringBefore(' ').ifEmpty { null }, node.literal.removeSuffix("\n"), true)
         is IndentedCodeBlock -> CodeBlock(null, node.literal.removeSuffix("\n"))
         is HtmlBlock -> Text(node.literal, style = body)
-        is BulletList -> Items(node) { "•" }
+        is BulletList -> Items(node)
         is OrderedList -> Items(node) { "${(node.markerStartNumber ?: 1) + it}." }
         is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
@@ -133,8 +149,9 @@ private fun Block(node: Node) {
 
 private val box = Regex("""^\[([ xX])] """)
 
+/** `number`: what is before each; a bullet without. */
 @Composable
-private fun Items(list: Node, mark: (Int) -> String) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun Items(list: Node, number: ((Int) -> String)? = null) = Column(Modifier.padding(start = 8.dp), Arrangement.spacedBy(itemSpace)) {
     list.children.filterIsInstance<ListItem>().forEachIndexed { i, item ->
         val first = item.firstChild as? Paragraph
         val text = first?.let { inline(it) }
@@ -146,10 +163,12 @@ private fun Items(list: Node, mark: (Int) -> String) = Column(verticalArrangemen
                     if (done) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank, if (done) tr("Done") else tr("To do"),
                     Modifier.padding(top = 2.dp).size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else if (number != null) {
+                Text(number(i), color = MaterialTheme.colorScheme.onSurfaceVariant, style = body)
             } else {
-                Text(mark(i), color = MaterialTheme.colorScheme.onSurfaceVariant, style = body)
+                Text("•", fontWeight = FontWeight.Black, style = body)
             }
-            Column(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(itemSpace)) {
                 if (text != null) Text(if (checked != null) text.subSequence(4, text.length) else text, style = body)
                 item.children.drop(if (text != null) 1 else 0).forEach { Block(it) }
             }

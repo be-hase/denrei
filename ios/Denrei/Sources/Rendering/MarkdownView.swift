@@ -6,25 +6,32 @@ import UIKit
 struct MarkdownView: View {
     let blocks: [MarkdownBlock]
     var secondary = false
+    /// Whether it is what an item of a list says.
+    var inItem = false
 
     init(_ markdown: String, secondary: Bool = false) {
         self.blocks = MarkdownParser.parse(markdown)
         self.secondary = secondary
     }
 
-    init(blocks: [MarkdownBlock], secondary: Bool = false) {
+    init(blocks: [MarkdownBlock], secondary: Bool = false, inItem: Bool = false) {
         self.blocks = blocks
         self.secondary = secondary
+        self.inItem = inItem
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TextStyles.blockSpacing) {
-            ForEach(Array(MarkdownBlock.pieces(blocks).enumerated()), id: \.offset) { _, piece in
-                if piece[0].isText {
-                    ProseView(blocks: piece, secondary: secondary)
-                } else {
-                    BlockView(block: piece[0], secondary: secondary)
+        let pieces = MarkdownBlock.pieces(blocks)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(pieces.enumerated()), id: \.offset) { n, piece in
+                Group {
+                    if piece[0].isText {
+                        ProseView(blocks: piece, secondary: secondary)
+                    } else {
+                        BlockView(block: piece[0], secondary: secondary)
+                    }
                 }
+                .padding(.top, n == 0 ? 0 : TextStyles.space(from: pieces[n - 1].last!, to: piece[0], inItem: inItem))
             }
         }
         .lineSpacing(TextStyles.lineSpacing)
@@ -96,7 +103,6 @@ private struct ProseView: View {
         SelectableText(content: .blocks(blocks, secondary: secondary))
             // A list's mark beside it is on its first line.
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
-            .padding(.top, heading == nil ? 0 : TextStyles.aboveHeading)
     }
 }
 
@@ -104,6 +110,7 @@ private struct ProseView: View {
 private struct BlockView: View {
     let block: MarkdownBlock
     var secondary = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         switch block {
@@ -114,21 +121,20 @@ private struct BlockView: View {
         case let .list(ordered, start, items):
             VStack(alignment: .leading, spacing: TextStyles.itemSpacing) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Group {
-                            if let checked = item.checked {
-                                Image(systemName: checked ? "checkmark.square" : "square")
-                                    .accessibilityLabel(checked ? "Done" : "To do")
-                            } else {
-                                Text(ordered ? "\(start + index)." : "•")
-                            }
+                    HStack(alignment: .firstTextBaseline, spacing: TextStyles.afterMark) {
+                        if let checked = item.checked {
+                            Image(systemName: checked ? "checkmark.square" : "square")
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(checked ? "Done" : "To do")
+                        } else {
+                            let mark = TextStyles(size: size).mark(index, ordered: ordered, start: start)
+                            Text(AttributedString(mark))
                         }
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        MarkdownView(blocks: item.blocks, secondary: secondary)
+                        MarkdownView(blocks: item.blocks, secondary: secondary, inItem: true)
                     }
                 }
             }
+            .padding(.leading, TextStyles.beforeMark)
         case let .quote(inner):
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 1.5).fill(.quaternary).frame(width: 3)

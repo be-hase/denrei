@@ -12,7 +12,7 @@ private struct MacCard<Content: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, vertical)
             .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
-            .padding(.horizontal)
+            .padding(.horizontal, TextStyles.side)
             .padding(.top, 8)
     }
 }
@@ -249,7 +249,7 @@ struct ArchivedBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal)
+        .padding(.horizontal, TextStyles.side)
     }
 
     private func unarchive() {

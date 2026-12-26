@@ -510,7 +510,7 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
     Box(modifier.fillMaxWidth()) {
         LazyColumn(
             Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }, list,
-            PaddingValues(16.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+            PaddingValues(sideMargin, 16.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(blockSpace, Alignment.Bottom),
         ) {
             items(pending.asReversed(), { "pending-" + it.commandId }) {
                 val cancel = { ui.cancel(it) }.takeIf { _ -> session.cancelsPrompts && it.delivery is Delivery.Queued }
@@ -648,7 +648,7 @@ private fun Line(
     onClick: (() -> Unit)? = null,
 ) = Row(
     Modifier.fillMaxWidth().then(if (onClick != null) Modifier.tappable(onClick) else Modifier)
-        .clearAndSetSemantics { contentDescription = spoken }.padding(horizontal = 20.dp, vertical = 6.dp),
+        .clearAndSetSemantics { contentDescription = spoken }.padding(horizontal = sideMargin, vertical = 6.dp),
     Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
 ) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant

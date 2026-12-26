@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun Banner(icon: ImageVector, title: String, lines: List<String>, action: @Composable () -> Unit) = Surface(
-    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
+    Modifier.fillMaxWidth().padding(start = sideMargin, end = sideMargin, top = 8.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
 ) {
     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
         Row(Modifier, Arrangement.spacedBy(10.dp)) {
@@ -82,7 +82,7 @@ private fun Banner(icon: ImageVector, title: String, lines: List<String>, action
  */
 @Composable
 private fun SlimBanner(title: String, about: String, note: String? = null, action: @Composable () -> Unit) = Surface(
-    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
+    Modifier.fillMaxWidth().padding(start = sideMargin, end = sideMargin, top = 8.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
 ) {
     var showing by remember { mutableStateOf(false) }
     val status = @Composable { modifier: Modifier ->

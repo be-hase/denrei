@@ -82,6 +82,9 @@ import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
 
+/** The room at the sides of a session's texts, and of what else is on its screen. */
+val sideMargin = 20.dp
+
 /** What every screen uses. */
 class Shell(val activity: MainActivity, val model: AppModel, val lock: AppLock) {
     val preferences get() = model.preferences

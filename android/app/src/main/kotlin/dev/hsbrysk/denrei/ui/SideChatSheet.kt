@@ -98,7 +98,7 @@ fun SideChatSheet(host: HostConnection, session: SessionModel, vocabulary: List<
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).navigationBarsPadding().imePadding()) {
             // Always in sight, however far the chat goes.
-            Quiet(tr("The main conversation doesn't see this."), Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Quiet(tr("The main conversation doesn't see this."), Modifier.padding(horizontal = sideMargin, vertical = 4.dp))
             val exchanges = side.exchanges
             if (exchanges.isEmpty()) {
                 Empty(
@@ -114,7 +114,7 @@ fun SideChatSheet(host: HostConnection, session: SessionModel, vocabulary: List<
             } else {
                 val state = rememberLazyListState()
                 rememberFollower(state, listOf(exchanges.last(), side.asked), side.asked)
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom)) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = sideMargin), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(blockSpace, Alignment.Bottom)) {
                     itemsIndexed(exchanges.asReversed(), { _, it -> it.id }) { _, exchange ->
                         Exchange(
                             exchange, online && side.asking == null,
@@ -186,7 +186,7 @@ private fun SideComposer(
     focus: FocusRequester,
     ask: (String) -> Unit,
     stop: () -> Unit,
-) = Surface(Modifier.fillMaxWidth().padding(12.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
+) = Surface(Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 12.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
     val side = session.side
     val long = side.draft.trim().length > LONGEST
     val waits = side.asking != null

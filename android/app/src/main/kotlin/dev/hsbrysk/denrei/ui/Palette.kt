@@ -46,7 +46,7 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
         else -> null
     }
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp), RoundedCornerShape(18.dp),
+        Modifier.fillMaxWidth().padding(horizontal = sideMargin).padding(bottom = 6.dp), RoundedCornerShape(18.dp),
         MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 6.dp,
     ) {
         LazyColumn(Modifier.heightIn(max = minOf(room, 290.dp)), contentPadding = PaddingValues(bottom = 8.dp)) {

@@ -350,6 +350,7 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 ## Rendering
 
 - Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`: a small in-house block parser ([Q9](../open-questions.md)).
+  - What belongs together is closer: a heading is nearer to what it is over than to what is above it, a list nearer to the paragraph before it than paragraphs are to each other, and a list's items nearer still. A paragraph all in bold, which agents write for a heading, is spaced as one. The rows of the timeline are as far apart as paragraphs.
   - Any part of a reply, an instruction or a code block can be selected and copied (`SelectableText`, a `UITextView`: SwiftUI's `Text` offers only all of it). Headings, paragraphs and lists next to each other are one text, so a selection goes from one to the next; it ends at a code block, a quote, a table or a task list. A table's cell is copied whole. What is copied is the words alone.
   - A table is fitted to the screen, its cells wrapped and its columns aligned as the Markdown says, with a line between the rows; one with too many columns for that scrolls sideways. `<br>` is a line break.
   - Code in a sentence has a tint behind it. A link to a file on the Mac, which Codex writes for each file it names, can't be opened from a device: it is shown as code, with its line (`price.swift:42`), and isn't a link.

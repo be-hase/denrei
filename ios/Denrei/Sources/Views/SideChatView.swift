@@ -26,7 +26,7 @@ struct SideChatSheet: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: TextStyles.blockSpacing) {
                         if side.exchanges.isEmpty {
                             SideChatIntro(agent: session.summary.agent)
                         }
@@ -36,7 +36,8 @@ struct SideChatSheet: View {
                         }
                         Color.clear.frame(height: 0).id(Self.end)
                     }
-                    .padding()
+                    .padding(.horizontal, TextStyles.side)
+                    .padding(.vertical)
                 }
                 .defaultScrollAnchor(side.exchanges.isEmpty ? .top : .bottom)
                 .scrollDismissesKeyboard(.interactively)
@@ -319,7 +320,7 @@ private struct SideComposer: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 22))
         .onTapGesture { focused.wrappedValue = true }
-        .padding(.horizontal)
+        .padding(.horizontal, TextStyles.side)
         .padding(.top, 6)
         .padding(.bottom, 4)
         .onChange(of: voice.leftover) { _, _ in
