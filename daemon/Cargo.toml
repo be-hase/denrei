@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-device", "crates/denrei-daemon", "crates/denrei"]
 
 [workspace.package]
-version = "0.2.8"
+version = "0.2.9"
 edition = "2024"
 repository = "https://github.com/be-hase/denrei"
 license = "MIT OR Apache-2.0"

@@ -7,7 +7,7 @@ cask "denrei" do
 
   url "https://github.com/be-hase/denrei/releases/download/v#{version.csv.first}/denrei-mac-#{version.csv.first}.zip"
   name "denrei for Mac"
-  desc "Remote control for Claude Code and Codex sessions from an iPhone"
+  desc "Remote control for Claude Code and Codex sessions from your phone"
   homepage "https://denrei.hsbrysk.dev/"
 
   # The highest build number, with its version, as the cask's version has them.

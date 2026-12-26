@@ -8,7 +8,7 @@ To try it yourself, you need a Mac with macOS 26 or later and Claude Code (2.1.3
 3. With the iPhone and the Mac on the same Wi-Fi, choose Pair a New Device… in the menu bar app. In the iOS app, tap Pair a Mac, scan the QR code, and allow access to the local network. Check that the six words are the same on both, then tap Words match on the iPhone and click Words Match on the Mac.
 4. In the app, open the Mac and tap +. Pick Claude Code and the directory from step 2, write an instruction such as "Create a file hello.txt that says hello", and tap Launch. The session opens. When Claude Code asks to write the file, the app shows the request with buttons to deny or allow it. Nothing is sent as a notification: what waits for the user shows in the app and in its widget.
 5. To resume a conversation instead, such as the one from step 2, tap + again, pick the directory, and choose the conversation under Conversation.
-6. Back at the Mac, choose the conversation under Conversations from your iPhone in the menu bar app, then Open in a Terminal: the same conversation goes on there.
+6. Back at the Mac, choose the conversation under Conversations from your devices in the menu bar app, then Open in a Terminal: the same conversation goes on there.
 7. To try the internet path, turn off Wi-Fi on the iPhone (cellular data) with the Mac still online: the app connects to the Mac over the internet when the two networks allow a direct connection. If they don't, the app says so and suggests Personal Hotspot.
 
 Permissions:
