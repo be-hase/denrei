@@ -79,7 +79,7 @@ pick() {
 }
 rm -rf "$out/upload"
 for device in "$iphone" "$ipad"; do
-  pick "$device" 04-session-markdown 06-approval-command 05-session-tools-diff 18-turn-tool 10-launch 02-pairing-words
+  pick "$device" 04-session-markdown 06-approval-command 05-session-tools-diff 03-sessions 10-launch 02-pairing-words
 done
 echo "screenshots in $out, the ones to upload in $out/upload"
 exit $failed

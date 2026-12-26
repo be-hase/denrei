@@ -66,7 +66,7 @@ The script runs the `DenreiScreens` UI tests, which show the app's screens with 
 | 1 | `04-session-markdown` | A session's timeline: the agent's reply |
 | 2 | `06-approval-command` | An approval in the app |
 | 3 | `05-session-tools-diff` | The tools the agent ran, and a diff |
-| 4 | `18-turn-tool` | A turn under way: the tool running |
+| 4 | `03-sessions` | A Mac's sessions, of both agents: what waits for an answer, what runs |
 | 5 | `10-launch` | Launching a new session |
 | 6 | `02-pairing-words` | Pairing: the six words |
 
