@@ -580,7 +580,7 @@ Before archiving, the script refuses:
 It archives the Release configuration with automatic signing (`-allowProvisioningUpdates`); the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
 
 - the app and its two extensions (the share extension and the widgets) have the same version and build number, and each has its privacy manifest with both API categories;
-- the app declares its encryption, its usage strings and its Bonjour service, and carries the checkout's `ThirdPartyNotices.txt`;
+- the app leaves its encryption to be declared in App Store Connect ([Export compliance](#export-compliance)), declares its usage strings and its Bonjour service, and carries the checkout's `ThirdPartyNotices.txt`;
 - no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link, a session to open and the demo screens from the launch environment; Release builds don't contain that code), and there is no debug dylib;
 - in the `.ipa` only: the signatures verify, every bundle is signed by an Apple distribution identity and has no `get-task-allow`.
 
@@ -612,15 +612,15 @@ The usage strings: the camera (scanning the pairing QR code, and photos to send)
 
 ### Export compliance
 
-The app has `ITSAppUsesNonExemptEncryption` set to `YES`. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: denrei-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
+The app's use of encryption is declared in App Store Connect, for each build: `ITSAppUsesNonExemptEncryption` isn't in its `Info.plist`. `YES` needs an `ITSEncryptionExportComplianceCode`, which Apple issues only for approved documentation, and an upload without one is refused; `NO` would say that it has no encryption to declare. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: denrei-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
 
 The answers in App Store Connect:
 
 - The app uses encryption: yes.
 - The algorithms: "Standard encryption algorithms instead of, or in addition to, using or accessing the encryption within Apple's operating system". None are proprietary.
-- Availability in France: distribution there needs a French encryption declaration uploaded to App Store Connect; without one, leave France out of the app's availability.
+- Availability in France: distribution there needs a French encryption declaration uploaded to App Store Connect; without one, leave France out of the app's availability. No document is asked for elsewhere.
 
-If the publisher confirms that the finished app meets the EAR's mass-market criteria and is eligible for License Exception ENC under §740.17(b)(1), it is mass-market encryption software (ECCN 5D992.c) that needs no classification request and, since 2021, no annual self-classification report. Without an `ITSEncryptionExportComplianceCode` (which Apple issues only for approved documentation), each new build asks these questions again in App Store Connect. This is the project's understanding, not legal advice: check Apple's current questions and the regulations before submitting.
+If the publisher confirms that the finished app meets the EAR's mass-market criteria and is eligible for License Exception ENC under §740.17(b)(1), it is mass-market encryption software (ECCN 5D992.c) that needs no classification request and, since 2021, no annual self-classification report. This is the project's understanding, not legal advice: check Apple's current questions and the regulations before submitting.
 
 ### The Mac app
 

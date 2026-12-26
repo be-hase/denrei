@@ -21,7 +21,8 @@
 # for tests or from other dependencies, Release settings meant for Debug, a missing app icon,
 # and third-party notices out of date (scripts/third-party-notices.py --check). The archive is
 # signed for development; the export signs it for distribution. Both are checked: every bundle
-# has the same version and a privacy manifest, the app declares its encryption, usage strings
+# has the same version and a privacy manifest, the app leaves its encryption to be declared in
+# App Store Connect, declares its usage strings
 # and Bonjour service and carries this checkout's third-party notices, and no code has a test
 # switch or a Debug-only hook; the export's signatures also verify, by an Apple distribution
 # identity, with no get-task-allow. The build number is the one given: the export never changes
@@ -141,7 +142,8 @@ verify_app() {
     fail "Denrei.app's ThirdPartyNotices.txt is missing or not this checkout's"
 
   local info="$app/Info.plist" key
-  [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption isn't true"
+  # Its encryption is declared in App Store Connect: with true and no code of Apple's, the upload is refused.
+  [[ -z "$(plist "$info" ITSAppUsesNonExemptEncryption)" ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption is set"
   [[ "$(plist "$info" DenreiGatewayURL)" == https://* ]] || fail "Denrei.app: DenreiGatewayURL isn't an https URL"
   plist "$info" NSBonjourServices | grep '_denrei\._tcp' >/dev/null || fail "Denrei.app: NSBonjourServices lacks _denrei._tcp"
   for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription \

@@ -70,9 +70,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: denrei
             CFBundleURLSchemes: [denrei]
-        # It has encryption of its own, beyond what iOS provides: sealed messages and the
-        # channel's, and the internet path's DTLS in denrei-rtc (docs/spec/08-setup-and-operations.md#export-compliance).
-        ITSAppUsesNonExemptEncryption: true
+        # No ITSAppUsesNonExemptEncryption: its encryption is declared in App Store Connect
+        # (docs/spec/08-setup-and-operations.md#export-compliance).
         # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
         DenreiGatewayURL: $(DENREI_GATEWAY_URL)
         # The app's groups (Config/Base.xcconfig).
